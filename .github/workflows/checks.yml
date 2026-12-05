@@ -73,6 +73,7 @@ jobs:
             src/go/go.mod
             src/go/go.sum
             CMakeLists.txt
+            packaging/cmake/Modules/NetdataDependencies.cmake
             packaging/cmake/Modules/NetdataPluginEBPF.cmake
             packaging/cmake/Modules/NetdataLibBPF.cmake
             packaging/cmake/Modules/NetdataOptions.cmake

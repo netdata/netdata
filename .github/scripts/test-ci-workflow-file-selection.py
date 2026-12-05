@@ -110,6 +110,7 @@ class WorkflowFileSelectionTest(unittest.TestCase):
         checks = (ROOT / ".github/workflows/checks.yml").read_text()
         step = workflow_step(checks, "Check development eBPF plugin files")
         self.assertTrue({"src/go/plugin/ebpf/**", "src/go/cmd/ebpfplugin/**",
+                         "packaging/cmake/Modules/NetdataDependencies.cmake",
                          "packaging/cmake/build-ebpf-dev.cmake.in"} <= literal_block(step, "files"))
         self.assertIn("**/*.md", literal_block(step, "files_ignore"))
 
