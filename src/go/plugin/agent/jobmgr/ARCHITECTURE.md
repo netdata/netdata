@@ -979,7 +979,9 @@ collects.
     find no registration, so the build waits in standby and its commit registers the unit again. Expiry after that
     read and before the installation applies lets the installing commit register the unit afresh, undecided, and
     report it collecting; the first answer that does not grant it makes the gate check the job on its lane, which
-    stops it. Double collection lasts at most until that answer, one renewal.
+    stops it. Double collection lasts at most until that answer, one renewal. When another job of this Agent keeps
+    the unit registered, the unit keeps its answer and a change reaches only that job; the installation's report
+    then makes the gate check the job at once if that answer does not grant it.
   - An unshared job makes no consumer call and has no per-cycle cost: its construction allocates nothing more, and
     its commits read the gate once per run, for a carried claim.
 - **Reload carries claims.** The gate outlives run generations. A new run clears every `collecting` report and makes

@@ -156,6 +156,15 @@ func (g *Gate) onChange(key string) {
 	}
 }
 
+// queueCheck queues the job's check for the worker, which submits it when
+// the job's unit does not collect. It takes no gate lock.
+func (g *Gate) queueCheck(id string) {
+	g.notifyMu.Lock()
+	g.dirty[id] = struct{}{}
+	g.notifyMu.Unlock()
+	g.signal()
+}
+
 func (g *Gate) signal() {
 	select {
 	case g.wake <- struct{}{}:

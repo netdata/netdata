@@ -5,6 +5,7 @@ package ownershipgate
 import (
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 )
 
@@ -165,22 +166,36 @@ func (r *Run) Granted(id string) (collect, registered bool) {
 	return ok && decision.Collect, true
 }
 
-// Installed records that a runtime of the registered job is installed.
-func (r *Run) Installed(id string) { r.setInstalled(id, true) }
+// Installed records that a runtime of the registered job is installed. A
+// unit whose answer does not grant collection gets the job checked: a
+// registration made by the installing commit after its claim expired can
+// join a unit another job holds, whose answer reached only that job.
+func (r *Run) Installed(id string) {
+	if r.setInstalled(id, true) {
+		r.gate.queueCheck(id)
+	}
+}
 
 // Stopped records that the job's runtime is no longer installed.
 func (r *Run) Stopped(id string) { r.setInstalled(id, false) }
 
-func (r *Run) setInstalled(id string, installed bool) {
+// setInstalled reports whether the job is installed on a unit that has an
+// answer and does not collect.
+func (r *Run) setInstalled(id string, installed bool) (check bool) {
 	g := r.gate
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	reg := g.jobs[id]
 	if !r.currentLocked() || reg == nil || reg.installed == installed {
-		return
+		return false
 	}
 	reg.installed = installed
 	g.consumer.SetCollecting(id, installed)
+	if !installed {
+		return false
+	}
+	decision, ok := g.consumer.Decision(id)
+	return ok && !decision.Collect && decision.Answer != ownership.StatusNone
 }
 
 func (g *Gate) removeLocked(id string) {

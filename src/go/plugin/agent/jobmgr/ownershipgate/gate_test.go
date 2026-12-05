@@ -243,6 +243,38 @@ func TestGateReconcileSetsState(t *testing.T) {
 	require.Empty(t, gate.Claims(), "an expired dormant claim is not registered again")
 }
 
+// TestGateInstalledChecksAnsweredStandby covers a job whose dormant claim
+// ends after its deciding read while another job keeps the unit registered.
+// A standby answer before the installation applies notifies only the other
+// job, so the installation's own report must check the job.
+func TestGateInstalledChecksAnsweredStandby(t *testing.T) {
+	gate, consumer, clock := newTestGate(t)
+	run := gate.NewRun()
+	checker := &recordingChecker{}
+	run.Bind(checker)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); gate.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	a := unit("a")
+	wait(run, "keeper", a)
+	consumer.set("manual:a", true)
+	run.Reconcile("job", a, "config-old", false)
+	run.Reconcile("job", a, "config-old", true) // a changed configuration builds
+	require.True(t, run.Decide("job", a))
+
+	clock.advance(DormantClaimGrace)
+	gate.expire()
+	consumer.set("manual:a", false)
+	gate.OnChange("keeper") // the consumer notifies the jobs it holds
+
+	run.Reconcile("job", a, "config-new", false)
+	run.Installed("job")
+	require.Eventually(t, func() bool { return checker.count("job") > 0 }, 5*time.Second, time.Millisecond,
+		"the installed job is not checked")
+}
+
 func TestGateIgnoresRetiredRun(t *testing.T) {
 	gate, consumer, _ := newTestGate(t)
 	old := gate.NewRun()
