@@ -204,8 +204,8 @@ func (g *Gate) Run(ctx context.Context) {
 
 // NewRun binds a new run generation and makes it current. Runtimes of the
 // previous run are gone, so no registration is installed any more, and every
-// registration is carried: dormant until the new run's first commit for its
-// job, with the deadline it already had or one from now.
+// registration is carried: dormant until a commit of the new run names a
+// claimant for its job, with the deadline it already had or one from now.
 func (g *Gate) NewRun() *Run {
 	run := &Run{
 		gate: g,

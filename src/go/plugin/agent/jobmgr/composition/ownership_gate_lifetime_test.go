@@ -44,29 +44,74 @@ func (h *gateHarness) waitUnregistered() {
 	)
 }
 
-// A reload that turns sharing off and fails Check with no retry leaves no
-// claimant: the build resolved the job as unshared and it failed for good.
+// A reload that turns sharing off and fails Check ends the claim at once,
+// with no clock advance: the failed build resolved the job as unshared,
+// whether it fails for good or retries.
 func TestOwnershipLifetimeUnsharedFailedReplayReleases(t *testing.T) {
-	shared := sharedFileJob()
-	h := newGateHarness(t, shared)
-	h.consumer.grant(gateUnitID)
-	h.running()
-	h.stopRun()
+	tests := map[string]struct {
+		retry  int
+		status dyncfg.Status
+	}{
+		"no retry": {
+			retry:  0,
+			status: dyncfg.StatusFailed,
+		},
+		"automatic retry": {
+			retry:  1,
+			status: dyncfg.StatusFailed,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			shared := sharedFileJob()
+			h := newGateHarness(t, shared)
+			h.consumer.grant(gateUnitID)
+			h.running()
+			h.stopRun()
 
-	unshared, err := shared.Clone()
-	require.NoError(t, err)
-	unshared["ha"] = map[string]any{"enabled": false}
-	h.probe.failCheck.Store(true)
-	h.startRun(unshared)
-	h.waitGraph(dyncfg.StatusFailed)
-	h.waitUnregistered()
+			unshared, err := shared.Clone()
+			require.NoError(t, err)
+			unshared["ha"] = map[string]any{"enabled": false}
+			unshared["autodetection_retry"] = test.retry
+			h.probe.failCheck.Store(true)
+			h.startRun(unshared)
+			h.waitGraph(test.status)
+			h.waitUnregistered()
+			h.claimsAgree()
+		})
+	}
 }
 
-// A recovery candidate waiting for ownership is the only claimant of the unit.
-// Withdrawing its source ends the claim even though the public job, bound to
-// the failed preferred candidate, does not change.
-func TestOwnershipLifetimeWithdrawnWaitingCandidateReleases(t *testing.T) {
-	h := newGateHarness(t)
+// observeCandidates commits one inventory of the job's discovered candidates.
+func (h *gateHarness) observeCandidates(version uint64, candidates ...joboutput.DiscoveredJobCandidate) {
+	h.t.Helper()
+	sources := map[string]uint64{}
+	for _, candidate := range candidates {
+		sources[candidate.Source] = 1
+	}
+	plan, err := h.generation.dyncfg.PlanInventory(joboutput.DiscoveredJobInventoryBatch{
+		FullName: gateJobID,
+		Observations: []joboutput.DiscoveredJobInventory{{
+			FullName:   gateJobID,
+			Version:    version,
+			Sources:    sources,
+			Candidates: candidates,
+		}},
+	})
+	require.NoError(h.t, err)
+	require.NoError(h.t, h.generation.kernel.SubmitPreparedAndWait(h.t.Context(), jobmgr.Request{
+		UID:     fmt.Sprintf("lifetime-inventory-%d", version),
+		LaneKey: gateJobID,
+		Source:  lifecycle.SourceJobManager,
+		Route:   "internal/discovery/inventory",
+	}, plan))
+}
+
+// waitingSibling enables a job whose preferred candidate is unshared and
+// fails Check for good, while its shared sibling waits for ownership as the
+// recovery candidate: the sibling is the only claimant of the unit.
+func (h *gateHarness) waitingSibling() (preferred, sibling joboutput.DiscoveredJobCandidate) {
+	h.t.Helper()
 	h.probe.failCheck.Store(true)
 	config := func(source string) confgroup.Config {
 		return confgroup.Config{
@@ -76,51 +121,72 @@ func TestOwnershipLifetimeWithdrawnWaitingCandidateReleases(t *testing.T) {
 			"autodetection_retry": 0,
 		}.SetSource(source).SetSourceType(confgroup.TypeUser).SetProvider("test")
 	}
-	preferred, sibling := config("preferred"), config("sibling")
-	sibling["ha"] = map[string]any{"name": gateUnitName}
-	a := joboutput.DiscoveredJobCandidate{
-		Config:      preferred,
+	shared := config("sibling")
+	shared["ha"] = map[string]any{"name": gateUnitName}
+	preferred = joboutput.DiscoveredJobCandidate{
+		Config:      config("preferred"),
 		Source:      "a",
 		Incarnation: 1,
 	}
-	b := joboutput.DiscoveredJobCandidate{
-		Config:      sibling,
+	sibling = joboutput.DiscoveredJobCandidate{
+		Config:      shared,
 		Source:      "b",
 		Incarnation: 1,
 	}
-	observe := func(version uint64, candidates ...joboutput.DiscoveredJobCandidate) {
-		t.Helper()
-		sources := map[string]uint64{}
-		for _, candidate := range candidates {
-			sources[candidate.Source] = 1
-		}
-		plan, err := h.generation.dyncfg.PlanInventory(joboutput.DiscoveredJobInventoryBatch{
-			FullName: gateJobID,
-			Observations: []joboutput.DiscoveredJobInventory{{
-				FullName:   gateJobID,
-				Version:    version,
-				Sources:    sources,
-				Candidates: candidates,
-			}},
-		})
-		require.NoError(t, err)
-		require.NoError(t, h.generation.kernel.SubmitPreparedAndWait(t.Context(), jobmgr.Request{
-			UID:     fmt.Sprintf("lifetime-inventory-%d", version),
-			LaneKey: gateJobID,
-			Source:  lifecycle.SourceJobManager,
-			Route:   "internal/discovery/inventory",
-		}, plan))
-	}
-
-	observe(1, a, b)
-	require.Equal(t, 202, h.command([]string{gateExternal, "enable"}, ""))
+	h.observeCandidates(1, preferred, sibling)
+	require.Equal(h.t, 202, h.command([]string{gateExternal, "enable"}, ""))
 	h.waitGraph(dyncfg.StatusFailed)
 	h.waitRegistered()
 	h.noMoreProbes(1, 1)
+	return preferred, sibling
+}
 
-	observe(2, a)
+// Withdrawing the waiting sibling's source ends the claim even though the
+// public job, bound to the failed preferred candidate, does not change.
+func TestOwnershipLifetimeWithdrawnWaitingCandidateReleases(t *testing.T) {
+	h := newGateHarness(t)
+	preferred, _ := h.waitingSibling()
+
+	h.observeCandidates(2, preferred)
 	h.waitUnregistered()
 	require.Equal(t, dyncfg.StatusFailed.String(), h.graphStatus(), "the public job stays")
+}
+
+// Withdrawing the preferred binding hides the public job, but the waiting
+// sibling still claims the unit and collects once this member owns it.
+func TestOwnershipLifetimeWithdrawnBindingKeepsWaitingCandidate(t *testing.T) {
+	h := newGateHarness(t)
+	_, sibling := h.waitingSibling()
+
+	h.observeCandidates(2, sibling)
+	h.claimsAgree()
+	claim, _ := h.generation.dyncfg.OwnershipClaim(gateJobID)
+	require.NotNil(t, claim, "the waiting sibling lost its claim")
+	require.False(t, claim.Dormant)
+	require.Zero(t, h.consumer.released(gateJobID))
+
+	h.probe.failCheck.Store(false)
+	h.consumer.grant(gateUnitID)
+	h.running()
+}
+
+// An ENABLE whose build resolves the job as unshared and fails Check with a
+// retry releases the unit at once: the adopted failure carries the build's
+// resolution.
+func TestOwnershipLifetimeUnsharedFailedCommandReleases(t *testing.T) {
+	h := newGateHarness(t)
+	h.addShared("")
+	h.consumer.grant(gateUnitID)
+	h.running()
+	require.Equal(t, 202, h.command([]string{"go.d:collector:test", "add", "job"},
+		`{"update_every":1,"autodetection_retry":1,"ha":{"enabled":false}}`))
+	h.waitGraph(dyncfg.StatusAccepted)
+
+	h.probe.failCheck.Store(true)
+	require.Equal(t, 202, h.command([]string{gateExternal, "enable"}, ""))
+	h.waitGraph(dyncfg.StatusFailed)
+	h.waitUnregistered()
+	h.claimsAgree()
 }
 
 // A template ADD over a running shared job is Passive: nobody is known to
@@ -207,6 +273,28 @@ func TestOwnershipLifetimeClaimantKeepsUnit(t *testing.T) {
 			h.waitGraph(dyncfg.StatusFailed)
 			h.advance(2 * ownershipgate.DormantClaimGrace)
 		},
+		"stock job in automatic retry, hidden after a failed Check": func(h *gateHarness) {
+			h.probe.failCheck.Store(true)
+			stock := confgroup.Config{
+				"module":              "test",
+				"name":                "job",
+				"update_every":        1,
+				"autodetection_retry": 1,
+				"ha":                  map[string]any{"name": gateUnitName},
+			}.SetSource("stock").SetSourceType(confgroup.TypeStock).SetProvider("test")
+			h.consumer.grant(gateUnitID)
+			h.observeCandidates(1, joboutput.DiscoveredJobCandidate{
+				Config:      stock,
+				Source:      "s",
+				Incarnation: 1,
+			})
+			require.Equal(h.t, 202, h.command([]string{gateExternal, "enable"}, ""))
+			// The second Check is the retry, scheduled after the failure commits.
+			require.Eventually(h.t, func() bool {
+				h.tick(1)
+				return h.probe.checks.Load() >= 2
+			}, 10*time.Second, time.Millisecond)
+		},
 		"UPDATE with the same unit": func(h *gateHarness) {
 			running(h)
 			require.Equal(h.t, 202, h.command([]string{gateExternal, "update"},
@@ -229,4 +317,35 @@ func TestOwnershipLifetimeClaimantKeepsUnit(t *testing.T) {
 			h.claimsAgree()
 		})
 	}
+}
+
+// A changed claimant's build in flight keeps a dormant claim's deadline: an
+// ENABLE of an ADD with another configuration over a running shared job,
+// whose build does not resolve within the grace, cannot hold the unit past
+// the bound. The build's resolution claims the unit again.
+func TestOwnershipLifetimePendingBuildKeepsDeadline(t *testing.T) {
+	h := newGateHarness(t)
+	h.addShared("")
+	h.consumer.grant(gateUnitID)
+	h.running()
+	require.Equal(t, 202, h.command([]string{"go.d:collector:test", "add", "job"},
+		`{"update_every":2,"ha":{"name":"`+gateUnitName+`"}}`))
+	h.waitGraph(dyncfg.StatusAccepted)
+
+	entered, release := h.probe.holdCreate()
+	defer release()
+	require.Equal(t, 202, h.command([]string{gateExternal, "enable"}, ""))
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the enabled job was not built")
+	}
+	h.advance(ownershipgate.DormantClaimGrace)
+	h.waitUnregistered()
+
+	release()
+	h.running()
+	_, registered := h.consumer.registered(gateJobID)
+	require.True(t, registered, "the build's resolution claims the unit")
+	h.claimsAgree()
 }

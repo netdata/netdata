@@ -78,14 +78,15 @@ func nextClaim(prior *OwnershipClaim, d *candidateDelta) *OwnershipClaim {
 		return nil // the common unshared case: no claim before or after
 	}
 	r := d.after
-	if d.Decision.Remove || r.Enablement == candidateDisabled || r.Phase == candidateFailedManual ||
+	if r.Enablement == candidateDisabled || r.Phase == candidateFailedManual ||
 		r.Phase == candidateBlocked && r.Block == candidateBlockQuarantined {
 		return nil
 	}
 	config, ok := claimant(r)
 	if !ok {
-		// Nothing pursues a configuration yet, as with no record.
-		if prior == nil {
+		// A removed public job with nothing left to pursue ends the claim.
+		// Otherwise nothing pursues a configuration yet, as with no record.
+		if prior == nil || d.Decision.Remove {
 			return nil
 		}
 		return dormantClaim(prior)
@@ -109,8 +110,10 @@ func nextClaim(prior *OwnershipClaim, d *candidateDelta) *OwnershipClaim {
 	case uid == prior.Claimant:
 		return heldClaim(prior)
 	case r.Active != nil && (r.Phase == candidatePreparing || r.Phase == candidateStarting):
-		// A changed claimant's build is in flight; it resolves the unit.
-		return heldClaim(prior)
+		// A changed claimant's build is in flight; it resolves the unit. Until
+		// then the claim stays as it was: held, or dormant with its deadline,
+		// so a build that never resolves cannot restart the bound.
+		return prior
 	default:
 		return dormantClaim(prior)
 	}

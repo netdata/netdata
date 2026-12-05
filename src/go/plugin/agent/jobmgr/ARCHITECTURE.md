@@ -958,14 +958,18 @@ collects.
   the gate equal it (`Reconcile`, which sets state). Sharing is known only to a build: the standby wait, the install
   and a failed probe resolve it; installation and stop only report `SetCollecting`.
   - A claimant that needs no operator action keeps its unit, held with no deadline: installed, building, waiting
-    for ownership or any other dependency, in automatic retry. A failed job does not fail over.
-  - DISABLE, REMOVE, a failure needing operator action, a quarantined block and a build that resolves the job as
-    unshared release at once; a build that resolves another unit moves the claim.
+    for ownership or any other dependency, in automatic retry (also a stock job hidden after a failure). A failed
+    job does not fail over. The claimant is the record's executing work, or its binding when nothing executes, so a
+    recovery candidate keeps the unit when the public job's binding is withdrawn.
+  - DISABLE, REMOVE, a failure needing operator action, a quarantined block, a public job removed with nothing left
+    to pursue and a build that resolves the job as unshared release at once; a build that resolves another unit
+    moves the claim.
   - A claim that no known claimant collects is dormant and ends `DormantClaimGrace` (30 s, equal to the default
     lease and below the consumer's no-answer grace) after its first dormant moment: a Passive record, a changed
-    configuration that is not building and has not resolved yet, and a claim carried across a reload. The gate keeps
-    the deadline and releases the registration when it passes; a dormant claim never registers a unit again, so a
-    commit prepared before the deadline cannot extend it.
+    configuration that has not resolved yet and is not building, and a claim carried across a reload. A changed
+    configuration's build in flight keeps the claim as it was, so a build that never resolves cannot restart the
+    bound. The gate keeps the deadline and releases the registration when it passes; a dormant claim never
+    registers a unit again, so a commit prepared before the deadline cannot extend it.
   - An unshared job makes no consumer call and has no per-cycle cost: its construction allocates nothing more, and
     its commits read the gate once per run, for a carried claim.
 - **Reload carries claims.** The gate outlives run generations. A new run clears every `collecting` report and makes
