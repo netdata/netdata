@@ -293,7 +293,7 @@
               },
               "history": {
                 "title": "Plan history",
-                "description": "Record plans for charted statements (max_statements) in Plan History every five minutes. Capture compares recorded plans when available and estimates a generic plan otherwise. A generic estimate can change even if the statement has not run again.",
+                "description": "Record plans for charted statements (max_statements) in Plan History every five minutes. Capture includes server-recorded writes and row locks. For statements without recorded plans, it estimates a generic plan for eligible reads. A generic estimate can change even if the statement has not run again.",
                 "type": "boolean",
                 "default": false
               }

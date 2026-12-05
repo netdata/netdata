@@ -761,6 +761,24 @@ func TestPlanCapture_PgStatMonitorEvents(t *testing.T) {
 	assert.Empty(t, pt.databases, "recorded plans need no plan connection")
 }
 
+func TestPlanCapture_RecordedRowLock(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	capture := newTestCapture(pt)
+	var log eventLog
+	const query = "SELECT id FROM items WHERE id = 1000 FOR UPDATE"
+	const plan = "LockRows\n  ->  Index Scan using items_pkey on items\n        Index Cond: (id = 1000)"
+	stmt := charted(pgsmStatement(query, 1), captureJoinID)
+	pt.expectPgsmCapture(stmt, []string{}, capturePlan{
+		id: "7", calls: 1, totalTime: 1, seen: captureAt, text: plan, withText: true,
+	})
+	_, events := log.run(t, capture, captureAt, captureJoinID)
+	require.Len(t, events, 1)
+	assert.Equal(t, PlanSourcePgStatMonitor, events[0].Source)
+	assert.Equal(t, query, events[0].Statement)
+	assert.Equal(t, plan, events[0].Plan)
+	assert.Empty(t, pt.databases, "a recorded row lock needs no planning connection")
+}
+
 func TestPlanCapture_PgStatMonitorCutText(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	capture := newTestCapture(pt)
