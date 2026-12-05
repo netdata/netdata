@@ -2,8 +2,6 @@
 
 #include "rrdcontext-internal.h"
 
-void rrdmetric_trigger_updates(RRDMETRIC *rm, const char *function);
-
 inline const char *rrdmetric_acquired_id(RRDMETRIC_ACQUIRED *rma) {
     RRDMETRIC *rm = rrdmetric_acquired_value(rma);
     return string2str(rm->id);
@@ -215,7 +213,7 @@ static bool rrdmetric_conflict_callback(const DICTIONARY_ITEM *item __maybe_unus
 // but the dictionary is now unlocked
 static void rrdmetric_react_callback(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *rrdinstance __maybe_unused) {
     RRDMETRIC *rm = value;
-    rrdmetric_trigger_updates(rm, __FUNCTION__ );
+    rrdmetric_trigger_updates(rm);
 }
 
 void rrdmetrics_create_in_rrdinstance(RRDINSTANCE *ri) {
@@ -238,13 +236,13 @@ void rrdmetrics_destroy_from_rrdinstance(RRDINSTANCE *ri) {
 }
 
 // trigger post-processing of the rrdmetric, escalating changes to the rrdinstance it belongs
-void rrdmetric_trigger_updates(RRDMETRIC *rm, const char *function) {
+void rrdmetric_trigger_updates(RRDMETRIC *rm) {
     if(unlikely(rrd_flag_is_collected(rm)) && (!rrdmetric_rrddim_atomic_load(rm) || rrd_flag_check(rm, RRD_FLAG_UPDATE_REASON_DISCONNECTED_CHILD)))
         rrdmetric_set_archived(rm);
 
     if(rrd_flag_is_updated(rm) || !rrd_flag_check(rm, RRD_FLAG_LIVE_RETENTION)) {
         rrd_flag_set_updated(rm->ri, RRD_FLAG_UPDATE_REASON_TRIGGERED);
-        rrdcontext_queue_for_post_processing(rm->ri->rc, function, rrd_flags_get(rm));
+        rrdcontext_add_to_pp_queue(rm->ri->rc);
     }
 }
 
@@ -338,7 +336,7 @@ inline void rrdmetric_rrddim_is_freed(RRDDIM *rd) {
     spinlock_unlock(&rm->ri->spinlock);
 
     if(owned)
-        rrdmetric_trigger_updates(rm, __FUNCTION__ );
+        rrdmetric_trigger_updates(rm);
     rrdmetric_release(rd->rrdcontexts.rrdmetric);
     rd->rrdcontexts.rrdmetric = NULL;
     rrdmetric_not_collected_rrddim(rd);
@@ -355,7 +353,7 @@ inline void rrdmetric_updated_rrddim_flags(RRDDIM *rd) {
             rrdmetric_set_archived(rm);
     }
 
-    rrdmetric_trigger_updates(rm, __FUNCTION__ );
+    rrdmetric_trigger_updates(rm);
 }
 
 inline void rrdmetric_updated_rrddim_algorithm(RRDDIM *rd) {
@@ -369,7 +367,7 @@ inline void rrdmetric_updated_rrddim_algorithm(RRDDIM *rd) {
         rrd_flag_set_updated(rm, RRD_FLAG_UPDATE_REASON_CHANGED_METADATA);
     }
 
-    rrdmetric_trigger_updates(rm, __FUNCTION__ );
+    rrdmetric_trigger_updates(rm);
 }
 
 ALWAYS_INLINE void rrdmetric_collected_rrddim(RRDDIM *rd) {
@@ -387,5 +385,5 @@ ALWAYS_INLINE void rrdmetric_collected_rrddim(RRDDIM *rd) {
     // we use this variable to detect BEGIN/END without SET
     rm->ri->internal.collected_metrics_count++;
 
-    rrdmetric_trigger_updates(rm, __FUNCTION__ );
+    rrdmetric_trigger_updates(rm);
 }

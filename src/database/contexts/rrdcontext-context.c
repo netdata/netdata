@@ -272,12 +272,12 @@ static bool rrdcontext_conflict_callback(const DICTIONARY_ITEM *item __maybe_unu
 
 static void rrdcontext_react_callback(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *rrdhost __maybe_unused) {
     RRDCONTEXT *rc = (RRDCONTEXT *)value;
-    rrdcontext_trigger_updates(rc, __FUNCTION__ );
+    rrdcontext_trigger_updates(rc);
 }
 
-void rrdcontext_trigger_updates(RRDCONTEXT *rc, const char *function) {
+void rrdcontext_trigger_updates(RRDCONTEXT *rc) {
     if(rrd_flag_is_updated(rc) || !rrd_flag_check(rc, RRD_FLAG_LIVE_RETENTION))
-        rrdcontext_queue_for_post_processing(rc, function, rrd_flags_get(rc));
+        rrdcontext_add_to_pp_queue(rc);
 }
 
 void rrdhost_create_rrdcontexts(RRDHOST *host) {

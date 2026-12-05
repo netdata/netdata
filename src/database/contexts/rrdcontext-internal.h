@@ -525,8 +525,6 @@ void rrdinstance_updated_rrdset_flags(RRDSET *st);
 void rrdinstance_collected_rrdset(RRDSET *st);
 void rrdinstance_rrdset_not_collected(RRDSET *st);
 
-void rrdcontext_queue_for_post_processing(RRDCONTEXT *rc, const char *function, RRD_FLAGS flags);
-
 // ----------------------------------------------------------------------------
 // helper one-liners for RRDCONTEXT
 
@@ -583,9 +581,9 @@ static inline void rrd_name_release(STRING *name, STRING *id) {
 // (or the context is not published yet)
 void rrdcontext_hub_strings_update_unsafe(RRDCONTEXT *rc);
 
-void rrdmetric_trigger_updates(RRDMETRIC *rm, const char *function);
-void rrdinstance_trigger_updates(RRDINSTANCE *ri, const char *function);
-void rrdcontext_trigger_updates(RRDCONTEXT *rc, const char *function);
+void rrdmetric_trigger_updates(RRDMETRIC *rm);
+void rrdinstance_trigger_updates(RRDINSTANCE *ri);
+void rrdcontext_trigger_updates(RRDCONTEXT *rc);
 
 void rrdinstances_create_in_rrdcontext(RRDCONTEXT *rc);
 void rrdinstances_destroy_from_rrdcontext(RRDCONTEXT *rc);
@@ -629,8 +627,5 @@ usec_t rrdcontext_calculate_queued_dispatch_time_ut(RRDCONTEXT *rc, usec_t now_u
 bool check_if_cloud_version_changed_unsafe(RRDCONTEXT *rc, bool sending);
 bool rrdcontext_should_be_deleted(RRDCONTEXT *rc);
 void rrdcontext_delete_from_sql_unsafe(RRDCONTEXT *rc);
-static inline void rrdcontext_dequeue_from_post_processing(RRDCONTEXT *rc) {
-    rrdcontext_del_from_pp_queue(rc, false);
-}
 
 #endif //NETDATA_RRDCONTEXT_INTERNAL_H

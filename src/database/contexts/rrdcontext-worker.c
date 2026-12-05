@@ -356,7 +356,7 @@ void rrdcontext_garbage_collect_single_host(RRDHOST *host, bool worker_jobs) {
 
                 if(unlikely(rrdcontext_should_be_deleted(rc))) {
                     if(worker_jobs) worker_is_busy(WORKER_JOB_CLEANUP_DELETE);
-                    rrdcontext_dequeue_from_post_processing(rc);
+                    rrdcontext_del_from_pp_queue(rc, false);
                     rrdcontext_delete_from_sql_unsafe(rc);
 
                     if(!dictionary_del(host->rrdctx.contexts, string2str(rc->id)))
@@ -567,12 +567,12 @@ static bool rrdinstance_forcefully_clear_retention(RRDCONTEXT *rc, size_t count,
             metrics_cleared++;
             metrics_deleted++;
             rrdmetric_update_retention(rm);
-            rrdmetric_trigger_updates(rm, __FUNCTION__ );
+            rrdmetric_trigger_updates(rm);
         }
         dfe_done(rm);
 
         if(metrics_cleared) {
-            rrdinstance_trigger_updates(ri, __FUNCTION__ );
+            rrdinstance_trigger_updates(ri);
             instances_deleted++;
 
             if(--count == 0)
@@ -828,34 +828,14 @@ bool rrdcontext_post_process_updates(RRDCONTEXT *rc, bool force, RRD_FLAGS reaso
     return ret;
 }
 
-void rrdcontext_queue_for_post_processing(RRDCONTEXT *rc, const char *function __maybe_unused, RRD_FLAGS flags __maybe_unused) {
-#if 0
-    if(string_strcmp(rc->id, "system.cpu") == 0) {
-        CLEAN_BUFFER *wb = buffer_create(0, NULL);
-        buffer_json_initialize(wb, "\"", "\"", 0, true, BUFFER_JSON_OPTIONS_MINIFY);
-        buffer_json_member_add_array(wb, "flags");
-        rrd_flags_to_buffer_json_array_items(rc->flags, wb);
-        buffer_json_array_close(wb);
-        buffer_json_member_add_array(wb, "reasons");
-        rrd_reasons_to_buffer_json_array_items(rc->flags, wb);
-        buffer_json_array_close(wb);
-        buffer_json_finalize(wb);
-        nd_log(NDLS_DAEMON, NDLP_EMERG, "%s() context '%s', triggered: %s",
-               function, string2str(rc->id), buffer_tostring(wb));
-    }
-#endif
-
-    rrdcontext_add_to_pp_queue(rc);
-}
-
 void rrdcontext_initial_processing_after_loading(RRDCONTEXT *rc) {
-    rrdcontext_dequeue_from_post_processing(rc);
+    rrdcontext_del_from_pp_queue(rc, false);
     rrdcontext_post_process_updates(rc, false, RRD_FLAG_NONE, false);
 }
 
 void rrdcontext_delete_after_loading(RRDHOST *host, RRDCONTEXT *rc) {
     rrdcontext_del_from_hub_queue(rc, false);
-    rrdcontext_dequeue_from_post_processing(rc);
+    rrdcontext_del_from_pp_queue(rc, false);
     dictionary_del(host->rrdctx.contexts, string2str(rc->id));
 }
 

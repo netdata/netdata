@@ -129,8 +129,6 @@ set(DAEMON_FILES
         src/daemon/pulse/pulse-parents.h
         src/daemon/status-file.c
         src/daemon/status-file.h
-        src/daemon/config/netdata-conf-ssl.c
-        src/daemon/config/netdata-conf-ssl.h
         src/daemon/machine-guid.c
         src/daemon/machine-guid.h
         src/daemon/status-file-dedup.c

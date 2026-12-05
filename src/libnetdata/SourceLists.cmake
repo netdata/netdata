@@ -441,7 +441,6 @@ set(LIBNETDATA_STACKTRACE_FILES
     stacktrace/stacktrace-libunwind.c
     stacktrace/stacktrace-backtrace.c
     stacktrace/stacktrace-none.c
-    stacktrace/stacktrace-log.c
     stacktrace/stacktrace-unittest.c
 )
 

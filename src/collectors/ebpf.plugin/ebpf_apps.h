@@ -79,9 +79,6 @@ struct ebpf_target {
     netdata_publish_shm_t shm;
     ebpf_process_stat_t process;
 
-    kernel_uint_t starttime;
-    kernel_uint_t collected_starttime;
-
     unsigned int processes; // how many processes have been merged to this
     int exposed;            // if set, we have sent this to netdata
     int hidden;             // if set, we set the hidden flag on the dimension

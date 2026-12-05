@@ -756,28 +756,6 @@ static void apply_apps_groups_targets_inheritance(void)
 }
 
 /**
- * Update target timestamp.
- *
- * @param root the targets that will be updated.
- */
-static inline void post_aggregate_targets(struct ebpf_target *root)
-{
-    struct ebpf_target *w;
-    for (w = root; w; w = w->next) {
-        if (ebpf_plugin_stop())
-            break;
-
-        if (w->collected_starttime) {
-            if (!w->starttime || w->collected_starttime < w->starttime) {
-                w->starttime = w->collected_starttime;
-            }
-        } else {
-            w->starttime = 0;
-        }
-    }
-}
-
-/**
  * Remove PID from the link list.
  *
  * @param pid the PID that will be removed.

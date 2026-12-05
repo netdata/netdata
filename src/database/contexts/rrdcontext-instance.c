@@ -53,7 +53,7 @@ RRDINSTANCE_LABELS_REF rrdinstance_acquired_labels_acquire(RRDINSTANCE_ACQUIRED 
     if (rrd_flag_check_all(ri, RRD_FLAG_OWN_LABELS | RRD_FLAG_DEMAND_LABELS)) {
         rrd_flag_clear(ri, RRD_FLAG_DEMAND_LABELS);
         load_instance_labels_on_demand(uuidmap_uuid_ptr(ri->uuid), ri);
-        rrdinstance_trigger_updates(ri, __FUNCTION__ );
+        rrdinstance_trigger_updates(ri);
     }
 
     ref.labels = ri->rrdlabels;
@@ -298,7 +298,7 @@ static bool rrdinstance_conflict_callback(const DICTIONARY_ITEM *item __maybe_un
 static void rrdinstance_react_callback(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *rrdcontext __maybe_unused) {
     RRDINSTANCE *ri = value;
 
-    rrdinstance_trigger_updates(ri, __FUNCTION__ );
+    rrdinstance_trigger_updates(ri);
 }
 
 void rrdinstances_create_in_rrdcontext(RRDCONTEXT *rc) {
@@ -320,7 +320,7 @@ void rrdinstances_destroy_from_rrdcontext(RRDCONTEXT *rc) {
     rc->rrdinstances = NULL;
 }
 
-void rrdinstance_trigger_updates(RRDINSTANCE *ri, const char *function) {
+void rrdinstance_trigger_updates(RRDINSTANCE *ri) {
     // the chart cannot be destroyed while we hold the lock and it still owns the instance:
     // its teardown takes the lock to unlink itself first
     spinlock_lock(&ri->spinlock);
@@ -348,7 +348,7 @@ void rrdinstance_trigger_updates(RRDINSTANCE *ri, const char *function) {
 
     if(rrd_flag_is_updated(ri) || !rrd_flag_check(ri, RRD_FLAG_LIVE_RETENTION)) {
         rrd_flag_set_updated(ri->rc, RRD_FLAG_UPDATE_REASON_TRIGGERED);
-        rrdcontext_queue_for_post_processing(ri->rc, function, rrd_flags_get(ri));
+        rrdcontext_add_to_pp_queue(ri->rc);
     }
 }
 
@@ -427,7 +427,6 @@ inline void rrdinstance_from_rrdset(RRDSET *st) {
     if(rca_old && ria_old) {
         // Oops! The chart changed context!
 
-        // RRDCONTEXT *rc_old = rrdcontext_acquired_value(rca_old);
         RRDINSTANCE *ri_old = rrdinstance_acquired_value(ria_old);
 
         // migrate all dimensions to the new metrics
@@ -471,22 +470,8 @@ inline void rrdinstance_from_rrdset(RRDSET *st) {
         spinlock_unlock(&ri_old->spinlock);
 
         if(owned)
-            rrdinstance_trigger_updates(ri_old, __FUNCTION__ );
+            rrdinstance_trigger_updates(ri_old);
         rrdinstance_release(ria_old);
-
-        /*
-        // trigger updates on the old context
-        if(!dictionary_entries(rc_old->rrdinstances) && !dictionary_stats_referenced_items(rc_old->rrdinstances)) {
-            rrdcontext_lock(rc_old);
-            rc_old->flags = ((rc_old->flags & RRD_FLAG_QUEUED)?RRD_FLAG_QUEUED:RRD_FLAG_NONE)|RRD_FLAG_DELETED|RRD_FLAG_UPDATED|RRD_FLAG_LIVE_RETENTION|RRD_FLAG_UPDATE_REASON_UNUSED|RRD_FLAG_UPDATE_REASON_ZERO_RETENTION;
-            rc_old->first_time_s = 0;
-            rc_old->last_time_s = 0;
-            rrdcontext_unlock(rc_old);
-            rrdcontext_trigger_updates(rc_old, __FUNCTION__ );
-        }
-        else
-            rrdcontext_trigger_updates(rc_old, __FUNCTION__ );
-        */
 
         rrdcontext_release(rca_old);
         rca_old = NULL;
@@ -557,7 +542,7 @@ inline void rrdinstance_rrdset_is_freed(RRDSET *st) {
     spinlock_unlock(&ri->spinlock);
 
     if(owned)
-        rrdinstance_trigger_updates(ri, __FUNCTION__ );
+        rrdinstance_trigger_updates(ri);
 
     rrdinstance_release(st->rrdcontexts.rrdinstance);
     st->rrdcontexts.rrdinstance = NULL;
@@ -573,7 +558,7 @@ ALWAYS_INLINE void rrdinstance_rrdset_has_updated_retention(RRDSET *st) {
     if(unlikely(!ri)) return;
 
     rrd_flag_set_updated(ri, RRD_FLAG_UPDATE_REASON_UPDATE_RETENTION);
-    rrdinstance_trigger_updates(ri, __FUNCTION__ );
+    rrdinstance_trigger_updates(ri);
 }
 
 inline void rrdinstance_updated_rrdset_name(RRDSET *st) {
@@ -597,7 +582,7 @@ inline void rrdinstance_updated_rrdset_name(RRDSET *st) {
 
     if(old) {
         string_freez(old);
-        rrdinstance_trigger_updates(ri, __FUNCTION__ );
+        rrdinstance_trigger_updates(ri);
     }
 }
 
@@ -631,7 +616,7 @@ inline void rrdinstance_updated_rrdset_flags(RRDSET *st) {
 
     rrdinstance_updated_rrdset_flags_no_action(ri, st);
 
-    rrdinstance_trigger_updates(ri, __FUNCTION__ );
+    rrdinstance_trigger_updates(ri);
 }
 
 ALWAYS_INLINE void rrdinstance_collected_rrdset(RRDSET *st) {
@@ -656,5 +641,5 @@ ALWAYS_INLINE void rrdinstance_collected_rrdset(RRDSET *st) {
     // we use this variable to detect BEGIN/END without SET
     ri->internal.collected_metrics_count = 0;
 
-    rrdinstance_trigger_updates(ri, __FUNCTION__ );
+    rrdinstance_trigger_updates(ri);
 }

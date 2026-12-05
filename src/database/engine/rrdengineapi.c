@@ -1207,9 +1207,7 @@ static void rrdeng_populate_mrg(struct rrdengine_instance *ctx)
         RRDENG_OPCODE_CTX_POPULATE_MRG,
         NULL,
         &ctx->loading.load_mrg,
-        STORAGE_PRIORITY_INTERNAL_DBENGINE,
-        NULL,
-        NULL);
+        STORAGE_PRIORITY_INTERNAL_DBENGINE);
 }
 
 void rrdeng_readiness_wait(struct rrdengine_instance *ctx) {
@@ -1331,7 +1329,7 @@ int rrdeng_exit(struct rrdengine_instance *ctx) {
 
     struct completion completion = {};
     completion_init(&completion);
-    rrdeng_enq_cmd(ctx, RRDENG_OPCODE_CTX_SHUTDOWN, NULL, &completion, STORAGE_PRIORITY_BEST_EFFORT, NULL, NULL);
+    rrdeng_enq_cmd(ctx, RRDENG_OPCODE_CTX_SHUTDOWN, NULL, &completion, STORAGE_PRIORITY_BEST_EFFORT);
 
     completion_wait_for(&completion);
     completion_destroy(&completion);
@@ -1345,7 +1343,7 @@ void rrdeng_flush_dirty(struct rrdengine_instance *ctx)
     if (NULL == ctx)
         return;
 
-    rrdeng_enq_cmd(ctx, RRDENG_OPCODE_CTX_FLUSH_DIRTY, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+    rrdeng_enq_cmd(ctx, RRDENG_OPCODE_CTX_FLUSH_DIRTY, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
 }
 
 void rrdeng_flush_all(struct rrdengine_instance *ctx)
@@ -1353,7 +1351,7 @@ void rrdeng_flush_all(struct rrdengine_instance *ctx)
     if (NULL == ctx)
         return;
 
-    rrdeng_enq_cmd(ctx, RRDENG_OPCODE_CTX_FLUSH_HOT_DIRTY, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+    rrdeng_enq_cmd(ctx, RRDENG_OPCODE_CTX_FLUSH_HOT_DIRTY, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
 }
 
 void rrdeng_quiesce(struct rrdengine_instance *ctx)
@@ -1361,7 +1359,7 @@ void rrdeng_quiesce(struct rrdengine_instance *ctx)
     if (NULL == ctx)
         return;
 
-    rrdeng_enq_cmd(ctx, RRDENG_OPCODE_CTX_QUIESCE, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+    rrdeng_enq_cmd(ctx, RRDENG_OPCODE_CTX_QUIESCE, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
 }
 
 static void populate_v2_statistics(struct rrdengine_datafile *datafile, RRDENG_SIZE_STATS *stats)

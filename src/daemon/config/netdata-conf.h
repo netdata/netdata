@@ -19,6 +19,5 @@ bool netdata_conf_reload_section(const char *section);
 #include "netdata-conf-logs.h"
 #include "netdata-conf-web.h"
 #include "netdata-conf-cloud.h"
-#include "netdata-conf-ssl.h"
 
 #endif //NETDATA_DAEMON_NETDATA_CONF_H
