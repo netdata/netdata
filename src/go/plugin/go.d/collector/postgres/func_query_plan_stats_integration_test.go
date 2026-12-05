@@ -98,6 +98,8 @@ SELECT EXISTS (SELECT 1 FROM pg_available_extension_versions WHERE name = $1 AND
 	if olderAPI {
 		exec(t, "CREATE EXTENSION pg_stat_statements SCHEMA stats")
 	}
+	// Statements from earlier tests on the same cluster can evict the marker statement.
+	exec(t, "SELECT stats."+provider+"_reset()")
 
 	const relation = "sample.readings"
 	const statement = "SELECT value FROM " + relation
