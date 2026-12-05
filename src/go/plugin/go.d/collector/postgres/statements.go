@@ -4,7 +4,6 @@ package postgres
 
 import (
 	"cmp"
-	"database/sql"
 	"errors"
 	"math"
 	"slices"
@@ -176,16 +175,6 @@ func (c *Collector) currentStatementSource() (*statementSource, statementFacts, 
 		err = errStatementSnapshotChanged
 	}
 	return src, facts, err
-}
-
-func (f statementFacts) sameVisibility(other statementFacts) bool {
-	return f.readAllStats == other.readAllStats && f.roleOID == other.roleOID
-}
-
-// Counters and reset metadata live in PostgreSQL shared memory. A SQL transaction alone cannot freeze both.
-func (f statementFacts) sameScan(other statementFacts) bool {
-	return f.statementSourceID == other.statementSourceID && f.deallocReset == other.deallocReset &&
-		f.sameVisibility(other) && f.track == other.track && f.trackPlanning == other.trackPlanning
 }
 
 // readStatementSnapshot fills scratch storage. Only a complete, comparable scan may advance the baseline or scores.
@@ -465,44 +454,6 @@ func (c *Collector) rankStatements(now time.Time) {
 	clear(s.scores)
 	s.scoredAt, s.rankedAt = now, now
 	c.queueCapture(keys)
-}
-
-// statementSourceID identifies the capabilities used to interpret a snapshot.
-type statementSourceID struct {
-	version       string // installed SQL extension version
-	serverVersion int    // PostgreSQL server_version_num
-	started       string // UTC postmaster start with microsecond precision, independent of session formatting
-}
-
-// statementSource is the installed pg_stat_statements: where it lives and which columns its version has.
-type statementSource struct {
-	statementSourceID
-	function   string // schema-qualified pg_stat_statements function, quoted
-	info       string // schema-qualified pg_stat_statements_info view (1.9+), quoted; empty before
-	execTime   string // total_exec_time (1.8+) or total_time
-	planning   bool   // plans and total_plan_time (1.8+)
-	toplevel   bool   // 1.9+
-	statsSince bool   // 1.11+
-	max        int64  // pg_stat_statements.max
-	blockSize  int64
-}
-
-// From PostgreSQL 14 the backend keeps separate top-level and nested entries even when the
-// installed SQL definition predates the toplevel column and hides part of their identity.
-func (s *statementSource) entriesOnly() bool {
-	return s.serverVersion >= pgVersion14 && !s.toplevel
-}
-
-// statementFacts are read with every snapshot, so reloads, restarts and grants are seen at the next read.
-type statementFacts struct {
-	statementSourceID
-	roleOID       int64
-	track         string
-	trackPlanning bool
-	now           float64 // the snapshot's server time, Unix seconds
-	readAllStats  bool
-	dealloc       sql.NullInt64   // pg_stat_statements_info.dealloc (1.9+)
-	deallocReset  sql.NullFloat64 // pg_stat_statements_info.stats_reset, Unix seconds
 }
 
 // statementKey identifies a top-level pg_stat_statements entry.

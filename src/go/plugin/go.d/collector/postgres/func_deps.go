@@ -8,8 +8,6 @@ import (
 	"errors"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 )
 
@@ -70,14 +68,6 @@ func (d functionDeps) PrivateConn(ctx context.Context) (*sql.Conn, error) {
 		return nil, pgfunc.ErrMetricsReserved
 	}
 	return conn, err
-}
-
-func functionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
-	c, ok := job.Collector().(*Collector)
-	if !ok {
-		return nil
-	}
-	return c.funcRouter
 }
 
 // ConnectDatabase opens a connection of its own for one Function request, to the named database with the job's DSN

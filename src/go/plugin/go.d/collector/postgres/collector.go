@@ -53,6 +53,14 @@ func Creator(history *PlanHistory) collectorapi.Creator {
 	}
 }
 
+func functionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+	c, ok := job.Collector().(*Collector)
+	if !ok {
+		return nil
+	}
+	return c.funcRouter
+}
+
 func New() *Collector {
 	store := metrix.NewCollectorStore()
 	meter := store.Write().SnapshotMeter("")
