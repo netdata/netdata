@@ -103,13 +103,13 @@ class WorkflowFileSelectionTest(unittest.TestCase):
                 workflow = (ROOT / ".github/workflows" / filename).read_text()
                 step = workflow_step(workflow, name)
                 self.assertIn("src/go/plugin/ebpf/**/*.{c,cc,h,hh}", literal_block(step, "files_ignore"))
-                self.assertIn("**/*.c", literal_block(step, "files"))
-                self.assertIn("**/*.h", literal_block(step, "files"))
+                self.assertTrue({"**/*.c", "**/*.cc", "**/*.h", "**/*.hh"} <= literal_block(step, "files"))
                 self.assertIn("output_renamed_files_as_deleted_and_added: true", "\n".join(step))
 
         checks = (ROOT / ".github/workflows/checks.yml").read_text()
         step = workflow_step(checks, "Check development eBPF plugin files")
         self.assertTrue({"src/go/plugin/ebpf/**", "src/go/cmd/ebpfplugin/**",
+                         "packaging/cmake/Modules/FindGo.cmake",
                          "packaging/cmake/Modules/NetdataDependencies.cmake",
                          "packaging/cmake/build-ebpf-dev.cmake.in"} <= literal_block(step, "files"))
         self.assertIn("**/*.md", literal_block(step, "files_ignore"))
@@ -213,10 +213,13 @@ new AsyncFunction('github', 'context', input.script)(github, context).then(conso
             self.assertEqual(selected(base, docs, always="true"), "run=true")
             private = repo / "src/go/plugin/ebpf/bpf/dcstat.bpf.c"
             private.parent.mkdir(parents=True)
-            private.write_text("probe\n")
-            git("add", "--", str(private.relative_to(repo)))
-            git("commit", "-qm", "private probe")
-            self.assertEqual(selected(docs, "HEAD"), "run=false")
+            for name in (private.name, "probe.h", "reader.cc", "layout.hh", "native.CPP", "upper.C", "reader.inl"):
+                with self.subTest(private_source=name):
+                    source = private.with_name(name)
+                    source.write_text(f"probe {name}\n")
+                    git("add", "--", str(source.relative_to(repo)))
+                    git("commit", "-qm", f"private {name} source")
+                    self.assertEqual(selected(docs, "HEAD"), "run=false")
             self.assertEqual(selected(docs, "HEAD", always="true"), "run=true")
             shared = "src/collectors/ebpf.plugin/ebpfgo.plugin/apps_ebpf_shared_pid_row.h"
             (repo / shared).parent.mkdir(parents=True)
@@ -232,7 +235,7 @@ new AsyncFunction('github', 'context', input.script)(github, context).then(conso
                     self.assertEqual(selected(missing_base, missing_head), "run=true")
             # Each input should independently activate the query suite.
             for path in ("src/libnetdata/aral/aral.c", "src/a.cc", "src/a.h", "src/a.cpp", "src/a.hxx", "src/a.c++",
-                         "src/deep/CMakeLists.txt", "packaging/cmake/config.cmake.h.in",
+                         "src/deep/CMakeLists.txt", "src/go/plugin/ebpf/CMakeLists.txt", "packaging/cmake/config.cmake.h.in",
                          ".github/codeql/c-cpp-config.yml",
                          "src/exporting/prometheus/remote_write/remote_write.proto"):
                 with self.subTest(path=path):
