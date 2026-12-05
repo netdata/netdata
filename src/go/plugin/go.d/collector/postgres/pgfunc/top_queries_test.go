@@ -463,6 +463,14 @@ func (d testDeps) Conn(ctx context.Context) (*sql.Conn, bool, error) {
 	return conn, d.usingMetrics, err
 }
 
+func (d testDeps) PrivateConn(ctx context.Context) (*sql.Conn, error) {
+	if d.usingMetrics {
+		return nil, ErrMetricsReserved
+	}
+	conn, _, err := d.Conn(ctx)
+	return conn, err
+}
+
 func (d testDeps) ConnectDatabase(ctx context.Context, database string) (PlanConn, error) {
 	if d.connect == nil {
 		return nil, errors.New("no plan connection in this test")

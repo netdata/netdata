@@ -533,7 +533,7 @@ func TestPlanCapture_Skipped(t *testing.T) {
 		}, round)
 		assert.Empty(t, events)
 	})
-	t.Run("the read would use the metrics connection", func(t *testing.T) {
+	t.Run("only the metrics connection is available", func(t *testing.T) {
 		pt := newPlanTest(t, Config{})
 		pt.router = newRouter(testDeps{
 			db:           pt.db,
@@ -541,7 +541,6 @@ func TestPlanCapture_Skipped(t *testing.T) {
 		}, Config{
 			Timeout: time.Second,
 		})
-		// The connection goes back before any statement runs on it.
 		var log eventLog
 		round, events := log.run(t, newTestCapture(pt), captureAt, captureJoinID)
 		assert.Equal(t, CaptureRound{

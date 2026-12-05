@@ -31,15 +31,11 @@ const refusedConnRetryInterval = connMaxLifetime
 // meanwhile, but both work. Then Functions try their own pool again, so a temporary refusal does not last for the
 // rest of the job.
 func (d functionDeps) Conn(ctx context.Context) (*sql.Conn, bool, error) {
-	c := d.collector
-	if c.functionDB == nil {
-		return nil, false, pgfunc.ErrNotReady
-	}
-	conn, err := d.ownConn(ctx)
-	if !errors.Is(err, errShareMetricsConn) {
+	conn, err := d.PrivateConn(ctx)
+	if !errors.Is(err, pgfunc.ErrMetricsReserved) {
 		return conn, false, err
 	}
-	db := c.metricsDB.Load()
+	db := d.collector.metricsDB.Load()
 	if db == nil {
 		return nil, false, pgfunc.ErrNotReady
 	}
@@ -52,16 +48,17 @@ func (d functionDeps) PlanConnAllowed() bool {
 	return c.metricsDB.Load() != nil && !c.functionsShareMetricsConn()
 }
 
-var errShareMetricsConn = errors.New("functions share the metrics connection")
-
-// ownConn returns a connection from the Function pool, or errShareMetricsConn while Functions share the metrics
+// PrivateConn returns a connection from the Function pool, or pgfunc.ErrMetricsReserved while Functions share the metrics
 // connection or the metrics pool holds no session. A Function session is only ever a second one, opened beside the
 // metrics session: on a server or role that allows one session, a Function must not take it while metrics reconnect.
 // Requests take their turn one at a time, as the pool's single connection makes them wait anyway, so the requests
 // that waited for a refused connection share the metrics one instead of each being refused again. A request that
 // waited for the session another request held checks again: sharing may have started meanwhile.
-func (d functionDeps) ownConn(ctx context.Context) (*sql.Conn, error) {
+func (d functionDeps) PrivateConn(ctx context.Context) (*sql.Conn, error) {
 	c := d.collector
+	if c.functionDB == nil {
+		return nil, pgfunc.ErrNotReady
+	}
 	select {
 	case c.functionConnTurn <- struct{}{}:
 	case <-ctx.Done():
@@ -70,15 +67,15 @@ func (d functionDeps) ownConn(ctx context.Context) (*sql.Conn, error) {
 	defer func() { <-c.functionConnTurn }()
 
 	if c.functionsShareMetricsConn() {
-		return nil, errShareMetricsConn
+		return nil, pgfunc.ErrMetricsReserved
 	}
 	conn, err := c.functionDB.Conn(ctx)
 	if connectionLimitReached(err) {
-		return nil, errShareMetricsConn // the pool's connector started the shared period
+		return nil, pgfunc.ErrMetricsReserved // the pool's connector started the shared period
 	}
 	if err == nil && c.functionsShareMetricsConn() {
 		_ = conn.Close() // the pool keeps no idle session, so this frees the slot for metrics
-		return nil, errShareMetricsConn
+		return nil, pgfunc.ErrMetricsReserved
 	}
 	return conn, err
 }

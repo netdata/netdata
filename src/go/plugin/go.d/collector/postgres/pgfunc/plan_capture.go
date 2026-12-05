@@ -5,6 +5,7 @@ package pgfunc
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -33,9 +34,6 @@ const (
 	maxEventPlanBytes      = 64 << 10
 	maxEventStatementBytes = 16 << 10
 )
-
-// skippedReserved says why a round stops: the collector cannot spare a connection besides the metrics one.
-const skippedReserved = "the metrics connection is reserved"
 
 // planConfirmInterval bounds the events of a statement's plan: at most one per interval, so events stay bounded by the
 // distinct plans a statement uses in a day even when plans alternate. A plan still in use gets an event again after
@@ -199,7 +197,7 @@ func (p *PlanCapture) Round(
 	}
 	var round CaptureRound
 	if !p.router.deps.PlanConnAllowed() {
-		round.Skipped = skippedReserved
+		round.Skipped = ErrMetricsReserved.Error()
 		return round, nil
 	}
 
@@ -226,12 +224,12 @@ func (p *PlanCapture) Round(
 			break
 		}
 		if !p.router.deps.PlanConnAllowed() {
-			round.Skipped = skippedReserved
+			round.Skipped = ErrMetricsReserved.Error()
 			break
 		}
 		status, reserved := p.capture(ctx, now, item, write)
 		if reserved {
-			round.Skipped = skippedReserved
+			round.Skipped = ErrMetricsReserved.Error()
 			break
 		}
 		if status != 0 {
@@ -268,13 +266,12 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 	ctx, cancel := context.WithTimeout(ctx, timeout.value)
 	defer cancel()
 
-	conn, usingMetrics, resp := p.router.conn(ctx, timeout)
-	if resp != nil {
-		return nil, "", fmt.Errorf("opening the statistics view: %s", resp.Message)
+	conn, err := p.router.deps.PrivateConn(ctx)
+	if errors.Is(err, ErrMetricsReserved) {
+		return nil, ErrMetricsReserved.Error(), nil
 	}
-	if usingMetrics {
-		_ = conn.Close() // before any statement runs on it
-		return nil, skippedReserved, nil
+	if err != nil {
+		return nil, "", fmt.Errorf("opening the statistics view: %w", err)
 	}
 	read, resp := beginStatsReadOn(ctx, conn, false, timeout)
 	if resp != nil {
