@@ -278,6 +278,9 @@ type candidateDelta struct {
 	Decision candidateDecision
 	// resolution is what the outcome's build resolved about sharing.
 	resolution ownershipResolution
+	// outcome marks the delta that commits the outcome of the record's
+	// activation; any other delta leaves the activation where it is.
+	outcome bool
 }
 
 // Finalize the effect from the prepared state, so revocation cannot leave an old
@@ -1132,6 +1135,7 @@ func (c *candidateController) prepareOutcome(name string, token candidateWorkTok
 		return d, nil
 	}
 	d.resolution = outcome.Ownership
+	d.outcome = true
 	tentative := r.Proposal != nil && r.Proposal.Token == token
 	previousBinding := r.Binding
 	work := r.Active

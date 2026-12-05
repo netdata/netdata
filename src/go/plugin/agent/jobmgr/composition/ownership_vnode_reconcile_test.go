@@ -198,16 +198,35 @@ func TestOwnershipNodeWaitersLeaveWithTheirClaim(t *testing.T) {
 	}
 }
 
+// A refused job stays waiting across a commit that leaves its activation
+// parked on the conflict, such as a new lower-priority source of the same
+// job: it is admitted once the holder leaves.
+func TestOwnershipNodeRefusalSurvivesUnrelatedCommit(t *testing.T) {
+	h := newAdmissionHarness(t)
+	h.consumer.grant("manual:old")
+	code, _ := h.addJob("h", `{"update_every":1,"vnode":"db"}`)
+	require.Equal(t, 202, code)
+	h.waitGraphOf("test_h", dyncfg.StatusRunning)
+	h.observeOtherJob(1, nil)
+	h.waitNodeConflict("other_o", "test:h")
+	h.waitNodeWaiting("other_o", true)
+
+	user := otherJobConfig()
+	stock := otherJobConfig().SetSource("b").SetSourceType(confgroup.TypeStock)
+	h.observeInventoryOf("other_o", 2, true,
+		joboutput.DiscoveredJobCandidate{Config: user, Source: "a", Incarnation: 1},
+		joboutput.DiscoveredJobCandidate{Config: stock, Source: "b", Incarnation: 1})
+	h.waitNodeWaiting("other_o", true)
+
+	require.Equal(t, 200, h.command([]string{"go.d:collector:test:h", "disable"}, ""))
+	h.waitRegisteredNode("other_o", "manual:other", nodeGUIDA)
+}
+
 // observeOtherJob discovers job o of module "other", which declares the node
 // of vnode db and is shared as manual:other, with extra options.
 func (h *gateHarness) observeOtherJob(version uint64, extra map[string]any) {
 	h.t.Helper()
-	config := confgroup.Config{
-		"module":       "other",
-		"name":         "o",
-		"update_every": 1,
-		"ha":           map[string]any{"name": "other"},
-	}.SetSource("a").SetSourceType(confgroup.TypeUser).SetProvider("test")
+	config := otherJobConfig()
 	maps.Copy(config, extra)
 	h.observeInventoryOf("other_o", version, true, joboutput.DiscoveredJobCandidate{
 		Config:      config,
@@ -224,4 +243,14 @@ func (h *gateHarness) waitNodeWaiting(id string, want bool) {
 		waiting, refused := h.generation.dyncfg.NodeWaiting(id)
 		return waiting == want && refused == want
 	}, 5*time.Second, time.Millisecond, "waiting of %s, want %v", id, want)
+}
+
+// otherJobConfig is the user configuration of job o of module "other".
+func otherJobConfig() confgroup.Config {
+	return confgroup.Config{
+		"module":       "other",
+		"name":         "o",
+		"update_every": 1,
+		"ha":           map[string]any{"name": "other"},
+	}.SetSource("a").SetSourceType(confgroup.TypeUser).SetProvider("test")
 }

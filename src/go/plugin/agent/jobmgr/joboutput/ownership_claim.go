@@ -321,7 +321,7 @@ func (dcjc *DynCfgJobController) prepareOwnershipClaim(delta *candidateDelta) fu
 	}
 	next := nextClaim(prior, delta, dcjc.staleClaim(delta, prior))
 	delta.after.claim = next // a claim the gate released ends here too
-	refused := delta.resolution.nodeRefused
+	refused := delta.resolution.nodeRefused || wasRefused && parkedOnConflict(delta)
 	delta.after.nodeRefused = refused
 
 	var priorNode, nextNode *nodeHolding
@@ -353,6 +353,16 @@ func (dcjc *DynCfgJobController) prepareOwnershipClaim(delta *candidateDelta) fu
 			dcjc.holdNode(id, nextNode)
 		}
 	}
+}
+
+// parkedOnConflict reports whether a delta leaves a refused job's activation
+// parked on its node conflict: it does not commit that activation's outcome,
+// and the same activation still waits. Such a commit, a new source of the job
+// for example, keeps the refusal, so the job is woken when the conflict ends.
+func parkedOnConflict(delta *candidateDelta) bool {
+	before, after := delta.before, delta.after
+	return !delta.outcome && after.Phase == candidateWaitingPhase && !after.OwnershipWait &&
+		before.Active != nil && after.Active != nil && after.Active.Token == before.Active.Token
 }
 
 // staleClaim reports whether the prior claim was resolved from a vnode that

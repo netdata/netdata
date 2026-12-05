@@ -1049,9 +1049,10 @@ or declared against declared.
 - **Where it is checked.** Before the standby commit and before the deciding read of an installation. A job that breaks
   the rule is not admitted: its activation waits on its `ownership` dependency, accepted, with a warning naming the
   other job. The refused job keeps its unit held while it waits; only its node is dropped, which wakes the jobs
-  refused on that node. The index keeps a job as waiting exactly while its committed claim is a refusal: it leaves
-  with its next commit that is not one (admitted, disabled, removed or superseded). Every holding change and every
-  vnode commit, a removal included, wakes the waiting jobs. A refusal resolves nothing, so a refused changed
+  refused on that node. The index keeps a job as waiting exactly while its committed claim is a refusal: a commit
+  that leaves the refused activation parked (a new source of the job, for example) keeps the refusal, and the job
+  leaves with its next commit that ends the wait (admitted, disabled, removed or superseded). Every holding change
+  and every vnode commit, a removal included, wakes the waiting jobs. A refusal resolves nothing, so a refused changed
   configuration leaves the claim dormant, as any changed configuration that has not resolved does. Interactive UPDATE
   and RESTART also check their preflight and reply `400` naming the other job; a RESTART whose activation meets a
   conflict after its preflight is answered the same way while the job waits. The authoritative check is the one a
