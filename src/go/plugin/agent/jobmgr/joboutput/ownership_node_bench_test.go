@@ -14,22 +14,16 @@ import (
 // own configured vnode, as a plugin start or reload does: the node rule
 // check, the node-only claim the install commit derives, and the holding its
 // hook records. One op is the whole admission. The check reads only the jobs
-// of the job's node, so the total grows linearly with n. The nogate variant
-// runs without an ownership gate, as a released Agent does: no check, only the
-// claim and the holding. ns/op is a dev-machine trend, not a gate.
+// of the job's node, so the total grows linearly with n. A plugin with modules
+// always has an ownership gate, so this is also the path of a released Agent,
+// whose gate has no provider. ns/op is a dev-machine trend, not a gate.
 func BenchmarkNodeRuleUnsharedVnodeJobs(b *testing.B) {
-	for _, gated := range []bool{true, false} {
-		for _, n := range []int{100, 1000, 5000} {
-			name := fmt.Sprintf("jobs=%d", n)
-			if !gated {
-				name = "nogate/" + name
-			}
-			b.Run(name, func(b *testing.B) { benchmarkUnsharedVnodeJobs(b, n, gated) })
-		}
+	for _, n := range []int{100, 1000, 5000} {
+		b.Run(fmt.Sprintf("jobs=%d", n), func(b *testing.B) { benchmarkUnsharedVnodeJobs(b, n) })
 	}
 }
 
-func benchmarkUnsharedVnodeJobs(b *testing.B, n int, gated bool) {
+func benchmarkUnsharedVnodeJobs(b *testing.B, n int) {
 	configs := make(map[string]*vnodes.Config, n)
 	names := make([]string, n)
 	for i := range n {
@@ -81,9 +75,6 @@ func benchmarkUnsharedVnodeJobs(b *testing.B, n int, gated bool) {
 	b.ReportAllocs()
 	for b.Loop() {
 		dcjc := newNodeRuleController(configs)
-		if !gated {
-			dcjc.factory.config.Ownership = nil
-		}
 		for i, h := range holdings {
 			if err := dcjc.checkNodeRule(ids[i], h); err != nil {
 				b.Fatal(err)
