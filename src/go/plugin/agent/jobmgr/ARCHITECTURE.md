@@ -1073,9 +1073,10 @@ or declared against declared.
     installed, parked in standby nor committed as a failure: the job builds again at once, so it never registers the
     old unit or GUID (`stale_vnode`).
 
-  Until its rebuild commits, an installed job keeps the vnode it was built with: its live vnode lookup reports no
-  snapshot while the vnode is shared differently from the build, so it writes neither the new GUID nor the new host
-  metadata under a grant it does not hold. One remainder is accepted: after an unshared vnode becomes shared with the
+  Until its rebuild commits, an installed job keeps the vnode snapshot it last applied (the build's, or one a live edit
+  applied while the vnode stayed unshared): its live vnode lookup reports no snapshot while the vnode is shared
+  differently from the build, so it writes neither the new GUID nor the new host metadata under a grant it does not
+  hold. One remainder is accepted: after an unshared vnode becomes shared with the
   same GUID, the job keeps collecting unshared, with no grant, until its rebuild. The wait is bounded by the job's
   lane, up to the preparation fuse when an interactive operation holds it. The registration keeps the old unit and
   `NodeID` until the rebuilt job commits. The rebuilt job registers the vnode's new GUID as its `NodeID`, also when its

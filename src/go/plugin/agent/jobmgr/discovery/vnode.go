@@ -161,7 +161,7 @@ func (vc *VNodeConfiguration) PrepareMetadata(token *AcquisitionToken, metadata 
 	return prepared, err
 }
 
-// Change returns the vnode the prepared change commits, and its
+// Change returns the vnode the prepared change commits, and copies of its
 // configuration before and after: before is nil for an addition, after for a
 // removal.
 func (pv PreparedVNode) Change() (id string, before, after *vnodes.Config) {
@@ -170,10 +170,10 @@ func (pv PreparedVNode) Change() (id string, before, after *vnodes.Config) {
 	}
 	s := pv.state
 	if s.expected != nil {
-		before = s.expected.config
+		before = s.expected.config.Copy()
 	}
 	if !s.remove {
-		after = s.next.config
+		after = s.next.config.Copy()
 	}
 	return s.id, before, after
 }

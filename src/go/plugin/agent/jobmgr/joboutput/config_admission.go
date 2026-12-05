@@ -80,9 +80,11 @@ func (dcjc *DynCfgJobController) validateCandidateAdmission(ctx context.Context,
 
 // admitActivationBinding admits the binding a changed-binding activation's
 // outcome commits, before the activation decides that outcome: admission can
-// yield the job graph claim. Every outcome binds config to the committed
-// record, with its enablement and source state, so this is the admission the
-// commit would run. The returned context names the admitted binding, and the
+// yield the job graph claim. Every outcome but a rejection binds config to
+// the committed record, with its enablement and source state, so this is the
+// admission the commit would run. A proposal that is then rejected keeps the
+// previous binding; its admission only validated the configuration it was
+// rejected for. The returned context names the admitted binding, and the
 // commit does not validate it again.
 func (dcjc *DynCfgJobController) admitActivationBinding(ctx context.Context, state *candidateView, config confgroup.Config) (context.Context, error) {
 	before := admissionState{

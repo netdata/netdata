@@ -89,10 +89,10 @@ the provider's credentials are never substituted. The configured vnode owns host
     whenever the collecting member is quiet for 30 seconds.
 - A job's unit is fixed when the job is constructed. An edit that changes the vnode's sharing, unit or GUID while the
   vnode is shared before or after it rebuilds the jobs that use it, in every state: an installed job stops and
-  activates again, a waiting job registers the new unit, a job in automatic retry builds again at once, and a job
-  being built is neither installed nor kept waiting with the old one. Until its rebuild, an installed job keeps writing
-  the vnode it was built with. Edits of a vnode that is shared on neither side keep the live path above: its jobs
-  catch up without a restart.
+  activates again, a waiting job registers the new unit, a job in automatic retry is re-armed at once and still
+  follows its retry rules, and a job being built is neither installed nor kept waiting with the old one. Until its
+  rebuild, an installed job keeps writing the vnode snapshot it last applied. Edits of a vnode that is shared on
+  neither side keep the live path above: its jobs catch up without a restart.
 - Jobs of one node follow the job manager's
   [node rule](../../agent/jobmgr/ARCHITECTURE.md#the-node-rule). A vnode `update` or `add` that would make its jobs
   write the node of another job shared differently is rejected with `400` naming that job.

@@ -80,9 +80,11 @@ func (svnl *stagedVNodeLookup) close() {
 // pinnedVnodeLookup is the live vnode lookup of an installed job whose run
 // has an ownership gate. A vnode job is shared by its vnode's ha, so the
 // vnode alone decides the job's sharing. While the vnode is shared
-// differently from how the job was built, it reports no snapshot: the job keeps the snapshot it has
-// and writes the vnode it was built with until its rebuild. The commit that
-// reshared the vnode queued the job's ownership check, which rebuilds it.
+// differently from how the job was built, it reports no snapshot: the job
+// keeps writing the snapshot it last applied until its rebuild. That is the
+// build's snapshot, or one a live edit applied while the vnode stayed
+// unshared. The commit that reshared the vnode queued the job's ownership
+// check, which rebuilds it.
 type pinnedVnodeLookup struct {
 	live    func(string) (jobruntime.VnodeSnapshot, bool)
 	holding *nodeHolding

@@ -5,7 +5,9 @@ package discovery
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
@@ -150,6 +152,9 @@ func TestAcquisitionKeepsVnodeOwnership(t *testing.T) {
 	vc := newTestVNodeConfiguration(t)
 	c := snmpConfig(t, "router", "device")
 	c.HA = &ownershipunit.Option{Name: "router"}
+	staleAfter := confopt.Duration(time.Minute)
+	c.StaleAfter = &staleAfter
+	require.NoError(t, c.Validate())
 	commitConfig(t, vc, c)
 	token, _ := vc.Acquisition("router")
 
