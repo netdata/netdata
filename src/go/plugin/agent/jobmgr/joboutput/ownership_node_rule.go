@@ -4,6 +4,7 @@ package joboutput
 
 import (
 	"context"
+	"slices"
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
@@ -93,7 +94,15 @@ func (dcjc *DynCfgJobController) prepareNodeConflictWait(
 		Name:  scope.ID,
 		Cause: withJobConfigFailure(conflict, "ownership", "node_conflict"),
 	}
-	return dcjc.prepareControllerWait(ctx, attempt, current, scope, permit, cause, nil)
+	prepared, err := dcjc.prepareControllerWait(ctx, attempt, current, scope, permit, cause, nil)
+	if err != nil {
+		return nil, err
+	}
+	// A job refused on its new node no longer writes the node it held.
+	return &candidateCompletionTransaction{
+		PreparedResourceTransaction: prepared,
+		applied:                     func() { dcjc.wakeNodeConflicts(dcjc.nodes.refuse(scope.ID)) },
+	}, nil
 }
 
 // preflightNodeRule checks the node rule for an interactive command's
@@ -138,8 +147,8 @@ func (dcjc *DynCfgJobController) VnodeEditConflict(next *vnodes.Config) error {
 }
 
 // VnodeChanged follows a committed vnode change: it queues the ownership
-// check of the vnode's installed jobs, which rebuilds them when the vnode's
-// sharing, unit or node changed, and wakes jobs waiting on a node conflict.
+// check of the vnode's jobs whose sharing, unit or node changed, which
+// rebuilds the installed ones, and wakes jobs waiting on a node conflict.
 // Jobs waiting on the vnode are woken by its dependency notification. It
 // never blocks.
 func (dcjc *DynCfgJobController) VnodeChanged(name string) {
@@ -147,7 +156,12 @@ func (dcjc *DynCfgJobController) VnodeChanged(name string) {
 	if gate == nil {
 		return
 	}
-	if holders := dcjc.nodes.vnodeHolders(name); len(holders) != 0 {
+	// Only jobs whose vnode changed how they are shared are checked; the
+	// jobs of a vnode without ha follow the edit through the live path.
+	holders := slices.DeleteFunc(dcjc.nodes.vnodeHolders(name), func(id string) bool {
+		return !dcjc.vnodeResharedSinceBuild(id)
+	})
+	if len(holders) != 0 {
 		gate.Recheck(holders...)
 	}
 	dcjc.wakeNodeConflicts(dcjc.nodes.takeWaiting())

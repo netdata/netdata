@@ -70,8 +70,9 @@ func (o vnodeOwnership) rebuilds(now vnodeOwnership) bool {
 type nodeHolding struct {
 	label string // "module:job"
 	// vnode is the configured vnode the job reports into. Its node and
-	// sharing are read from the vnode authority at check time; pin is what
-	// they were when the job was built.
+	// sharing are read from the vnode authority at check time, since an edit
+	// of a vnode without ha moves its jobs to the new GUID without a rebuild;
+	// pin is what they were when the job was built.
 	vnode string
 	pin   vnodeOwnership
 	// node and sharing of a shared job that does not report into a vnode.
@@ -83,10 +84,9 @@ type nodeHolding struct {
 // reports into a vnode, and a shared job whose collector declares its node.
 // Other jobs hold no node.
 func holdingOf(config confgroup.Config, unit *ownershipunit.Unit, vnode vnodeOwnership) *nodeHolding {
-	label := config.Module() + ":" + config.Name()
 	if name := config.Vnode(); name != "" {
 		return &nodeHolding{
-			label: label,
+			label: config.Module() + ":" + config.Name(),
 			vnode: name,
 			pin:   vnode,
 		}
@@ -95,7 +95,7 @@ func holdingOf(config confgroup.Config, unit *ownershipunit.Unit, vnode vnodeOwn
 		return nil
 	}
 	return &nodeHolding{
-		label: label,
+		label: config.Module() + ":" + config.Name(),
 		node:  unit.Node,
 		sharing: nodeSharing{
 			shared: true,
@@ -132,7 +132,7 @@ func waitingHolding(config confgroup.Config, unit ownershipunit.Unit) *nodeHoldi
 type nodeIndex struct {
 	mu      sync.Mutex
 	jobs    map[string]*nodeHolding        // job ID → holding
-	byNode  map[string]map[string]struct{} // node → job IDs (declared node, or the vnode's pinned node)
+	byNode  map[string]map[string]struct{} // declared node → job IDs
 	byVnode map[string]map[string]struct{} // vnode name → job IDs
 	waiting map[string]struct{}            // jobs waiting because of a conflict
 }
@@ -146,13 +146,6 @@ func newNodeIndex() *nodeIndex {
 	}
 }
 
-func (h *nodeHolding) indexedNode() string {
-	if h.vnode != "" {
-		return h.pin.node
-	}
-	return h.node
-}
-
 // set records the job's holding, or drops it when h is nil. It returns the
 // jobs waiting on a conflict when the change can resolve one; the caller
 // wakes them.
@@ -164,19 +157,39 @@ func (ni *nodeIndex) set(id string, h *nodeHolding) (wake []string) {
 		return nil
 	}
 	if old != nil {
-		removeIndexed(ni.byNode, old.indexedNode(), id)
+		removeIndexed(ni.byNode, old.node, id)
 		removeIndexed(ni.byVnode, old.vnode, id)
 		delete(ni.jobs, id)
 	}
 	if h != nil {
 		ni.jobs[id] = h
-		addIndexed(ni.byNode, h.indexedNode(), id)
+		addIndexed(ni.byNode, h.node, id)
 		addIndexed(ni.byVnode, h.vnode, id)
 	}
 	if old == nil || (h != nil && *old == *h) {
 		return nil
 	}
 	return ni.takeWaitingLocked()
+}
+
+// refuse drops the holding of a job that now waits on a conflict, and records
+// it as waiting. It returns the other waiting jobs when a holding was dropped;
+// the caller wakes them.
+func (ni *nodeIndex) refuse(id string) (wake []string) {
+	ni.mu.Lock()
+	defer ni.mu.Unlock()
+	ni.waiting[id] = struct{}{}
+	old := ni.jobs[id]
+	if old == nil {
+		return nil
+	}
+	removeIndexed(ni.byNode, old.node, id)
+	removeIndexed(ni.byVnode, old.vnode, id)
+	delete(ni.jobs, id)
+	wake = ni.takeWaitingLocked()
+	wake = slices.DeleteFunc(wake, func(other string) bool { return other == id })
+	ni.waiting[id] = struct{}{}
+	return wake
 }
 
 // wait records a job that waits because of a conflict.
@@ -223,7 +236,7 @@ func (ni *nodeIndex) vnodeHolders(name string) []string {
 // conflict returns the label of another job that writes node with a
 // different sharing than sharing, or "" when there is none. Jobs of the
 // vnode named skip are not compared: they share it by definition. vnode
-// reads a vnode's current ownership.
+// reads a vnode's current ownership; it is called without the index lock.
 func (ni *nodeIndex) conflict(
 	id string,
 	node string,
@@ -234,27 +247,28 @@ func (ni *nodeIndex) conflict(
 	if node == "" {
 		return ""
 	}
-	ni.mu.Lock()
-	defer ni.mu.Unlock()
 	var conflicts []string
+	vnodeLabels := make(map[string][]string)
+	ni.mu.Lock()
 	for other := range ni.byNode[node] {
-		h := ni.jobs[other]
-		if other == id || h == nil {
+		if h := ni.jobs[other]; other != id && h.sharing != sharing {
+			conflicts = append(conflicts, h.label)
+		}
+	}
+	for name, ids := range ni.byVnode {
+		if name == skip {
 			continue
 		}
-		otherSharing := h.sharing
-		if h.vnode != "" {
-			if h.vnode == skip {
-				continue
+		for other := range ids {
+			if other != id {
+				vnodeLabels[name] = append(vnodeLabels[name], ni.jobs[other].label)
 			}
-			current, ok := vnode(h.vnode)
-			if !ok || current.node != node {
-				continue
-			}
-			otherSharing = current.nodeSharing
 		}
-		if otherSharing != sharing {
-			conflicts = append(conflicts, h.label)
+	}
+	ni.mu.Unlock()
+	for name, labels := range vnodeLabels {
+		if current, ok := vnode(name); ok && current.node == node && current.nodeSharing != sharing {
+			conflicts = append(conflicts, labels...)
 		}
 	}
 	if len(conflicts) == 0 {

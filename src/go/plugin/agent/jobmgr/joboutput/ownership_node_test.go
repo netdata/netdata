@@ -252,6 +252,20 @@ func TestNodeIndexConflict(t *testing.T) {
 			sharing: sharedA,
 			want:    "",
 		},
+		"vnode holder whose vnode moved onto the node": {
+			holdings: map[string]*nodeHolding{
+				"m_x": onVnode("m:x", "db", testNodeB),
+			},
+			vnodes: map[string]vnodeOwnership{
+				"db": {
+					node: testNodeA,
+				},
+			},
+			id:      "m_y",
+			node:    testNodeA,
+			sharing: sharedA,
+			want:    "m:x",
+		},
 		"jobs of the skipped vnode are not compared": {
 			holdings: map[string]*nodeHolding{
 				"m_x": onVnode("m:x", "db", testNodeA),
@@ -336,6 +350,44 @@ func TestNodeIndexSetWakesWaitingJobs(t *testing.T) {
 			} else {
 				assert.Empty(t, index.byNode)
 			}
+		})
+	}
+}
+
+func TestNodeIndexRefuse(t *testing.T) {
+	holding := &nodeHolding{
+		label: "m:x",
+		node:  testNodeA,
+		sharing: nodeSharing{
+			shared: true,
+			unit:   "manual:a",
+		},
+	}
+	tests := map[string]struct {
+		held bool
+		want []string
+	}{
+		"held node is released and wakes the others": {
+			held: true,
+			want: []string{"m_w"},
+		},
+		"no holding wakes nobody": {
+			held: false,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			index := newNodeIndex()
+			if test.held {
+				index.set("m_x", holding)
+			}
+			index.wait("m_w")
+			index.wait("m_x")
+			assert.Equal(t, test.want, index.refuse("m_x"))
+			_, held := index.holding("m_x")
+			assert.False(t, held)
+			assert.Empty(t, index.byNode)
+			assert.Contains(t, index.waiting, "m_x", "the refused job stays waiting")
 		})
 	}
 }

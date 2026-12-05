@@ -166,7 +166,7 @@ func TestOwnershipNodeRuleRejectsInteractiveJob(t *testing.T) {
 	require.Contains(t, body, "test:a")
 	_, registered := h.consumer.registered("test_b")
 	require.False(t, registered)
-	require.Equal(t, int64(0), h.probe.inits.Load(), "a job that breaks the rule runs no Init")
+	require.Equal(t, int64(0), h.probe.inits.Load(), "units that are not collected run no Init")
 
 	// The same unit on the same node is admitted.
 	code, _ = h.addJob("c", `{"update_every":1,"ha":{"name":"unit-a"}}`)
@@ -205,8 +205,9 @@ func TestOwnershipNodeRuleWaitsForDiscoveredJob(t *testing.T) {
 	h := newGateHarnessWith(t, func(p *gateProbe) { p.nodeGUID.Store(&guid) }, configs...)
 	consumer := h.consumer
 
-	// One of the two units claims the node first; the other waits accepted
-	// with no Init. The job without ha declares the same node but is not
+	// One of the two units claims the node first and waits in standby; the
+	// other is refused and waits accepted. Neither unit is collected, so
+	// neither runs Init. The job without ha declares the same node but is not
 	// checked, and runs.
 	h.waitGraphOf("test_plain", dyncfg.StatusRunning)
 	var holder, waiter string
@@ -246,4 +247,67 @@ func discoveredJob(name string, ha map[string]any) confgroup.Config {
 		config["ha"] = ha
 	}
 	return config
+}
+
+func TestOwnershipNodeVnodeGUIDEditUpdatesNodeID(t *testing.T) {
+	h := newGateHarness(t)
+	shared := `{"name":"` + gateUnitName + `"}`
+	h.consumer.grant(gateUnitID)
+	code, _ := h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, shared))
+	require.Equal(t, 202, code)
+	h.addJob("job", `{"update_every":1,"vnode":"db"}`)
+	h.running()
+	h.waitRegisteredNode(gateJobID, gateUnitID, nodeGUIDA)
+
+	// The unit keeps its manual name; the rebuilt job registers the new node.
+	code, _ = h.vnodeCommand("db", dyncfg.CommandUpdate, vnodePayload(nodeGUIDB, shared))
+	require.Equal(t, 202, code)
+	h.waitRegisteredNode(gateJobID, gateUnitID, nodeGUIDB)
+	h.running()
+}
+
+func TestOwnershipNodeRuleChecksInstall(t *testing.T) {
+	// A job that never waits in standby, here one of a vnode without ha, is
+	// checked before it installs.
+	h := newGateHarness(t)
+	guid := nodeGUIDA
+	h.probe.nodeGUID.Store(&guid)
+	h.consumer.grant("manual:unit-a")
+	code, _ := h.addJob("a", `{"update_every":1,"ha":{"name":"unit-a"}}`)
+	require.Equal(t, 202, code)
+	h.waitGraphOf("test_a", dyncfg.StatusRunning)
+
+	code, _ = h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, ""))
+	require.Equal(t, 202, code)
+	code, _ = h.addJob("job", `{"update_every":1,"vnode":"db"}`)
+	require.Equal(t, 202, code)
+	require.Never(t, func() bool { return h.graphStatus() == dyncfg.StatusRunning.String() }, 300*time.Millisecond,
+		10*time.Millisecond, "the vnode job installed on a node a shared job holds")
+	h.waitGraph(dyncfg.StatusAccepted)
+
+	// Disabling the shared job releases the node: the vnode job installs.
+	require.Equal(t, 200, h.command([]string{"go.d:collector:test:a", "disable"}, ""))
+	h.waitGraph(dyncfg.StatusRunning)
+}
+
+func TestOwnershipNodeRuleFollowsUnsharedVnodeGUIDEdit(t *testing.T) {
+	// A vnode without ha keeps the live path through a GUID edit; its job
+	// writes the new node from then on and keeps it.
+	h := newGateHarness(t)
+	code, _ := h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, ""))
+	require.Equal(t, 202, code)
+	h.addJob("job", `{"update_every":1,"vnode":"db"}`)
+	h.waitGraph(dyncfg.StatusRunning)
+	code, _ = h.vnodeCommand("db", dyncfg.CommandUpdate, vnodePayload(nodeGUIDB, ""))
+	require.Equal(t, 202, code)
+
+	guid := nodeGUIDB
+	h.probe.nodeGUID.Store(&guid)
+	h.consumer.grant("manual:unit-a")
+	code, _ = h.addJob("a", `{"update_every":1,"ha":{"name":"unit-a"}}`)
+	require.Equal(t, 202, code)
+	require.Never(t, func() bool { return h.graphStatusOf("test_a") == dyncfg.StatusRunning.String() },
+		300*time.Millisecond, 10*time.Millisecond, "a shared job installed on the node of the vnode job")
+	h.waitGraphOf("test_a", dyncfg.StatusAccepted)
+	h.waitGraph(dyncfg.StatusRunning)
 }
