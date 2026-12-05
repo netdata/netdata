@@ -1,9 +1,11 @@
 #include <cstdlib>
 #include <new>
 
-// __CYGWIN__ covers the Windows agent, which is built on the MSYS2
-// runtime: its <malloc.h> provides malloc_usable_size.
-#if defined(__linux__) || defined(__CYGWIN__)
+#if defined(__linux__)
+  #include <malloc.h>
+  #define ML_HAVE_MALLOC_USABLE_SIZE 1
+#elif defined(_WIN32)
+  // UCRT: _msize() for malloc() blocks, _aligned_msize() for _aligned_malloc() blocks
   #include <malloc.h>
   #define ML_HAVE_MALLOC_USABLE_SIZE 1
 #elif defined(__APPLE__)
@@ -29,6 +31,8 @@ static inline size_t ml_usable_size(void *ptr) noexcept
 {
 #if defined(__APPLE__)
     return malloc_size(ptr);
+#elif defined(_WIN32)
+    return _msize(ptr);
 #else
     return malloc_usable_size(ptr);
 #endif
@@ -50,9 +54,10 @@ static inline size_t ml_usable_size(void *ptr) noexcept
 // another could be counted on only one side, making the counter drift and
 // the chart flicker -- so we deliberately account unconditionally.
 //
-// On platforms with malloc_usable_size() (Linux/macOS/FreeBSD and the
-// Windows MSYS2 runtime), every path reports the allocator block size
-// returned by ml_usable_size(ptr), not the size argument. This makes
+// On platforms with malloc_usable_size() or an equivalent
+// (Linux/macOS/FreeBSD, and _msize() on Windows), every path reports the
+// allocator block size returned by ml_usable_size(ptr), not the size
+// argument. This makes
 // alloc/free symmetric regardless of which delete form the compiler
 // emits: when -fsized-deallocation is off, every free routes through the
 // unsized overload (which has no size argument); when it is on, the
@@ -63,8 +68,8 @@ static inline size_t ml_usable_size(void *ptr) noexcept
 // (including alignment/rounding slack), not requested sizes -- a more
 // accurate measure of real RAM consumption.
 //
-// On platforms without malloc_usable_size() (anything that is not
-// Linux/macOS/FreeBSD/Windows-MSYS2), the sized paths attribute the
+// On platforms without one (anything that is not
+// Linux/macOS/FreeBSD/Windows), the sized paths attribute the
 // requested size to keep the counter meaningful instead of flat-zero. The
 // unsized delete overloads have no size to fall back to; they decrement
 // zero and rely on the saturating pulse_ml_memory_freed() to prevent
@@ -181,8 +186,9 @@ void operator delete[](void *ptr) noexcept
 // Over-aligned overloads (C++17). Triggered when alignof(T) exceeds
 // __STDCPP_DEFAULT_NEW_ALIGNMENT__ (typically 16). posix_memalign is
 // available on every platform with malloc_usable_size() above and on
-// most POSIX systems otherwise; the resulting pointer is freed with
-// plain free().
+// most POSIX systems otherwise. On Windows it is _aligned_malloc(), whose
+// blocks need _aligned_msize() and _aligned_free(): free() and _msize()
+// on them are undefined. posix_memalign_freez() picks the right free.
 //
 // Guarded behind __cpp_aligned_new, which the compiler predefines when
 // aligned new is enabled (the default in C++17 mode). It is undefined in
@@ -191,6 +197,18 @@ void operator delete[](void *ptr) noexcept
 // new at all, so nothing bypasses the unaligned overloads above.
 
 #if defined(__cpp_aligned_new) && __cpp_aligned_new >= 201606L
+
+#ifdef ML_HAVE_MALLOC_USABLE_SIZE
+// The block size of an over-aligned allocation, made with posix_memalign()
+static inline size_t ml_aligned_usable_size(void *ptr, [[maybe_unused]] std::align_val_t al) noexcept
+{
+#if defined(_WIN32)
+    return _aligned_msize(ptr, ml_min_posix_alignment(static_cast<size_t>(al)), 0);
+#else
+    return ml_usable_size(ptr);
+#endif
+}
+#endif
 
 void *operator new(size_t size, std::align_val_t al)
 {
@@ -202,7 +220,7 @@ void *operator new(size_t size, std::align_val_t al)
         throw std::bad_alloc();
 
 #ifdef ML_HAVE_MALLOC_USABLE_SIZE
-    pulse_ml_memory_allocated(ml_usable_size(ptr));
+    pulse_ml_memory_allocated(ml_aligned_usable_size(ptr, al));
 #else
     pulse_ml_memory_allocated(size);
 #endif
@@ -220,7 +238,7 @@ void *operator new[](size_t size, std::align_val_t al)
         throw std::bad_alloc();
 
 #ifdef ML_HAVE_MALLOC_USABLE_SIZE
-    pulse_ml_memory_allocated(ml_usable_size(ptr));
+    pulse_ml_memory_allocated(ml_aligned_usable_size(ptr, al));
 #else
     pulse_ml_memory_allocated(size);
 #endif
@@ -228,11 +246,11 @@ void *operator new[](size_t size, std::align_val_t al)
     return ptr;
 }
 
-void operator delete(void *ptr, std::align_val_t /*al*/) noexcept
+void operator delete(void *ptr, [[maybe_unused]] std::align_val_t al) noexcept
 {
     if (ptr) {
 #ifdef ML_HAVE_MALLOC_USABLE_SIZE
-        pulse_ml_memory_freed(ml_usable_size(ptr));
+        pulse_ml_memory_freed(ml_aligned_usable_size(ptr, al));
 #else
         pulse_ml_memory_freed(0);
 #endif
@@ -241,11 +259,11 @@ void operator delete(void *ptr, std::align_val_t /*al*/) noexcept
     }
 }
 
-void operator delete[](void *ptr, std::align_val_t /*al*/) noexcept
+void operator delete[](void *ptr, [[maybe_unused]] std::align_val_t al) noexcept
 {
     if (ptr) {
 #ifdef ML_HAVE_MALLOC_USABLE_SIZE
-        pulse_ml_memory_freed(ml_usable_size(ptr));
+        pulse_ml_memory_freed(ml_aligned_usable_size(ptr, al));
 #else
         pulse_ml_memory_freed(0);
 #endif
@@ -254,11 +272,11 @@ void operator delete[](void *ptr, std::align_val_t /*al*/) noexcept
     }
 }
 
-void operator delete(void *ptr, [[maybe_unused]] size_t size, std::align_val_t /*al*/) noexcept
+void operator delete(void *ptr, [[maybe_unused]] size_t size, [[maybe_unused]] std::align_val_t al) noexcept
 {
     if (ptr) {
 #ifdef ML_HAVE_MALLOC_USABLE_SIZE
-        pulse_ml_memory_freed(ml_usable_size(ptr));
+        pulse_ml_memory_freed(ml_aligned_usable_size(ptr, al));
 #else
         pulse_ml_memory_freed(size);
 #endif
@@ -267,11 +285,11 @@ void operator delete(void *ptr, [[maybe_unused]] size_t size, std::align_val_t /
     }
 }
 
-void operator delete[](void *ptr, [[maybe_unused]] size_t size, std::align_val_t /*al*/) noexcept
+void operator delete[](void *ptr, [[maybe_unused]] size_t size, [[maybe_unused]] std::align_val_t al) noexcept
 {
     if (ptr) {
 #ifdef ML_HAVE_MALLOC_USABLE_SIZE
-        pulse_ml_memory_freed(ml_usable_size(ptr));
+        pulse_ml_memory_freed(ml_aligned_usable_size(ptr, al));
 #else
         pulse_ml_memory_freed(size);
 #endif
