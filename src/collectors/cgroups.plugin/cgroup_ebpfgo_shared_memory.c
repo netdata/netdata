@@ -73,6 +73,13 @@ uint32_t cgroup_ebpfgo_shared_memory_flags(void)
     return netdata_ebpfgo_shared_pid_memory_flags(&cgroup_ebpfgo_shared_memory_ctx);
 }
 
+usec_t cgroup_ebpfgo_shared_memory_age_usec(void)
+{
+    usec_t published = cgroup_ebpfgo_shared_memory_ctx.last_publish_ut;
+    usec_t now = ebpfgo_shm_now_monotonic_usec();
+    return published && now >= published ? now - published : UINT64_MAX;
+}
+
 void cgroup_ebpfgo_shared_memory_close(void)
 {
     netdata_ebpfgo_shared_pid_memory_close(&cgroup_ebpfgo_shared_memory_ctx);

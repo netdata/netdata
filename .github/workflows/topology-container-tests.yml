@@ -53,6 +53,7 @@ env:
     cgroup-ebpfgo-cachestat-test
     cgroup-ebpfgo-dcstat-test
     cgroup-ebpfgo-fd-rate-test
+    cgroup-ebpfgo-socket-bandwidth-test
     cgroups-plugin-labels-test
     local-sockets-mnl-test
     local-sockets-namespaces-test

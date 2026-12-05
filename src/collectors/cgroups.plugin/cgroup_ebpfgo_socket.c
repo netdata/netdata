@@ -5,10 +5,6 @@
 
 #if defined(OS_LINUX)
 
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
 // Snapshot readiness is set externally to share the single SHM refresh
 // performed by cgroup_ebpfgo_cachestat_refresh() each tick.
 static bool cgroup_ebpfgo_socket_snapshot_ready = false;
@@ -18,7 +14,7 @@ void cgroup_ebpfgo_socket_set_snapshot_ready(bool ready)
     cgroup_ebpfgo_socket_snapshot_ready = ready;
 }
 
-static void cgroup_ebpfgo_socket_sum_pids(struct cgroup *cg)
+static void cgroup_ebpfgo_socket_sum_pids(struct cgroup *cg, usec_t snapshot_age)
 {
     memset(&cg->net, 0, sizeof(cg->net));
 
@@ -35,8 +31,13 @@ static void cgroup_ebpfgo_socket_sum_pids(struct cgroup *cg)
         /* SHM holds per-interval deltas pre-computed by the Go producer;
          * sum directly without further diffing. */
         const struct ebpf_socket_publish_apps *s = &item->socket;
-        cg->net.bytes_sent             += s->bytes_sent;
-        cg->net.bytes_received         += s->bytes_received;
+        // v6 timestamps the merged publication. A delayed next publication
+        // must not extend bandwidth beyond this row's rate interval.
+        uint32_t interval_s = s->socket_update_every_s ? s->socket_update_every_s : (uint32_t)cgroup_update_every;
+        if (snapshot_age < interval_s * USEC_PER_SEC) {
+            cg->net.bytes_sent     += s->bytes_sent;
+            cg->net.bytes_received += s->bytes_received;
+        }
         cg->net.call_tcp_sent          += s->call_tcp_sent;
         cg->net.call_tcp_received      += s->call_tcp_received;
         cg->net.retransmit             += s->retransmit;
@@ -52,11 +53,12 @@ static void cgroup_ebpfgo_socket_sum_pids(struct cgroup *cg)
 
 void cgroup_ebpfgo_socket_update_locked(void)
 {
+    usec_t snapshot_age = cgroup_ebpfgo_shared_memory_age_usec();
     for (struct cgroup *cg = cgroup_root; cg; cg = cg->next) {
         if (unlikely(!cg->enabled || cg->pending_renames))
             continue;
 
-        cgroup_ebpfgo_socket_sum_pids(cg);
+        cgroup_ebpfgo_socket_sum_pids(cg, snapshot_age);
     }
 }
 
