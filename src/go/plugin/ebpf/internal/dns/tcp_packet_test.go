@@ -288,7 +288,7 @@ func TestTCPResetDiscardsPartialReply(t *testing.T) {
 	var flows tracker
 	flows.observeFrame(link.frameWithTCPHeader(query, false, 500, testTCPACK), 100)
 	flows.observeFrame(link.frameWithTCPHeader(reply[:2], true, 900, testTCPACK), 120)
-	flows.observeFrame(link.frameWithTCPHeader(nil, false, 500+uint32(len(query)), testTCPACK|testTCPRST), 140)
+	flows.observeFrame(link.frameWithTCPHeaderAndAck(nil, false, 500+uint32(len(query)), testTCPACK|testTCPRST, 902), 140)
 	// The trailing bytes can still be in flight when the opposite direction resets the connection.
 	flows.observeFrame(link.frameWithTCPHeader(reply[2:], true, 902, testTCPACK), 160)
 	require.Empty(t, flows.snapshot(160))
