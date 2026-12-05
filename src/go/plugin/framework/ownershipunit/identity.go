@@ -83,12 +83,13 @@ const (
 
 func manualID(name string) string { return TypeManual + ":" + name }
 
-func nodeID(guid string) (string, error) {
+// canonicalGUID returns a node GUID in canonical lowercase form.
+func canonicalGUID(guid string) (string, error) {
 	parsed, err := uuid.Parse(guid)
 	if err != nil {
 		return "", errors.New("node GUID is not a valid UUID")
 	}
-	return TypeNode + ":" + parsed.String(), nil
+	return parsed.String(), nil
 }
 
 func targetID(plugin, module string, input map[string]string) (string, error) {

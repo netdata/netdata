@@ -401,19 +401,67 @@ func TestGateSubscriptionBelongsToOneRun(t *testing.T) {
 }
 
 func TestGateWireUnit(t *testing.T) {
+	const node = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+	tests := map[string]struct {
+		node string
+		want ownership.Unit
+	}{
+		"node unknown": {
+			want: ownership.Unit{ID: "manual:a", Group: "g", Module: "go.d/test", Job: "a"},
+		},
+		"node from configuration": {
+			node: node,
+			want: ownership.Unit{
+				ID:     "manual:a",
+				Group:  "g",
+				Module: "go.d/test",
+				Job:    "a",
+				NodeID: [16]byte{0x3f, 0x25, 0x04, 0xe0, 0x4f, 0x89, 0x11, 0xd3, 0x9a, 0x0c, 0x03, 0x05, 0xe8, 0x2c, 0x33, 0x01},
+			},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			gate, consumer, _ := newTestGate(t)
+			run := gate.NewRun()
+			u := unit("a")
+			u.Group = "g"
+			u.Node = test.node
+
+			wait(run, "job", u)
+
+			consumer.mu.Lock()
+			defer consumer.mu.Unlock()
+			require.Equal(t, test.want, consumer.keys["job"])
+		})
+	}
+}
+
+func TestGateRecheckChecksQueuedJobs(t *testing.T) {
 	gate, consumer, _ := newTestGate(t)
+	retired := gate.NewRun()
 	run := gate.NewRun()
-	u := unit("a")
-	u.Group = "g"
-	wait(run, "job", u)
-	consumer.mu.Lock()
-	defer consumer.mu.Unlock()
-	require.Equal(t, ownership.Unit{
-		ID:     "manual:a",
-		Group:  "g",
-		Module: "go.d/test",
-		Job:    "a",
-	}, consumer.keys["job"])
+	checker := &recordingChecker{}
+	run.Bind(checker)
+	wait(run, "lost", unit("a"))
+	consumer.set("manual:a", false)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); gate.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	retired.Recheck("retired-run")
+	run.Recheck("unregistered", "lost")
+	gate.OnChange("lost")
+
+	require.Eventually(
+		t,
+		func() bool { return slices.Equal(checker.snapshot(), []string{"lost", "unregistered"}) },
+		5*time.Second,
+		time.Millisecond,
+		"queued jobs are checked once each, registered or not",
+	)
 }
 
 // heldWriter blocks every write of an uncoordinated-job warning until it is

@@ -198,6 +198,24 @@ func (r *Run) setInstalled(id string, installed bool) (check bool) {
 	return ok && !decision.Collect && decision.Answer != ownership.StatusNone
 }
 
+// Recheck queues the ownership check of jobs whose unit may have changed
+// with configuration they depend on, such as the jobs of an edited vnode. It
+// never blocks. The worker submits each check whether or not the job is
+// registered: the check compares the installed job with its configuration.
+func (r *Run) Recheck(ids ...string) {
+	g := r.gate
+	g.mu.Lock()
+	if !r.currentLocked() {
+		g.mu.Unlock()
+		return
+	}
+	for _, id := range ids {
+		g.checks[id] = struct{}{}
+	}
+	g.mu.Unlock()
+	g.signal()
+}
+
 func (g *Gate) removeLocked(id string) {
 	if _, ok := g.jobs[id]; !ok {
 		return
