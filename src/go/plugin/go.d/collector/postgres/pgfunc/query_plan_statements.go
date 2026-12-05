@@ -93,12 +93,12 @@ func (s *statsViewReader) readError(ctx context.Context, timeout functionTimeout
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
 			switch pgErr.Code {
-			case "22021", "22P05":
+			case sqlStateCharacterNotInRepertoire, sqlStateUntranslatableCharacter:
 				return funcapi.ErrorResponse(503, "PostgreSQL could not return data from %s because of a character encoding error (SQLSTATE %s). %s",
 					qualified, pgErr.Code, pgErr.Message)
-			case "42501":
+			case sqlStateInsufficientPrivilege:
 				return funcapi.ErrorResponse(503, "Cannot read %s. Check schema USAGE and view-level SELECT. PostgreSQL reported: %s", qualified, pgErr.Message)
-			case "55000":
+			case sqlStateObjectNotInPrerequisiteState:
 				return funcapi.ErrorResponse(503, "The statistics view %s is unavailable. %s", qualified, pgErr.Message)
 			}
 		}

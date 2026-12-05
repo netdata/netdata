@@ -200,9 +200,15 @@ func (t functionTimeout) targetAcquisitionError(ctx context.Context, err error, 
 
 // SQLSTATE codes a plan request maps to its own statuses.
 const (
-	sqlStateTooManyConnections = "53300"
-	sqlStateLockNotAvailable   = "55P03"
-	sqlStateUnknownDatabase    = "3D000"
+	sqlStateTooManyConnections           = "53300"
+	sqlStateLockNotAvailable             = "55P03"
+	sqlStateUnknownDatabase              = "3D000"
+	sqlStateInsufficientPrivilege        = "42501"
+	sqlStateInvalidSchemaName            = "3F000"
+	sqlStateWrongObjectType              = "42809"
+	sqlStateCharacterNotInRepertoire     = "22021"
+	sqlStateUntranslatableCharacter      = "22P05"
+	sqlStateObjectNotInPrerequisiteState = "55000"
 )
 
 // readExplainPlan asks PostgreSQL for one generic plan and checks it before any rows are rendered.

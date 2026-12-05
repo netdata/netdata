@@ -142,9 +142,9 @@ func lockStatsView(ctx context.Context, tx *sql.Tx, timeout functionTimeout) (st
 		var pgErr *pgconn.PgError
 		if ctx.Err() == nil && errors.As(err, &pgErr) {
 			switch pgErr.Code {
-			case "42501":
+			case sqlStateInsufficientPrivilege:
 				return statsViewIdentity{}, funcapi.ErrorResponse(503, "Query Plan cannot lock %s. Check schema USAGE and view-level SELECT", qualified)
-			case sqlStateUndefinedTable, "3F000", "42809", sqlStateLockNotAvailable:
+			case sqlStateUndefinedTable, sqlStateInvalidSchemaName, sqlStateWrongObjectType, sqlStateLockNotAvailable:
 				return statsViewIdentity{}, funcapi.ErrorResponse(503, "Query Plan could not lock the statistics view %s. Retry after extension maintenance", qualified)
 			}
 		}
