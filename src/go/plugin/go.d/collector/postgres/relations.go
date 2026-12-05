@@ -52,6 +52,27 @@ func (c *Collector) relationsFor(db *sql.DB) *databaseRelations {
 	return c.relations[db]
 }
 
+// selectionArgs returns the argument that limits a table or index query on db to its selected relations, or none when
+// that surface is unlimited. skip reports a limited surface with nothing selected yet: the query need not run.
+func (c *Collector) selectionArgs(db *sql.DB, indexes bool) (args []any, skip bool) {
+	limit := c.MaxDBTables
+	if indexes {
+		limit = c.MaxDBIndexes
+	}
+	if limit <= 0 {
+		return nil, false
+	}
+	selection := &c.relationsFor(db).tables
+	if indexes {
+		selection = &c.relationsFor(db).indexes
+	}
+	ids := selection.oids()
+	if len(ids) == 0 {
+		return nil, true
+	}
+	return []any{ids}, false
+}
+
 func (c *Collector) refreshRelations(now time.Time) {
 	c.forEachDatabase(func(name string, db *sql.DB) {
 		r := c.relationsFor(db)

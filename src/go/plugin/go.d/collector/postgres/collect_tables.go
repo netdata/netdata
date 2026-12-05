@@ -26,16 +26,11 @@ func (c *Collector) collectTablesIn(db *sql.DB) error {
 }
 
 func (c *Collector) collectTableStatsIn(db *sql.DB) error {
-	filtered := c.MaxDBTables > 0
-	var args []any
-	if filtered {
-		ids := c.relationsFor(db).tables.oids()
-		if len(ids) == 0 {
-			return nil
-		}
-		args = []any{ids}
+	args, skip := c.selectionArgs(db, false)
+	if skip {
+		return nil
 	}
-	q := queryStatUserTables(filtered)
+	q := queryStatUserTables(args != nil)
 
 	var dbname, schema, name string
 	var oid uint32
@@ -127,16 +122,11 @@ func (c *Collector) collectTableStatsIn(db *sql.DB) error {
 }
 
 func (c *Collector) collectTableIOIn(db *sql.DB, statsComplete bool) error {
-	filtered := c.MaxDBTables > 0
-	var args []any
-	if filtered {
-		ids := c.relationsFor(db).tables.oids()
-		if len(ids) == 0 {
-			return nil
-		}
-		args = []any{ids}
+	args, skip := c.selectionArgs(db, false)
+	if skip {
+		return nil
 	}
-	q := queryStatIOUserTables(filtered)
+	q := queryStatIOUserTables(args != nil)
 
 	var dbname, schema, name string
 	var m *tableMetrics
