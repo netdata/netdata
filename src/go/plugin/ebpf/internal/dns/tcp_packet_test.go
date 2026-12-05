@@ -111,7 +111,7 @@ func TestTCPOutOfOrderReplyWithSequenceGap(t *testing.T) {
 			inOrder := 8
 			if tc.anchorViaSYN {
 				flows.observeFrame(link.frameWithTCPHeader(nil, false, 499, testTCPSYN), 50)
-				flows.observeFrame(link.frameWithTCPHeader(nil, true, 899, testTCPSYN|testTCPACK), 70)
+				flows.observeFrame(link.tcpSYNACK(899, 500), 70)
 				inOrder = 0
 			}
 			flows.observeFrame(link.frameWithTCPHeader(tcpPayload(query1, query2), false, 500, testTCPACK), 100)
@@ -148,7 +148,7 @@ func TestTCPConnectionHalfCloseAndTupleReuse(t *testing.T) {
 
 	var flows tracker
 	flows.observeFrame(link.frameWithTCPHeader(nil, false, 499, testTCPSYN), 50)
-	flows.observeFrame(link.frameWithTCPHeader(nil, true, 899, testTCPSYN|testTCPACK), 70)
+	flows.observeFrame(link.tcpSYNACK(899, 500), 70)
 	flows.observeFrame(link.frameWithTCPHeader(query, false, 500, testTCPACK|testTCPFIN), 100)
 	flows.observeFrame(link.frameWithTCPHeader(reply[:1], true, 900, testTCPACK), 120)
 	require.Empty(t, flows.snapshot(120))
@@ -157,10 +157,77 @@ func TestTCPConnectionHalfCloseAndTupleReuse(t *testing.T) {
 	require.Equal(t, []Flow{closed}, flows.snapshot(140))
 
 	flows.observeFrame(link.frameWithTCPHeader(nil, false, 199, testTCPSYN), 150)
-	flows.observeFrame(link.frameWithTCPHeader(nil, true, 399, testTCPSYN|testTCPACK), 160)
+	flows.observeFrame(link.tcpSYNACK(399, 200), 160)
 	flows.observeFrame(link.frameWithTCPHeader(freshQuery, false, 200, testTCPACK), 200)
 	flows.observeFrame(link.frameWithTCPHeader(freshReply, true, 400, testTCPACK), 230)
 	require.Equal(t, []Flow{closed, link.tcpFlow("reused.example", dnsmessage.TypeA, 230, 30)}, flows.snapshot(230))
+}
+
+func TestTCPConnectionReuseWithoutClientSYN(t *testing.T) {
+	link := testLink{client: clientIPv4, server: serverIPv4, ipVersion: 4, protocol: protocolTCP}
+	oldQuery := tcpPayload(dnsMessage(t, 1, "old.example.", dnsmessage.TypeA, false, 0))
+	oldReply := tcpPayload(dnsMessage(t, 1, "old.example.", dnsmessage.TypeA, true, 0))
+	query := tcpPayload(dnsMessage(t, 2, "reused.example.", dnsmessage.TypeA, false, 0))
+	reply := tcpPayload(dnsMessage(t, 2, "reused.example.", dnsmessage.TypeA, true, 0))
+
+	for _, previousClosed := range []bool{true, false} {
+		name := "partial directions"
+		if previousClosed {
+			name = "closed directions"
+		}
+		t.Run(name, func(t *testing.T) {
+			var flows tracker
+			flows.observeFrame(link.frameWithTCPHeader(nil, false, 499, testTCPSYN), 50)
+			flows.observeFrame(link.tcpSYNACK(899, 500), 70)
+			var want []Flow
+			if previousClosed {
+				flows.observeFrame(link.frameWithTCPHeader(oldQuery, false, 500, testTCPACK|testTCPFIN), 100)
+				flows.observeFrame(link.frameWithTCPHeader(oldReply, true, 900, testTCPACK|testTCPFIN), 120)
+				want = append(want, link.tcpFlow("old.example", dnsmessage.TypeA, 120, 20))
+			} else {
+				flows.observeFrame(link.frameWithTCPHeader(oldQuery[:8], false, 500, testTCPACK), 100)
+				flows.observeFrame(link.frameWithTCPHeader(oldReply[:8], true, 900, testTCPACK), 120)
+			}
+
+			// Capture resumes at the new connection's SYN-ACK.
+			flows.observeFrame(link.tcpSYNACK(399, 200), 160)
+			flows.observeFrame(link.frameWithTCPHeader(query[:8], false, 200, testTCPACK), 200)
+			flows.observeFrame(link.frameWithTCPHeader(query[8:], false, 208, testTCPACK), 210)
+			flows.observeFrame(link.frameWithTCPHeader(reply, true, 400, testTCPACK), 230)
+			want = append(want, link.tcpFlow("reused.example", dnsmessage.TypeA, 230, 20))
+			require.Equal(t, want, flows.snapshot(230))
+		})
+	}
+}
+
+func TestTCPSYNACKPreservesAcknowledgedClientSYNData(t *testing.T) {
+	link := testLink{client: clientIPv4, server: serverIPv4, ipVersion: 4, protocol: protocolTCP}
+	query := tcpPayload(dnsMessage(t, 1, "early.example.", dnsmessage.TypeA, false, 0))
+	reply := tcpPayload(dnsMessage(t, 1, "early.example.", dnsmessage.TypeA, true, 0))
+
+	const clientSYN, serverSYN = 499, 899
+	const split = 8
+	var flows tracker
+	flows.observeFrame(link.frameWithTCPHeader(query[:split], false, clientSYN, testTCPSYN), 50)
+	flows.observeFrame(link.tcpSYNACK(serverSYN, clientSYN+1+split), 70)
+	flows.observeFrame(link.frameWithTCPHeader(query[split:], false, clientSYN+1+split, testTCPACK), 100)
+	flows.observeFrame(link.frameWithTCPHeader(reply, true, serverSYN+1, testTCPACK), 130)
+	require.Equal(t, []Flow{link.tcpFlow("early.example", dnsmessage.TypeA, 130, 30)}, flows.snapshot(130))
+}
+
+func TestTCPRepeatedSYNACKPreservesClientProgress(t *testing.T) {
+	link := testLink{client: clientIPv4, server: serverIPv4, ipVersion: 4, protocol: protocolTCP}
+	query := tcpPayload(dnsMessage(t, 1, "retransmit.example.", dnsmessage.TypeA, false, 0))
+	reply := tcpPayload(dnsMessage(t, 1, "retransmit.example.", dnsmessage.TypeA, true, 0))
+
+	var flows tracker
+	synACK := link.tcpSYNACK(899, 500)
+	flows.observeFrame(synACK, 70)
+	flows.observeFrame(link.frameWithTCPHeader(query[:8], false, 500, testTCPACK), 100)
+	flows.observeFrame(synACK, 110)
+	flows.observeFrame(link.frameWithTCPHeader(query[8:], false, 508, testTCPACK), 120)
+	flows.observeFrame(link.frameWithTCPHeader(reply, true, 900, testTCPACK), 150)
+	require.Equal(t, []Flow{link.tcpFlow("retransmit.example", dnsmessage.TypeA, 150, 30)}, flows.snapshot(150))
 }
 
 func TestTCPResetDiscardsPartialReply(t *testing.T) {

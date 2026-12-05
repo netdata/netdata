@@ -32,6 +32,14 @@ func (l testLink) frame(payload []byte, response bool) []byte {
 }
 
 func (l testLink) frameWithTCPHeader(payload []byte, response bool, sequence uint32, flags uint8) []byte {
+	return l.frameWithTCPHeaderAndAck(payload, response, sequence, flags, 0)
+}
+
+func (l testLink) tcpSYNACK(sequence, acknowledgment uint32) []byte {
+	return l.frameWithTCPHeaderAndAck(nil, true, sequence, testTCPSYN|testTCPACK, acknowledgment)
+}
+
+func (l testLink) frameWithTCPHeaderAndAck(payload []byte, response bool, sequence uint32, flags uint8, acknowledgment uint32) []byte {
 	const ephemeral = 12345
 	sourceIP, destIP := l.client, l.server
 	sourcePort, destPort := uint16(ephemeral), uint16(53)
@@ -51,6 +59,7 @@ func (l testLink) frameWithTCPHeader(payload []byte, response bool, sequence uin
 		binary.BigEndian.PutUint16(l4[4:], uint16(transportSize+len(payload)))
 	} else {
 		binary.BigEndian.PutUint32(l4[4:], sequence)
+		binary.BigEndian.PutUint32(l4[8:], acknowledgment)
 		l4[12] = byte(transportSize/4) << 4
 		l4[13] = flags
 	}
