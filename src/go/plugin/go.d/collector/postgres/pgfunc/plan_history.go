@@ -5,6 +5,7 @@ package pgfunc
 import (
 	"errors"
 	"strconv"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
@@ -146,4 +147,44 @@ func addOptional(fields *eventjournal.Fields, name, value string) {
 	if value != "" {
 		fields.AddString(name, value)
 	}
+}
+
+// Plan history events.
+const (
+	PlanEventObserved = "observed" // a plan in use, first seen or confirmed
+	PlanEventChanged  = "changed"  // a plan in use that replaced another
+)
+
+// Plan sources of plan history events. Fingerprints compare only within one source.
+const (
+	PlanSourceGeneric       = "generic"
+	PlanSourcePgStatMonitor = "pg_stat_monitor"
+	PlanSourceAurora        = "aurora"
+)
+
+// PlanEvent is one plan history event: a plan a statement used, when capture first saw it, saw it replace another
+// or confirmed it.
+type PlanEvent struct {
+	Time                time.Time
+	Job                 string
+	Database            string
+	User                string
+	QueryID             int64
+	Event               string
+	Source              string
+	Fingerprint         string
+	PreviousFingerprint string
+	EnginePlanID        string
+	// PlanTruncated reports that Plan misses the end of the plan: the provider cut the recorded text, or the event
+	// limit did.
+	PlanTruncated bool
+	Plan          string
+	Statement     string
+	// Recorded plans carry the provider's statistics for the plans with this fingerprint.
+	HasStats  bool
+	Calls     int64
+	TotalTime float64 // milliseconds
+	Message   string
+	// MonotonicUsec is the boot-time clock in microseconds when the event was written.
+	MonotonicUsec int64
 }

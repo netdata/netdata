@@ -1,0 +1,316 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package explain
+
+import (
+	"encoding/json"
+	"fmt"
+	"math"
+	"slices"
+	"strings"
+)
+
+// planLabel identifies the node, its source and index, and its effective column qualifier.
+type planLabel struct {
+	name   string
+	object string // source, quoted as individual SQL identifier components
+	index  string // index, quoted as individual SQL identifier components
+	alias  string // decoded effective binding (including an implicit source name)
+}
+
+func (l planLabel) baseName() string {
+	name := strings.TrimPrefix(strings.TrimPrefix(l.name, "Parallel "), "Async ")
+	return strings.TrimSuffix(name, " Backward")
+}
+
+// physicalText renders the portion of a PostgreSQL node label that names the physical operator and its inputs.
+func (l planLabel) physicalText() string {
+	label := l.name
+	if l.index != "" {
+		if l.baseName() == "Bitmap Index Scan" {
+			label += " on " + l.index
+		} else {
+			label += " using " + l.index
+		}
+	}
+	if l.object != "" {
+		label += " on " + l.object
+	}
+	return label
+}
+
+// Row is one plan node as a table row.
+type Row struct {
+	ID           int
+	Parent       int // 0 for the top node
+	Depth        int
+	Node         string
+	NodeType     string
+	label        planLabel
+	Relationship string
+	Relation     string
+	Index        string
+	StartupCost  float64
+	TotalCost    float64
+	Rows         json.Number // EXPLAIN estimates can exceed int64
+	Width        int64
+	Estimated    bool // the node has cost, row and width estimates
+	Conditions   string
+	Details      string
+	Output       string
+}
+
+// planRows flattens the plan depth first, in psql order.
+func planRows(root *planNode) []Row {
+	var rows []Row
+	var walk func(n *planNode, parent, depth int)
+	walk = func(n *planNode, parent, depth int) {
+		estimate, ok := n.fields["Plan Rows"].(json.Number)
+		if !ok {
+			estimate = "0"
+		}
+		conditions, details := planProperties(n)
+		label, display := planNodeLabel(n)
+		row := Row{
+			ID:           len(rows) + 1,
+			Parent:       parent,
+			Depth:        depth,
+			Node:         strings.Repeat(" ", max(0, 6*(depth-1))) + arrowPrefix(depth) + display,
+			NodeType:     n.text("Node Type"),
+			label:        label,
+			Relationship: n.text("Subplan Name"),
+			Relation:     qualifiedName(n.text("Schema"), n.text("Relation Name")),
+			Index:        n.text("Index Name"),
+			StartupCost:  n.number("Startup Cost"),
+			TotalCost:    n.number("Total Cost"),
+			Rows:         estimate,
+			Width:        int64(math.Round(n.number("Plan Width"))),
+			Estimated:    true,
+			Conditions:   conditions,
+			Details:      details,
+			Output:       formatValue(n.fields["Output"]),
+		}
+		if row.Relationship == "" {
+			row.Relationship = n.text("Parent Relationship")
+		}
+		rows = append(rows, row)
+		for _, c := range n.children {
+			walk(c, row.ID, depth+1)
+		}
+	}
+	walk(root, 0, 0)
+
+	return rows
+}
+
+func arrowPrefix(depth int) string {
+	if depth == 0 {
+		return ""
+	}
+	return "->  "
+}
+
+// nodeLabel names a node the way psql prints it, for example "Parallel Index Scan Backward using orders_pkey on
+// app.orders o".
+func nodeLabel(n *planNode) string {
+	_, display := planNodeLabel(n)
+	return display
+}
+
+func planNodeLabel(n *planNode) (planLabel, string) {
+	label := planLabel{name: nodeName(n)}
+	if n.flag("Async Capable") {
+		label.name = "Async " + label.name
+	}
+	if n.flag("Parallel Aware") {
+		label.name = "Parallel " + label.name
+	}
+
+	bitmapIndex := n.text("Node Type") == "Bitmap Index Scan"
+	if index := n.text("Index Name"); index != "" {
+		label.index = quoteIdent(index)
+		if !bitmapIndex && n.text("Scan Direction") == "Backward" {
+			label.name += " Backward"
+		}
+	}
+
+	var object string
+	for _, key := range scanObjectKeys {
+		if object = n.text(key); object != "" {
+			label.object = quoteIdent(object)
+			if schema := n.text("Schema"); schema != "" {
+				label.object = quoteIdent(schema) + "." + label.object
+			}
+			break
+		}
+	}
+	alias, hasAlias := n.fields["Alias"]
+	aliasText, _ := alias.(string)
+	if !bitmapIndex {
+		label.alias = aliasText
+		if !hasAlias {
+			label.alias = object
+		}
+	}
+
+	display := label.physicalText()
+	if hasAlias && (object == "" || aliasText != object) {
+		if object == "" {
+			display += " on "
+		} else {
+			display += " "
+		}
+		display += quoteIdent(aliasText)
+	}
+	return label, display
+}
+
+// nodeName is the node type with what psql folds into it: aggregate strategy and mode, join type, set operation,
+// foreign operation and custom scan provider.
+func nodeName(n *planNode) string {
+	nodeType := n.text("Node Type")
+	switch nodeType {
+	case "Aggregate":
+		name := "Aggregate"
+		switch n.text("Strategy") {
+		case "Sorted":
+			name = "GroupAggregate"
+		case "Hashed":
+			name = "HashAggregate"
+		case "Mixed":
+			name = "MixedAggregate"
+		}
+		if mode := n.text("Partial Mode"); mode == "Partial" || mode == "Finalize" {
+			name = mode + " " + name
+		}
+		return name
+	case "SetOp":
+		name := "SetOp"
+		if n.text("Strategy") == "Hashed" {
+			name = "HashSetOp"
+		}
+		if cmd := n.text("Command"); cmd != "" {
+			name += " " + cmd
+		}
+		return name
+	case "Foreign Scan":
+		if op := n.text("Operation"); op != "" && op != "Select" {
+			return "Foreign " + op
+		}
+	case "Custom Scan":
+		if provider := n.text("Custom Plan Provider"); provider != "" {
+			return "Custom Scan (" + provider + ")"
+		}
+	case "Nested Loop", "Merge Join", "Hash Join":
+		if jt := n.text("Join Type"); jt != "" && jt != "Inner" {
+			return strings.TrimSuffix(nodeType, " Join") + " " + jt + " Join"
+		}
+	}
+	return nodeType
+}
+
+// scanObjectKeys name what a scan reads; at most one is present.
+var scanObjectKeys = []string{"Relation Name", "Function Name", "CTE Name", "Tuplestore Name", "Table Function Name"}
+
+func qualifiedName(schema, name string) string {
+	if schema == "" || name == "" {
+		return name
+	}
+	return schema + "." + name
+}
+
+// quoteIdent quotes a name that is not a plain lower-case identifier, like quote_identifier() without the keyword
+// check.
+func quoteIdent(name string) string {
+	plain := name != "" && !isDigit(name[0])
+	for i := 0; plain && i < len(name); i++ {
+		c := name[i]
+		plain = c >= 'a' && c <= 'z' || isDigit(c) || c == '_'
+	}
+	if plain {
+		return name
+	}
+	return `"` + strings.ReplaceAll(name, `"`, `""`) + `"`
+}
+
+// displayedPlanKeys lists the properties shown by the label or by their own columns.
+var displayedPlanKeys = func() map[string]bool {
+	keys := map[string]bool{
+		"Node Type": true, "Strategy": true, "Partial Mode": true, "Operation": true, "Parent Relationship": true,
+		"Subplan Name": true, "Custom Plan Provider": true, "Parallel Aware": true, "Async Capable": true,
+		"Startup Cost": true, "Total Cost": true, "Plan Rows": true, "Plan Width": true, "Output": true,
+		"Schema": true, "Alias": true, "Index Name": true, "Scan Direction": true, "Join Type": true, "Command": true,
+	}
+	for _, key := range scanObjectKeys {
+		keys[key] = true
+	}
+	return keys
+}()
+
+// isConditionKey matches the expressions that decide which rows a node returns: "Index Cond", "Hash Cond",
+// "Filter", "Join Filter", "One-Time Filter", "Run Condition" and similar. EXPLAIN ANALYZE counts such as
+// "Rows Removed by Filter" are details.
+func isConditionKey(key string) bool {
+	if strings.HasPrefix(key, "Rows Removed by ") {
+		return false
+	}
+	return key == "Filter" || key == "Run Condition" || strings.HasSuffix(key, " Cond") ||
+		strings.HasSuffix(key, " Filter")
+}
+
+// planProperties formats conditions and details as sorted "Key: value" pairs.
+func planProperties(n *planNode) (string, string) {
+	conditions, details := nodeProperties(n)
+	return strings.Join(conditions, "; "), strings.Join(details, "; ")
+}
+
+// nodeProperties returns the conditions and details of a node as sorted "Key: value" pairs.
+func nodeProperties(n *planNode) (conditions, details []string) {
+	for key, value := range n.fields {
+		condition := isConditionKey(key)
+		if !condition && displayedPlanKeys[key] {
+			continue
+		}
+		formatted := formatValue(value)
+		if formatted == "" {
+			continue
+		}
+		pair := key + ": " + formatted
+		if condition {
+			conditions = append(conditions, pair)
+		} else {
+			details = append(details, pair)
+		}
+	}
+	slices.Sort(conditions)
+	slices.Sort(details)
+	return conditions, details
+}
+
+func formatValue(v any) string {
+	switch v := v.(type) {
+	case nil:
+		return ""
+	case string:
+		return v
+	case json.Number:
+		return v.String()
+	case bool:
+		if v {
+			return "true"
+		}
+		return "false"
+	case []any:
+		items := make([]string, 0, len(v))
+		for _, item := range v {
+			items = append(items, formatValue(item))
+		}
+		return strings.Join(items, ", ")
+	default:
+		b, err := json.Marshal(v)
+		if err != nil {
+			return fmt.Sprint(v)
+		}
+		return string(b)
+	}
+}

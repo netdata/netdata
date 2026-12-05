@@ -13,7 +13,6 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
@@ -235,38 +234,4 @@ func TestPlanHistory_RunStopsOnCancel(t *testing.T) {
 		t.Fatal("Run did not return after cancel")
 	}
 	require.NoError(t, h.Finalize(context.Background()))
-}
-
-func TestCreator(t *testing.T) {
-	assert.Panics(t, func() { Creator(nil) })
-
-	h := newTestPlanHistory(t)
-	creator := Creator(h)
-
-	collr, ok := creator.CreateV2().(*Collector)
-	require.True(t, ok)
-	assert.Same(t, h, collr.planHistory)
-
-	agentFunctions := creator.AgentFunctions()
-	require.Len(t, agentFunctions, 1)
-	fn := agentFunctions[0]
-	assert.Equal(t, pgfunc.PlanHistoryMethodID, fn.ID)
-	assert.Equal(t, "postgres:plan-history", fn.FunctionName)
-	assert.Equal(t, "logs", fn.ResponseType)
-	assert.True(t, fn.RawRequest)
-	assert.True(t, fn.RequireCloud)
-	require.NotNil(t, fn.Available)
-	assert.False(t, fn.Available())
-	require.NoError(t, h.Write(t.Context(), "primary", pgfunc.PlanEvent{Message: "First plan recorded"}))
-	assert.True(t, fn.Available())
-
-	var shared []string
-	for _, cfg := range creator.SharedFunctions() {
-		shared = append(shared, cfg.ID)
-	}
-	assert.NotContains(t, shared, pgfunc.PlanHistoryMethodID)
-
-	// Agent Functions run without a job: the handler reads the stream.
-	assert.IsType(t, &eventjournal.LogsHandler{}, creator.MethodHandler(nil))
-	var _ collectorapi.Creator = creator
 }

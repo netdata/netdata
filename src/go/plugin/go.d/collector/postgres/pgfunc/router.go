@@ -10,7 +10,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
@@ -110,15 +109,6 @@ func (r *Router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, 
 	}
 }
 
-// forgetQueryStats drops the detected query statistics source and its view columns, so the next call detects them
-// again.
-func (r *Router) forgetQueryStats() {
-	r.mu.Lock()
-	r.statsSource = queryStatsSource{}
-	clear(r.statsColumns)
-	r.mu.Unlock()
-}
-
 // version returns the server version number (for example 170002), querying it on first use.
 func (r *Router) version(ctx context.Context, db Queryer) (int, error) {
 	r.mu.RLock()
@@ -145,39 +135,6 @@ func readServerVersion(ctx context.Context, db Queryer) (int, error) {
 	var version int
 	err := db.QueryRowContext(ctx, serverVersionSQL).Scan(&version)
 	return version, err
-}
-
-const sqlStateQueryCanceled = "57014"
-
-func (t functionTimeout) queryError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
-	if resp := t.interruption(ctx, err); resp != nil {
-		return resp
-	}
-	return funcapi.InternalErrorResponse("%s: %v", fmt.Sprintf(format, args...), err)
-}
-
-// The request context takes precedence over the driver's account of an interrupted query.
-func (t functionTimeout) interruption(ctx context.Context, err error) *funcapi.FunctionResponse {
-	if ctxErr := ctx.Err(); ctxErr != nil {
-		err = ctxErr
-	}
-	if errors.Is(err, context.DeadlineExceeded) {
-		return t.timedOut()
-	}
-	if errors.Is(err, context.Canceled) {
-		return funcapi.ErrorResponse(499, "query canceled")
-	}
-	var pgErr *pgconn.PgError
-	if errors.As(err, &pgErr) && pgErr.Code == sqlStateQueryCanceled {
-		return funcapi.ErrorResponse(504, "PostgreSQL canceled the query. %s", pgErr.Message)
-	}
-	return nil
-}
-
-// timedOut is the response to a query stopped by the Function timeout or the request deadline.
-func (t functionTimeout) timedOut() *funcapi.FunctionResponse {
-	return funcapi.ErrorResponse(504,
-		"query timed out: the Function timeout is %s (%s), but the request deadline may be shorter", t.value, t.option)
 }
 
 const (

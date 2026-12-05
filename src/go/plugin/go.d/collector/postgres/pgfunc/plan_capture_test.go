@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -165,9 +166,9 @@ func (l *eventLog) run(
 
 func genericJoinPlan(t *testing.T, fixture string) (plan, fingerprint string) {
 	t.Helper()
-	parsed, err := parseExplainJSON([]byte(fixture))
+	parsed, err := explain.ParseJSON([]byte(fixture))
 	require.NoError(t, err)
-	return renderPlanText(parsed.root), planFingerprint(planRows(parsed.root))
+	return parsed.Text(), explain.Fingerprint(parsed.Rows())
 }
 
 func genericEvent(now time.Time, event, plan, fingerprint, previous string) PlanEvent {
@@ -583,7 +584,7 @@ func pgsmCaptureStatement() providerStatement {
 }
 
 func recordedEvent(now time.Time, source, event, text, previous, planID string, calls int64, total float64) PlanEvent {
-	fingerprint := planFingerprint(parseTextPlan(text))
+	fingerprint := explain.Fingerprint(explain.ParseText(text))
 	verb, was := "in use", ""
 	if event == PlanEventChanged {
 		verb, was = "changed to", ", was "+previous
@@ -613,8 +614,8 @@ func TestPlanCapture_PgStatMonitorEvents(t *testing.T) {
 	capture := pt.router.NewPlanCapture()
 	var log eventLog
 	stmt := pgsmCaptureStatement()
-	indexOnlyFP := planFingerprint(parseTextPlan(captureIndexOnly))
-	require.Equal(t, indexOnlyFP, planFingerprint(parseTextPlan(captureIndexOnlyOther)))
+	indexOnlyFP := explain.Fingerprint(explain.ParseText(captureIndexOnly))
+	require.Equal(t, indexOnlyFP, explain.Fingerprint(explain.ParseText(captureIndexOnlyOther)))
 
 	seen := func(n int) time.Time { return seenAt.Add(time.Duration(n) * time.Minute) }
 	at := func(n int) time.Time { return captureAt.Add(time.Duration(n) * captureRound) }
@@ -714,7 +715,7 @@ func TestPlanCapture_PgStatMonitorEvents(t *testing.T) {
 			},
 			want: []PlanEvent{
 				recordedEvent(confirm.Add(captureRound), PlanSourcePgStatMonitor, PlanEventChanged, captureSeqScan,
-					planFingerprint(parseTextPlan(captureBitmap)), "11", 1, 1),
+					explain.Fingerprint(explain.ParseText(captureBitmap)), "11", 1, 1),
 			},
 		},
 	}
@@ -769,7 +770,7 @@ func TestPlanCapture_PgStatMonitorCutText(t *testing.T) {
 			seen:      seenAt,
 			text:      cut,
 			withText:  true,
-			textBytes: pgsmPlanTextLimit,
+			textBytes: explain.PgsmPlanTextLimit,
 		},
 	)
 	_, events := log.run(t, capture, captureAt, captureJoinID)
@@ -780,7 +781,7 @@ func TestPlanCapture_PgStatMonitorCutText(t *testing.T) {
 	covered := `Aggregate
   ->  Bitmap Heap Scan on p3_orders
         Recheck Cond: (customer = 700)`
-	assert.Equal(t, planFingerprint(parseTextPlan(covered)), events[0].Fingerprint)
+	assert.Equal(t, explain.Fingerprint(explain.ParseText(covered)), events[0].Fingerprint)
 }
 
 func TestPlanCapture_AuroraFirstRead(t *testing.T) {
@@ -864,7 +865,7 @@ func TestPlanCapture_RecordedEventPlanText(t *testing.T) {
 	capture := pt.router.NewPlanCapture()
 	var log eventLog
 	stmt := pgsmCaptureStatement()
-	require.Equal(t, planFingerprint(parseTextPlan(captureIndexOnly)), planFingerprint(parseTextPlan(captureIndexOnlyOther)))
+	require.Equal(t, explain.Fingerprint(explain.ParseText(captureIndexOnly)), explain.Fingerprint(explain.ParseText(captureIndexOnlyOther)))
 
 	pt.expectPgsmCapture(stmt, []string{},
 		capturePlan{id: "7", calls: 10, totalTime: 50, seen: seenAt, text: captureIndexOnly, withText: true})

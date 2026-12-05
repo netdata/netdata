@@ -3,7 +3,6 @@
 package pgfunc
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -41,17 +40,6 @@ type Config struct {
 }
 
 const defaultTopQueriesLimit = 500
-
-// functionTimeout bounds one Function request and names the option that sets it.
-type functionTimeout struct {
-	option string
-	value  time.Duration
-}
-
-// String says what the timeout is and which option sets it.
-func (t functionTimeout) String() string {
-	return fmt.Sprintf("the Function timeout is %s (%s)", t.value, t.option)
-}
 
 func (c Config) topQueriesTimeout() functionTimeout {
 	if c.Functions.TopQueries.Timeout == 0 {

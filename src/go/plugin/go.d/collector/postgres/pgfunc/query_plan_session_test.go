@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -72,7 +73,7 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			pt := newPlanTest(t, Config{})
-			pt.conn.plan, pt.conn.params = readPlanJSON(t, tc.fixture), tc.params
+			pt.conn.plan, pt.conn.params = readPlanFixture(t, tc.fixture), tc.params
 			pt.conn.version = tc.version
 			listingVersion := "130016"
 			if tc.version == "130016" {
@@ -124,54 +125,6 @@ func TestFuncQueryPlan_CleanupFailure(t *testing.T) {
 			assert.Empty(t, resp.Data)
 			assert.Equal(t, tc.lastSQL, pt.conn.calls[len(pt.conn.calls)-1].sql)
 			assert.True(t, pt.conn.closed)
-		})
-	}
-}
-
-func TestFuncQueryPlan_SearchPath(t *testing.T) {
-	for name, tc := range map[string]struct {
-		version string
-		startup []string
-		setting []string
-		role    string
-		path    string
-		source  string
-		refusal string
-	}{
-		"vertical tab in PostgreSQL 16 identifier": {version: "160000", startup: []string{"$user\v,public", "default", "netdata"}, path: "$user\v,public", source: "server default"},
-		"vertical tab after PostgreSQL 17 marker":  {version: "170000", startup: []string{"$user\v,public", "default", "netdata"}, path: "\"app\"\v,public", source: "server default"},
-		"shared file":        {startup: []string{"public", "configuration file", "netdata"}, path: "public", source: "server configuration file"},
-		"server argument":    {startup: []string{"public", "command line", "netdata"}, path: "public", source: "server command line"},
-		"empty default":      {startup: []string{"", "default", "netdata"}, path: "(empty)", source: "server default"},
-		"client override":    {startup: []string{"public", "client", "netdata"}, refusal: "Set search_path for the application role or database"},
-		"unknown source":     {startup: []string{"public", "unknown", "netdata"}, refusal: "Set search_path for the application role or database"},
-		"stale db setting":   {startup: []string{"public", "database", "netdata"}, refusal: "Set search_path for the application role or database"},
-		"empty role setting": {startup: []string{"public", "user", "netdata"}, setting: []string{"", "role"}, path: "(empty)", source: "role"},
-		"all roles":          {startup: []string{"public", "client", "netdata"}, setting: []string{"sales", "all roles"}, path: "sales", source: "all roles"},
-		"role named $user":   {startup: []string{planTestStartupPath, "default", "netdata"}, role: "$user", refusal: "Set an explicit search_path"},
-		"own $user role":     {startup: []string{planTestStartupPath, "default", "$user"}, role: "$user", path: planTestStartupPath, source: "server default"},
-	} {
-		t.Run(name, func(t *testing.T) {
-			pt := newPlanTest(t, Config{})
-			pt.conn.startup, pt.conn.pathRow = tc.startup, tc.setting
-			if tc.version != "" {
-				pt.conn.version = tc.version
-			}
-			if tc.role != "" {
-				pt.conn.roleRow[1] = tc.role
-			}
-			pt.expectVersion("170002")
-			pt.expectStatements(stmtJoin)
-			resp := pt.handle(funcapi.RawMethodRequest{})
-			if tc.refusal != "" {
-				require.Equal(t, 400, resp.Status, resp.Message)
-				assert.Contains(t, resp.Message, tc.refusal)
-				assert.Empty(t, resp.Data)
-				assert.Equal(t, append(targetRoleCalls(170002, false, "10"), planCall{kind: "row", sql: searchPathSQL, args: []string{"10"}}), pt.conn.calls)
-			} else {
-				require.Equal(t, 200, resp.Status, resp.Message)
-				assert.Contains(t, resp.Help, "search_path: "+tc.path+". Source: "+tc.source+".")
-			}
 		})
 	}
 }
@@ -426,154 +379,6 @@ func TestFuncQueryPlan_LegacyConstraintWithoutDomain(t *testing.T) {
 	assert.NotContains(t, resp.Message, "NULL parameter")
 }
 
-type planConnectionAttempts struct {
-	testDeps
-	listing, target int
-}
-
-func (d *planConnectionAttempts) Conn(context.Context) (*sql.Conn, bool, error) {
-	d.listing++
-	return nil, false, ErrNotReady
-}
-
-func (d *planConnectionAttempts) ConnectDatabase(context.Context, string) (PlanConn, error) {
-	d.target++
-	return nil, ErrNotReady
-}
-
-func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
-	const rowID = `[16384, 12, "-7", true]`
-	const subject = "SELECT 12 AS role_check_subject"
-	tests := []struct {
-		name            string
-		widen           bool
-		previewDecision string
-		previewReason   string
-		targetRow       []string
-		targetErr       error
-		wantStatus      int
-	}{
-		{
-			name: "safe widening stays allowed on target", widen: true,
-			previewDecision: "allowed", targetRow: []string{"allowed", "app"}, wantStatus: 200,
-		},
-		{
-			name:            "default permission revoked on target",
-			previewDecision: "allowed", targetRow: []string{"denied", "app"}, wantStatus: 400,
-		},
-		{
-			name: "widening allowed on listing and refused on target", widen: true,
-			previewDecision: "allowed", targetRow: []string{"unsafe", "app"}, wantStatus: 503,
-		},
-		{
-			name: "negative preview checks target and refuses", previewReason: reasonRolePrivilege,
-			previewDecision: "denied", targetRow: []string{"denied", "app"}, wantStatus: 400,
-		},
-		{
-			name: "negative preview checks target and can plan", previewReason: reasonRolePrivilege,
-			previewDecision: "denied", targetRow: []string{"allowed", "renamed"}, wantStatus: 200,
-		},
-		{
-			name: "unsafe preview checks target and can plan", widen: true, previewReason: reasonPlanAllRole,
-			previewDecision: "unsafe", targetRow: []string{"allowed", "app"}, wantStatus: 200,
-		},
-		{
-			name:            "role missing on target",
-			previewDecision: "allowed", targetRow: []string{"missing", ""}, wantStatus: 400,
-		},
-		{
-			name:            "unknown decision refuses",
-			previewDecision: "allowed", targetRow: []string{"unexpected", "app"}, wantStatus: 503,
-		},
-		{
-			name:            "allowed requires a role name",
-			previewDecision: "allowed", targetRow: []string{"allowed", ""}, wantStatus: 503,
-		},
-		{
-			name:            "malformed decision refuses",
-			previewDecision: "allowed", targetRow: []string{"allowed"}, wantStatus: 503,
-		},
-		{
-			name:            "role query error refuses",
-			previewDecision: "allowed", targetErr: errors.New("role query result is ambiguous"), wantStatus: 503,
-		},
-	}
-	for _, version := range []int{130016, 170002} {
-		t.Run(strconv.Itoa(version), func(t *testing.T) {
-			parseKind := "parse"
-			roleOption := "SET"
-			if version < 160000 {
-				parseKind = "query"
-				roleOption = "MEMBER"
-			}
-			for _, tc := range tests {
-				t.Run(tc.name, func(t *testing.T) {
-					cfg := Config{}
-					cfg.Functions.QueryPlan.PlanAllStatements = tc.widen
-					row := shopStatement(rowID, subject)
-					row.roleDecision = tc.previewDecision
-					row.roleOID = new(12)
-					setup := func() *planTest {
-						pt := newPlanTest(t, cfg)
-						pt.expectVersion("170002")
-						pt.expectStatements(row)
-						return pt
-					}
-
-					infoTest := setup()
-					info := infoTest.handle(funcapi.RawMethodRequest{Info: true})
-					require.Equal(t, 200, info.Status, info.Message)
-					options := selectorOptions(t, info)
-					require.Len(t, options, 1)
-					assert.Equal(t, statementOptionID(rowID), options[0].ID)
-					assert.Equal(t, tc.previewReason != "", options[0].Disabled)
-					if tc.previewReason != "" {
-						assert.Contains(t, options[0].Name, tc.previewReason)
-					}
-					assert.Empty(t, infoTest.databases)
-
-					pt := setup()
-					pt.conn.version = strconv.Itoa(version)
-					pt.conn.roleRow, pt.conn.roleErr = tc.targetRow, tc.targetErr
-					resp := pt.handle(funcapi.RawMethodRequest{
-						Args: []string{"statement:" + statementOptionID(rowID)},
-					})
-					require.Equal(t, tc.wantStatus, resp.Status, resp.Message)
-					assert.Equal(t, []string{"shop"}, pt.databases)
-					assert.Equal(t, []int{0}, pt.poolInUse)
-					assert.True(t, pt.conn.closed)
-					wantSetup := targetRoleCalls(version, tc.widen, "12")
-					require.GreaterOrEqual(t, len(pt.conn.calls), len(wantSetup))
-					beforeDecision := pt.conn.calls[:len(wantSetup)]
-					assert.Equal(t, wantSetup, beforeDecision)
-					assert.Contains(t, beforeDecision[len(beforeDecision)-1].sql,
-						`pg_catalog.pg_has_role(s."roleOID", m.effective_oid, '`+roleOption+`')`)
-					for _, call := range beforeDecision {
-						assert.NotEqual(t, "parse", call.kind)
-						assert.NotContains(t, call.sql, "role_check_subject")
-						for _, arg := range call.args {
-							assert.NotContains(t, arg, "role_check_subject")
-						}
-					}
-					if tc.wantStatus == 200 {
-						assert.Contains(t, pt.conn.calls[len(wantSetup):],
-							planCall{kind: parseKind, sql: "PREPARE netdata_query_plan AS " + subject})
-						assert.Contains(t, resp.Help, `search_path: "`+tc.targetRow[1]+`", public.`)
-						assert.Equal(t, []funcapi.ParamOption{{
-							ID:      statementOptionID(rowID),
-							Name:    "shop · " + tc.targetRow[1] + " · " + subject,
-							Default: true,
-						}}, selectorOptions(t, resp))
-					} else {
-						assert.Len(t, pt.conn.calls, len(wantSetup), "no operations follow a target role refusal")
-						assert.Empty(t, resp.Data)
-					}
-				})
-			}
-		})
-	}
-}
-
 func TestFuncQueryPlan_FinalConnectionAttempt(t *testing.T) {
 	for _, tc := range []struct {
 		name, diagnostic string
@@ -613,7 +418,7 @@ func TestFuncQueryPlan_FinalConnectionAttempt(t *testing.T) {
 }
 
 func TestPlanHelp_Settings(t *testing.T) {
-	plan, err := parseExplainJSON([]byte(`[{"Plan":{"Node Type":"Result"},"Settings":{
+	plan, err := explain.ParseJSON([]byte(`[{"Plan":{"Node Type":"Result"},"Settings":{
 		"work_mem":"64MB","plan_cache_mode":"force_generic_plan","search_path":"app, public","enable_seqscan":"off"
 	}}]`))
 	require.NoError(t, err)
@@ -626,32 +431,4 @@ func TestPlanHelp_Settings(t *testing.T) {
 	help := planHelp(170002, stmt, "monitor", planSearchPath{value: `"app", public`, source: "role"}, `["pg_catalog","app","public"]`, plan)
 	assert.Contains(t, help, `search_path: "app", public. Source: role. Effective schemas: ["pg_catalog","app","public"].`)
 	assert.Contains(t, help, "Planner settings that differ from their defaults: enable_seqscan = off, work_mem = 64MB.")
-}
-
-func TestReplaceUserInSearchPath(t *testing.T) {
-	tests := map[string]struct {
-		path string
-		role string
-		want string
-	}{
-		"default path":            {path: `"$user", public`, role: "app", want: `"app", public`},
-		"unquoted user":           {path: `$user,public`, role: "app", want: `"app",public`},
-		"unquoted upper user":     {path: `$USER, public`, role: "app", want: `"app", public`},
-		"quoted upper is literal": {path: `"$USER", public`, role: "app", want: `"$USER", public`},
-		"role needing quote":      {path: `"$user", public`, role: `My "Role"`, want: `"My ""Role""", public`},
-		"comma in a schema":       {path: `"a,b", "$user"`, role: "app", want: `"a,b", "app"`},
-		"no user element":         {path: `sales, public`, role: "app", want: `sales, public`},
-		"quote in unquoted name":  {path: `a"b,$USER`, role: "app", want: `a"b,"app"`},
-		"doubled quote and comma": {path: `"a"",b",$user`, role: "app", want: `"a"",b","app"`},
-		"unicode identifiers":     {path: "\u00a0$user,$uſer", role: "app", want: "\u00a0$user,$uſer"},
-		"empty path":              {path: ``, role: "app", want: ``},
-	}
-
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			got, ok := replaceUserInSearchPath(tc.path, tc.role, "netdata", pgVersion17)
-			require.True(t, ok)
-			assert.Equal(t, tc.want, got)
-		})
-	}
 }

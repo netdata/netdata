@@ -14,33 +14,13 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
-// explain shows the statement's estimated generic plan.
-func (f *funcQueryPlan) explain(
-	ctx context.Context,
-	timeout functionTimeout,
-	selection *planSelection,
-) *funcapi.FunctionResponse {
-	stmt := selection.statement
-	generic, resp := f.router.planGeneric(ctx, timeout, stmt, selection.usedMetricsConnection)
-	if resp != nil {
-		return resp
-	}
-	cs := planColumnSet()
-	return &funcapi.FunctionResponse{
-		Status:            200,
-		Help:              planHelp(generic.version, stmt, generic.planningRole, generic.path, generic.schemas, generic.plan),
-		Columns:           cs.BuildColumns(),
-		Data:              planData(planRows(generic.plan.root)),
-		DefaultSortColumn: "rowId",
-	}
-}
-
 // genericPlan is a statement's estimated generic plan and the session PostgreSQL planned it in.
 type genericPlan struct {
-	plan         *explainPlan
+	plan         *explain.Plan
 	version      int
 	planningRole string
 	path         planSearchPath
@@ -191,7 +171,7 @@ func readPlanStartup(
 // protocol to require a single statement: parse PREPARE on PostgreSQL 16+, or run PREPARE on 12–15.
 func readExplainPlan(
 	ctx context.Context, conn PlanConn, timeout functionTimeout, version int, statementSQL string,
-) (*explainPlan, *funcapi.FunctionResponse) {
+) (*explain.Plan, *funcapi.FunctionResponse) {
 	prepare := "PREPARE " + preparedPlanName + " AS " + statementSQL
 	var out []string
 	var err error
@@ -209,11 +189,11 @@ func readExplainPlan(
 	if len(out) != 1 {
 		return nil, funcapi.InternalErrorResponse("EXPLAIN returned %d rows, want 1", len(out))
 	}
-	plan, err := parseExplainJSON([]byte(out[0]))
+	plan, err := explain.ParseJSON([]byte(out[0]))
 	if err != nil {
 		return nil, funcapi.InternalErrorResponse("%v", err)
 	}
-	if reason := plan.refusalReason(version); reason != "" {
+	if reason := planRefusal(plan.Inspect(), version); reason != "" {
 		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reason)
 	}
 	return plan, nil
@@ -277,22 +257,6 @@ func explainPrepared(ctx context.Context, conn PlanConn, prepare string) ([]stri
 // Legacy EXPLAIN EXECUTE can fail a domain constraint when it supplies NULL for a parameter.
 var errLegacyPlanConstraint = errors.New("PostgreSQL reported a domain constraint while planning with NULL parameter values")
 
-// An unverifiable target is unavailable. Preserve the shared cancellation and timeout responses.
-func (t functionTimeout) verificationError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
-	resp := t.queryError(ctx, err, format, args...)
-	if resp.Status == 500 {
-		resp.Status = 503
-	}
-	return resp
-}
-
-// SQLSTATE codes a plan request maps to its own statuses.
-const (
-	sqlStateTooManyConnections = "53300"
-	sqlStateLockNotAvailable   = "55P03"
-	sqlStateUnknownDatabase    = "3D000"
-)
-
 // planError maps a failed PREPARE or EXPLAIN of the statement: statement and privilege errors are the statement's
 // (400), and a lock wait past lock_timeout is a busy table (503). Other errors follow queryError.
 func planError(
@@ -318,32 +282,8 @@ func planError(
 	return timeout.queryError(ctx, err, format, args...)
 }
 
-// A transaction pooler may acquire the real backend only when it receives BEGIN.
-func (t functionTimeout) targetAcquisitionError(ctx context.Context, err error, database, operation string) *funcapi.FunctionResponse {
-	cause := err
-	var connectErr *pgconn.ConnectError
-	if errors.As(err, &connectErr) {
-		// pgx joins failed endpoint attempts in order. Classify the last and keep the full diagnostic.
-		var attempts interface{ Unwrap() []error }
-		if errors.As(connectErr.Unwrap(), &attempts) {
-			if all := attempts.Unwrap(); len(all) > 0 {
-				cause = all[len(all)-1]
-			}
-		}
-	}
-	if resp := t.interruption(ctx, cause); resp != nil {
-		return resp
-	}
-	var pgErr *pgconn.PgError
-	if errors.As(cause, &pgErr) && pgErr.Code == sqlStateTooManyConnections {
-		return funcapi.ErrorResponse(503, "the server refused a connection to database %q because of a "+
-			"connection limit; a query plan needs one connection besides the metrics connection", database)
-	}
-	return funcapi.InternalErrorResponse("%s %q: %v", operation, database, err)
-}
-
 // planHelp describes the plan: what it is, the statement, and what it was planned with.
-func planHelp(version int, stmt *planStatement, planningRole string, path planSearchPath, schemas string, plan *explainPlan) string {
+func planHelp(version int, stmt *planStatement, planningRole string, path planSearchPath, schemas string, plan *explain.Plan) string {
 	route := "EXPLAIN (GENERIC_PLAN)"
 	if version < pgVersion16 {
 		route = "PREPARE with plan_cache_mode = force_generic_plan"
@@ -362,9 +302,9 @@ func planHelp(version int, stmt *planStatement, planningRole string, path planSe
 
 	// The plan session sets plan_cache_mode and search_path itself; the route and the line above name them.
 	var settings []string
-	for key, value := range plan.settings {
+	for key, value := range plan.Settings() {
 		if key != "plan_cache_mode" && key != "search_path" {
-			settings = append(settings, key+" = "+formatValue(value))
+			settings = append(settings, key+" = "+value)
 		}
 	}
 	if len(settings) > 0 {
