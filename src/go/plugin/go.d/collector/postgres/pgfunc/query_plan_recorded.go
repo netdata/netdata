@@ -563,7 +563,7 @@ func recordedPlanHelp(request *queryPlanRequest, rows []explain.Row, truncated b
 // decide whether it has estimated costs, measurements of one execution, both or neither.
 func auroraCaptureContent(rows []explain.Row) string {
 	estimated := slices.ContainsFunc(rows, func(r explain.Row) bool { return r.Estimated })
-	measured := slices.ContainsFunc(rows, func(r explain.Row) bool { return strings.HasPrefix(r.Details, "Actual: ") })
+	measured := slices.ContainsFunc(rows, explain.Row.Measured)
 	switch {
 	case estimated && measured:
 		return "with estimated costs and the EXPLAIN ANALYZE measurements of one execution"

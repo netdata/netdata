@@ -202,9 +202,9 @@ func parseTextNode(line, label string, id, parent, depth int) Row {
 			row.Estimated = true
 		}
 		if m := textPlanActual.FindStringSubmatch(suffix); m != nil {
-			row.Details = "Actual: " + m[1]
+			row.Details = measuredPrefix + m[1]
 		} else if strings.Contains(suffix, "(never executed)") {
-			row.Details = "Actual: never executed"
+			row.Details = measuredPrefix + "never executed"
 		}
 	}
 	row.identity, row.Index, row.Relation = textPlanTarget(label)

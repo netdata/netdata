@@ -72,6 +72,12 @@ type Row struct {
 	Output       string
 }
 
+// measuredPrefix starts the details of a text plan node whose line carries EXPLAIN ANALYZE measurements.
+const measuredPrefix = "Actual: "
+
+// Measured reports whether the node line of a text plan carries EXPLAIN ANALYZE measurements.
+func (r Row) Measured() bool { return strings.HasPrefix(r.Details, measuredPrefix) }
+
 // planRows flattens the plan depth first, in psql order.
 func planRows(root *planNode) []Row {
 	var rows []Row
