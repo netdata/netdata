@@ -156,6 +156,19 @@ At the TCP direction limit, packet-level tests also checked a query carried on t
 
 In five interleaved local runs per revision, the median persistent-connection benchmark took 275.6 ns per query/reply pair on the parent and 288.1 ns on the fix, a difference of 12.5 ns. Both used 48 bytes and two allocations per pair. The benchmark used in-memory packets and `GOMAXPROCS=1`. [TCP correlation benchmark](internal/dns/tcp_bench_test.go)
 
+#### Reset ownership after a same-port DNS reconnect
+
+On `6321fc0aee` (#25234), the reset handler treats a reset matching the addresses and ports as belonging to the current connection and clears that association. If an old reset is processed while the retry is outstanding, the code and component results predict two timeout rows. The old query expires once as expected. The new query also expires, losing its successful reply and latency. [TCP reader](internal/dns/tcp.go) · [DNS tracker](internal/dns/tracker.go)
+
+In the same-port reconnect control, both requests used the same DNS ID and question. The old request arrived at 0.1 s, the retry at 1.1 s and the reply at 1.2 s. The packet-level control passed with the opening SYN captured or missed. Separate tests of the transaction tracker measured the effect of losing the retry's connection identity.
+
+| Connection identity supplied with the reply | Old query | New query |
+| --- | --- | --- |
+| Retry’s identity | 1 timeout at 5.1 s | 1 OK at 1.2 s, 100 ms from the retry |
+| Different or unavailable identity | 1 timeout at 5.1 s | 1 timeout at 6.1 s, 0 OK |
+
+Repeated snapshots after both deadlines showed exactly two rows in each case. A separate current-connection reset control verified that clearing the lookup leaves the pending question on its original deadline, both with TCP reassembly and with packet-aligned DNS decoding. Each saved Debian capture contained 26 endpoint-confirmed responses on ten distinct connections, with zero resets or tuple reopens. Direct packet-replay verification of the delayed-reset case remains open. [Packet-level controls](internal/dns/tcp_packet_test.go)
+
 #### Large DNS replies with a nearly full out-of-order queue
 
 On `5ab0c7a820` in #25234, the reader returned all six large replies and their six same-connection follow-ups exactly once at measured depths of 63 and 64 queued ranges. The Debian endpoint records supplied the expected outcomes. All 26 captured response payloads matched the SHA-256 digests recorded by the client.
