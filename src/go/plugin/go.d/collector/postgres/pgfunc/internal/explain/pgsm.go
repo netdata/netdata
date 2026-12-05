@@ -35,7 +35,7 @@ func PgsmFingerprintText(text string, truncated bool) string {
 		lines = lines[:len(lines)-1]
 		last := 0
 		for i := 1; i < len(lines); i++ {
-			if isTextPlanNodeLine(lines[i]) {
+			if isChildNodeLine(lines[i]) {
 				last = i
 			}
 		}
@@ -52,7 +52,7 @@ func PgsmFingerprintText(text string, truncated bool) string {
 	size, end := 0, 0                    // end is the line after the last node that fits
 	for start := 0; start < len(lines); {
 		next := start + 1
-		for next < len(lines) && !isTextPlanNodeLine(lines[next]) {
+		for next < len(lines) && !isChildNodeLine(lines[next]) {
 			next++
 		}
 		node := openNode{
@@ -70,8 +70,8 @@ func PgsmFingerprintText(text string, truncated bool) string {
 				node.counted = false // the shape counted the member's lines
 			}
 		}
-		label := parsePlanLabel(lines[start])
-		if node.counted && isAppendNode(label.name) {
+		identity := textLineIdentity(lines[start])
+		if node.counted && isAppendNode(identity.name) {
 			node.members = make(pgsmMemberSet)
 		}
 		open = append(open, node)
@@ -80,7 +80,7 @@ func PgsmFingerprintText(text string, truncated bool) string {
 			// Count the printed layout and the physical object/index, with no charge for a scan alias.
 			// In property lines every column qualifier occupies one byte regardless of its spelling.
 			prefix := len(lines[start]) - len(strings.TrimPrefix(strings.TrimLeft(lines[start], " "), "->  "))
-			size += prefix + len(label.physicalText()) + 1
+			size += prefix + len(identity.physicalText()) + 1
 			for _, line := range lines[start+1 : next] {
 				size += len(normalizePlanExpr(line, func(string) string { return "r" })) + 1
 			}
@@ -89,7 +89,7 @@ func PgsmFingerprintText(text string, truncated bool) string {
 			break // this node does not fit
 		}
 		if node.counted {
-			outer.bind(label.alias)
+			outer.bind(identity.alias)
 		}
 		end, start = next, next
 	}
@@ -127,8 +127,8 @@ func pgsmMemberShape(lines []string, col int, outer *scanBindings) (json.RawMess
 		if end > 0 && indent <= col {
 			break // a sibling, or a line of an ancestor
 		}
-		if end == 0 || isTextPlanNodeLine(line) {
-			sizes = append(sizes, indent+len(parsePlanLabel(line).name)+1)
+		if end == 0 || isChildNodeLine(line) {
+			sizes = append(sizes, indent+len(textLineIdentity(line).name)+1)
 		} else {
 			sizes[len(sizes)-1] += len(normalizePlanExpr(line, omitQualifier)) + 1
 		}
@@ -137,7 +137,7 @@ func pgsmMemberShape(lines []string, col int, outer *scanBindings) (json.RawMess
 	return planShape(parseTextPlanLines(lines[:end]), outer.member(), sizes)
 }
 
-// isTextPlanNodeLine reports whether a line of a text plan starts a node below the top one.
-func isTextPlanNodeLine(line string) bool {
+// isChildNodeLine reports whether a line of a text plan starts a node below the top one.
+func isChildNodeLine(line string) bool {
 	return strings.HasPrefix(strings.TrimLeft(line, " "), "->  ")
 }

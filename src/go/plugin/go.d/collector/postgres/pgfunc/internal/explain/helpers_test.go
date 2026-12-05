@@ -33,7 +33,7 @@ func pgsmFingerprint(text string) string {
 func assertPlanTableRows(t *testing.T, want, got []Row) {
 	t.Helper()
 	for i := range got {
-		got[i].label = planLabel{}
+		got[i].identity = nodeIdentity{}
 	}
 	assert.Equal(t, want, got)
 }

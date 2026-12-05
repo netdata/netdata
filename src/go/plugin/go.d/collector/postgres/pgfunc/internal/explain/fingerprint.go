@@ -61,28 +61,28 @@ func planShape(rows []Row, root *scanBindings, nodeSizes []int) (json.RawMessage
 	for i, row := range rows {
 		children[row.Parent] = append(children[row.Parent], i)
 		scope := scopes[row.Parent]
-		if row.Parent != 0 && isAppendNode(rows[row.Parent-1].label.name) {
+		if row.Parent != 0 && isAppendNode(rows[row.Parent-1].identity.name) {
 			scope = scope.member()
 		}
-		scope.bind(row.label.alias)
+		scope.bind(row.identity.alias)
 		scopes[row.ID] = scope
 	}
 	var encode func(i int) (json.RawMessage, int)
 	encode = func(i int) (json.RawMessage, int) {
 		row := rows[i]
 		node := fingerprintNode{
-			Name:         row.label.name,
+			Name:         row.identity.name,
 			Relationship: normalizePlanExpr(row.Relationship, nil),
 		}
 		scope := scopes[row.ID]
-		node.Conditions = normalizePredicates(row.Conditions, scope.normalizePredicate)
+		node.Conditions = normalizeConditions(row.Conditions, scope.normalizeTerm)
 		if scope.outer == nil {
-			node.Object, node.Index = row.label.object, row.label.index
-		} else if row.label.baseName() == "Function Scan" {
+			node.Object, node.Index = row.identity.object, row.identity.index
+		} else if row.identity.baseName() == "Function Scan" {
 			// JSON identifies the function independently of aliases and physical partitions.
-			node.Object = row.label.object
+			node.Object = row.identity.object
 		}
-		isAppend := isAppendNode(row.label.name)
+		isAppend := isAppendNode(row.identity.name)
 		var size int
 		var charged pgsmMemberSet
 		if nodeSizes != nil {
@@ -134,7 +134,7 @@ func (bindings *scanBindings) bind(alias string) {
 	bindings.names[alias] = fmt.Sprintf("%s%d", bindings.prefix, len(bindings.names)+1)
 }
 
-func (bindings *scanBindings) normalizePredicate(s string) string {
+func (bindings *scanBindings) normalizeTerm(s string) string {
 	var unknown map[string]string
 	resolve := func(name string) string {
 		for scope := bindings; scope != nil; scope = scope.outer {

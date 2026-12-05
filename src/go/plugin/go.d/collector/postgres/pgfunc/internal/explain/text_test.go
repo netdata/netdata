@@ -233,7 +233,7 @@ func TestParseText_CutQuotedValue(t *testing.T) {
 	rows = ParseText(text)
 	require.Len(t, rows, 1)
 	assert.Equal(t, `first "`, rows[0].Relation)
-	assert.Equal(t, `"first """`, rows[0].label.object)
+	assert.Equal(t, `"first """`, rows[0].identity.object)
 }
 
 func TestParseText_QuotedProperties(t *testing.T) {
@@ -280,7 +280,7 @@ func TestParseText_CTERawName(t *testing.T) {
 	text = "\n  \nCTE Scan on \"" + name + "\"\n"
 	rows = ParseText(text)
 	require.Len(t, rows, 1)
-	assert.Equal(t, name, rows[0].label.alias)
+	assert.Equal(t, name, rows[0].identity.alias)
 }
 
 func TestParseText_MultilineCTEHeader(t *testing.T) {
@@ -296,7 +296,7 @@ func TestParseText_MultilineCTEHeader(t *testing.T) {
 			assert.Equal(t, "CTE "+name, rows[2].Relationship)
 			assert.Equal(t, rows[1].ID, rows[3].Parent)
 			assert.Empty(t, rows[3].Relationship)
-			assert.Equal(t, name, rows[3].label.alias)
+			assert.Equal(t, name, rows[3].identity.alias)
 		}
 	}
 

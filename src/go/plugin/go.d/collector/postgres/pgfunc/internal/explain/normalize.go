@@ -26,28 +26,28 @@ type qualifierResolver func(string) string
 // The expression may hold several "Key: expression" conditions joined by "; ". The resolver handles column qualifiers
 // independently from function and type qualifications. A nil resolver preserves the printed names.
 func normalizePlanExpr(s string, resolve qualifierResolver) string {
-	return normalizePredicates(s, func(predicate string) string {
-		return collapseConstants(replaceConstants(predicate, resolve))
+	return normalizeConditions(s, func(term string) string {
+		return collapseConstants(replaceConstants(term, resolve))
 	})
 }
 
-func normalizePredicates(s string, normalize func(string) string) string {
+func normalizeConditions(s string, normalize func(string) string) string {
 	if s == "" {
 		return ""
 	}
 	parts := splitPlanExpr(s, "; ")
 	if parts == nil {
-		return normalizePlanCondition(s, normalize)
+		return normalizeCondition(s, normalize)
 	}
 	for i, part := range parts {
-		parts[i] = normalizePlanCondition(part, normalize)
+		parts[i] = normalizeCondition(part, normalize)
 	}
 	return strings.Join(parts, "; ")
 }
 
-func normalizePlanCondition(s string, normalize func(string) string) string {
+func normalizeCondition(s string, normalize func(string) string) string {
 	var prefix string
-	if key, expr, ok := strings.Cut(s, ": "); ok && isTextPlanKey(key) {
+	if key, expr, ok := strings.Cut(s, ": "); ok && isPropertyKey(key) {
 		prefix, s = key+": ", expr
 	}
 	if len(s) >= 2 && s[0] == '(' && s[len(s)-1] == ')' {

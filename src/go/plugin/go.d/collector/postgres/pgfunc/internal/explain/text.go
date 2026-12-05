@@ -142,7 +142,7 @@ func parseTextPlanLines(lines []string) []Row {
 
 		if len(rows) == 0 {
 			label := strings.TrimPrefix(content, "->  ")
-			rows = append(rows, textPlanNode(line, label, 1, 0, 0))
+			rows = append(rows, parseTextNode(line, label, 1, 0, 0))
 			stack = append(stack, textPlanFrame{
 				row:     0,
 				propCol: col + len(content) - len(label) + 2,
@@ -157,7 +157,7 @@ func parseTextPlanLines(lines []string) []Row {
 
 		if label, ok := strings.CutPrefix(content, "->  "); ok {
 			parent := rows[top.row]
-			row := textPlanNode(line, label, len(rows)+1, parent.ID, parent.Depth+1)
+			row := parseTextNode(line, label, len(rows)+1, parent.ID, parent.Depth+1)
 			switch {
 			case top.header != "" && col > top.headerCol:
 				row.Relationship = top.header
@@ -181,8 +181,8 @@ func parseTextPlanLines(lines []string) []Row {
 	return rows
 }
 
-// textPlanNode reads one node line: label first, then optional estimates and measurements.
-func textPlanNode(line, label string, id, parent, depth int) Row {
+// parseTextNode reads one node line: label first, then optional estimates and measurements.
+func parseTextNode(line, label string, id, parent, depth int) Row {
 	row := Row{
 		ID:     id,
 		Parent: parent,
@@ -204,56 +204,56 @@ func textPlanNode(line, label string, id, parent, depth int) Row {
 			row.Details = "Actual: never executed"
 		}
 	}
-	row.label, row.Index, row.Relation = textPlanTarget(label)
-	row.NodeType = strings.TrimSuffix(row.label.name, " Backward")
+	row.identity, row.Index, row.Relation = textPlanTarget(label)
+	row.NodeType = strings.TrimSuffix(row.identity.name, " Backward")
 	return row
 }
 
-// parsePlanLabel reads the semantic label from a printed node line.
-func parsePlanLabel(line string) planLabel {
+// textLineIdentity reads the node identity from a printed node line.
+func textLineIdentity(line string) nodeIdentity {
 	line = strings.TrimPrefix(strings.TrimLeft(line, " "), "->  ")
 	line, _ = cutTextPlanSuffix(strings.TrimRight(line, " \t\r"))
-	label, _, _ := textPlanTarget(line)
-	return label
+	identity, _, _ := textPlanTarget(line)
+	return identity
 }
 
-// textPlanTarget reads the semantic label and the unquoted index and relation strings displayed in the table.
-func textPlanTarget(line string) (label planLabel, index, relation string) {
+// textPlanTarget reads the node identity and the unquoted index and relation strings displayed in the table.
+func textPlanTarget(line string) (identity nodeIdentity, index, relation string) {
 	name, target, hasTarget := cutUnquoted(line, " on ")
 	name, rawIndex, hasIndex := cutUnquoted(name, " using ")
-	label.name = name
+	identity.name = name
 	if hasIndex {
 		parsed, _ := cutPlanIdentifier(rawIndex)
-		label.index, index = parsed.canonical, parsed.display
+		identity.index, index = parsed.canonical, parsed.display
 	}
 	if !hasTarget {
-		return label, index, ""
+		return identity, index, ""
 	}
 	object, rest := cutPlanIdentifier(target)
-	base := label.baseName()
+	base := identity.baseName()
 	if base == "Bitmap Index Scan" {
-		label.index = object.canonical
-		return label, object.display, ""
+		identity.index = object.canonical
+		return identity, object.display, ""
 	}
 	switch base {
 	case "Result", "Subquery Scan", "Values Scan":
-		label.alias = object.last
-		return label, index, ""
+		identity.alias = object.last
+		return identity, index, ""
 	}
-	label.alias = object.last
+	identity.alias = object.last
 	if rest = strings.TrimLeft(rest, " "); rest != "" {
-		label.alias, _ = cutPlanIdentifierPart(rest)
+		identity.alias, _ = cutPlanIdentifierPart(rest)
 	}
 	// A bare Function Scan target can be the function or a ROWS FROM alias. Keep its
 	// binding in both spellings so adding an explicit alias cannot change the fingerprint.
 	if base == "Function Scan" {
-		return label, index, ""
+		return identity, index, ""
 	}
-	label.object = object.canonical
+	identity.object = object.canonical
 	if textPlanModifyNodes[base] || strings.HasSuffix(base, "Scan") && !textPlanNonRelationScans[base] {
 		relation = object.display
 	}
-	return label, index, relation
+	return identity, index, relation
 }
 
 type planIdentifier struct {
@@ -284,7 +284,7 @@ func cutPlanIdentifier(s string) (planIdentifier, string) {
 // addTextPlanProperty files a "Key: value" line under conditions, output or details, keeping the recorded order.
 func addTextPlanProperty(row *Row, line string) {
 	key, value, ok := strings.Cut(line, ": ")
-	if !ok || !isTextPlanKey(key) {
+	if !ok || !isPropertyKey(key) {
 		row.Details = joinPlanText(row.Details, line)
 		return
 	}
