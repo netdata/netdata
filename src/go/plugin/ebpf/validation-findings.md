@@ -228,6 +228,16 @@ We integrated the `sent` dimension of `cgroup.net_total_bandwidth` through its r
 
 The cgroup reader divides the published byte delta by the row interval on every poll. During the missed deadline the publication timestamp and PID rows stayed fixed, and the endpoints and kernel counters showed no additional payload. The reader continued reporting the previous transfer’s rate for six extra polls, until the writer published again. [Socket PID delta and interval](https://github.com/netdata/netdata/blob/37a1a067dc5a97d4613144c09624a62a02a64016/src/go/plugin/ebpf/collector/socket/pids.go#L33-L55) · [Cgroup PID aggregation](https://github.com/netdata/netdata/blob/37a1a067dc5a97d4613144c09624a62a02a64016/src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c#L21-L50) · [Bandwidth chart conversion](https://github.com/netdata/netdata/blob/37a1a067dc5a97d4613144c09624a62a02a64016/src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c#L139-L158)
 
+#### After expiring bandwidth from a delayed publication
+
+With the patched Agent at `dc6e176844`, **all four Debian trials charted 1 MiB**. We repeated the normal and delayed cases twice with the same Go writer and TCP workload. The endpoints, kernel PID counters and protected PID rows each confirmed 1,048,576 bytes per transfer. All four runs had six positive one-second samples. The raw chart inputs integrated to exactly 1,048,576 bytes and the stored rates to 1,048,575.975 bytes.
+
+The next publication arrived after 6.001 s and 6.000 s in the normal trials and after 11.653 s in both delayed trials. In each delayed trial, polls 7–12 reported zero outbound bandwidth while the protected snapshot still held the original 1 MiB row.
+
+The cgroup reader uses the monotonic timestamp copied with the shared snapshot. Once its age reaches a PID row’s socket interval, that row contributes zero sent and received bytes. This also applies if the PID first appears in the cgroup after expiry. A fresh publication with identical byte counts starts a new interval. The C regression failed on the parent reader and passed with the fix. [Cgroup reader regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c)
+
+The v6 timestamp belongs to the whole publication. When another module republishes a cached socket row, the reader sees the same bytes and interval it would see for a new socket sample with identical traffic. Such a publication can still extend the old rate. The Debian comparison used the socket collector as the sole publisher. [v6 socket row and snapshot header](../../../collectors/ebpf.plugin/ebpfgo.plugin/apps_ebpf_shared_pid_row.h) · [Development publisher’s retained samples](pidpublish/service.go)
+
 ## Recovery, framing and configuration
 
 | Check | Workload and independent reference | Finding |
