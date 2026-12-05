@@ -1367,13 +1367,13 @@ func (c *candidateController) prepareWake(name string, token candidateWakeToken,
 	return d, c.progress(d, now)
 }
 
-// prepareRearm prepares the record of a job whose held node was built with a
+// prepareRearm prepares the record of a job whose claim was resolved from a
 // vnode reshared since. A build in flight or an installed job decides its
 // own claim, and a waiting activation declares its vnode as a dependency, so
 // the vnode's notification wakes it to build again: nothing changes. A job
-// in automatic retry backoff builds now: its retries are due, and progress
-// starts the work as a due wake would, still gated by the provider's minimum
-// delay. Any other record, blocked or dormant, commits as it is, so its
+// in automatic retry backoff builds now: the retries it pursues are due (a
+// masked source keeps its deadline), and progress starts the work as a due
+// wake would, still gated by the provider's minimum delay. Any other record, blocked or dormant, commits as it is, so its
 // claim derivation turns the stale claim dormant; its block and wake stay.
 func (c *candidateController) prepareRearm(name string, now int64) (delta *candidateDelta, err error) {
 	defer c.finalizeRetryDelta(&delta, &err, now)
@@ -1388,8 +1388,9 @@ func (c *candidateController) prepareRearm(name string, now int64) (delta *candi
 		return d, nil
 	case candidateRetryWait:
 		var due []candidateKey
+		tier := r.recoveryTier()
 		for key, e := range r.entries() {
-			if e.HasDue && e.Due > now {
+			if e.HasDue && e.Due > now && r.recoveryEligible(key, tier) {
 				due = append(due, key)
 			}
 		}
@@ -1471,19 +1472,7 @@ func (c *candidateController) progress(d *candidateDelta, now int64) error {
 		d.Decision.Wake = r.Wake
 		return nil
 	}
-	if r.Scope == candidateSourceAlternatives && r.tierDirty {
-		r.owningTier = -1
-		for _, entry := range r.entries() {
-			if entry.SourceOwned && candidateAuthorized(r, entry.Key) && !entry.Rejected && entry.Candidate.Config.SourceTypePriority() > r.owningTier {
-				r.owningTier = entry.Candidate.Config.SourceTypePriority()
-			}
-		}
-		r.tierDirty = false
-	}
-	tier := r.owningTier
-	if r.DeferredSource != nil && r.Binding != nil {
-		tier = r.Binding.Config.SourceTypePriority()
-	}
+	tier := r.recoveryTier()
 	for {
 		for r.PassCursor < len(r.Pass) {
 			key := r.Pass[r.PassCursor]
@@ -1569,6 +1558,24 @@ func (c *candidateController) progress(d *candidateDelta, now int64) error {
 
 func (r *candidateRecord) recoveryOpen() bool {
 	return r.Enablement == candidateEnabled && !r.SearchClosed && r.Manual == candidateManualNone
+}
+
+// recoveryTier is the source priority whose entries the record retries
+// (recoveryEligible).
+func (r *candidateRecord) recoveryTier() int {
+	if r.Scope == candidateSourceAlternatives && r.tierDirty {
+		r.owningTier = -1
+		for _, entry := range r.entries() {
+			if entry.SourceOwned && candidateAuthorized(r, entry.Key) && !entry.Rejected && entry.Candidate.Config.SourceTypePriority() > r.owningTier {
+				r.owningTier = entry.Candidate.Config.SourceTypePriority()
+			}
+		}
+		r.tierDirty = false
+	}
+	if r.DeferredSource != nil && r.Binding != nil {
+		return r.Binding.Config.SourceTypePriority()
+	}
+	return r.owningTier
 }
 
 func (r *candidateRecord) recoveryEligible(key candidateKey, tier int) bool {
