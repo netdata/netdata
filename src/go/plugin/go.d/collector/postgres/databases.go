@@ -9,12 +9,12 @@ import (
 
 const connErrMax = 3
 
-func (c *Collector) doQueryQueryableDatabases() error {
-	q := queryQueryableDatabaseList()
+func (c *Collector) refreshSecondaryDatabases() error {
+	q := queryConnectableDatabases()
 
 	var dbs []string
-	err := c.doQuery(q, func(_, value string, _ bool) {
-		if c.dbSr != nil && c.dbSr.MatchString(value) {
+	err := c.queryRows(q, func(_, value string, _ bool) {
+		if c.dbSelector.MatchString(value) {
 			dbs = append(dbs, value)
 		}
 	})
@@ -90,16 +90,15 @@ func (c *Collector) warnDatabaseQuery(operation, dbname string, err error) {
 		Warningf("querying PostgreSQL %s in %s: %v", operation, target, err)
 }
 
-func (c *Collector) queryEachDatabase(operation string, query func(*sql.DB) error) error {
+func (c *Collector) queryEachDatabase(operation string, query func(*sql.DB) error) {
 	c.forEachDatabase(func(name string, db *sql.DB) {
 		if err := query(db); err != nil {
 			c.warnDatabaseQuery(operation, name, err)
 		}
 	})
-	return nil
 }
 
-func queryQueryableDatabaseList() string {
+func queryConnectableDatabases() string {
 	return `
 SELECT datname
 FROM pg_database

@@ -28,16 +28,16 @@ const (
 type recordedPlanKind int
 
 const (
-	recordedPlansNone recordedPlanKind = iota
-	recordedPlansPgStatMonitor
-	recordedPlansAurora
+	noRecorder recordedPlanKind = iota
+	pgStatMonitorRecorder
+	auroraRecorder
 )
 
-// recordedPlanSource is where the statistics provider records the plans that executions used.
-type recordedPlanSource struct {
+// planRecorder is where the statistics provider records the plans that executions used.
+type planRecorder struct {
 	kind         recordedPlanKind
 	note         string   // why a statement can lack recorded plans, for the help text
-	keys         []string // keys used to group statements from this source
+	keys         []string // keys used to group statements from this recorder
 	topLevelOnly bool     // charted statements on PostgreSQL 14+
 	view         string   // the qualified pg_stat_monitor view
 }
@@ -77,17 +77,17 @@ WHERE p.pronamespace = 'pg_catalog'::pg_catalog.regnamespace AND p.proname = 'au
 func detectRecordedPlans(
 	ctx context.Context,
 	tx *sql.Tx,
-	src queryStatsSource,
+	src statsView,
 	view map[string]bool,
-) (recordedPlanSource, error) {
-	if src.name == queryStatsSourcePgStatMonitor {
+) (planRecorder, error) {
+	if src.name == extPgStatMonitor {
 		if missing := missingColumns(view, pgsmPlanColumns); len(missing) > 0 {
-			return recordedPlanSource{
+			return planRecorder{
 				note: "The pg_stat_monitor view lacks the plan columns " + strings.Join(missing, ", ") + ".",
 			}, nil
 		}
-		return recordedPlanSource{
-			kind: recordedPlansPgStatMonitor,
+		return planRecorder{
+			kind: pgStatMonitorRecorder,
 			note: pgsmPlansNote,
 			view: src.qualifiedView(),
 		}, nil
@@ -95,7 +95,7 @@ func detectRecordedPlans(
 
 	rows, err := tx.QueryContext(ctx, auroraPlansFunctionSQL)
 	if err != nil {
-		return recordedPlanSource{}, err
+		return planRecorder{}, err
 	}
 	defer func() { _ = rows.Close() }()
 	var found, canExecute bool
@@ -104,7 +104,7 @@ func detectRecordedPlans(
 	for rows.Next() {
 		var name sql.NullString
 		if err := rows.Scan(&canExecute, &setting, &name); err != nil {
-			return recordedPlanSource{}, err
+			return planRecorder{}, err
 		}
 		found = true
 		if name.Valid {
@@ -112,30 +112,30 @@ func detectRecordedPlans(
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return recordedPlanSource{}, err
+		return planRecorder{}, err
 	}
 
 	switch {
 	case !found:
-		return recordedPlanSource{
+		return planRecorder{
 			note: pgssPlansNote,
 		}, nil
 	case !canExecute:
-		return recordedPlanSource{
+		return planRecorder{
 			note: auroraPlansNote + " The monitoring user cannot execute pg_catalog.aurora_stat_plans.",
 		}, nil
 	case setting.String != "on":
-		return recordedPlanSource{
+		return planRecorder{
 			note: auroraPlansNote + " It is off on this server.",
 		}, nil
 	}
 	if missing := missingColumns(columns, append(identityKeys(view), auroraPlanColumns...)); len(missing) > 0 {
-		return recordedPlanSource{
+		return planRecorder{
 			note: "pg_catalog.aurora_stat_plans lacks the columns " + strings.Join(missing, ", ") + ".",
 		}, nil
 	}
-	return recordedPlanSource{
-		kind: recordedPlansAurora,
+	return planRecorder{
+		kind: auroraRecorder,
 		note: auroraPlansNote,
 	}, nil
 }
@@ -150,44 +150,44 @@ func missingColumns(have map[string]bool, want []string) []string {
 	return missing
 }
 
-func (r recordedPlanSource) name() string {
-	if r.kind == recordedPlansAurora {
+func (r planRecorder) name() string {
+	if r.kind == auroraRecorder {
 		return "Aurora PostgreSQL (aurora_stat_plans)"
 	}
 	return "pg_stat_monitor"
 }
 
-// countColumn is the private statement column that counts pg_stat_monitor plan IDs in the existing grouping.
-func (r recordedPlanSource) countColumn() (pgColumn, bool) {
-	col := pgColumn{
+// planCountColumn is the private statement column that counts pg_stat_monitor plan IDs in the existing grouping.
+func (r planRecorder) planCountColumn() (statementColumn, bool) {
+	col := statementColumn{
 		ColumnMeta: funcapi.ColumnMeta{
 			Name: "recordedPlans",
 		},
 		agg: aggDistinctCount,
 		src: "planid",
 	}
-	return col, r.kind == recordedPlansPgStatMonitor
+	return col, r.kind == pgStatMonitorRecorder
 }
 
-// nestingFilter limits recorded-plan reads to the same executions as the statement lookup.
-func (r recordedPlanSource) nestingFilter(alias string) string {
+// topLevelFilter limits recorded-plan reads to the same executions as the statement lookup.
+func (r planRecorder) topLevelFilter(alias string) string {
 	if r.topLevelOnly {
 		return " AND " + alias + ".toplevel"
 	}
 	return ""
 }
 
-// listingCount returns what a statement read adds to count each statement's recorded plans: a CTE, its join and the
+// planCountSQL returns what a statement read adds to count each statement's recorded plans: a CTE, its join and the
 // count expression. Aurora keeps plans outside the statistics view, so one grouped read serves all listed rows.
-func (r recordedPlanSource) listingCount() (cte, join, count string) {
+func (r planRecorder) planCountSQL() (cte, join, count string) {
 	switch r.kind {
-	case recordedPlansPgStatMonitor:
+	case pgStatMonitorRecorder:
 		return "", "", `s."recordedPlans"`
-	case recordedPlansAurora:
+	case auroraRecorder:
 		cte = `, aurora_plans AS MATERIALIZED (
   SELECT ` + rowIDSQL(r.keys, "a.") + ` AS "rowId", pg_catalog.count(DISTINCT a.planid) AS n
   FROM pg_catalog.aurora_stat_plans(false) a
-  WHERE a.plan_type::pg_catalog.text = ANY (ARRAY['estimate', 'actual'])` + r.nestingFilter("a") + `
+  WHERE a.plan_type::pg_catalog.text = ANY (ARRAY['estimate', 'actual'])` + r.topLevelFilter("a") + `
   GROUP BY 1
 )`
 		return cte, ` LEFT JOIN aurora_plans ap ON ap."rowId" = s."rowId"`, "COALESCE(ap.n, 0)"
@@ -196,19 +196,19 @@ func (r recordedPlanSource) listingCount() (cte, join, count string) {
 	}
 }
 
-// plansSQL groups the recorded plans of one statement ($3, its Row ID) by plan ID. Plans with the same ID have the
-// same text in both sources: pg_stat_monitor hashes the text, and Aurora keeps one row per plan.
-func (r recordedPlanSource) plansSQL(limit int) string {
+// statementPlansSQL groups the recorded plans of one statement ($3, its Row ID) by plan ID. Plans with the same ID have
+// the same text in both sources: pg_stat_monitor hashes the text, and Aurora keeps one row per plan.
+func (r planRecorder) statementPlansSQL(limit int) string {
 	var group string
 	switch r.kind {
-	case recordedPlansPgStatMonitor:
+	case pgStatMonitorRecorder:
 		group = `SELECT s.planid::pg_catalog.text AS planid, pg_catalog.sum(s.calls)::pg_catalog.int8 AS calls,
     pg_catalog.sum(s.total_exec_time)::pg_catalog.float8 AS total_time, pg_catalog.sum(s.rows)::pg_catalog.int8 AS rows,
     pg_catalog.max(s.bucket_start_time) AS seen, pg_catalog.max(s.query_plan) AS plan_text
   FROM ` + r.view + ` s
   WHERE s.cmd_type <> 0 AND s.planid IS NOT NULL AND ` + rowIDSQL(r.keys, "s.") + ` = $3
   GROUP BY s.planid`
-	case recordedPlansAurora:
+	case auroraRecorder:
 		group = `SELECT a.planid::pg_catalog.text AS planid, pg_catalog.sum(a.calls)::pg_catalog.int8 AS calls,
     pg_catalog.sum(a.total_exec_time)::pg_catalog.float8 AS total_time, pg_catalog.sum(a.rows)::pg_catalog.int8 AS rows,
     pg_catalog.max(a.plan_captured_time) AS seen, pg_catalog.max(a.explain_plan) AS plan_text
@@ -229,8 +229,9 @@ FROM verified LEFT JOIN (
 ORDER BY p.rank`
 }
 
-// recordedPlan is a plan the provider recorded for the selected statement, with the statistics of its executions.
-type recordedPlan struct {
+// recordedPlanSummary is a plan the provider recorded for the selected statement, with the statistics of its
+// executions.
+type recordedPlanSummary struct {
 	id        string // the engine plan ID
 	calls     int64
 	totalTime float64 // milliseconds
@@ -242,16 +243,16 @@ type recordedPlan struct {
 	allTime   float64 // total time of all recorded plans of the statement
 }
 
-// readRecordedPlans returns the statement's recorded plans ranked by total time, up to limit, plus the requested plan
+// readStatementPlans returns the statement's recorded plans ranked by total time, up to limit, plus the requested plan
 // when it ranks lower.
-func (s *statementSource) readRecordedPlans(
+func (s *statsViewReader) readStatementPlans(
 	ctx context.Context,
 	rowID, requested string,
 	limit int,
-) ([]recordedPlan, error) {
+) ([]recordedPlanSummary, error) {
 	rows, err := s.tx.QueryContext(
 		ctx,
-		s.recorded.plansSQL(limit),
+		s.recorded.statementPlansSQL(limit),
 		s.view.extensionOID,
 		s.view.viewOID,
 		rowID,
@@ -262,7 +263,7 @@ func (s *statementSource) readRecordedPlans(
 	}
 	defer func() { _ = rows.Close() }()
 
-	var plans []recordedPlan
+	var plans []recordedPlanSummary
 	for rows.Next() {
 		var id, firstLine, text sql.NullString
 		var calls, planRows, textBytes sql.NullInt64
@@ -279,7 +280,7 @@ func (s *statementSource) readRecordedPlans(
 		if !id.Valid {
 			continue
 		}
-		plans = append(plans, recordedPlan{
+		plans = append(plans, recordedPlanSummary{
 			id:        id.String,
 			calls:     calls.Int64,
 			totalTime: totalTime.Float64,
@@ -314,25 +315,25 @@ func parsePlanChoice(params funcapi.RawParams) (string, error) {
 
 // choosePlan reads the statement's recorded plans and resolves the plan choice. With no recorded plan to show, the
 // selection explains the statement.
-func (s *statementSource) choosePlan(
+func (s *statsViewReader) choosePlan(
 	ctx context.Context,
 	timeout functionTimeout,
-	sel *planSelection,
+	request *queryPlanRequest,
 	choice string,
 	limit int,
 ) *funcapi.FunctionResponse {
-	stmt := sel.statement
-	sel.choice = choice
+	stmt := request.statement
+	request.choice = choice
 	if stmt.recordedPlans > 0 {
 		requested := ""
 		if choice != planChoiceAuto && choice != planChoiceGeneric {
 			requested = choice
 		}
-		plans, err := s.readRecordedPlans(ctx, stmt.rowID, requested, limit)
+		plans, err := s.readStatementPlans(ctx, stmt.rowID, requested, limit)
 		if err != nil {
 			return s.readError(ctx, timeout, err, "failed to read recorded plans")
 		}
-		sel.plans = plans
+		request.plans = plans
 	}
 
 	switch choice {
@@ -345,8 +346,8 @@ func (s *statementSource) choosePlan(
 			)
 		}
 	case planChoiceAuto:
-		if len(sel.plans) > 0 {
-			sel.recorded = &sel.plans[0]
+		if len(request.plans) > 0 {
+			request.recorded = &request.plans[0]
 			return nil
 		}
 		// The statement was chosen for recorded plans that are gone. Explaining it needs its checked complete text.
@@ -371,13 +372,13 @@ func (s *statementSource) choosePlan(
 				"Request info again to refresh the statement choices.", s.recorded.name())
 		}
 	default:
-		i := slices.IndexFunc(sel.plans, func(p recordedPlan) bool { return p.id == choice })
+		i := slices.IndexFunc(request.plans, func(p recordedPlanSummary) bool { return p.id == choice })
 		if i < 0 {
 			return funcapi.ErrorResponse(404, "plan %s is not among the recorded plans of this statement in %s: "+
 				"it may belong to another statement or have left the view. Choose auto, or request info again to "+
 				"refresh the plan choices.", choice, s.recorded.name())
 		}
-		sel.recorded = &sel.plans[i]
+		request.recorded = &request.plans[i]
 	}
 	return nil
 }
@@ -398,7 +399,7 @@ func planParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 }
 
 // planOptions offers auto and generic, then the statement's recorded plans. The displayed choice is the default.
-func (s planSelection) planOptions() []funcapi.ParamOption {
+func (s queryPlanRequest) planOptions() []funcapi.ParamOption {
 	if s.statement == nil {
 		return []funcapi.ParamOption{
 			{
@@ -428,7 +429,7 @@ func (s planSelection) planOptions() []funcapi.ParamOption {
 	for _, plan := range s.plans {
 		options = append(options, funcapi.ParamOption{
 			ID:   plan.id,
-			Name: plan.label(s.recordedSource.kind),
+			Name: plan.label(s.recorder.kind),
 		})
 	}
 	for i := range options {
@@ -441,7 +442,7 @@ const maxPlanRootLabelLength = 64
 
 // label includes the latest bucket start for pg_stat_monitor or the capture time for Aurora.
 // pg_stat_monitor can list one plan per literal value; the first node and the time share tell them apart.
-func (p recordedPlan) label(kind recordedPlanKind) string {
+func (p recordedPlanSummary) label(kind recordedPlanKind) string {
 	var b strings.Builder
 	root := strmutil.TruncateText(explain.TextLabel(p.firstLine), maxPlanRootLabelLength)
 	fmt.Fprintf(&b, "Plan %s: %s · %s", p.id, root, countCalls(p.calls))
@@ -453,7 +454,7 @@ func (p recordedPlan) label(kind recordedPlanKind) string {
 	}
 	if !p.seen.IsZero() {
 		seen := "latest bucket started"
-		if kind == recordedPlansAurora {
+		if kind == auroraRecorder {
 			seen = "captured"
 		}
 		fmt.Fprintf(&b, " · %s %s", seen, p.seen.UTC().Format("2006-01-02 15:04 UTC"))
@@ -490,10 +491,10 @@ func formatMillis(ms float64) string {
 }
 
 // recordedPlanResponse shows the selected recorded plan. No planner runs and no target connection opens.
-func recordedPlanResponse(sel *planSelection) *funcapi.FunctionResponse {
-	plan := sel.recorded
+func recordedPlanResponse(request *queryPlanRequest) *funcapi.FunctionResponse {
+	plan := request.recorded
 	rows := explain.ParseText(plan.text)
-	truncated := sel.recordedSource.kind == recordedPlansPgStatMonitor && plan.textBytes >= explain.PgsmPlanTextLimit
+	truncated := request.recorder.kind == pgStatMonitorRecorder && plan.textBytes >= explain.PgsmPlanTextLimit
 	if truncated {
 		rows = append(rows, explain.Row{
 			ID:      len(rows) + 1,
@@ -504,7 +505,7 @@ func recordedPlanResponse(sel *planSelection) *funcapi.FunctionResponse {
 	cs := planColumnSet()
 	return &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              recordedPlanHelp(sel, rows, truncated),
+		Help:              recordedPlanHelp(request, rows, truncated),
 		Columns:           cs.BuildColumns(),
 		Data:              planData(rows),
 		DefaultSortColumn: "rowId",
@@ -512,8 +513,8 @@ func recordedPlanResponse(sel *planSelection) *funcapi.FunctionResponse {
 }
 
 // recordedPlanHelp describes the recorded plan: where it comes from, its statistics, its limits and the statement.
-func recordedPlanHelp(sel *planSelection, rows []explain.Row, truncated bool) string {
-	plan, stmt, src := sel.recorded, sel.statement, sel.recordedSource
+func recordedPlanHelp(request *queryPlanRequest, rows []explain.Row, truncated bool) string {
+	plan, stmt, src := request.recorded, request.statement, request.recorder
 	var b strings.Builder
 	fmt.Fprintf(
 		&b,
@@ -523,12 +524,12 @@ func recordedPlanHelp(sel *planSelection, rows []explain.Row, truncated bool) st
 		src.name(),
 	)
 	switch src.kind {
-	case recordedPlansPgStatMonitor:
+	case pgStatMonitorRecorder:
 		b.WriteString(
 			"pg_stat_monitor records the plan text without costs, so the cost, row and width columns are empty. " +
 				"Its plan ID changes with the literal values in the plan, so one statement can have many similar plans.\n",
 		)
-	case recordedPlansAurora:
+	case auroraRecorder:
 		fmt.Fprintf(
 			&b,
 			"Aurora captured this plan %s. Aurora normalizes the statement text, but the plan text keeps the "+
@@ -577,26 +578,26 @@ func auroraCaptureContent(rows []explain.Row) string {
 }
 
 // noRecordedPlanNote explains, after an automatic choice fell back to the estimated plan, why no recorded plan showed.
-func (s planSelection) noRecordedPlanNote() string {
-	if s.choice != planChoiceAuto || s.recordedSource.note == "" {
+func (s queryPlanRequest) noRecordedPlanNote() string {
+	if s.choice != planChoiceAuto || s.recorder.note == "" {
 		return ""
 	}
-	if s.recordedSource.kind == recordedPlansNone {
-		return "\n\nNo recorded plan: " + s.recordedSource.note
+	if s.recorder.kind == noRecorder {
+		return "\n\nNo recorded plan: " + s.recorder.note
 	}
-	return "\n\nNo recorded plan for this statement: " + s.recordedSource.note
+	return "\n\nNo recorded plan for this statement: " + s.recorder.note
 }
 
 // planSource names the plan history source of recorded plans.
-func (r recordedPlanSource) planSource() string {
-	if r.kind == recordedPlansAurora {
+func (r planRecorder) planSource() string {
+	if r.kind == auroraRecorder {
 		return PlanSourceAurora
 	}
 	return PlanSourcePgStatMonitor
 }
 
-// capturedPlan is a recorded plan of a statement identity with the statistics of its executions.
-type capturedPlan struct {
+// recordedPlanSnapshot is a recorded plan of a statement identity with the statistics of its executions.
+type recordedPlanSnapshot struct {
 	id        string
 	activity  planActivity
 	totalTime float64
@@ -605,12 +606,12 @@ type capturedPlan struct {
 	textBytes int64
 }
 
-// capturePlansSQL groups the recorded plans of one statement identity ($3 database OID, $4 role OID, $5 query ID) by
+// identityPlansSQL groups the recorded plans of one statement identity ($3 database OID, $4 role OID, $5 query ID) by
 // plan ID, over every view row of the identity. It reads the text of the plan IDs that are not in $6.
-func (r recordedPlanSource) capturePlansSQL() string {
+func (r planRecorder) identityPlansSQL() string {
 	var group string
 	switch r.kind {
-	case recordedPlansPgStatMonitor:
+	case pgStatMonitorRecorder:
 		// Sum the newest bucket across all applications and clients of this statement.
 		group = `SELECT b.planid::pg_catalog.text AS planid, pg_catalog.sum(b.calls)::pg_catalog.int8 AS calls,
     pg_catalog.sum(b.total_exec_time)::pg_catalog.float8 AS total_time, b.seen,
@@ -620,16 +621,16 @@ func (r recordedPlanSource) capturePlansSQL() string {
     SELECT s.planid, s.calls, s.total_exec_time, s.query_plan, s.bucket_start_time,
       pg_catalog.max(s.bucket_start_time) OVER (PARTITION BY s.planid) AS seen
     FROM ` + r.view + ` s
-    WHERE s.cmd_type <> 0 AND s.planid IS NOT NULL AND s.dbid = $3 AND s.userid = $4 AND s.queryid = $5` + r.nestingFilter("s") + `
+    WHERE s.cmd_type <> 0 AND s.planid IS NOT NULL AND s.dbid = $3 AND s.userid = $4 AND s.queryid = $5` + r.topLevelFilter("s") + `
   ) b GROUP BY b.planid, b.seen`
-	case recordedPlansAurora:
+	case auroraRecorder:
 		group = `SELECT a.planid::pg_catalog.text AS planid, pg_catalog.sum(a.calls)::pg_catalog.int8 AS calls,
     pg_catalog.sum(a.total_exec_time)::pg_catalog.float8 AS total_time, pg_catalog.max(a.plan_captured_time) AS seen,
     NULL::pg_catalog.int8 AS latest_calls,
     pg_catalog.max(a.explain_plan) AS plan_text
   FROM pg_catalog.aurora_stat_plans(true) a
   WHERE a.plan_type::pg_catalog.text = ANY (ARRAY['estimate', 'actual']) AND a.dbid = $3 AND a.userid = $4
-    AND a.queryid = $5` + r.nestingFilter("a") + `
+    AND a.queryid = $5` + r.topLevelFilter("a") + `
   GROUP BY a.planid`
 	}
 	return verifiedStatsReadSQL + `SELECT p.planid, p.calls, p.total_time, p.seen, p.latest_calls,
@@ -641,24 +642,24 @@ FROM verified LEFT JOIN (
 ORDER BY p.total_time DESC NULLS LAST, p.planid`
 }
 
-// readCapturePlans returns the recorded plans of a statement identity ranked by total time, with the text of the
+// readIdentityPlans returns the recorded plans of a statement identity ranked by total time, with the text of the
 // plans whose IDs are not known.
-func (s *statementSource) readCapturePlans(
+func (s *statsViewReader) readIdentityPlans(
 	ctx context.Context,
 	id statementIdentity,
 	known []string,
-) ([]capturedPlan, error) {
+) ([]recordedPlanSnapshot, error) {
 	if known == nil {
 		known = []string{}
 	}
-	rows, err := s.tx.QueryContext(ctx, s.recorded.capturePlansSQL(), s.view.extensionOID, s.view.viewOID,
+	rows, err := s.tx.QueryContext(ctx, s.recorded.identityPlansSQL(), s.view.extensionOID, s.view.viewOID,
 		id.databaseOID, id.roleOID, id.queryID, known)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 
-	var plans []capturedPlan
+	var plans []recordedPlanSnapshot
 	for rows.Next() {
 		var planID, text sql.NullString
 		var calls, latestCalls, textBytes sql.NullInt64
@@ -674,7 +675,7 @@ func (s *statementSource) readCapturePlans(
 		if !planID.Valid {
 			continue
 		}
-		plans = append(plans, capturedPlan{
+		plans = append(plans, recordedPlanSnapshot{
 			id:        planID.String,
 			activity:  planActivity{calls: calls.Int64, latestCalls: latestCalls.Int64, seen: seen.Time},
 			totalTime: totalTime.Float64,

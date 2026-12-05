@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPgAllColumns_HasRequiredColumns(t *testing.T) {
+func TestTopQueriesColumns_HasRequiredColumns(t *testing.T) {
 	// Verify all required base columns are defined
 	requiredIDs := []string{
 		"queryid", "query", "database", "user", "calls",
@@ -18,15 +18,15 @@ func TestPgAllColumns_HasRequiredColumns(t *testing.T) {
 		"rows", "sharedBlksHit", "sharedBlksRead", "tempBlksWritten",
 	}
 
-	cs := pgColumnSet(pgAllColumns)
+	cs := topQueriesColumnSet(topQueriesColumns)
 
 	for _, id := range requiredIDs {
-		assert.True(t, cs.ContainsColumn(id), "column %s should be defined in pgAllColumns", id)
+		assert.True(t, cs.ContainsColumn(id), "column %s should be defined in topQueriesColumns", id)
 	}
 }
 
-func TestPgAllColumns_HasValidMetadata(t *testing.T) {
-	for _, col := range pgAllColumns {
+func TestTopQueriesColumns_HasValidMetadata(t *testing.T) {
+	for _, col := range topQueriesColumns {
 		// Every column must have an ID
 		assert.NotEmpty(t, col.Name, "column must have Name")
 
@@ -48,14 +48,14 @@ func TestPgAllColumns_HasValidMetadata(t *testing.T) {
 	}
 }
 
-func TestPgColumnSet_BuildColumns(t *testing.T) {
-	cols := []pgColumn{
+func TestTopQueriesColumnSet_BuildColumns(t *testing.T) {
+	cols := []statementColumn{
 		{ColumnMeta: funcapi.ColumnMeta{Name: "queryid", Tooltip: "Query ID", Type: funcapi.FieldTypeString, Visible: false, UniqueKey: true, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sortable: true}},
 		{ColumnMeta: funcapi.ColumnMeta{Name: "query", Tooltip: "Query", Type: funcapi.FieldTypeString, Visible: true, Sticky: true, FullWidth: true, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sortable: true}},
 		{ColumnMeta: funcapi.ColumnMeta{Name: "totalTime", Tooltip: "Total Time", Type: funcapi.FieldTypeDuration, Units: "seconds", Visible: true, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}},
 	}
 
-	cs := pgColumnSet(cols)
+	cs := topQueriesColumnSet(cols)
 	columns := cs.BuildColumns()
 
 	// Verify column count
@@ -85,10 +85,10 @@ func TestPgColumnSet_BuildColumns(t *testing.T) {
 	assert.Equal(t, 2, totalTimeCol["index"])
 }
 
-func TestPgAllColumns_Derivation(t *testing.T) {
+func TestTopQueriesColumns_Derivation(t *testing.T) {
 	names := make(map[string]bool)
 	var uniqueKeys []string
-	for _, col := range pgAllColumns {
+	for _, col := range topQueriesColumns {
 		names[col.Name] = true
 		if col.UniqueKey {
 			uniqueKeys = append(uniqueKeys, col.Name)
@@ -96,7 +96,7 @@ func TestPgAllColumns_Derivation(t *testing.T) {
 	}
 	assert.Equal(t, []string{"rowId"}, uniqueKeys, "exactly one unique key column")
 
-	for _, col := range pgAllColumns {
+	for _, col := range topQueriesColumns {
 		switch col.agg {
 		case aggRowID, aggCatalog:
 			assert.Empty(t, col.sources, col.Name)
@@ -122,7 +122,7 @@ func TestPgAllColumns_Derivation(t *testing.T) {
 
 func TestAvailableTopQueriesColumns(t *testing.T) {
 	tests := map[string]struct {
-		src       queryStatsSource
+		src       statsView
 		view      map[string]bool
 		want      map[string]string // column Name -> resolved view column ("" when derived)
 		absent    []string
@@ -191,7 +191,7 @@ func TestAvailableTopQueriesColumns(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			cols, err := availableTopQueriesColumns(tc.src, tc.view)
+			cols, err := availableColumns(tc.src, tc.view)
 			if tc.wantErr {
 				require.Error(t, err)
 				assert.Contains(t, err.Error(), tc.wantInErr)

@@ -376,7 +376,10 @@ Pattern:
 - Function package MUST import only framework/function types and other allowed dependencies, not the collector package;
 - the Function package `Deps` interface MUST expose only the methods the Function needs and MUST NOT expose, return, or
   embed `*Collector`;
-- `Collector.Cleanup()` forwards cleanup to the Function router.
+- `Collector.Cleanup()` forwards cleanup to the Function router;
+- self-contained code used only by the Function package (a parser, renderer or SQL checker with no Function state)
+  MAY move to a leaf package under `<name>func/internal/`, which Go visibility keeps out of the collector package.
+  Example: `collector/postgres/pgfunc/internal/explain` and `collector/postgres/pgfunc/internal/sqlcheck`.
 
 Use `catofunc/` as the primary example. Test the Function package with fake deps so the boundary is compile-enforced.
 

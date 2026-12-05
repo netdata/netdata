@@ -21,9 +21,9 @@ type Router struct {
 	// Detection results live for the job runtime. The lock is never held across a query, so a request
 	// waiting for the pool keeps honoring its own deadline; concurrent first calls may probe twice.
 	mu            sync.RWMutex
-	serverVersion int                                      // 0 until detected
-	statsSource   queryStatsSource                         // positive results only
-	statsColumns  map[queryStatsSourceName]map[string]bool // view columns per detected source
+	serverVersion int                                // 0 until detected
+	detectedView  statsView                          // positive results only
+	statsColumns  map[statsExtension]map[string]bool // view columns per detected extension
 
 	handlers map[string]funcapi.MethodHandler
 }
@@ -32,7 +32,7 @@ func NewRouter(deps Deps, cfg Config) *Router {
 	r := &Router{
 		deps:         deps,
 		cfg:          cfg,
-		statsColumns: make(map[queryStatsSourceName]map[string]bool),
+		statsColumns: make(map[statsExtension]map[string]bool),
 		handlers:     make(map[string]funcapi.MethodHandler),
 	}
 	r.handlers[topQueriesMethodID] = newFuncTopQueries(r)
@@ -50,11 +50,11 @@ var _ funcapi.RawMethodHandler = (*Router)(nil)
 func (r *Router) MethodTimeout(method string) time.Duration {
 	switch method {
 	case topQueriesMethodID:
-		return r.cfg.topQueriesTimeout().value
+		return r.cfg.topQueriesTimeout().duration
 	case runningQueriesMethodID:
-		return r.cfg.runningQueriesTimeout().value
+		return r.cfg.jobTimeout().duration
 	case queryPlanMethodID:
-		return r.cfg.queryPlanTimeout().value
+		return r.cfg.queryPlanTimeout().duration
 	}
 	return 0
 }
@@ -98,10 +98,10 @@ func Methods() []funcapi.FunctionConfig {
 
 // conn returns a connection for one request, or the response that reports why there is none.
 func (r *Router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, bool, *funcapi.FunctionResponse) {
-	conn, usingMetrics, err := r.deps.Conn(ctx)
+	conn, sharedMetricsConn, err := r.deps.Conn(ctx)
 	switch {
 	case err == nil:
-		return conn, usingMetrics, nil
+		return conn, sharedMetricsConn, nil
 	case errors.Is(err, ErrNotReady):
 		return nil, false, funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
 	default:
@@ -110,7 +110,7 @@ func (r *Router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, 
 }
 
 // version returns the server version number (for example 170002), querying it on first use.
-func (r *Router) version(ctx context.Context, db Queryer) (int, error) {
+func (r *Router) version(ctx context.Context, db queryer) (int, error) {
 	r.mu.RLock()
 	v := r.serverVersion
 	r.mu.RUnlock()
@@ -131,7 +131,7 @@ func (r *Router) version(ctx context.Context, db Queryer) (int, error) {
 
 const serverVersionSQL = "SHOW server_version_num"
 
-func readServerVersion(ctx context.Context, db Queryer) (int, error) {
+func readServerVersion(ctx context.Context, db queryer) (int, error) {
 	var version int
 	err := db.QueryRowContext(ctx, serverVersionSQL).Scan(&version)
 	return version, err

@@ -10,8 +10,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-type pgMetrics struct {
-	srvMetrics
+type collectedMetrics struct {
+	serverMetrics
 	dbs       map[string]*dbMetrics
 	tables    map[tableKey]*tableMetrics
 	indexes   map[indexKey]*indexMetrics
@@ -19,7 +19,7 @@ type pgMetrics struct {
 	replSlots map[string]*replSlotMetrics
 }
 
-type srvMetrics struct {
+type serverMetrics struct {
 	xactTimeHist  *runningTimeHistogram
 	queryTimeHist *runningTimeHistogram
 

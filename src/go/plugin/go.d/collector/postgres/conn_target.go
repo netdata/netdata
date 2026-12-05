@@ -13,13 +13,13 @@ import (
 // A pgx parse error can expose the job DSN in collector logs or a Function response.
 var errTargetConfig = errors.New("cannot parse the PostgreSQL connection settings for the target database")
 
-func planConnConfig(dsn, database string) (*pgx.ConnConfig, error) {
+func targetDatabaseConfig(dsn, database string) (*pgx.ConnConfig, error) {
 	switch {
 	case strings.HasPrefix(dsn, "postgres://"), strings.HasPrefix(dsn, "postgresql://"):
-		dsn = databaseURI(dsn, database)
+		dsn = uriWithDatabase(dsn, database)
 	default:
 		var ok bool
-		dsn, ok = databaseKeywordDSN(dsn, database)
+		dsn, ok = keywordDSNWithDatabase(dsn, database)
 		if !ok {
 			return nil, errTargetConfig
 		}
@@ -33,7 +33,7 @@ func planConnConfig(dsn, database string) (*pgx.ConnConfig, error) {
 	return cfg, nil
 }
 
-func databaseURI(dsn, database string) string {
+func uriWithDatabase(dsn, database string) string {
 	_, spec, _ := strings.Cut(dsn, "://")
 	// Like pgx, look for userinfo up to the path, allowing a '?' inside the credentials.
 	if end := strings.IndexAny(spec, "@/"); end >= 0 && spec[end] == '@' {
@@ -72,7 +72,7 @@ func databaseURI(dsn, database string) string {
 
 var keywordDSNEscaper = strings.NewReplacer(`\`, `\\`, "'", `\'`)
 
-func databaseKeywordDSN(dsn, database string) (string, bool) {
+func keywordDSNWithDatabase(dsn, database string) (string, bool) {
 	const space = " \t\n\r\v\f"
 	// Find the final value boundary. An empty value or an unpaired terminal backslash
 	// is valid at end of input but would absorb the appended parameter.

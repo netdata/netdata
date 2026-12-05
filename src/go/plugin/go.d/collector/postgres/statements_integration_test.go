@@ -86,7 +86,7 @@ $$`)
 		src, err := c.detectStatementSource()
 		require.NoError(t, err)
 		require.NotNil(t, src)
-		facts, err := c.doQueryStatementFacts(src)
+		facts, err := c.readStatementFacts(src)
 		require.NoError(t, err)
 		for _, id := range []statementSourceID{src.statementSourceID, facts.statementSourceID} {
 			assert.Equal(t, version, id.serverVersion)

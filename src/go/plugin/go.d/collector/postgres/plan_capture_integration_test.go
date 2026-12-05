@@ -277,6 +277,9 @@ func TestPlanCaptureChartScope(t *testing.T) {
 	}
 	exec("CREATE EXTENSION pg_stat_statements")
 	exec("CREATE EXTENSION pg_stat_monitor")
+	// Earlier tests share this cluster; start both views without their statements.
+	exec("SELECT pg_stat_statements_reset()")
+	exec("SELECT pg_stat_monitor_reset()")
 	// With recording on in the reader, pg_stat_monitor hides SELECT rows with no plan ID.
 	exec("ALTER DATABASE " + database + " SET pg_stat_monitor.pgsm_enable_query_plan = off")
 	exec("GRANT pg_monitor TO " + role)

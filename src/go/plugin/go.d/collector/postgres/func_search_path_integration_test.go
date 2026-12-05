@@ -39,6 +39,8 @@ func TestQueryPlanSearchPathPostgreSQL(t *testing.T) {
 	appTable := appIdent + ".readings"
 	for _, sql := range []string{
 		"CREATE EXTENSION pg_stat_statements",
+		// Statements from earlier tests can push the one-call marker out of the Top Queries list.
+		"SELECT pg_stat_statements_reset()",
 		"CREATE SCHEMA " + appIdent,
 		"CREATE TABLE " + appTable + " (value integer)",
 		"CREATE TABLE " + publicTable + " (value integer)",

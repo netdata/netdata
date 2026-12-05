@@ -43,23 +43,23 @@ const defaultTopQueriesLimit = 500
 
 func (c Config) topQueriesTimeout() functionTimeout {
 	if c.Functions.TopQueries.Timeout == 0 {
-		return c.runningQueriesTimeout()
+		return c.jobTimeout()
 	}
-	return functionTimeout{option: "functions.top_queries.timeout", value: c.Functions.TopQueries.Timeout.Duration()}
+	return functionTimeout{option: "functions.top_queries.timeout", duration: c.Functions.TopQueries.Timeout.Duration()}
 }
 
 func (c Config) queryPlanTimeout() functionTimeout {
 	if c.Functions.QueryPlan.Timeout == 0 {
-		return c.runningQueriesTimeout()
+		return c.jobTimeout()
 	}
 	return functionTimeout{
-		option: "functions.query_plan.timeout",
-		value:  c.Functions.QueryPlan.Timeout.Duration(),
+		option:   "functions.query_plan.timeout",
+		duration: c.Functions.QueryPlan.Timeout.Duration(),
 	}
 }
 
-func (c Config) runningQueriesTimeout() functionTimeout {
-	return functionTimeout{option: "timeout", value: c.Timeout}
+func (c Config) jobTimeout() functionTimeout {
+	return functionTimeout{option: "timeout", duration: c.Timeout}
 }
 
 func (c Config) topQueriesLimit() int {

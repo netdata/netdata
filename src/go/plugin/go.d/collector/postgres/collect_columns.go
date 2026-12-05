@@ -7,11 +7,11 @@ import (
 	"strings"
 )
 
-func (c *Collector) doQueryColumns() error {
-	return c.queryEachDatabase("column statistics", c.doDBQueryColumns)
+func (c *Collector) collectNullColumns() {
+	c.queryEachDatabase("column statistics", c.collectNullColumnsIn)
 }
 
-func (c *Collector) doDBQueryColumns(db *sql.DB) error {
+func (c *Collector) collectNullColumnsIn(db *sql.DB) error {
 	filtered := c.MaxDBTables > 0
 	var args []any
 	if filtered {
@@ -21,12 +21,12 @@ func (c *Collector) doDBQueryColumns(db *sql.DB) error {
 		}
 		args = []any{ids}
 	}
-	q := queryColumnsStats(filtered)
+	q := queryColumnNullStats(filtered)
 	counts := make(map[tableKey]int64)
 
 	var dbname, schema, table string
 	var nullPerc int64
-	err := c.doDBQuery(db, q, func(column, value string, rowEnd bool) {
+	err := c.queryRowsIn(db, q, func(column, value string, rowEnd bool) {
 		switch column {
 		case "datname":
 			dbname = value
@@ -68,7 +68,7 @@ func (c *Collector) doDBQueryColumns(db *sql.DB) error {
 	return nil
 }
 
-func queryColumnsStats(filtered bool) string {
+func queryColumnNullStats(filtered bool) string {
 	q := `
 SELECT current_database()        AS datname,
        nspname                   AS schemaname,

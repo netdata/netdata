@@ -143,8 +143,8 @@ func TestDatabaseLimitKeepsFunctionsOnTheirOwnConnectionPostgreSQL(t *testing.T)
 	}
 	ctx := context.Background()
 	admin := openTestDB(t, dsn, "")
+	dropTestDatabase(ctx, t, admin, "pgplans_closed_db")
 	for _, stmt := range []string{
-		`DROP DATABASE IF EXISTS pgplans_closed_db WITH (FORCE)`,
 		`CREATE DATABASE pgplans_closed_db`,
 		`ALTER DATABASE pgplans_closed_db CONNECTION LIMIT 0`, // as a DBA closes a database to new sessions
 	} {

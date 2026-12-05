@@ -7,11 +7,11 @@ import (
 	"strings"
 )
 
-func (c *Collector) doQueryBloat() error {
-	return c.queryEachDatabase("bloat estimates", c.doDBQueryBloat)
+func (c *Collector) collectBloat() {
+	c.queryEachDatabase("bloat estimates", c.collectBloatIn)
 }
 
-func (c *Collector) doDBQueryBloat(db *sql.DB) error {
+func (c *Collector) collectBloatIn(db *sql.DB) error {
 	filtered := c.MaxDBTables > 0 || c.MaxDBIndexes > 0
 	var args []any
 	if filtered {
@@ -37,7 +37,7 @@ func (c *Collector) doDBQueryBloat(db *sql.DB) error {
 
 	var dbname, schema, table, iname string
 	var tableWasted, idxWasted int64
-	err := c.doDBQuery(db, q, func(column, value string, rowEnd bool) {
+	err := c.queryRowsIn(db, q, func(column, value string, rowEnd bool) {
 		switch column {
 		case "db":
 			dbname = value

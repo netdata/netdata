@@ -69,7 +69,7 @@ WHERE e.extname = 'pg_stat_statements'
 func (c *Collector) detectStatementSource() (*statementSource, error) {
 	var schema, maxEntries, blockSize string
 	var id statementSourceID
-	err := c.doQueryRow(queryStatementExtension(), &schema, &maxEntries, &blockSize, &id.version, &id.serverVersion, &id.started)
+	err := c.queryRow(queryStatementExtension(), &schema, &maxEntries, &blockSize, &id.version, &id.serverVersion, &id.started)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -146,10 +146,10 @@ WHERE e.extname = 'pg_stat_statements';
 `
 }
 
-func (c *Collector) doQueryStatementFacts(src *statementSource) (statementFacts, error) {
+func (c *Collector) readStatementFacts(src *statementSource) (statementFacts, error) {
 	var f statementFacts
 	var trackPlanning string
-	err := c.doQueryRow(queryStatementFacts(src),
+	err := c.queryRow(queryStatementFacts(src),
 		&f.track, &trackPlanning, &f.now, &f.readAllStats, &f.dealloc, &f.deallocReset, &f.roleOID,
 		&f.version, &f.serverVersion, &f.started)
 	f.trackPlanning = trackPlanning == "on"
@@ -188,11 +188,11 @@ FROM ` + src.function + `(false);
 `
 }
 
-// doQueryStatements counts all visible entries and records identifiable top-level counters when supported.
-func (c *Collector) doQueryStatements(src *statementSource, facts statementFacts, dst map[statementKey]statementCounters) (int64, error) {
+// readStatementEntries counts all visible entries and records identifiable top-level counters when supported.
+func (c *Collector) readStatementEntries(src *statementSource, facts statementFacts, dst map[statementKey]statementCounters) (int64, error) {
 	if src.entriesOnly() {
 		var count int64
-		err := c.doQueryRow("SELECT count(*) FROM "+src.function+"(false);", &count)
+		err := c.queryRow("SELECT count(*) FROM "+src.function+"(false);", &count)
 		return count, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), c.Timeout.Duration())
@@ -252,9 +252,9 @@ func joinOIDs(oids []uint32) string {
 	return strings.Join(parts, ",")
 }
 
-// doQueryStatementNames returns database and role names by OID; an OID without a row is absent. On error both maps
+// resolveStatementNames returns database and role names by OID; an OID without a row is absent. On error both maps
 // are nil.
-func (c *Collector) doQueryStatementNames(keys []statementKey) (dbs, users map[uint32]string, err error) {
+func (c *Collector) resolveStatementNames(keys []statementKey) (dbs, users map[uint32]string, err error) {
 	var dbids, userids []uint32
 	for _, k := range keys {
 		dbids, userids = append(dbids, k.dbid), append(userids, k.userid)
@@ -266,7 +266,7 @@ func (c *Collector) doQueryStatementNames(keys []statementKey) (dbs, users map[u
 	dbs, users = make(map[uint32]string), make(map[uint32]string)
 	var kind, name string
 	var oid uint32
-	err = c.doQuery(queryStatementNames(dbids, userids), func(column, value string, end bool) {
+	err = c.queryRows(queryStatementNames(dbids, userids), func(column, value string, end bool) {
 		switch column {
 		case "kind":
 			kind = value

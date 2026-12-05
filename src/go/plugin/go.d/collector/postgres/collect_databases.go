@@ -6,29 +6,29 @@ import (
 	"fmt"
 )
 
-func (c *Collector) doQueryDatabasesMetrics() error {
-	if err := c.doQueryDatabaseStats(); err != nil {
+func (c *Collector) collectDatabases() error {
+	if err := c.collectDatabaseStats(); err != nil {
 		return fmt.Errorf("querying database stats error: %v", err)
 	}
-	if err := c.doQueryDatabaseSize(); err != nil {
+	if err := c.collectDatabaseSize(); err != nil {
 		return fmt.Errorf("querying database size error: %v", err)
 	}
-	if c.isPGInRecovery() {
-		if err := c.doQueryDatabaseConflicts(); err != nil {
+	if c.isInRecovery() {
+		if err := c.collectDatabaseConflicts(); err != nil {
 			return fmt.Errorf("querying database conflicts error: %v", err)
 		}
 	}
-	if err := c.doQueryDatabaseLocks(); err != nil {
+	if err := c.collectDatabaseLocks(); err != nil {
 		return fmt.Errorf("querying database locks error: %v", err)
 	}
 	return nil
 }
 
-func (c *Collector) doQueryDatabaseStats() error {
+func (c *Collector) collectDatabaseStats() error {
 	q := queryDatabaseStats()
 
 	var db string
-	return c.doQuery(q, func(column, value string, _ bool) {
+	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
 			db = value
@@ -67,11 +67,11 @@ func (c *Collector) doQueryDatabaseStats() error {
 	})
 }
 
-func (c *Collector) doQueryDatabaseSize() error {
-	q := queryDatabaseSize(c.pgVersion)
+func (c *Collector) collectDatabaseSize() error {
+	q := queryDatabaseSize(c.server.version)
 
 	var db string
-	return c.doQuery(q, func(column, value string, _ bool) {
+	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
 			db = value
@@ -81,11 +81,11 @@ func (c *Collector) doQueryDatabaseSize() error {
 	})
 }
 
-func (c *Collector) doQueryDatabaseConflicts() error {
+func (c *Collector) collectDatabaseConflicts() error {
 	q := queryDatabaseConflicts()
 
 	var db string
-	return c.doQuery(q, func(column, value string, _ bool) {
+	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
 			db = value
@@ -104,12 +104,12 @@ func (c *Collector) doQueryDatabaseConflicts() error {
 	})
 }
 
-func (c *Collector) doQueryDatabaseLocks() error {
+func (c *Collector) collectDatabaseLocks() error {
 	q := queryDatabaseLocks()
 
 	var db, mode string
 	var granted bool
-	return c.doQuery(q, func(column, value string, _ bool) {
+	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
 			db = value

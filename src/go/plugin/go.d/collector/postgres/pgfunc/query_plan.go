@@ -87,81 +87,86 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 	}
 
 	timeout := f.router.cfg.queryPlanTimeout()
-	ctx, cancel := context.WithTimeout(ctx, timeout.value)
+	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
 	defer cancel()
 
-	selection, resp := f.readPlanSelection(ctx, timeout, req.Info, rowID, choice)
+	request, resp := f.resolveRequest(ctx, timeout, req.Info, rowID, choice)
 	if resp != nil {
 		return resp
 	}
 	switch {
 	case req.Info:
 		resp = &funcapi.FunctionResponse{Status: 200, Help: queryPlanHelp}
-	case selection.recorded != nil:
-		resp = recordedPlanResponse(selection)
+	case request.recorded != nil:
+		resp = recordedPlanResponse(request)
 	default:
-		resp = f.explain(ctx, timeout, selection)
+		resp = f.genericPlanResponse(ctx, timeout, request)
 		if resp.Status != 200 {
 			return resp
 		}
-		resp.Help += selection.noRecordedPlanNote()
+		resp.Help += request.noRecordedPlanNote()
 	}
-	resp.RequiredParams = selection.selector()
+	resp.RequiredParams = request.selector()
 	return resp
 }
 
-// readPlanSelection reads the server version, the statement selector and, for a data request, the requested
+// resolveRequest reads the server version, the statement selector and, for a data request, the requested
 // statement and its recorded plans. It releases its connection before returning, so a plan request holds one
 // connection at a time.
-func (f *funcQueryPlan) readPlanSelection(
+func (f *funcQueryPlan) resolveRequest(
 	ctx context.Context,
 	timeout functionTimeout,
 	info bool,
 	rowID string,
 	choice string,
-) (*planSelection, *funcapi.FunctionResponse) {
+) (*queryPlanRequest, *funcapi.FunctionResponse) {
 	read, resp := f.router.beginStatsRead(ctx, timeout)
 	if resp != nil {
 		return nil, resp
 	}
 	defer read.close()
-	source, resp := f.router.openListingSource(ctx, read.tx, timeout, providerRows)
+	reader, resp := f.router.openListingReader(ctx, read.tx, timeout, groupByRowID)
 	if resp != nil {
 		return nil, resp
 	}
 
-	listed, err := source.rankedStatements(ctx, f.router.cfg.topQueriesLimit())
+	listed, err := reader.rankedStatements(ctx, f.router.cfg.topQueriesLimit())
 	if err != nil {
-		return nil, source.readError(ctx, timeout, err, "failed to list statements")
+		return nil, reader.readError(ctx, timeout, err, "failed to list statements")
 	}
-	selection := &planSelection{
-		options:               make([]funcapi.ParamOption, len(listed)),
-		usedMetricsConnection: read.usingMetrics,
-		recordedSource:        source.recorded,
+	request := &queryPlanRequest{
+		options:           make([]funcapi.ParamOption, len(listed)),
+		sharedMetricsConn: read.sharedMetricsConn,
+		recorder:          reader.recorded,
 	}
 	for i, stmt := range listed {
-		selection.options[i] = stmt.option(stmt.listingReason())
+		request.options[i] = stmt.option(stmt.refusalReason())
 	}
 	if info {
-		return selection, nil
+		return request, nil
 	}
-	filter := statementFilter{acceptRecorded: choice != planChoiceGeneric}
+	filter := selectionRule{acceptRecorded: choice != planChoiceGeneric}
 	if rowID != "" {
-		selection.statement, resp = source.requestedStatement(ctx, timeout, listed, rowID)
+		request.statement, resp = reader.requestedStatement(ctx, timeout, listed, rowID)
 	} else {
-		selection.statement, resp = source.firstEligibleStatement(ctx, timeout, listed, selection.options, filter)
+		request.statement, resp = reader.firstEligibleStatement(ctx, timeout, listed, request.options, filter)
 	}
 	if resp != nil {
 		return nil, resp
 	}
-	if resp := source.choosePlan(ctx, timeout, selection, choice, f.router.cfg.topQueriesLimit()); resp != nil {
+	if resp := reader.choosePlan(ctx, timeout, request, choice, f.router.cfg.topQueriesLimit()); resp != nil {
 		return nil, resp
 	}
-	return selection, nil
+	return request, nil
 }
 
-// openListingSource checks the listing server of a statistics read and opens its statement source.
-func (r *Router) openListingSource(ctx context.Context, tx *sql.Tx, timeout functionTimeout, scope statementScope) (*statementSource, *funcapi.FunctionResponse) {
+// openListingReader checks the listing server of a statistics read and opens a reader of its statistics view.
+func (r *Router) openListingReader(
+	ctx context.Context,
+	tx *sql.Tx,
+	timeout functionTimeout,
+	grouping statementGrouping,
+) (*statsViewReader, *funcapi.FunctionResponse) {
 	var version int
 	var encoding string
 	err := tx.QueryRowContext(ctx, `SELECT current_setting('server_version_num'), current_setting('server_encoding')`).Scan(&version, &encoding)
@@ -174,7 +179,7 @@ func (r *Router) openListingSource(ctx context.Context, tx *sql.Tx, timeout func
 	if encoding == "SQL_ASCII" {
 		return nil, funcapi.UnavailableResponse("Query Plan requires a listing database with a declared character encoding. The listing database uses SQL_ASCII.")
 	}
-	return r.openStatementSource(ctx, tx, timeout, version, scope)
+	return r.openStatsViewReader(ctx, tx, timeout, version, grouping)
 }
 
 func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {
@@ -185,14 +190,14 @@ func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {
 		"query plans need PostgreSQL 12 or later; this server runs PostgreSQL %d", version/10000))
 }
 
-// explain shows the statement's estimated generic plan.
-func (f *funcQueryPlan) explain(
+// genericPlanResponse shows the statement's estimated generic plan.
+func (f *funcQueryPlan) genericPlanResponse(
 	ctx context.Context,
 	timeout functionTimeout,
-	selection *planSelection,
+	request *queryPlanRequest,
 ) *funcapi.FunctionResponse {
-	stmt := selection.statement
-	generic, resp := f.router.planGeneric(ctx, timeout, stmt, selection.usedMetricsConnection)
+	stmt := request.statement
+	generic, resp := f.router.planGeneric(ctx, timeout, stmt, request.sharedMetricsConn)
 	if resp != nil {
 		return resp
 	}

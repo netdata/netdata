@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestStatementSourceCheck_RefusalText(t *testing.T) {
+func TestStatsViewReaderClassifyText_RefusalText(t *testing.T) {
 	tests := map[string]struct {
 		text        string
 		previewOnly bool
@@ -29,8 +29,8 @@ func TestStatementSourceCheck_RefusalText(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			stmt := planStatement{text: tc.text, previewOnly: tc.previewOnly, roleOID: 10}
-			require.NoError(t, (&statementSource{}).check(context.Background(), &stmt))
+			stmt := viewStatement{text: tc.text, previewOnly: tc.previewOnly, roleOID: 10}
+			require.NoError(t, (&statsViewReader{}).classifyText(context.Background(), &stmt))
 			assert.Equal(t, tc.want, stmt.refusal)
 		})
 	}

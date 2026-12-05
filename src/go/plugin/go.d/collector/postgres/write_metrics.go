@@ -48,7 +48,7 @@ func (c *Collector) writeStatementMetrics() {
 }
 
 func (c *Collector) writeServerMetrics() {
-	si, mx := c.srvInst, &c.mx.srvMetrics
+	si, mx := c.serverInst, &c.mx.serverMetrics
 
 	si.connUsed.Observe(float64(mx.connUsed))
 	if mx.maxConnections > 0 {
@@ -63,7 +63,7 @@ func (c *Collector) writeServerMetrics() {
 	si.connStateDisabled.Observe(float64(mx.connStateDisabled))
 
 	// pg_stat_activity has 'backend_type' since PostgreSQL 10.
-	if c.pgVersion >= pgVersion10 {
+	if c.server.version >= pgVersion10 {
 		si.xactTimeHist.ObservePoint(mx.xactTimeHist.point)
 		si.queryTimeHist.ObservePoint(mx.queryTimeHist.point)
 		writeActiveSessions(&si.activeSessions, &mx.activeSessions)
@@ -166,7 +166,7 @@ func (c *Collector) writeDatabaseMetrics(m *dbMetrics) {
 	di.deadlocks.ObserveTotal(float64(m.deadlocks))
 
 	// Recovery conflicts happen only on a standby.
-	if c.isPGInRecovery() {
+	if c.isInRecovery() {
 		di.conflicts.ObserveTotal(float64(m.conflicts))
 		di.conflTablespace.ObserveTotal(float64(m.conflTablespace))
 		di.conflLock.ObserveTotal(float64(m.conflLock))
@@ -188,7 +188,7 @@ func (c *Collector) writeDatabaseMetrics(m *dbMetrics) {
 		di.locksAwaited[i].Observe(float64(awaited[i]))
 	}
 
-	if c.pgVersion >= pgVersion10 {
+	if c.server.version >= pgVersion10 {
 		writeActiveSessions(&di.activeSessions, &m.activeSessions)
 	}
 }

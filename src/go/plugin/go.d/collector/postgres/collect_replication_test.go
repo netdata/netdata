@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCollector_doQueryReplicationMetrics_replSlotFilesGate(t *testing.T) {
+func TestCollector_collectReplication_replSlotFilesGate(t *testing.T) {
 	boolPtr := func(v bool) *bool { return &v }
 
 	tests := map[string]struct {
@@ -47,17 +47,17 @@ func TestCollector_doQueryReplicationMetrics_replSlotFilesGate(t *testing.T) {
 			collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
 			require.NoError(t, collr.Init(context.Background()))
 
-			collr.pgVersion = 140004
-			collr.superUser = test.superUser
-			collr.canExecutePgLsDir = test.canExecutePgLsDir
+			collr.server.version = 140004
+			collr.server.superUser = test.superUser
+			collr.server.canExecutePgLsDir = test.canExecutePgLsDir
 
-			mockExpect(t, mock, queryReplicationStandbyAppDelta(collr.pgVersion), dataVer140004ReplStandbyAppDelta)
+			mockExpect(t, mock, queryReplicationStandbyAppDelta(collr.server.version), dataVer140004ReplStandbyAppDelta)
 			mockExpect(t, mock, queryReplicationStandbyAppLag(), dataVer140004ReplStandbyAppLag)
 			if test.expectSlotFilesCall {
-				mockExpect(t, mock, queryReplicationSlotFiles(collr.pgVersion), dataVer140004ReplSlotFiles)
+				mockExpect(t, mock, queryReplicationSlotFiles(collr.server.version), dataVer140004ReplSlotFiles)
 			}
 
-			assert.NoError(t, collr.doQueryReplicationMetrics())
+			assert.NoError(t, collr.collectReplication())
 			assert.NoError(t, mock.ExpectationsWereMet())
 		})
 	}

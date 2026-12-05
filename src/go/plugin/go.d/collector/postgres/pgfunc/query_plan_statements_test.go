@@ -122,7 +122,7 @@ func TestFuncQueryPlan_Unavailable(t *testing.T) {
 		"no statistics extension": {
 			prepare: func(pt *planTest) {
 				pt.expectVersion("170002")
-				pt.expectProvider(queryStatsSource{}, 0, 0, false, "")
+				pt.expectProvider(statsView{}, 0, 0, false, "")
 				pt.mock.ExpectRollback()
 			},
 			wantMsg: "No query statistics extension",
@@ -282,7 +282,7 @@ func TestFuncQueryPlan_InterruptionDuringStatisticsRead(t *testing.T) {
 	expired, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer stop()
 
-	source := statementSource{view: statsViewIdentity{queryStatsSource: pgssSource}}
+	source := statsViewReader{view: statsViewIdentity{statsView: pgssSource}}
 	err := &pgconn.PgError{Code: "22021", Message: "invalid byte sequence"}
 	for _, tc := range []struct {
 		ctx    context.Context

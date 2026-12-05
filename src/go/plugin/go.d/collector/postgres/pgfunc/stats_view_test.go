@@ -18,7 +18,7 @@ func viewColumns(names string) map[string]bool {
 
 const preferredStatsProviderPattern = `FROM pg_catalog\.pg_extension e .*ORDER BY \(e\.extname OPERATOR\(pg_catalog\.=\) 'pg_stat_monitor'\) DESC LIMIT 1`
 
-func expectStatsSource(mock sqlmock.Sqlmock, src queryStatsSource) {
+func expectStatsSource(mock sqlmock.Sqlmock, src statsView) {
 	rows := sqlmock.NewRows([]string{"extname", "nspname"})
 	if src.found() {
 		rows.AddRow(string(src.name), src.schema)
@@ -26,7 +26,7 @@ func expectStatsSource(mock sqlmock.Sqlmock, src queryStatsSource) {
 	mock.ExpectQuery(preferredStatsProviderPattern).WillReturnRows(rows)
 }
 
-func expectViewColumns(mock sqlmock.Sqlmock, src queryStatsSource, view map[string]bool) {
+func expectViewColumns(mock sqlmock.Sqlmock, src statsView, view map[string]bool) {
 	rows := sqlmock.NewRows([]string{"column_name"})
 	for name := range view {
 		rows.AddRow(name)
@@ -72,6 +72,6 @@ var (
 )
 
 var (
-	pgssSource = queryStatsSource{name: queryStatsSourcePgStatStatements, schema: "extensions"}
-	pgsmSource = queryStatsSource{name: queryStatsSourcePgStatMonitor, schema: "public"}
+	pgssSource = statsView{name: extPgStatStatements, schema: "extensions"}
+	pgsmSource = statsView{name: extPgStatMonitor, schema: "public"}
 )

@@ -89,7 +89,7 @@ func capturePlanRows(kind recordedPlanKind, plans ...capturePlan) *sqlmock.Rows 
 			size = len(p.text)
 		}
 		var latestCalls driver.Value
-		if kind == recordedPlansPgStatMonitor {
+		if kind == pgStatMonitorRecorder {
 			latestCalls = p.calls - p.olderCalls
 		}
 		rows.AddRow(p.id, p.calls, p.totalTime, p.seen, latestCalls, text, size, true)
@@ -111,7 +111,7 @@ func (pt *planTest) expectCapturePlans(
 	plans ...capturePlan,
 ) {
 	sourcePattern := pgsmCapturePlansPattern
-	if kind == recordedPlansAurora {
+	if kind == auroraRecorder {
 		sourcePattern = auroraCapturePlansPattern
 	}
 	pt.mock.ExpectQuery(planStatementReadVerificationPattern+
@@ -129,7 +129,7 @@ func (pt *planTest) expectPgsmCapture(stmt providerStatement, known []string, pl
 		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
 	pt.expectCaptureStatements([]CaptureStatement{captureJoinID}, stmt)
 	if stmt.recordedPlans > 0 {
-		pt.expectCapturePlans(recordedPlansPgStatMonitor, captureJoinID, known, plans...)
+		pt.expectCapturePlans(pgStatMonitorRecorder, captureJoinID, known, plans...)
 	}
 	pt.mock.ExpectRollback()
 }
@@ -504,8 +504,8 @@ func TestPlanCapture_Skipped(t *testing.T) {
 	t.Run("only the metrics connection is available", func(t *testing.T) {
 		pt := newPlanTest(t, Config{})
 		pt.router = NewRouter(testDeps{
-			db:           pt.db,
-			usingMetrics: true,
+			db:                pt.db,
+			sharedMetricsConn: true,
 		}, Config{
 			Timeout: time.Second,
 		})
@@ -805,7 +805,7 @@ func TestPlanCapture_AuroraFirstRead(t *testing.T) {
 	pt.expectStatementRead(`aurora_plans AS MATERIALIZED \( SELECT pg_catalog\.json_build_array\(a\.dbid, a\.userid, a\.queryid\).*FROM pg_catalog\.aurora_stat_plans\(false\) a .* AND a\.toplevel GROUP BY 1 \).* `+captureByIdentityPattern+
 		`.* WHERE s\.toplevel GROUP BY s\.dbid, s\.userid, s\.queryid`, []string{"16384"}, []string{"10"}, []string{"-42"}).
 		WillReturnRows(statementRows(stmt)).RowsWillBeClosed()
-	pt.expectCapturePlans(recordedPlansAurora, captureJoinID, []string{},
+	pt.expectCapturePlans(auroraRecorder, captureJoinID, []string{},
 		capturePlan{
 			id:        "1602979607",
 			calls:     100,
@@ -839,7 +839,7 @@ func TestPlanCapture_AuroraFirstRead(t *testing.T) {
 		columns:    auroraPlanFunctionColumns,
 	})
 	pt.expectCaptureStatements([]CaptureStatement{captureJoinID}, stmt)
-	pt.expectCapturePlans(recordedPlansAurora, captureJoinID, []string{"-2054628807", "1602979607"},
+	pt.expectCapturePlans(auroraRecorder, captureJoinID, []string{"-2054628807", "1602979607"},
 		capturePlan{
 			id:        "1602979607",
 			calls:     100,
@@ -974,7 +974,7 @@ func TestPlanCapture_SharedReadTimeout(t *testing.T) {
 	pt.mock.ExpectQuery(planStatementReadVerificationPattern+".*"+pgsmCapturePlansPattern).
 		WithArgs(planProviderExtensionOID, planProviderViewOID, captureJoinID.DatabaseOID, captureJoinID.RoleOID, captureJoinID.QueryID, []string{}).
 		WillDelayFor(time.Second).
-		WillReturnRows(capturePlanRows(recordedPlansPgStatMonitor))
+		WillReturnRows(capturePlanRows(pgStatMonitorRecorder))
 	pt.mock.ExpectRollback()
 	// There is no second query expectation: the transaction returns before talking to the driver.
 	round, _ := log.run(t, capture, captureAt, captureJoinID, nextID)
@@ -985,7 +985,7 @@ func TestPlanCapture_SharedReadTimeout(t *testing.T) {
 	pt.mock.ExpectQuery("pg_stat_monitor.pgsm_query_max_len").
 		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
 	pt.expectCaptureStatements([]CaptureStatement{nextID}, next)
-	pt.expectCapturePlans(recordedPlansPgStatMonitor, nextID, []string{}, capturePlan{
+	pt.expectCapturePlans(pgStatMonitorRecorder, nextID, []string{}, capturePlan{
 		id: "8", calls: 1, totalTime: 5, seen: seenAt, text: captureSeqScan, withText: true,
 	})
 	pt.mock.ExpectRollback()

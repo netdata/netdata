@@ -8,13 +8,13 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-// pgColumnSet creates a ColumnSet from a slice of pgColumn.
-func pgColumnSet(cols []pgColumn) funcapi.ColumnSet[pgColumn] {
-	return funcapi.Columns(cols, func(c pgColumn) funcapi.ColumnMeta { return c.ColumnMeta })
+// topQueriesColumnSet creates a ColumnSet from a slice of statementColumn.
+func topQueriesColumnSet(cols []statementColumn) funcapi.ColumnSet[statementColumn] {
+	return funcapi.Columns(cols, func(c statementColumn) funcapi.ColumnMeta { return c.ColumnMeta })
 }
 
-// pgAllColumns defines every top-queries column. Order matters: it is the column index in the response.
-var pgAllColumns = []pgColumn{
+// topQueriesColumns defines every top-queries column. Order matters: it is the column index in the response.
+var topQueriesColumns = []statementColumn{
 	// Identity and names
 	{ColumnMeta: funcapi.ColumnMeta{Name: "rowId", Tooltip: "Row ID", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, UniqueKey: true}, agg: aggRowID},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "queryid", Tooltip: "Query ID", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"queryid"}, agg: aggKey, format: "%s::pg_catalog.text"},
@@ -93,8 +93,8 @@ var pgAllColumns = []pgColumn{
 	{ColumnMeta: funcapi.ColumnMeta{Name: "bucketStartTime", Tooltip: "Oldest Bucket Start Time", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortDescending, Sortable: true, Visible: false}, sources: []string{"bucket_start_time"}, agg: aggOldestBucket},
 }
 
-// pgChartGroupDefs defines chart groupings for columns. These are applied at runtime via decoratePgColumns.
-var pgChartGroupDefs = []struct {
+// topQueriesChartGroups defines chart groupings for columns. decorateTopQueriesColumns applies them at runtime.
+var topQueriesChartGroups = []struct {
 	key          string
 	title        string
 	columns      []string
@@ -119,19 +119,19 @@ var pgChartGroupDefs = []struct {
 	{key: "Errors", title: "Error Info", columns: []string{"elevel", "sqlcode", "message"}},
 }
 
-// pgLabelColumnIDs defines which columns are available for group-by.
-var pgLabelColumnIDs = map[string]bool{
+// topQueriesLabelColumns defines which columns are available for group-by.
+var topQueriesLabelColumns = map[string]bool{
 	"database":        true,
 	"user":            true,
 	"applicationName": true, // pg_stat_monitor only
 	"cmdType":         true, // pg_stat_monitor only
 }
 
-const pgPrimaryLabelID = "database"
+const topQueriesPrimaryLabel = "database"
 
-// decoratePgColumns adds label and chart metadata to columns for ColumnSet builders.
-func decoratePgColumns(cols []pgColumn) []pgColumn {
-	out := make([]pgColumn, len(cols))
+// decorateTopQueriesColumns adds label and chart metadata to columns for ColumnSet builders.
+func decorateTopQueriesColumns(cols []statementColumn) []statementColumn {
+	out := make([]statementColumn, len(cols))
 	index := make(map[string]int, len(cols))
 	for i, col := range cols {
 		out[i] = col
@@ -140,15 +140,15 @@ func decoratePgColumns(cols []pgColumn) []pgColumn {
 
 	// Mark groupby columns
 	for i := range out {
-		if pgLabelColumnIDs[out[i].Name] {
+		if topQueriesLabelColumns[out[i].Name] {
 			out[i].GroupBy = &funcapi.GroupByOptions{
-				IsDefault: out[i].Name == pgPrimaryLabelID,
+				IsDefault: out[i].Name == topQueriesPrimaryLabel,
 			}
 		}
 	}
 
 	// Mark chart columns
-	for _, group := range pgChartGroupDefs {
+	for _, group := range topQueriesChartGroups {
 		for _, key := range group.columns {
 			idx, ok := index[key]
 			if !ok {
@@ -165,8 +165,8 @@ func decoratePgColumns(cols []pgColumn) []pgColumn {
 	return out
 }
 
-// availableTopQueriesColumns returns the columns the source view can provide, with their view columns resolved.
-func availableTopQueriesColumns(src queryStatsSource, view map[string]bool) ([]pgColumn, error) {
+// availableColumns returns the columns the source view can provide, with their view columns resolved.
+func availableColumns(src statsView, view map[string]bool) ([]statementColumn, error) {
 	// information_schema lists only the columns the user holds a privilege on, so a view without any column or
 	// without any statistics column is one the user cannot read.
 	unreadable := func() error {
@@ -188,14 +188,14 @@ func availableTopQueriesColumns(src queryStatsSource, view map[string]bool) ([]p
 		return ""
 	}
 	resolved := make(map[string]string) // column Name -> view column
-	for _, col := range pgAllColumns {
+	for _, col := range topQueriesColumns {
 		if len(col.sources) > 0 {
 			resolved[col.Name] = firstAvailable(col.sources)
 		}
 	}
 
-	var cols []pgColumn
-	for _, col := range pgAllColumns {
+	var cols []statementColumn
+	for _, col := range topQueriesColumns {
 		if len(col.sources) > 0 {
 			if col.src = resolved[col.Name]; col.src == "" {
 				continue

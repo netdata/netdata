@@ -43,7 +43,7 @@ func TestTableSourcesIndependent(t *testing.T) {
 				} else {
 					i.WillReturnRows(io)
 				}
-				require.NoError(t, c.doQueryTablesMetrics())
+				c.collectTables()
 				return publishCycle(t, c)
 			}
 			s := func(metric string) string { return tableSeries(metric, "db", "public", "t1") }
@@ -89,7 +89,7 @@ func TestTableIOInitialObservationAndIdentity(t *testing.T) {
 			s.WillReturnRows(stats)
 		}
 		mock.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(tableIO(oid, name, 100, 200))
-		require.NoError(t, c.doQueryTablesMetrics())
+		c.collectTables()
 		return publishCycle(t, c)
 	}
 	t1 := func(metric string) string { return tableSeries(metric, "db", "public", "t1") }
@@ -134,7 +134,7 @@ func TestTableSourcesDatabaseIsolation(t *testing.T) {
 	pm.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(tableIO(1, "t1", 100, 200))
 	sm.ExpectQuery(queryStatUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname", "relid", "schemaname", "relname", "n_tup_upd"}).AddRow("secondary", 1, "public", "t1", 50))
 	sm.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname", "relid", "schemaname", "relname", "heap_blks_read_bytes", "heap_blks_hit_bytes"}).AddRow("secondary", 1, "public", "t1", 300, 400))
-	require.NoError(t, c.doQueryTablesMetrics())
+	c.collectTables()
 	mx := publishCycle(t, c)
 	assert.Equal(t, 100.0, mx[tableSeries("table_heap_blks_read", "db", "public", "t1")])
 	assert.NotContains(t, mx, tableSeries("table_n_tup_upd", "db", "public", "t1"))

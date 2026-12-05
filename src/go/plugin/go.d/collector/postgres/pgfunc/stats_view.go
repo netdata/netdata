@@ -13,23 +13,23 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-// queryStatsSourceName names a supported query statistics view; each extension names its view after itself.
-type queryStatsSourceName string
+// statsExtension names a supported query statistics view; each extension names its view after itself.
+type statsExtension string
 
 const (
-	queryStatsSourcePgStatMonitor    queryStatsSourceName = "pg_stat_monitor"
-	queryStatsSourcePgStatStatements queryStatsSourceName = "pg_stat_statements"
+	extPgStatMonitor    statsExtension = "pg_stat_monitor"
+	extPgStatStatements statsExtension = "pg_stat_statements"
 )
 
-// queryStatsSource is an installed query statistics extension and the schema holding its view.
-type queryStatsSource struct {
-	name   queryStatsSourceName
+// statsView is an installed query statistics extension and the schema holding its view.
+type statsView struct {
+	name   statsExtension
 	schema string
 }
 
-func (s queryStatsSource) found() bool { return s.name != "" }
+func (s statsView) found() bool { return s.name != "" }
 
-func (s queryStatsSource) qualifiedView() string {
+func (s statsView) qualifiedView() string {
 	return pgx.Identifier{s.schema, string(s.name)}.Sanitize()
 }
 
@@ -44,27 +44,27 @@ LIMIT 1`
 
 const catalogSearchPathSQL = "SET LOCAL search_path TO pg_catalog, pg_temp"
 
-const planClientEncodingSQL = "SET LOCAL client_encoding TO UTF8"
+const utf8ClientEncodingSQL = "SET LOCAL client_encoding TO UTF8"
 
 type statsRead struct {
-	conn         *sql.Conn
-	tx           *sql.Tx
-	usingMetrics bool
+	conn              *sql.Conn
+	tx                *sql.Tx
+	sharedMetricsConn bool
 }
 
 func (r *Router) beginStatsRead(ctx context.Context, timeout functionTimeout) (*statsRead, *funcapi.FunctionResponse) {
-	conn, usingMetrics, resp := r.conn(ctx, timeout)
+	conn, sharedMetricsConn, resp := r.conn(ctx, timeout)
 	if resp != nil {
 		return nil, resp
 	}
-	return beginStatsReadOn(ctx, conn, usingMetrics, timeout)
+	return beginStatsReadOn(ctx, conn, sharedMetricsConn, timeout)
 }
 
 // beginStatsReadOn starts a statistics read on conn, which it closes when the read cannot start.
 func beginStatsReadOn(
 	ctx context.Context,
 	conn *sql.Conn,
-	usingMetrics bool,
+	sharedMetricsConn bool,
 	timeout functionTimeout,
 ) (*statsRead, *funcapi.FunctionResponse) {
 	// The catalog check after LOCK must see commits that occurred while waiting for the lock.
@@ -73,12 +73,12 @@ func beginStatsReadOn(
 		_ = conn.Close()
 		return nil, timeout.queryError(ctx, err, "starting the query statistics transaction")
 	}
-	read := &statsRead{conn: conn, tx: tx, usingMetrics: usingMetrics}
+	read := &statsRead{conn: conn, tx: tx, sharedMetricsConn: sharedMetricsConn}
 	if _, err := tx.ExecContext(ctx, catalogSearchPathSQL); err != nil {
 		read.close()
 		return nil, timeout.queryError(ctx, err, "setting the query statistics search path")
 	}
-	if _, err := tx.ExecContext(ctx, planClientEncodingSQL); err != nil {
+	if _, err := tx.ExecContext(ctx, utf8ClientEncodingSQL); err != nil {
 		read.close()
 		return nil, timeout.queryError(ctx, err, "setting the listing connection's client encoding")
 	}
@@ -91,7 +91,7 @@ func (r *statsRead) close() {
 }
 
 type statsViewIdentity struct {
-	queryStatsSource
+	statsView
 	extensionOID uint32
 	viewOID      uint32
 	canSelect    bool
@@ -164,7 +164,7 @@ func lockStatsView(ctx context.Context, tx *sql.Tx, timeout functionTimeout) (st
 	if locked != view {
 		return statsViewIdentity{}, funcapi.ErrorResponse(503, "The statistics view %s changed during discovery. Retry after extension maintenance", qualified)
 	}
-	if locked.name == queryStatsSourcePgStatMonitor {
+	if locked.name == extPgStatMonitor {
 		// Earlier SQL interfaces can associate representative text with a different role.
 		version, err := semver.ParseTolerant(locked.extVersion)
 		if err != nil || version.LT(semver.Version{Major: 2, Minor: 4}) {
@@ -174,13 +174,13 @@ func lockStatsView(ctx context.Context, tx *sql.Tx, timeout functionTimeout) (st
 	return locked, nil
 }
 
-func statsViewColumns(ctx context.Context, tx *sql.Tx, viewOID uint32) (map[string]bool, error) {
+func viewAttributeNames(ctx context.Context, tx *sql.Tx, viewOID uint32) (map[string]bool, error) {
 	const columnsSQL = `SELECT attname FROM pg_catalog.pg_attribute
 WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped`
 	return readColumnNames(ctx, tx, columnsSQL, viewOID)
 }
 
-func readColumnNames(ctx context.Context, db Queryer, query string, args ...any) (map[string]bool, error) {
+func readColumnNames(ctx context.Context, db queryer, query string, args ...any) (map[string]bool, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err

@@ -9,8 +9,8 @@ import (
 	"errors"
 )
 
-// Queryer runs the queries of one Function request.
-type Queryer interface {
+// queryer runs the queries of one Function request.
+type queryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
@@ -20,7 +20,7 @@ type Queryer interface {
 type Deps interface {
 	// Conn returns a request connection and reports whether it came from the metrics pool.
 	// It waits under ctx and returns ErrNotReady while the collector has no pool to offer.
-	Conn(ctx context.Context) (conn *sql.Conn, usingMetrics bool, err error)
+	Conn(ctx context.Context) (conn *sql.Conn, sharedMetricsConn bool, err error)
 	// PrivateConn checks out a Function session, returning ErrMetricsReserved when only the metrics pool is available.
 	PrivateConn(ctx context.Context) (*sql.Conn, error)
 	// PlanConnAllowed reports whether the collector can currently spare a private plan connection.

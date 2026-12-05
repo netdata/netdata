@@ -223,12 +223,12 @@ func TestCollector_Check(t *testing.T) {
 		"Success when all queries are successful (v14.4)": {
 			wantFail: false,
 			prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-				collr.dbSr = matcher.TRUE()
+				collr.dbSelector = matcher.TRUE()
 
 				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
 				mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
 				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryPGIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+				mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
 
 				mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 				mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
@@ -256,12 +256,12 @@ func TestCollector_Check(t *testing.T) {
 				mockExpect(t, m, queryDatabaseConflicts(), dataVer140004DatabaseConflicts)
 				mockExpect(t, m, queryDatabaseLocks(), dataVer140004DatabaseLocks)
 
-				mockExpect(t, m, queryQueryableDatabaseList(), dataVer140004QueryableDatabaseList)
+				mockExpect(t, m, queryConnectableDatabases(), dataVer140004QueryableDatabaseList)
 				mockExpect(t, m, queryStatUserTables(false), dataVer140004StatUserTablesDBPostgres)
 				mockExpect(t, m, queryStatIOUserTables(false), dataVer140004StatIOUserTablesDBPostgres)
 				mockExpect(t, m, queryStatUserIndexes(false), dataVer140004StatUserIndexesDBPostgres)
 				mockExpect(t, m, queryBloat(false), dataVer140004Bloat)
-				mockExpect(t, m, queryColumnsStats(false), dataVer140004ColumnsStats)
+				mockExpect(t, m, queryColumnNullStats(false), dataVer140004ColumnsStats)
 			},
 		},
 		"Fail when the second query unsuccessful (v14.4)": {
@@ -270,7 +270,7 @@ func TestCollector_Check(t *testing.T) {
 				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
 				mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
 				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryPGIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+				mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
 
 				mockExpect(t, m, querySettingsMaxConnections(), dataVer140004ServerVersionNum)
 				mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
@@ -291,7 +291,7 @@ func TestCollector_Check(t *testing.T) {
 				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
 				mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
 				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryPGIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+				mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
 
 				mockExpectErr(m, querySettingsMaxConnections())
 			},
@@ -334,11 +334,11 @@ func TestCollector_Collect(t *testing.T) {
 		"Success on all queries, collect all dbs (v14.4)": {
 			{
 				prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-					collr.dbSr = matcher.TRUE()
+					collr.dbSelector = matcher.TRUE()
 					mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
 					mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
 					mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryPGIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+					mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
 
 					mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 					mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
@@ -366,12 +366,12 @@ func TestCollector_Collect(t *testing.T) {
 					mockExpect(t, m, queryDatabaseConflicts(), dataVer140004DatabaseConflicts)
 					mockExpect(t, m, queryDatabaseLocks(), dataVer140004DatabaseLocks)
 
-					mockExpect(t, m, queryQueryableDatabaseList(), dataVer140004QueryableDatabaseList)
+					mockExpect(t, m, queryConnectableDatabases(), dataVer140004QueryableDatabaseList)
 					mockExpect(t, m, queryStatUserTables(false), dataVer140004StatUserTablesDBPostgres)
 					mockExpect(t, m, queryStatIOUserTables(false), dataVer140004StatIOUserTablesDBPostgres)
 					mockExpect(t, m, queryStatUserIndexes(false), dataVer140004StatUserIndexesDBPostgres)
 					mockExpect(t, m, queryBloat(false), dataVer140004Bloat)
-					mockExpect(t, m, queryColumnsStats(false), dataVer140004ColumnsStats)
+					mockExpect(t, m, queryColumnNullStats(false), dataVer140004ColumnsStats)
 					expectStatementsNotInstalled(t, m)
 				},
 				check: func(t *testing.T, collr *Collector) {
@@ -704,7 +704,7 @@ func TestCollector_Collect(t *testing.T) {
 					mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
 					mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
 					mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryPGIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+					mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
 
 					mockExpectErr(m, querySettingsMaxConnections())
 				},
@@ -720,7 +720,7 @@ func TestCollector_Collect(t *testing.T) {
 					mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
 					mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
 					mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryPGIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+					mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
 
 					mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 					mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
@@ -767,7 +767,7 @@ func TestCollector_ChartCoverage(t *testing.T) {
 	collr.db = db
 	collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
 	require.NoError(t, collr.Init(context.Background()))
-	collr.dbSr = matcher.TRUE()
+	collr.dbSelector = matcher.TRUE()
 	now := time.Unix(1_800_000_000, 0)
 	collr.now = func() time.Time { return now }
 
@@ -828,7 +828,7 @@ func TestCollector_TransactionsRatioFirstSample(t *testing.T) {
 	collr.db = db
 	collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
 	require.NoError(t, collr.Init(context.Background()))
-	collr.dbSr = matcher.TRUE()
+	collr.dbSelector = matcher.TRUE()
 
 	sc := manifestScenarios["superuser standby with replication, three cycles"]
 	sc.cycles[0](t, mock)
@@ -856,7 +856,7 @@ func TestCollector_VanishedEntitiesStopTheirSeries(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
 	db, mock := newRelationsMock(t)
-	c.db, c.pgVersion, c.superUser, c.dbSr = db, 140004, new(true), matcher.TRUE()
+	c.db, c.server.version, c.server.superUser, c.dbSelector = db, 140004, new(true), matcher.TRUE()
 
 	// without drops the fixture rows that mention name when vanished is set.
 	without := func(data []byte, name string, vanished bool) []byte {
@@ -870,12 +870,12 @@ func TestCollector_VanishedEntitiesStopTheirSeries(t *testing.T) {
 	}
 	cycle := func(vanished bool) map[string]float64 {
 		c.resetMetrics()
-		mockExpect(t, mock, queryReplicationStandbyAppDelta(c.pgVersion), without(dataVer140004ReplStandbyAppDelta, "phys-standby2", vanished))
+		mockExpect(t, mock, queryReplicationStandbyAppDelta(c.server.version), without(dataVer140004ReplStandbyAppDelta, "phys-standby2", vanished))
 		mockExpect(t, mock, queryReplicationStandbyAppLag(), without(dataVer140004ReplStandbyAppLag, "phys-standby2", vanished))
-		mockExpect(t, mock, queryReplicationSlotFiles(c.pgVersion), without(dataVer140004ReplSlotFiles, "ocean", vanished))
-		require.NoError(t, c.doQueryReplicationMetrics())
+		mockExpect(t, mock, queryReplicationSlotFiles(c.server.version), without(dataVer140004ReplSlotFiles, "ocean", vanished))
+		require.NoError(t, c.collectReplication())
 		mockExpect(t, mock, queryDatabaseStats(), without(dataVer140004DatabaseStats, "production", vanished))
-		require.NoError(t, c.doQueryDatabaseStats())
+		require.NoError(t, c.collectDatabaseStats())
 		return publishCycle(t, c)
 	}
 	series := map[string]string{

@@ -7,38 +7,38 @@ import (
 	"strconv"
 )
 
-func (c *Collector) doQueryGlobalMetrics() error {
-	if err := c.doQueryConnectionsUsed(); err != nil {
+func (c *Collector) collectServerMetrics() error {
+	if err := c.collectConnectionsUsed(); err != nil {
 		return fmt.Errorf("querying server connections used error: %v", err)
 	}
-	if err := c.doQueryConnectionsState(); err != nil {
+	if err := c.collectConnectionsState(); err != nil {
 		return fmt.Errorf("querying server connections state error: %v", err)
 	}
-	if err := c.doQueryCheckpoints(); err != nil {
+	if err := c.collectCheckpoints(); err != nil {
 		return fmt.Errorf("querying database conflicts error: %v", err)
 	}
-	if err := c.doQueryUptime(); err != nil {
+	if err := c.collectUptime(); err != nil {
 		return fmt.Errorf("querying server uptime error: %v", err)
 	}
-	if err := c.doQueryTXIDWraparound(); err != nil {
+	if err := c.collectTXIDWraparound(); err != nil {
 		return fmt.Errorf("querying txid wraparound error: %v", err)
 	}
-	if err := c.doQueryWALWrites(); err != nil {
+	if err := c.collectWALWrites(); err != nil {
 		return fmt.Errorf("querying wal writes error: %v", err)
 	}
-	if err := c.doQueryCatalogRelations(); err != nil {
+	if err := c.collectCatalogRelations(); err != nil {
 		return fmt.Errorf("querying catalog relations error: %v", err)
 	}
-	if c.pgVersion >= pgVersion94 {
-		if err := c.doQueryAutovacuumWorkers(); err != nil {
+	if c.server.version >= pgVersion94 {
+		if err := c.collectAutovacuumWorkers(); err != nil {
 			return fmt.Errorf("querying autovacuum workers error: %v", err)
 		}
 	}
-	if c.pgVersion >= pgVersion10 {
-		if err := c.doQueryXactQueryRunningTime(); err != nil {
+	if c.server.version >= pgVersion10 {
+		if err := c.collectXactQueryRunningTime(); err != nil {
 			return fmt.Errorf("querying xact/query running time: %v", err)
 		}
-		if err := c.doQueryActiveSessions(); err != nil {
+		if err := c.collectActiveSessions(); err != nil {
 			return fmt.Errorf("querying active sessions: %v", err)
 		}
 	}
@@ -47,23 +47,23 @@ func (c *Collector) doQueryGlobalMetrics() error {
 		return nil
 	}
 
-	if c.pgVersion >= pgVersion94 {
-		if err := c.doQueryWALFiles(); err != nil {
+	if c.server.version >= pgVersion94 {
+		if err := c.collectWALFiles(); err != nil {
 			return fmt.Errorf("querying wal files error: %v", err)
 		}
 	}
-	if err := c.doQueryWALArchiveFiles(); err != nil {
+	if err := c.collectWALArchiveFiles(); err != nil {
 		return fmt.Errorf("querying wal archive files error: %v", err)
 	}
 
 	return nil
 }
 
-func (c *Collector) doQueryConnectionsUsed() error {
+func (c *Collector) collectConnectionsUsed() error {
 	q := queryServerCurrentConnectionsUsed()
 
 	var v string
-	if err := c.doQueryRow(q, &v); err != nil {
+	if err := c.queryRow(q, &v); err != nil {
 		return err
 	}
 
@@ -72,11 +72,11 @@ func (c *Collector) doQueryConnectionsUsed() error {
 	return nil
 }
 
-func (c *Collector) doQueryConnectionsState() error {
+func (c *Collector) collectConnectionsState() error {
 	q := queryServerConnectionsState()
 
 	var state string
-	return c.doQuery(q, func(column, value string, rowEnd bool) {
+	return c.queryRows(q, func(column, value string, rowEnd bool) {
 		switch column {
 		case "state":
 			state = value
@@ -99,10 +99,10 @@ func (c *Collector) doQueryConnectionsState() error {
 	})
 }
 
-func (c *Collector) doQueryCheckpoints() error {
-	q := queryCheckpoints(c.pgVersion)
+func (c *Collector) collectCheckpoints() error {
+	q := queryCheckpoints(c.server.version)
 
-	return c.doQuery(q, func(column, value string, _ bool) {
+	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "checkpoints_timed":
 			c.mx.checkpointsTimed = parseInt(value)
@@ -128,11 +128,11 @@ func (c *Collector) doQueryCheckpoints() error {
 	})
 }
 
-func (c *Collector) doQueryUptime() error {
+func (c *Collector) collectUptime() error {
 	q := queryServerUptime()
 
 	var s string
-	if err := c.doQueryRow(q, &s); err != nil {
+	if err := c.queryRow(q, &s); err != nil {
 		return err
 	}
 
@@ -141,10 +141,10 @@ func (c *Collector) doQueryUptime() error {
 	return nil
 }
 
-func (c *Collector) doQueryTXIDWraparound() error {
+func (c *Collector) collectTXIDWraparound() error {
 	q := queryTXIDWraparound()
 
-	return c.doQuery(q, func(column, value string, _ bool) {
+	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "oldest_current_xid":
 			c.mx.oldestXID = parseInt(value)
@@ -156,11 +156,11 @@ func (c *Collector) doQueryTXIDWraparound() error {
 	})
 }
 
-func (c *Collector) doQueryWALWrites() error {
-	q := queryWALWrites(c.pgVersion)
+func (c *Collector) collectWALWrites() error {
+	q := queryWALWrites(c.server.version)
 
 	var v int64
-	if err := c.doQueryRow(q, &v); err != nil {
+	if err := c.queryRow(q, &v); err != nil {
 		return err
 	}
 
@@ -169,10 +169,10 @@ func (c *Collector) doQueryWALWrites() error {
 	return nil
 }
 
-func (c *Collector) doQueryWALFiles() error {
-	q := queryWALFiles(c.pgVersion)
+func (c *Collector) collectWALFiles() error {
+	q := queryWALFiles(c.server.version)
 
-	return c.doQuery(q, func(column, value string, _ bool) {
+	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "wal_recycled_files":
 			c.mx.walRecycledFiles = parseInt(value)
@@ -182,10 +182,10 @@ func (c *Collector) doQueryWALFiles() error {
 	})
 }
 
-func (c *Collector) doQueryWALArchiveFiles() error {
-	q := queryWALArchiveFiles(c.pgVersion)
+func (c *Collector) collectWALArchiveFiles() error {
+	q := queryWALArchiveFiles(c.server.version)
 
-	return c.doQuery(q, func(column, value string, _ bool) {
+	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "wal_archive_files_ready_count":
 			c.mx.walArchiveFilesReady = parseInt(value)
@@ -195,12 +195,12 @@ func (c *Collector) doQueryWALArchiveFiles() error {
 	})
 }
 
-func (c *Collector) doQueryCatalogRelations() error {
+func (c *Collector) collectCatalogRelations() error {
 	q := queryCatalogRelations()
 
 	var kind string
 	var count, size int64
-	return c.doQuery(q, func(column, value string, rowEnd bool) {
+	return c.queryRows(q, func(column, value string, rowEnd bool) {
 		switch column {
 		case "relkind":
 			kind = value
@@ -248,10 +248,10 @@ func (c *Collector) doQueryCatalogRelations() error {
 	})
 }
 
-func (c *Collector) doQueryAutovacuumWorkers() error {
+func (c *Collector) collectAutovacuumWorkers() error {
 	q := queryAutovacuumWorkers()
 
-	return c.doQuery(q, func(column, value string, _ bool) {
+	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "autovacuum_analyze":
 			c.mx.autovacuumWorkersAnalyze = parseInt(value)
@@ -267,13 +267,13 @@ func (c *Collector) doQueryAutovacuumWorkers() error {
 	})
 }
 
-// doQueryActiveSessions counts active sessions per wait class for the server and for each database. Rows of databases
+// collectActiveSessions counts active sessions per wait class for the server and for each database. Rows of databases
 // without database metrics (template databases) count only for the server: deriveMetrics drops their entries.
-func (c *Collector) doQueryActiveSessions() error {
+func (c *Collector) collectActiveSessions() error {
 	q := queryActiveSessions()
 
 	var dbname, waitType string
-	return c.doQuery(q, func(column, value string, rowEnd bool) {
+	return c.queryRows(q, func(column, value string, rowEnd bool) {
 		switch column {
 		case "datname":
 			dbname = value
@@ -290,13 +290,13 @@ func (c *Collector) doQueryActiveSessions() error {
 	})
 }
 
-func (c *Collector) doQueryXactQueryRunningTime() error {
+func (c *Collector) collectXactQueryRunningTime() error {
 	c.mx.xactTimeHist.resetSample()
 	c.mx.queryTimeHist.resetSample()
 	q := queryXactQueryRunningTime()
 
 	var state string
-	return c.doQuery(q, func(column, value string, _ bool) {
+	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "state":
 			state = value

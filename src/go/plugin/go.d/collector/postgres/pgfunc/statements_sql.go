@@ -9,24 +9,24 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-// pgAgg says how a column's value is derived from the rows of one statement identity.
-type pgAgg int
+// columnAggregate says how a column's value is derived from the rows of one statement identity.
+type columnAggregate int
 
 const (
-	aggRowID          pgAgg = iota // the identity values as a JSON array
-	aggKey                         // an identity value
-	aggCatalog                     // a name resolved from the system catalogs
-	aggSum                         // sum over the rows
-	aggMin                         // minimum over the rows with executions
-	aggMax                         // maximum over the rows with executions
-	aggMean                        // total over executions
-	aggStddev                      // pooled population standard deviation
-	aggLatest                      // value from the most recent bucket
-	aggLatestNonEmpty              // most recent non-empty value
-	aggErrorLevel                  // most recent error level, 0 when no row recorded an error
-	aggLatestError                 // value from the most recent row that recorded an error
-	aggOldestBucket                // start of the oldest retained bucket
-	aggDistinctCount               // number of distinct non-NULL values
+	aggRowID          columnAggregate = iota // the identity values as a JSON array
+	aggKey                                   // an identity value
+	aggCatalog                               // a name resolved from the system catalogs
+	aggSum                                   // sum over the rows
+	aggMin                                   // minimum over the rows with executions
+	aggMax                                   // maximum over the rows with executions
+	aggMean                                  // total over executions
+	aggStddev                                // pooled population standard deviation
+	aggLatest                                // value from the most recent bucket
+	aggLatestNonEmpty                        // most recent non-empty value
+	aggErrorLevel                            // most recent error level, 0 when no row recorded an error
+	aggLatestError                           // value from the most recent row that recorded an error
+	aggOldestBucket                          // start of the oldest retained bucket
+	aggDistinctCount                         // number of distinct non-NULL values
 )
 
 // statementKeys are the view columns that identify a statement within its database, in rowId order.
@@ -63,13 +63,13 @@ func databaseKey(view map[string]bool) string {
 // bucketColumn orders pg_stat_monitor rows by time; pg_stat_statements has no buckets.
 const bucketColumn = "bucket_start_time"
 
-// pgColumn defines a top-queries column and how the query derives it from the source view.
-type pgColumn struct {
+// statementColumn defines a top-queries column and how the query derives it from the source view.
+type statementColumn struct {
 	funcapi.ColumnMeta
 
 	// sources are the view columns that provide the value, in preference order: PostgreSQL renamed several.
 	sources []string
-	agg     pgAgg
+	agg     columnAggregate
 	// count is the Name of the execution counter column (calls or plans) that weights means and stddevs and gates
 	// min/max.
 	count string
@@ -90,7 +90,7 @@ type pgColumn struct {
 	IsDefaultSort bool
 }
 
-func (c pgColumn) wrap(value string) string {
+func (c statementColumn) wrap(value string) string {
 	if c.format == "" {
 		return value
 	}
@@ -106,7 +106,7 @@ func rankStatementsSQL(statements, sortCol string, limit int) string {
 // names. LEFT JOIN preserves rows for missing catalog objects. Top Queries runs in autocommit, including
 // through statement poolers, so built-in functions, types and operators must be independent of search_path.
 // Both callers supply their own column definitions; no request value becomes a SQL identifier.
-func statementsSQL(src queryStatsSource, view map[string]bool, cols []pgColumn, keys []string, fromSuffix string) string {
+func statementsSQL(src statsView, view map[string]bool, cols []statementColumn, keys []string, fromSuffix string) string {
 	dbKey, dbCatalogColumn := keys[0], "oid"
 	if dbKey == "datname" {
 		dbCatalogColumn = "datname"
@@ -161,7 +161,7 @@ func rowIDSQL(keys []string, prefix string) string {
 }
 
 // aggregateExpr returns the aggregate of a column over the view rows (alias s) of one statement identity.
-func aggregateExpr(col pgColumn, view map[string]bool) string {
+func aggregateExpr(col statementColumn, view map[string]bool) string {
 	value := col.wrap("s." + col.src)
 	executed := fmt.Sprintf("s.%s OPERATOR(pg_catalog.>) 0", col.countSrc)
 	const errored = "s.elevel OPERATOR(pg_catalog.>) 0"
@@ -210,7 +210,7 @@ func aggregateExpr(col pgColumn, view map[string]bool) string {
 }
 
 // latestExpr picks a value from the most recent bucket among the rows matching filter.
-func (col pgColumn) latestExpr(filter string, view map[string]bool) string {
+func (col statementColumn) latestExpr(filter string, view map[string]bool) string {
 	value := col.wrap("s." + col.src)
 	var where string
 	if filter != "" {
