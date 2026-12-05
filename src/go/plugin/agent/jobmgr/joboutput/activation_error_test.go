@@ -104,7 +104,9 @@ func TestActivationFailureKeepsContainmentAndOwnershipAuthoritative(t *testing.T
 }
 
 func TestOwnershipWaitExcludesRetainedCleanupFailure(t *testing.T) {
-	wait := newOwnershipWait("job", ownershipunit.Unit{ID: "manual:a"})
+	wait := newOwnershipWait("job", ownershipunit.Unit{
+		ID: "manual:a",
+	})
 	tests := map[string]struct {
 		err      error
 		wantWait bool
