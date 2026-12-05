@@ -97,7 +97,11 @@ func TestKernelCoverage(t *testing.T) {
 			r, err := dcstat.Open(pids)
 			require.NoError(t, err)
 			defer r.Close()
-			exercise(t, r.Read, r, pids, func(s dcstat.Snapshot) counts {
+			readLookups := func() (dcstat.LookupCounters, error) {
+				s, err := r.Read()
+				return s.LookupCounters, err
+			}
+			exercise(t, readLookups, r, pids, func(s dcstat.LookupCounters) counts {
 				return counts{"reference": s.Reference, "slow": s.Slow, "miss": s.Miss}
 			}, counts{"reference": files, "slow": files, "miss": files}, func(c counts, event pidring.Event) {
 				switch event.Action {

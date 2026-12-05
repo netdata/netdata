@@ -55,6 +55,7 @@ func New(publisher *pidpublish.Service) *Collector {
 		reference: meter.Gauge("directory_cache_references"),
 		slow:      meter.Gauge("directory_cache_slow_lookups"),
 		miss:      meter.Gauge("directory_cache_misses"),
+		ringDrops: meter.Counter("dcstat_pid_ring_drops"),
 		open:      native.Open,
 		startPIDs: func(updateEvery int) (pidOutput, error) {
 			return publisher.StartDCStat(updateEvery)
@@ -71,13 +72,14 @@ type Collector struct {
 	reference metrix.SnapshotGauge
 	slow      metrix.SnapshotGauge
 	miss      metrix.SnapshotGauge
+	ringDrops metrix.SnapshotCounter
 
 	open       func(bool) (native.Reader, error)
 	startPIDs  func(int) (pidOutput, error)
 	pidSources pidtracker.Sources
 	pids       pidtracker.Collection
 	reader     native.Reader
-	previous   native.Snapshot
+	previous   native.LookupCounters
 }
 
 func (c *Collector) Configuration() any                 { return c.Config }
@@ -140,7 +142,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	// Readiness hands the reader to Collect. Cleanup closes it after the
 	// managed runner and any in-flight collection have exited.
 	c.reader = reader
-	c.previous = native.Snapshot{}
+	c.previous = native.LookupCounters{}
 	ready()
 	if runPIDs != nil {
 		err := runPIDs(ctx)
@@ -186,7 +188,10 @@ func (c *Collector) Collect(ctx context.Context) error {
 	c.reference.Observe(intervalCount(current.Reference, c.previous.Reference))
 	c.slow.Observe(intervalCount(current.Slow, c.previous.Slow))
 	c.miss.Observe(intervalCount(current.Miss, c.previous.Miss))
-	c.previous = current
+	if _, ring := c.reader.(native.PIDReader); ring {
+		c.ringDrops.ObserveTotal(metrix.SampleValue(current.RingDrops))
+	}
+	c.previous = current.LookupCounters
 	return nil
 }
 

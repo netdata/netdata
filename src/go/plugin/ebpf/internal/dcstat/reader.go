@@ -10,11 +10,17 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidring"
 )
 
-// Snapshot holds cumulative counters from one attachment generation.
-type Snapshot struct {
+// LookupCounters holds cumulative reference, slow and miss counts.
+type LookupCounters struct {
 	Reference uint64
 	Slow      uint64
 	Miss      uint64
+}
+
+// Snapshot holds the host counters from one attachment generation.
+type Snapshot struct {
+	LookupCounters
+	RingDrops uint64 // Failed PID ring reservations, meaningful only for PIDReader.
 }
 
 // Reader owns the probes and maps for one attachment generation. Its owner
@@ -34,12 +40,12 @@ type PIDReader interface {
 	RunPIDs(ctx context.Context, consume func([]PIDEvent)) error
 }
 
-type PIDSnapshot = pidmap.Sample[Snapshot]
+type PIDSnapshot = pidmap.Sample[LookupCounters]
 
 // PIDMapReader reads a shared TGID counter map on kernels without BPF ring buffers.
 type PIDMapReader interface {
 	Reader
-	pidmap.Source[Snapshot]
+	pidmap.Source[LookupCounters]
 }
 
 // PIDAction identifies one lookup event in the PID ring wire protocol.
