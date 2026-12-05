@@ -158,9 +158,43 @@ static int test_weighted_ratio_after_exit(void)
     return 0;
 }
 
+static int test_ratio_with_large_counts(void)
+{
+    const struct {
+        int64_t hits;
+        int64_t misses;
+        uint64_t ratio;
+    } cases[] = {
+        {INT64_C(170000000000009), INT64_C(830000000000044), 16}, // Just below 17%.
+        {INT64_MAX, 1, 99}, // Scaling the hits by 100 would overflow uint64_t.
+        {INT64_C(290000000000000000), INT64_C(710000000000000000), 29},
+    };
+
+    for (size_t i = 0; i < _countof(cases); i++) {
+        app = (struct target){0};
+        process = (struct pid_stat){.pid = 42, .updated = true, .target = &app};
+        const uint64_t accesses = (uint64_t)cases[i].hits + (uint64_t)cases[i].misses;
+        const struct ebpf_pid_stat row = {
+            .pid = process.pid,
+            .cachestat = {
+                .ct = 300,
+                .hit = cases[i].hits,
+                .miss = cases[i].misses,
+                .current = {.mark_page_accessed = (uint32_t)accesses, .add_to_page_cache_lru = (uint32_t)cases[i].misses},
+            },
+        };
+        collect(&row);
+        CHECK(app.cachestat.hit == (uint64_t)cases[i].hits && app.cachestat.miss == (uint64_t)cases[i].misses);
+        CHECK(app.cachestat.ratio == cases[i].ratio);
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     int failed = test_base_rows();
     failed |= test_weighted_ratio_after_exit();
+    failed |= test_ratio_with_large_counts();
     return failed;
 }
