@@ -26,7 +26,7 @@ func (sdjb secretDependentJobBinding) PlanDependentStop(
 	result secretadapter.DependentStopResult,
 	err error,
 ) {
-	plan, result, err = sdjb.controller.PlanSecretDependentStop(id)
+	plan, result, err = sdjb.controller.PlanDependentStop(id)
 	return plan, result, err
 }
 
@@ -37,7 +37,7 @@ func (sdjb secretDependentJobBinding) PlanDependentStart(
 	result secretadapter.DependentStartResult,
 	err error,
 ) {
-	plan, result, err = sdjb.controller.PlanSecretDependentStart(id)
+	plan, result, err = sdjb.controller.PlanDependentStart(id)
 	return plan, result, err
 }
 

@@ -12,37 +12,37 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 )
 
-// SecretDependentStop records whether the acknowledged command quiesced an
-// enabled job. Only stopped jobs are resumed after the Store mutation.
-type SecretDependentStop struct {
+// DependentStop records whether the acknowledged command quiesced an
+// enabled job. Only stopped jobs are resumed after the dependency change.
+type DependentStop struct {
 	mu      sync.Mutex
 	stopped bool
 }
 
-func (sds *SecretDependentStop) Stopped() (bool, error) {
-	if sds == nil {
+func (ds *DependentStop) Stopped() (bool, error) {
+	if ds == nil {
 		return false, errors.New("job output: nil dependent stop")
 	}
-	sds.mu.Lock()
-	defer sds.mu.Unlock()
-	return sds.stopped, nil
+	ds.mu.Lock()
+	defer ds.mu.Unlock()
+	return ds.stopped, nil
 }
 
-func (sds *SecretDependentStop) markStopped() {
-	sds.mu.Lock()
-	sds.stopped = true
-	sds.mu.Unlock()
+func (ds *DependentStop) markStopped() {
+	ds.mu.Lock()
+	ds.stopped = true
+	ds.mu.Unlock()
 }
 
-// SecretDependentStart resumes the exact paused activation generation. Runtime
+// DependentStart resumes the exact paused activation generation. Runtime
 // outcomes are published later by the accepted activation owner.
-type SecretDependentStart struct {
+type DependentStart struct {
 	resume func()
 	once   sync.Once
 }
 
-func (sds *SecretDependentStart) Err() error {
-	if sds == nil {
+func (ds *DependentStart) Err() error {
+	if ds == nil {
 		return errors.New("job output: nil dependent start")
 	}
 	return nil
@@ -50,17 +50,21 @@ func (sds *SecretDependentStart) Err() error {
 
 // RetainPending releases the same paused intent if a child deadline prevented
 // the short resume transaction from applying. Revoked generations stay revoked.
-func (sds *SecretDependentStart) RetainPending() {
-	if sds != nil && sds.resume != nil {
-		sds.once.Do(sds.resume)
+func (ds *DependentStart) RetainPending() {
+	if ds != nil && ds.resume != nil {
+		ds.once.Do(ds.resume)
 	}
 }
 
-func (dcjc *DynCfgJobController) PlanSecretDependentStop(id string) (jobmgr.WorkPlan, *SecretDependentStop, error) {
+// PlanDependentStop stops an enabled job before a resource it depends on
+// changes. The installed runtime is removed, the job stays enabled and
+// Accepted, and its activation is retained for PlanDependentStart: the caller
+// owns the resumption.
+func (dcjc *DynCfgJobController) PlanDependentStop(id string) (jobmgr.WorkPlan, *DependentStop, error) {
 	if dcjc == nil || id == "" {
 		return jobmgr.WorkPlan{}, nil, errors.New("job output: invalid dependent stop")
 	}
-	state := &SecretDependentStop{}
+	state := &DependentStop{}
 	return jobmgr.WorkPlan{
 		Claims:     []string{DynCfgJobGraphClaim},
 		NoResponse: true,
@@ -89,7 +93,7 @@ func (dcjc *DynCfgJobController) PlanSecretDependentStop(id string) (jobmgr.Work
 				postimage := graphConfig(record, dyncfg.StatusAccepted)
 				reply := internalReply()
 				reply.candidate = delta
-				reply.retainedCandidate = true // Store mutation owns permission to release this work.
+				reply.retainedCandidate = true // The caller's resume owns permission to release this work.
 				pause := &restartPause{identity: scope.Current}
 				if before := delta.before; before != nil && before.Active != nil && before.Binding != nil &&
 					before.Active.Token.Candidate == before.Binding.Key {
@@ -105,18 +109,20 @@ func (dcjc *DynCfgJobController) PlanSecretDependentStop(id string) (jobmgr.Work
 	}, state, nil
 }
 
-func (dcjc *DynCfgJobController) PlanSecretDependentStart(id string) (jobmgr.WorkPlan, *SecretDependentStart, error) {
+// PlanDependentStart resumes the activation a PlanDependentStop retained.
+func (dcjc *DynCfgJobController) PlanDependentStart(id string) (jobmgr.WorkPlan, *DependentStart, error) {
 	if dcjc == nil || id == "" {
 		return jobmgr.WorkPlan{}, nil, errors.New("job output: invalid dependent start")
 	}
-	state := &SecretDependentStart{}
+	state := &DependentStart{}
 	var token candidateWorkToken
 	if record := dcjc.candidates.view(id); record != nil && record.Active != nil {
 		token = record.Active.Token
 	}
 	state.resume = func() { dcjc.retainCandidateResume(id, token) }
-	// The enclosing Store mutation retains the graph claim across stop, commit
-	// and resume. No collector construction or startup runs in this child.
+	// The enclosing composite command retains the graph claim across stop,
+	// dependency change and resume. No collector construction or startup runs
+	// in this child.
 	return jobmgr.WorkPlan{
 		Claims:     []string{DynCfgJobGraphClaim},
 		NoResponse: true,

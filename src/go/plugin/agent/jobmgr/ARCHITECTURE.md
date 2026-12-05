@@ -257,7 +257,7 @@ Which mechanism each command surface uses:
 | Collector ADD, disabled UPDATE, ENABLE, DISABLE and REMOVE | Short transaction; ENABLE arms accepted activation | `joboutput/dyncfg_prepare.go` |
 | Collector source inventory and candidate outcomes | Short controller transactions; probes run outside the resource lane and graph claim | `composition/discovery.go`, `joboutput/candidate_execution.go` |
 | Autodetection deadline | Short transaction asks the controller to choose eligible work | `joboutput/candidate_execution.go` |
-| Dependent pause/resume children of a Store change | Short acknowledged transactions | `joboutput/secret_restart.go` |
+| Dependent pause/resume children of a Store change | Short acknowledged transactions | `joboutput/dependent_restart.go` |
 
 ### Who owns what
 
@@ -894,7 +894,7 @@ There is no independent desired-config pending queue. The controller retains sou
 recovery facts; the executor retains physical handles and exact completion ownership. Unexpected current delivery,
 application or cleanup failure fails the run closed. Pure retired/stopped outcomes settle quietly.
 
-`joboutput/{candidate_controller,candidate_execution,accepted_activation,candidate_resume,secret_restart}.go` own
+`joboutput/{candidate_controller,candidate_execution,accepted_activation,candidate_resume,dependent_restart}.go` own
 these transitions.
 
 
@@ -1167,7 +1167,7 @@ fresh Store epoch, but the process owns that epoch's preparations, generations, 
    that depend on the Store key are logically stopped and given an exact paused activation token. The parent
    retains `dyncfg:dependency-graph` across pause → Store commit → resume. Resume is a short acknowledged command;
    construction and startup run later under the accepted activation owner. Physical retirement can finish after
-   the Store command returns. `secrets/restart.go`, `secrets/transaction.go`, `joboutput/secret_restart.go`.
+   the Store command returns. `secrets/restart.go`, `secrets/transaction.go`, `joboutput/dependent_restart.go`.
 3. **Retire the old generation last.** The superseded generation is retired only after its last reader scope drains,
    so an in-flight resolution never sees credentials vanish mid-read. Accepted acquisition waits on that key's
    mutation-readiness signal before retrying; rejection-capable commands return busy without retaining the proposal.
@@ -1208,7 +1208,7 @@ The change remains committed if a later activation fails. Missing named dependen
 leave the job `Accepted` until their event wakes its exact activation token. Operational construction or startup
 failure publishes `Failed` and follows the collector's retry policy. A later disable, removal, replacement, or run stop
 revokes the token and retry. A resume captured before that revocation cannot resurrect the job. Invalid proposals and
-quarantine do not gain a timed retry. `joboutput/secret_restart.go`, `joboutput/accepted_activation.go`,
+quarantine do not gain a timed retry. `joboutput/dependent_restart.go`, `joboutput/accepted_activation.go`,
 `joboutput/autodetection_retry.go`.
 
 Two rules that surprise people:
