@@ -16,24 +16,83 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
         if self.bounds.start_ms != bounds.start_ms || self.bounds.end_ms != bounds.end_ms {
             return Err(StorageError::Invalid("selector reader bounds changed").into());
         }
-        self.consume_schedule(control, visit)
+        if self.scanned_to.is_some() {
+            return Err(StorageError::Invalid("schedule requires a fresh series reader").into());
+        }
+        let mut reader = self;
+        reader.consume_schedule(bounds, false, control, visit)
+    }
+}
+
+impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
+    for &mut SeriesReader<'_, S>
+{
+    fn walk(
+        self,
+        bounds: TimeBounds,
+        control: &Control,
+        _account: &QueryAccounting,
+        visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
+    ) -> Result<ControlFlow<()>, ExecutionError> {
+        if bounds.start_ms < self.bounds.start_ms {
+            return Err(StorageError::Invalid("selector reader bounds changed").into());
+        }
+        let bounds = TimeBounds {
+            start_ms: bounds.start_ms,
+            end_ms: bounds.end_ms.min(self.bounds.end_ms),
+        };
+        if let Some(last) = self.scanned_to {
+            if last > bounds.end_ms {
+                return Err(StorageError::Invalid("selector reader moved backwards").into());
+            }
+            if last == bounds.end_ms {
+                self.check(control)?;
+                return Ok(ControlFlow::Continue(()));
+            }
+        }
+        if bounds.start_ms > bounds.end_ms {
+            self.check(control)?;
+            return Ok(ControlFlow::Continue(()));
+        }
+        if self
+            .source
+            .as_ref()
+            .expect("checked stream")
+            .value
+            .exhausted()
+        {
+            self.check(control)?;
+            self.scanned_to = Some(bounds.end_ms);
+            self.release_through(bounds.end_ms, control)?;
+            return Ok(ControlFlow::Continue(()));
+        }
+        self.consume_schedule(bounds, true, control, visit)
     }
 }
 
 impl<S: SeriesSource> SeriesReader<'_, S> {
-    pub(crate) fn consume_schedule(
-        mut self,
+    fn consume_schedule(
+        &mut self,
+        bounds: TimeBounds,
+        resumable: bool,
         control: &Control,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<CursorAction, ExecutionError>,
     ) -> Result<ControlFlow<()>, ExecutionError> {
         self.check(control)?;
-        if self.scanned_to.is_some() {
-            return Err(StorageError::Invalid("schedule requires a fresh series reader").into());
-        }
-        let bounds = self.bounds;
         let account = self.account;
-        let mut start = bounds.start_ms;
-        let mut walk = PageWalk::new(bounds);
+        let mut start = self
+            .scanned_to
+            .map_or(bounds.start_ms, |last| last.saturating_add(1));
+        if start > bounds.end_ms {
+            return Ok(ControlFlow::Continue(()));
+        }
+        // The logical visit ends at this tick, but validation still uses the cursor's full bounds
+        // so the first successor remains available to the selector.
+        let walk_bounds = TimeBounds {
+            start_ms: start,
+            end_ms: self.bounds.end_ms,
+        };
+        let mut walk = PageWalk::new(walk_bounds);
         loop {
             let source = self.source.as_mut().expect("checked stream");
             let maximum = source.value.max_page_samples();
@@ -47,7 +106,7 @@ impl<S: SeriesSource> SeriesReader<'_, S> {
                     Batch::Computed(sample) => {
                         validate_walk_sample::<ExecutionError>(
                             sample,
-                            bounds,
+                            walk_bounds,
                             start,
                             None,
                             &mut computed_previous,
@@ -66,32 +125,56 @@ impl<S: SeriesSource> SeriesReader<'_, S> {
                         }
                         // Complete the producer's interval so its own terminal error remains observable.
                     }
-                    Batch::Page(page) => {
-                        source.lease.update(page.resources);
-                        let samples = page.samples;
-                        if samples.is_empty() || samples.len() > maximum {
+                    batch @ (Batch::Page(_) | Batch::CurrentPage(_)) => {
+                        let (samples, range, acquired) = match batch {
+                            Batch::Page(page) => {
+                                source.lease.update(page.resources);
+                                let samples = page.samples;
+                                (samples, 0..samples.len(), true)
+                            }
+                            Batch::CurrentPage(page) => (page.samples, page.range, false),
+                            Batch::Computed(_) => unreachable!(),
+                        };
+                        if samples.is_empty()
+                            || samples.len() > maximum
+                            || range.start >= range.end
+                            || range.end > samples.len()
+                        {
                             return Err(StorageError::Invalid("invalid stream page size").into());
                         }
-                        if !matches!(samples, PageSamples::Adapted(_)) {
+                        if acquired && !matches!(samples, PageSamples::Adapted(_)) {
                             account.page(samples.len());
                         }
                         let mut borrow = account.hold(MemoryKind::BorrowedView, 0);
                         page_bytes(samples, account, &mut borrow)?;
                         control.check()?;
-                        action =
-                            walk.visit(samples, true, control, account, |sample, _, interval| {
-                                visit(sample, interval)
-                            })?;
-                        let last = samples.sample(samples.len() - 1).time_ms;
-                        if last < bounds.end_ms || !matches!(action, CursorAction::Next) {
-                            return Ok(Some(last));
+                        action = walk.visit_range(
+                            samples,
+                            range.clone(),
+                            true,
+                            control,
+                            account,
+                            |sample, _, interval| visit(sample, interval),
+                        )?;
+                        if matches!(action, CursorAction::SeekInitial(_)) {
+                            return Err(StorageError::Invalid("invalid scheduled seek").into());
                         }
-                    }
-                    Batch::CurrentPage(_) => {
-                        return Err(StorageError::Invalid(
-                            "unexpected partial page in fresh schedule",
-                        )
-                        .into());
+                        let last = samples.sample(range.end - 1).time_ms;
+                        let through = if resumable {
+                            match action {
+                                CursorAction::Stop => Some(bounds.end_ms),
+                                CursorAction::Seek(target) => {
+                                    Some(target.saturating_sub(1).min(bounds.end_ms))
+                                }
+                                _ if last < bounds.end_ms => Some(last),
+                                _ => None,
+                            }
+                        } else if last < bounds.end_ms || !matches!(action, CursorAction::Next) {
+                            Some(last)
+                        } else {
+                            None
+                        };
+                        return Ok(through);
                     }
                 }
                 Ok(None)

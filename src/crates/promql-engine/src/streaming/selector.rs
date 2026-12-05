@@ -90,7 +90,7 @@ impl SelectorPoint<'_> {
     }
 }
 
-struct FullValue;
+pub(crate) struct FullValue;
 
 impl crate::instant_select::Projector for FullValue {
     // A validated future value has no decoder history. Copy it only when the selector needs it.

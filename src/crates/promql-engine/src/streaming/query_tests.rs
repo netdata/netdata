@@ -3563,6 +3563,157 @@ impl OutputSink for Transaction {
 }
 
 #[test]
+fn grouped_raw_selector_without_preserves_labels_and_sum() {
+    let query = Engine::default()
+        .compile(
+            b"sum without(instance)(counter_total)",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(4, 1, 2);
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 4000 },
+        true,
+    );
+    assert_eq!(answer.series.len(), 1);
+    assert_eq!(floats(&answer.series[0]), [(4000, 8f64.to_bits())]);
+    assert!(
+        answer.series[0]
+            .labels
+            .0
+            .iter()
+            .any(|label| { &label.name[..] == b"job" && &label.value[..] == b"worker" })
+    );
+    assert!(
+        !answer.series[0]
+            .labels
+            .0
+            .iter()
+            .any(|label| { &label.name[..] == b"instance" })
+    );
+    observations.assert_memory_released();
+}
+
+#[test]
+fn grouped_raw_selector_mixed_input_publishes_the_go_warning() {
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"sum by(job)(counter_total)",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(1, 1, 2);
+    provider.series[1].source.sample = |_| Sample {
+        time_ms: 1000,
+        start_time_ms: 0,
+        value: SampleValue::FloatHistogram(Default::default()),
+    };
+    let output = EngineAccounting::default();
+    let output_query = output.query();
+    let mut sink = Collector::new(&output_query);
+    let report = query.execute_streaming_reported(
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        &Control::default(),
+        &mut sink,
+    );
+    report.result.as_ref().unwrap();
+    provider.assert_closed();
+    let answer = sink.take().unwrap();
+    assert!(answer.series.is_empty());
+    assert_eq!(answer.annotations.len(), 1);
+    assert_eq!(
+        answer.annotations.iter().next().unwrap().kind,
+        AnnotationKind::MixedFloatsHistogramsAggregation
+    );
+    drop((answer, report, sink, query));
+    output_query.snapshot().assert_memory_released();
+    drop(output_query);
+    output.snapshot().assert_memory_released();
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn grouped_raw_selector_typed_sum_preserves_the_histogram() {
+    let query = Engine::default()
+        .compile(
+            b"sum by(job)(counter_total)",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(1, 1, 1);
+    provider.series[0].source.sample = |_| Sample {
+        time_ms: 1000,
+        start_time_ms: 0,
+        value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+            count: 4.0,
+            sum: 12.0,
+            ..Default::default()
+        }),
+    };
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    assert_eq!(answer.series.len(), 1);
+    assert_eq!(answer.series[0].points.len(), 1);
+    let point = &answer.series[0].points[0];
+    let OwnedValue::Histogram(value) = &point.value else {
+        panic!("expected a native histogram")
+    };
+    let value = value.as_ref();
+    assert_eq!(
+        (value.count.to_bits(), value.sum.to_bits()),
+        (4f64.to_bits(), 12f64.to_bits())
+    );
+    observations.assert_memory_released();
+}
+
+#[test]
+fn grouped_raw_selector_resumes_sparse_future_pages() {
+    let query = Engine::default()
+        .compile(
+            b"sum by(job)(counter_total)",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    for page in [1, 17, 1024] {
+        let mut provider = FixtureProvider::new(2, page, 2);
+        for series in &mut provider.series {
+            series.source.sample = |index| Sample {
+                time_ms: if index == 0 { 1000 } else { 4000 },
+                start_time_ms: 0,
+                value: SampleValue::Float((index + 1) as f64),
+            };
+        }
+        let (answer, observations) = collect(&query, &provider, range(1000, 6000, 1000), true);
+        assert_eq!(answer.series.len(), 1, "page {page}");
+        assert_eq!(
+            floats(&answer.series[0]),
+            [
+                (1000, 2f64.to_bits()),
+                (2000, 2f64.to_bits()),
+                (3000, 2f64.to_bits()),
+                (4000, 4f64.to_bits()),
+                (5000, 4f64.to_bits()),
+                (6000, 4f64.to_bits()),
+            ],
+            "page {page}"
+        );
+        observations.assert_memory_released();
+    }
+}
+
+#[test]
 fn grouped_member_failures_keep_roster_order_and_success_has_no_extra_reads() {
     fn member_a(index: usize) -> Sample {
         let time_ms = (index as i64 + 1) * 1000;

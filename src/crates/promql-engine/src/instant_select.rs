@@ -100,6 +100,35 @@ pub(crate) struct FloatSeed {
     pub(crate) point: Option<(i64, i64, f64)>,
 }
 
+pub(crate) struct SelectedPoint<T>(Point<T>);
+impl<T> SelectedPoint<T> {
+    pub(crate) fn parts(&self) -> (i64, i64, &T) {
+        (self.0.time_ms, self.0.start_time_ms, &self.0.value)
+    }
+    pub(crate) fn units(&self) -> u64 {
+        self.0.units
+    }
+}
+
+pub(crate) struct ProjectedSeed<T> {
+    lookup_ms: i64,
+    point: Option<SelectedPoint<T>>,
+}
+impl<T> ProjectedSeed<T> {
+    pub(crate) fn new(lookup_ms: i64, point: Option<SelectedPoint<T>>) -> Self {
+        Self { lookup_ms, point }
+    }
+}
+
+enum SeedValue<T> {
+    Float(Option<(i64, i64, f64)>),
+    Projected(Option<SelectedPoint<T>>),
+}
+struct Seed<T> {
+    lookup_ms: i64,
+    value: SeedValue<T>,
+}
+
 type Selected<T> = Option<(i64, i64, T)>;
 
 /// Drive the reference selector's logical Next, forward Seek and Stop operations.
@@ -301,7 +330,7 @@ pub(crate) fn select_mapped_after<S: Series, T, E: From<StorageError> + From<Int
     account: &QueryAccounting,
     project: impl FnMut(SampleValueRef<'_>) -> Result<T, E>,
 ) -> Result<Selected<T>, E> {
-    scheduled(
+    scheduled_values(
         series,
         window,
         control,
@@ -321,7 +350,7 @@ pub(crate) fn select_scheduled<S: Series, P: Projector>(
     projector: P,
     next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
 ) -> Result<Selected<P::Value>, P::Error> {
-    scheduled(
+    scheduled_values(
         series,
         window,
         control,
@@ -344,7 +373,7 @@ pub(crate) fn select_mapped_observed<S: Series, T, E: From<StorageError> + From<
     next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
     observer: Option<&mut StopPageObserver<'_, E>>,
 ) -> Result<Selected<T>, E> {
-    scheduled(
+    scheduled_values(
         ObservedInput { series, observer },
         window,
         control,
@@ -442,7 +471,7 @@ pub(crate) fn visit_scheduled<P: Projector>(
     next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
     visit: impl FnMut(i64, Option<(i64, i64, &P::Value)>) -> Result<bool, P::Error>,
 ) -> Result<Selected<P::Value>, P::Error> {
-    scheduled(
+    scheduled_values(
         series,
         window,
         control,
@@ -475,6 +504,57 @@ pub(crate) fn visit_mapped<T, E: From<StorageError> + From<Interrupted>>(
 }
 
 #[allow(clippy::too_many_arguments)]
+fn scheduled_values<P: Projector>(
+    series: impl ScheduledInput<P::Error>,
+    window: InstantWindow,
+    control: &Control,
+    account: &QueryAccounting,
+    projector: P,
+    next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
+    visit: impl FnMut(i64, Option<(i64, i64, &P::Value)>) -> Result<bool, P::Error>,
+    seed: Option<FloatSeed>,
+) -> Result<Selected<P::Value>, P::Error> {
+    scheduled(
+        series,
+        window,
+        control,
+        account,
+        projector,
+        next_lookup,
+        visit,
+        seed.map(|seed| Seed {
+            lookup_ms: seed.lookup_ms,
+            value: SeedValue::Float(seed.point),
+        }),
+    )
+    .map(|selected| selected.map(|point| point.0.tuple()))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn visit_once<P: Projector>(
+    series: impl ScheduledInput<P::Error>,
+    window: InstantWindow,
+    control: &Control,
+    account: &QueryAccounting,
+    projector: P,
+    seed: Option<ProjectedSeed<P::Value>>,
+) -> Result<Option<SelectedPoint<P::Value>>, P::Error> {
+    scheduled(
+        series,
+        window,
+        control,
+        account,
+        projector,
+        || Ok(None),
+        |_, _| Ok(false),
+        seed.map(|seed| Seed {
+            lookup_ms: seed.lookup_ms,
+            value: SeedValue::Projected(seed.point),
+        }),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
 fn scheduled<P: Projector>(
     series: impl ScheduledInput<P::Error>,
     window: InstantWindow,
@@ -483,8 +563,8 @@ fn scheduled<P: Projector>(
     mut projector: P,
     mut next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
     mut visit: impl FnMut(i64, Option<(i64, i64, &P::Value)>) -> Result<bool, P::Error>,
-    seed: Option<FloatSeed>,
-) -> Result<Selected<P::Value>, P::Error> {
+    seed: Option<Seed<P::Value>>,
+) -> Result<Option<SelectedPoint<P::Value>>, P::Error> {
     let mut lookup_ms = window.first_lookup_ms;
     let mut last_time = i64::MIN;
     let mut previous = None::<Point<P::Value>>;
@@ -492,27 +572,46 @@ fn scheduled<P: Projector>(
     let mut initial = true;
     let bounds = if let Some(seed) = seed {
         control.check()?;
-        let bounds = window
-            .bounds_after(seed.lookup_ms)
-            .ok_or(StorageError::Invalid("invalid instant continuation bounds"))?;
+        let bounds = match &seed.value {
+            SeedValue::Float(_) => window.bounds_after(seed.lookup_ms),
+            SeedValue::Projected(_) => {
+                if window.first_lookup_ms != window.lookup_ms
+                    || window.delta_ms < 0
+                    || seed.lookup_ms >= window.lookup_ms
+                {
+                    None
+                } else {
+                    seed.lookup_ms.checked_add(1).map(|next| TimeBounds {
+                        start_ms: window.data_bounds.start_ms.max(next),
+                        end_ms: window.data_bounds.end_ms,
+                    })
+                }
+            }
+        }
+        .ok_or(StorageError::Invalid("invalid instant continuation bounds"))?;
         // The completed prior lookup owns the predecessor; the new cursor starts after it.
         last_time = seed.lookup_ms;
         initial = false;
-        if let Some((time_ms, start_time_ms, value)) = seed.point {
-            previous = Some(access(
-                &mut projector,
-                SampleRef {
-                    time_ms,
-                    start_time_ms,
-                    value: SampleValueRef::Float(value),
-                },
-                0,
-                control,
-                account,
-                window.unit_weight,
-                false,
-            )?);
-        }
+        previous = match seed.value {
+            SeedValue::Float(point) => point
+                .map(|(time_ms, start_time_ms, value)| {
+                    access(
+                        &mut projector,
+                        SampleRef {
+                            time_ms,
+                            start_time_ms,
+                            value: SampleValueRef::Float(value),
+                        },
+                        0,
+                        control,
+                        account,
+                        window.unit_weight,
+                        false,
+                    )
+                })
+                .transpose()?,
+            SeedValue::Projected(point) => point.map(|point| point.0),
+        };
         bounds
     } else {
         window.data_bounds
@@ -634,7 +733,7 @@ fn scheduled<P: Projector>(
             lookup_ms = next;
         }
     }
-    Ok(selected.map(Point::tuple))
+    Ok(selected.map(SelectedPoint))
 }
 
 #[cfg(test)]

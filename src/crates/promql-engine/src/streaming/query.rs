@@ -126,6 +126,7 @@ impl<'q> PreparedQuery<'q> {
 
 #[derive(Clone, Copy, PartialEq)]
 enum Operator {
+    Raw,
     Single(StoredWindow),
     Window(WindowOperator),
     Numeric(NumericWindow),
@@ -261,6 +262,38 @@ impl FoldRun<'_> {
                 self.account,
             )?;
         }
+        Ok(())
+    }
+
+    fn group_annotation(
+        &mut self,
+        root: NodeId,
+        kind: AnnotationKind,
+        metric: &[u8],
+    ) -> Result<(), ExecutionError> {
+        let expression = &self.compiled.expression;
+        let Expr::Aggregate {
+            expression: Some(child),
+            ..
+        } = &expression.arena[root].expression
+        else {
+            unreachable!("grouped aggregate")
+        };
+        let child = self.scope.prepared.preprocessing.child(
+            expression,
+            root,
+            *child,
+            self.control,
+            self.account,
+        )?;
+        self.notes.add(
+            kind,
+            metric,
+            expression.arena[child].span,
+            &expression.source,
+            self.control,
+            self.account,
+        )?;
         Ok(())
     }
 
@@ -420,15 +453,17 @@ impl Plan {
             }
         }
         let map_grid = inner_grid;
+        let mut group_without = false;
         let aggregate = match &arena[node].expression {
             Expr::Aggregate {
                 operator: TokenKind::SUM | TokenKind::AVG,
                 expression: Some(child),
                 parameter: None,
-                without: false,
+                without,
                 ..
             } => {
                 let root = node;
+                group_without = *without;
                 node = arena.unparenthesized(*child, control, account)?;
                 Some(root)
             }
@@ -437,6 +472,62 @@ impl Plan {
         if (outer.is_some() && aggregate.is_none())
             || (series_root.absence().is_some() && aggregate.is_some())
         {
+            return Err(unsupported().into());
+        }
+        if let Some(root) = aggregate
+            && outer.is_none()
+            && let Expr::Selector(selector) = &arena[node].expression
+        {
+            let lookback_ms = prepared.lookback_ms(query.options.lookback_ms);
+            let offset_ns = prepared.offset(node, selector.modifiers.original_offset);
+            let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
+            let named = selector.matchers.iter().flatten().any(|matcher| {
+                matcher.kind == MatchType::Equal
+                    && &*matcher.name == b"__name__"
+                    && !matcher.value.is_empty()
+            });
+            let span = grid.end_ms.checked_sub(grid.start_ms);
+            if !matches!(series_root, SeriesRoot::Values)
+                || lookback_ms < 0
+                || fixed
+                || !plain_time(&selector.modifiers, offset_ns)
+                || selector.modifiers.original_offset_expression.is_some()
+                || selector.anchored
+                || selector.smoothed
+                || !named
+                || grid.interval_ms <= 0
+                || span.is_none_or(|span| span < 0)
+                || grid.start_ms.checked_sub(lookback_ms).is_none()
+                || !grid.steps().is_ok_and(|steps| steps > 0)
+            {
+                return Err(unsupported().into());
+            }
+            let span = span.expect("checked raw selector grid");
+            let last = grid.end_ms - span % grid.interval_ms;
+            return Ok(PreparedQuery::Windows(Self {
+                selector: node,
+                argument: node,
+                root: series_root,
+                fold: root,
+                operator: Operator::Raw,
+                statistics_only: false,
+                projection: Operator::Raw.labels(),
+                maps: AccountedVec::new(account, MemoryKind::Workspace),
+                parameter_nodes: [None; 2],
+                aggregate: Some(root),
+                outer: None,
+                map_grid,
+                schedule: WindowSchedule {
+                    step_ms: grid.interval_ms,
+                    width: lookback_ms,
+                    range_ns: 0,
+                    max_windows: 0,
+                },
+                first: grid.start_ms,
+                last,
+            }));
+        }
+        if group_without {
             return Err(unsupported().into());
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
@@ -887,9 +978,14 @@ impl Plan {
                 }
                 _ => (None, 0),
             };
-            let bounds = TimeBounds {
-                start_ms: (self.first - self.schedule.width + 1).max(scope.data_bounds.start_ms),
-                end_ms: scope.data_bounds.end_ms,
+            let bounds = if matches!(self.operator, Operator::Raw) {
+                scope.data_bounds
+            } else {
+                TimeBounds {
+                    start_ms: (self.first - self.schedule.width + 1)
+                        .max(scope.data_bounds.start_ms),
+                    end_ms: scope.data_bounds.end_ms,
+                }
             };
             if let SeriesRoot::AbsentOverTime(argument) = self.root {
                 let grid = Grid::from(scope.prepared.evaluator_header());
@@ -965,8 +1061,8 @@ impl Plan {
                 work: WindowWork::default(),
                 map_effects,
             };
-            if let (Some(root), Operator::Window(window)) = (self.aggregate, self.operator) {
-                self.run_group(root, window, catalog, bounds, &mut run, sink)?;
+            if let Some(root) = self.aggregate {
+                self.run_group(root, catalog, bounds, &mut run, sink)?;
                 return run.map_effects.finish(run.notes);
             }
             for ordinal in 0..rows {
@@ -1043,8 +1139,8 @@ impl Plan {
                                 };
                             let mut work = WindowWork::default();
                             let result = match self.operator {
-                                Operator::Single(_) => {
-                                    unreachable!("single window already evaluated")
+                                Operator::Single(_) | Operator::Raw => {
+                                    unreachable!("single window or raw aggregate already evaluated")
                                 }
                                 Operator::Window(window) => self.series_scan().run(
                                     || self.open_windows(window, typed_trim, account),

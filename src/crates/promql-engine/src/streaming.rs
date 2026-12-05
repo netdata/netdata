@@ -200,6 +200,10 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         self.scanned_to
     }
 
+    pub(crate) fn bounds(&self) -> TimeBounds {
+        self.bounds
+    }
+
     /// None is the position beyond the largest representable timestamp.
     pub fn keep_from(&self) -> Option<i64> {
         self.released_through

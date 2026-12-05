@@ -1169,14 +1169,36 @@ impl PageWalk {
         local_seeks: bool,
         control: &Control,
         account: &QueryAccounting,
+        visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin, i64) -> Result<CursorAction, E>,
+    ) -> Result<CursorAction, E> {
+        self.visit_range(
+            samples,
+            0..samples.len(),
+            local_seeks,
+            control,
+            account,
+            visit,
+        )
+    }
+
+    pub(crate) fn visit_range<E: From<StorageError> + From<Interrupted>>(
+        &mut self,
+        samples: PageSamples<'_>,
+        range: std::ops::Range<usize>,
+        local_seeks: bool,
+        control: &Control,
+        account: &QueryAccounting,
         mut visit: impl for<'a> FnMut(SampleRef<'a>, CursorOrigin, i64) -> Result<CursorAction, E>,
     ) -> Result<CursorAction, E> {
+        if range.start >= range.end || range.end > samples.len() {
+            return Err(StorageError::Invalid("invalid cursor page range").into());
+        }
         let mut stride = ControlStride::new(control);
         let mut action = CursorAction::Next;
         let rollup_interval_ms = samples.rollup_interval_ms();
         let mut consumed = None;
         let mut tail_validated = false;
-        for index in 0..samples.len() {
+        for index in range {
             let sample = samples.sample(index);
             if tail_validated {
                 stride.tick()?;
