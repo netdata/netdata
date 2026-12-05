@@ -783,8 +783,9 @@ in the error tree. Startup does not delay the earlier UPDATE/ENABLE acceptance r
 accepted-job activation, and SecretStore-dependent restarts. Candidate preparation returns that classification with
 the original error. Config-only validation and runtime activation fallbacks use the same classifier.
 
-The classification distinguishes invalid proposals, transient dependencies, busy physical identities, stale Store
-snapshots, superseded attempts, containment deadlines, quarantine, and other operational failures. These are failure
+The classification distinguishes invalid proposals, transient dependencies, busy physical identities, stale
+preparation (a Store snapshot, or a configured vnode edited since the build), superseded attempts, containment
+deadlines, quarantine, and other operational failures. These are failure
 facts, not a universal retry policy: synchronous UPDATE preserves its incumbent on busy/stale preparation, while an
 already-applied ENABLE retains activation authority through named dependency and physical-release waits. External
 provider failures retain configured timed recovery or manual retry. Runtime fallback handles busy
@@ -1047,11 +1048,11 @@ or declared against declared.
 - **Vnode edits.** A vnode `add` or `update` that would make its jobs break the rule is rejected with `400`. A committed
   edit that changes the vnode's sharing, unit or GUID while it is shared on either side rebuilds its jobs: the gate
   queues an ownership check of each installed job of the vnode, which stops it and re-arms activation; a standby job
-  wakes on its `vnode` dependency; a build that started before the edit is neither installed nor parked in standby, so
-  it never registers the old unit or GUID (`vnodeCurrent`). Until its check runs, an installed job already follows the
-  edit through the live vnode path, so it can write briefly under the new GUID before it stops. The rebuilt job
-  registers the vnode's new GUID as its `NodeID`, also when its unit keeps a manual name. Edits of an unshared vnode
-  rebuild nothing.
+  wakes on its `vnode` dependency; a build that started before the edit, also one kept for activation while the old
+  runtime stops, is neither installed nor parked in standby: the job builds again at once, so it never registers the old
+  unit or GUID (`vnodeCurrent`). Until its check runs, an installed job already follows the edit through the live vnode
+  path, so it can write briefly under the new GUID before it stops. The rebuilt job registers the vnode's new GUID as
+  its `NodeID`, also when its unit keeps a manual name. Edits of an unshared vnode rebuild nothing.
 - **Across plugins.** The rule is per plugin. Jobs of one node in two plugins of one member get the same answer from
   the provider; a node shared in one plugin and unshared in another is not detected.
 

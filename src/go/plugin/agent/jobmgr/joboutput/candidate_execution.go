@@ -372,7 +372,7 @@ func (dcjc *DynCfgJobController) prepareControllerActivationError(ctx context.Co
 		return dcjc.prepareControllerWait(ctx, attempt, current, scope, permit, err, nil)
 	}
 	switch activation.kind {
-	case activationFailureBusy, activationFailureStaleStore, activationFailureSuperseded:
+	case activationFailureBusy, activationFailureStale, activationFailureSuperseded:
 		return dcjc.prepareControllerWait(ctx, attempt, current, scope, permit, err, dcjc.activationRelease(scope.ID, jobmgr.ProcessAttemptJob))
 	case activationFailureProposal:
 		settlement := restartObservationTransition{

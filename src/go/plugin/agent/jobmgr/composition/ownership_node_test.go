@@ -134,6 +134,28 @@ func TestOwnershipNodeVnodeEditDuringBuild(t *testing.T) {
 	require.False(t, h.consumer.isCollecting(gateJobID))
 }
 
+func TestOwnershipNodeVnodeEditWhilePredecessorStops(t *testing.T) {
+	h := newGateHarness(t)
+	code, _ := h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, ""))
+	require.Equal(t, 202, code)
+	h.addJob("job", `{"update_every":1,"vnode":"db"}`)
+	h.waitGraph(dyncfg.StatusRunning)
+
+	// An update hands its checked build to activation, which waits until the
+	// old runtime stops. The vnode becomes shared meanwhile: the build is
+	// outdated, and the job rebuilds in standby without another vnode edit.
+	entered, release := h.probe.holdCleanup()
+	defer release()
+	require.Equal(t, 202, h.command([]string{gateExternal, "update"}, `{"update_every":2,"vnode":"db"}`))
+	gateReached(t, entered)
+	code, _ = h.vnodeCommand("db", dyncfg.CommandUpdate, vnodePayload(nodeGUIDA, `{"name":"`+gateUnitName+`"}`))
+	require.Equal(t, 202, code)
+	release()
+	h.standby()
+	h.waitRegisteredNode(gateJobID, gateUnitID, nodeGUIDA)
+	require.False(t, h.consumer.isCollecting(gateJobID))
+}
+
 func TestOwnershipNodeVnodeGUIDEditDuringStandbyBuild(t *testing.T) {
 	h := newGateHarness(t)
 	shared := `{"name":"` + gateUnitName + `"}`

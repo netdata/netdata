@@ -1079,10 +1079,13 @@ func (pjc *preparedJobCandidate) vnodeIsCurrent() bool {
 	return pjc.vnodeCurrent == nil || pjc.vnodeCurrent()
 }
 
+// errStaleVnode marks a candidate built with a configured vnode that was
+// removed, replaced or reshared since. The candidate is not applied; a fresh
+// build reads the vnode as it is now, so a removed vnode is then missing.
+var errStaleVnode = errors.New("job output: configured vnode removed, replaced or reshared during preparation")
+
 func staleVnodeError() error {
-	return transientJobConstruction(withJobConfigFailure(
-		errors.New("job output: configured vnode removed, replaced or reshared during preparation"), "vnode", "missing_vnode",
-	))
+	return errStaleVnode
 }
 
 func (pjc *preparedJobCandidate) take() (stagedJobResult, error) {

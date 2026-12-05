@@ -17,7 +17,10 @@ const (
 	activationFailureProposal
 	activationFailureTransient
 	activationFailureBusy
-	activationFailureStaleStore
+	// activationFailureStale: the candidate was prepared against state that
+	// changed since, a Store generation or a configured vnode. A fresh build
+	// reads the current state.
+	activationFailureStale
 	activationFailureSuperseded
 	activationFailureDeadline
 	activationFailureQuarantined
@@ -46,8 +49,8 @@ func classifyActivationError(err error) activationFailure {
 		failure.kind = activationFailureQuarantined
 	case errors.Is(err, jobmgr.ErrProcessAttemptBusy):
 		failure.kind = activationFailureBusy
-	case errors.Is(err, ErrStaleStoreGeneration):
-		failure.kind = activationFailureStaleStore
+	case errors.Is(err, ErrStaleStoreGeneration), errors.Is(err, errStaleVnode):
+		failure.kind = activationFailureStale
 	case errors.Is(err, jobmgr.ErrProcessAttemptSuperseded):
 		failure.kind = activationFailureSuperseded
 	case errors.Is(err, jobmgr.ErrProcessAttemptDeadline):

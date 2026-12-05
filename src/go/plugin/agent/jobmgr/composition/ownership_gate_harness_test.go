@@ -207,7 +207,8 @@ func (f *gateFakeConsumer) setCount() int {
 	return f.sets
 }
 
-// gateProbe counts collector lifecycle calls and can hold Init.
+// gateProbe counts collector lifecycle calls and can hold Create, Init and
+// Cleanup.
 type gateProbe struct {
 	creates atomic.Int64
 	inits   atomic.Int64
@@ -217,9 +218,11 @@ type gateProbe struct {
 	hold    chan struct{} // Init waits on it when set
 	entered chan struct{}
 
-	createHold    chan struct{} // Create waits on it when set
-	createEntered chan struct{}
-	failCheck     atomic.Bool // every Check fails; a job whose option_str is unreachableOption always fails it
+	createHold     chan struct{} // Create waits on it when set
+	createEntered  chan struct{}
+	cleanupHold    chan struct{} // Cleanup waits on it when set
+	cleanupEntered chan struct{}
+	failCheck      atomic.Bool // every Check fails; a job whose option_str is unreachableOption always fails it
 	// nodeGUID, when set, is the node every created collector declares.
 	nodeGUID atomic.Pointer[string]
 }
@@ -252,6 +255,22 @@ func (p *gateProbe) holdCreate() (entered <-chan struct{}, release func()) {
 		once.Do(func() {
 			p.mu.Lock()
 			p.createHold = nil
+			p.mu.Unlock()
+			close(hold)
+		})
+	}
+}
+
+func (p *gateProbe) holdCleanup() (entered <-chan struct{}, release func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	hold, in := make(chan struct{}), make(chan struct{}, 1)
+	p.cleanupHold, p.cleanupEntered = hold, in
+	var once sync.Once
+	return in, func() {
+		once.Do(func() {
+			p.mu.Lock()
+			p.cleanupHold = nil
 			p.mu.Unlock()
 			close(hold)
 		})
@@ -316,6 +335,15 @@ func (p *gateProbe) creator() collectorapi.Creator {
 					return errors.New("target is unreachable")
 				}
 				return nil
+			}
+			c.CleanupFunc = func(context.Context) {
+				p.mu.Lock()
+				hold, entered := p.cleanupHold, p.cleanupEntered
+				p.mu.Unlock()
+				if hold != nil {
+					entered <- struct{}{}
+					<-hold
+				}
 			}
 			c.ChartsFunc = func() *collectorapi.Charts { return &collectorapi.Charts{} }
 			c.CollectFunc = func(context.Context) map[string]int64 { return map[string]int64{"x": 1} }
