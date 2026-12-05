@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/joboutput"
@@ -245,6 +246,68 @@ type gateProbe struct {
 	admissionHold     chan struct{} // the next admission waits on it when set
 	admissionEntered  chan struct{}
 	lifecycle         []byte // 'B' for every build, 'A' for every admission, in order
+
+	// charts makes the V1 collector emit a chart on every collection.
+	charts bool
+	// v2 makes the module a V2 collector that emits a chart on every
+	// collection; Init, Check and their holds behave as the V1 one's.
+	v2 bool
+}
+
+// waitInit counts an Init and waits while Init is held.
+func (p *gateProbe) waitInit(ctx context.Context) error {
+	p.inits.Add(1)
+	p.mu.Lock()
+	hold, entered := p.hold, p.entered
+	p.mu.Unlock()
+	if hold != nil {
+		entered <- struct{}{}
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// gateV2Collector is the probe's module as a V2 collector.
+type gateV2Collector struct {
+	collectorapi.Base
+	probe  *gateProbe
+	config collectorapi.MockConfiguration
+	store  metrix.CollectorStore
+	value  metrix.SnapshotGauge
+}
+
+func (c *gateV2Collector) Init(ctx context.Context) error { return c.probe.waitInit(ctx) }
+func (c *gateV2Collector) Check(context.Context) error {
+	c.probe.checks.Add(1)
+	if c.probe.failCheck.Load() || c.config.OptionStr == unreachableOption {
+		return errors.New("target is unreachable")
+	}
+	return nil
+}
+func (c *gateV2Collector) Collect(context.Context) error {
+	c.value.Observe(1)
+	return nil
+}
+func (*gateV2Collector) Cleanup(context.Context)              {}
+func (c *gateV2Collector) Configuration() any                 { return &c.config }
+func (c *gateV2Collector) MetricStore() metrix.CollectorStore { return c.store }
+func (*gateV2Collector) ChartTemplateYAML() string {
+	return `version: v1
+groups:
+  - family: gate
+    metrics: [value]
+    charts:
+      - context: gate.value
+        title: Value
+        units: value
+        dimensions:
+          - selector: value
+            name: value
+`
 }
 
 // unreachableOption is the option_str of a job whose Check always fails.
@@ -341,7 +404,7 @@ func (p *gateProbe) lifecycleMark() int {
 func (p *gateProbe) observeLifecycle() {
 	var event byte
 	switch {
-	case calledFrom("(*Factory).buildV1"):
+	case calledFrom("(*Factory).buildV1"), calledFrom("(*Factory).buildV2"):
 		event = 'B'
 	case calledFrom("(*Factory).ValidateConfig"):
 		event = 'A'
@@ -363,6 +426,19 @@ func (p *gateProbe) observeLifecycle() {
 
 func (p *gateProbe) creator() collectorapi.Creator {
 	creator := p.collectorCreator()
+	if p.v2 {
+		creator.Create = nil
+		creator.CreateV2 = func() collectorapi.CollectorV2 {
+			p.creates.Add(1)
+			p.observeLifecycle()
+			store := metrix.NewCollectorStore()
+			return &gateV2Collector{
+				probe: p,
+				store: store,
+				value: store.Write().SnapshotMeter("").Gauge("value"),
+			}
+		}
+	}
 	if p.activationDependencies {
 		creator.ActivationDependencies = func(map[string]any) ([]collectorapi.ActivationDependency, error) {
 			return []collectorapi.ActivationDependency{{
@@ -402,21 +478,7 @@ func (p *gateProbe) collectorCreator() collectorapi.Creator {
 				}
 				return c.Config.OptionStr == unreachableOption
 			}
-			c.InitFunc = func(ctx context.Context) error {
-				p.inits.Add(1)
-				p.mu.Lock()
-				hold, entered := p.hold, p.entered
-				p.mu.Unlock()
-				if hold != nil {
-					entered <- struct{}{}
-					select {
-					case <-hold:
-					case <-ctx.Done():
-						return ctx.Err()
-					}
-				}
-				return nil
-			}
+			c.InitFunc = p.waitInit
 			c.CheckFunc = func(context.Context) error {
 				p.checks.Add(1)
 				if p.failCheck.Load() || unreachable() {
@@ -433,7 +495,17 @@ func (p *gateProbe) collectorCreator() collectorapi.Creator {
 					<-hold
 				}
 			}
-			c.ChartsFunc = func() *collectorapi.Charts { return &collectorapi.Charts{} }
+			c.ChartsFunc = func() *collectorapi.Charts {
+				if !p.charts {
+					return &collectorapi.Charts{}
+				}
+				return &collectorapi.Charts{{
+					ID:    "value",
+					Title: "Value",
+					Units: "value",
+					Dims:  collectorapi.Dims{{ID: "x"}},
+				}}
+			}
 			c.CollectFunc = func(context.Context) map[string]int64 { return map[string]int64{"x": 1} }
 			if guid := p.nodeGUID.Load(); guid != nil {
 				declaring = &gateDeclaringCollector{
@@ -466,6 +538,8 @@ type gateHarness struct {
 	sawStandby    atomic.Bool
 	// modules are registered next to the probe's "test" module.
 	modules collectorapi.Registry
+	// ungated runs have no ownership gate: no job is shared.
+	ungated bool
 }
 
 func newGateHarness(t testing.TB, configs ...confgroup.Config) *gateHarness {
@@ -478,6 +552,15 @@ func newGateHarness(t testing.TB, configs ...confgroup.Config) *gateHarness {
 func newGateHarnessWith(t testing.TB, setup func(*gateProbe), configs ...confgroup.Config) *gateHarness {
 	t.Helper()
 	return newGateHarnessWithModules(t, setup, nil, configs...)
+}
+
+// newUngatedHarness is newGateHarnessWith for runs without an ownership
+// gate.
+func newUngatedHarness(t testing.TB, setup func(*gateProbe)) *gateHarness {
+	t.Helper()
+	gate, err := ownershipgate.NewWithConsumer(ownershipgate.Config{PluginName: "go.d"}, newGateFakeConsumer())
+	require.NoError(t, err)
+	return startGateHarnessWith(t, &gateHarness{ungated: true}, gate, nil, setup)
 }
 
 // newGateHarnessWithModules is newGateHarnessWith with modules registered
@@ -548,9 +631,11 @@ func (h *gateHarness) startRun(configs ...confgroup.Config) {
 	jobs.Defaults = confgroup.Registry{
 		"test": {UpdateEvery: 1},
 	}
-	jobs.Ownership = h.gate
 	var check *checkingGate
-	if h.consumer != nil {
+	if !h.ungated {
+		jobs.Ownership = h.gate
+	}
+	if h.consumer != nil && !h.ungated {
 		check = &checkingGate{
 			t: t,
 		}

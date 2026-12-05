@@ -95,6 +95,7 @@ type Factory struct {
 type factoryAttachment struct {
 	runtime          runtimecomp.Service
 	vnode            func(string) (jobruntime.VnodeSnapshot, bool)
+	gated            bool // the run has an ownership gate
 	handlerAttacher  JobHandlerAttacher
 	scheduler        *Scheduler
 	observer         lifecycle.RuntimeObserver
@@ -109,6 +110,7 @@ func (f *Factory) attachment() factoryAttachment {
 	return factoryAttachment{
 		runtime:          f.config.Runtime,
 		vnode:            f.config.Vnode,
+		gated:            f.config.Ownership != nil,
 		handlerAttacher:  f.config.HandlerAttacher,
 		scheduler:        f.config.Scheduler,
 		observer:         f.config.Observer,
@@ -173,7 +175,8 @@ func (fa factoryAttachment) attach(
 				return runtimeErr
 			}
 			if candidate.vnodeStage != nil {
-				if err := candidate.vnodeStage.attach(fa.vnode); err != nil {
+				live := pinVnodeLookup(fa.vnode, candidate.nodeHolding, fa.gated)
+				if err := candidate.vnodeStage.attach(live); err != nil {
 					return err
 				}
 			}

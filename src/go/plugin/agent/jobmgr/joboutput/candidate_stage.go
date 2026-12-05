@@ -36,7 +36,7 @@ type preparedJobCandidate struct {
 	config       confgroup.Config
 	attempt      jobmgr.ProcessAttempt
 	result       stagedJobResult
-	vnodeCurrent func() bool
+	vnodeCurrent func(*nodeHolding) bool
 
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
@@ -707,18 +707,18 @@ func (f *Factory) newCandidate(
 	detached.Scheduler = nil
 	detached.Observer = nil
 	detached.Attempts = nil
-	var vnodeCurrent func() bool
+	var vnodeCurrent func(*nodeHolding) bool
 	if vnode.Vnode != nil {
 		name := config.Vnode()
 		lookup := f.config.Vnode
 		incarnation := vnode.Incarnation
-		ownership := vnodeOwnershipOf(vnode)
 		// A vnode edit that changes how its jobs are shared rebuilds a job
-		// built before it, as a replaced vnode does.
-		vnodeCurrent = func() bool {
+		// built before it, as a replaced vnode does. The build's holding
+		// carries the ownership it was built with.
+		vnodeCurrent = func(holding *nodeHolding) bool {
 			current, ok := lookup(name)
 			return ok && current.Vnode != nil && current.Incarnation == incarnation &&
-				!ownership.rebuilds(vnodeOwnershipOf(current))
+				!holding.reshared(vnodeOwnershipOf(current))
 		}
 		detached.Vnode = func(candidate string) (jobruntime.VnodeSnapshot, bool) {
 			return vnode, candidate == name
@@ -1066,7 +1066,7 @@ func (pjc *preparedJobCandidate) inspect() (stagedJobResult, error) {
 	if cause != nil {
 		return stagedJobResult{}, cause
 	}
-	if !pjc.vnodeIsCurrent() {
+	if !pjc.vnodeIsCurrent(result.candidate.nodeHolding) {
 		return stagedJobResult{}, staleVnodeError()
 	}
 	return result, validateStoreSnapshot(result.storeSnapshot)
@@ -1074,8 +1074,8 @@ func (pjc *preparedJobCandidate) inspect() (stagedJobResult, error) {
 
 // vnodeIsCurrent reports whether the configured vnode the candidate was built
 // with is still current: not removed, replaced or reshared since.
-func (pjc *preparedJobCandidate) vnodeIsCurrent() bool {
-	return pjc.vnodeCurrent == nil || pjc.vnodeCurrent()
+func (pjc *preparedJobCandidate) vnodeIsCurrent(holding *nodeHolding) bool {
+	return pjc.vnodeCurrent == nil || pjc.vnodeCurrent(holding)
 }
 
 // errStaleVnode marks a candidate built with a configured vnode that was

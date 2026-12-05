@@ -80,7 +80,7 @@ func (o vnodeOwnership) rebuilds(now vnodeOwnership) bool {
 // reshared reports whether a job built with this holding must be built again
 // for the vnode ownership now: its vnode changed how its jobs are shared.
 func (h *nodeHolding) reshared(now vnodeOwnership) bool {
-	return h.vnode != "" && h.pin.rebuilds(now)
+	return h != nil && h.vnode != "" && h.pin.rebuilds(now)
 }
 
 // nodeHolding is the node a job writes, as the node rule sees it.
