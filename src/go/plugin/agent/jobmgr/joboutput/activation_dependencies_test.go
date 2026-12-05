@@ -23,11 +23,12 @@ func TestActivationDependencyKeysPreserveSourceAuthority(t *testing.T) {
 	}.SetSourceType(confgroup.TypeDyncfg)
 	keys, err := controller.configModules.dependencyKeys(config)
 	require.NoError(t, err)
-	require.Equal(t, []activationDependency{{"vnode", "router"}, {"secretstore", "vault:credentials"}}, keys)
+	ownership := activationDependency{OwnershipDependencyKind, config.FullName()}
+	require.Equal(t, []activationDependency{{"vnode", "router"}, ownership, {"secretstore", "vault:credentials"}}, keys)
 	config.SetSourceType(confgroup.TypeDiscovered)
 	keys, err = controller.configModules.dependencyKeys(config)
 	require.NoError(t, err)
-	require.Equal(t, []activationDependency{{"vnode", "router"}}, keys)
+	require.Equal(t, []activationDependency{{"vnode", "router"}, ownership}, keys)
 	config.SetSourceType(confgroup.TypeDyncfg)
 	config["password"] = "${store:invalid}"
 	_, err = controller.configModules.dependencyKeys(config)

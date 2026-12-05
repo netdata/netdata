@@ -82,31 +82,49 @@ func (dcjc *DynCfgJobController) PlanDependentStop(id string) (jobmgr.WorkPlan, 
 					(record.Status != dyncfg.StatusAccepted.String() || current == nil && !dcjc.ActivationEnabled(id)) {
 					return dcjc.noop(scope, current, permit, noResponseResult())
 				}
-				config, err := graphRecordConfig(record)
-				if err != nil {
-					return nil, err
-				}
-				delta, err := dcjc.candidates.prepareAdoptExact(config, true, dyncfg.StatusAccepted, true, candidateRetryPolicy{}, dcjc.scheduler.retries.now())
-				if err != nil {
-					return nil, err
-				}
-				postimage := graphConfig(record, dyncfg.StatusAccepted)
-				reply := internalReply()
-				reply.candidate = delta
-				reply.retainedCandidate = true // The caller's resume owns permission to release this work.
-				pause := &restartPause{identity: scope.Current}
-				if before := delta.before; before != nil && before.Active != nil && before.Binding != nil &&
-					before.Active.Token.Candidate == before.Binding.Key {
-					pause.work = before.Active.Token
-				}
-				reply.restart.pause = pause
-				return dcjc.prepareMutationAfterApply(
-					ctx, scope, current, nil, permit, resourceRemovalDisposition(current), &postimage,
-					reply, dcjc.configStatusCleanup(id, dyncfg.StatusAccepted), state.markStopped,
-				)
+				return dcjc.prepareDependentStop(ctx, record, current, scope, permit, true, state.markStopped)
 			},
 		},
 	}, state, nil
+}
+
+// prepareDependentStop removes the installed runtime and keeps the job enabled
+// and Accepted. With retain, the activation is retained for a caller-owned
+// resumption; otherwise accepted activation is re-armed in the same
+// transaction.
+func (dcjc *DynCfgJobController) prepareDependentStop(
+	ctx context.Context,
+	record dyncfg.GraphRecord,
+	current lifecycle.ReadyResource,
+	scope lifecycle.ResourceTransactionScope,
+	permit lifecycle.LongLivedPermit,
+	retain bool,
+	afterApply func(),
+) (lifecycle.PreparedResourceTransaction, error) {
+	config, err := graphRecordConfig(record)
+	if err != nil {
+		return nil, err
+	}
+	delta, err := dcjc.candidates.prepareAdoptExact(config, true, dyncfg.StatusAccepted, true, candidateRetryPolicy{}, dcjc.scheduler.retries.now())
+	if err != nil {
+		return nil, err
+	}
+	postimage := graphConfig(record, dyncfg.StatusAccepted)
+	reply := internalReply()
+	reply.candidate = delta
+	if retain {
+		reply.retainedCandidate = true // The caller's resume owns permission to release this work.
+		pause := &restartPause{identity: scope.Current}
+		if before := delta.before; before != nil && before.Active != nil && before.Binding != nil &&
+			before.Active.Token.Candidate == before.Binding.Key {
+			pause.work = before.Active.Token
+		}
+		reply.restart.pause = pause
+	}
+	return dcjc.prepareMutationAfterApply(
+		ctx, scope, current, nil, permit, resourceRemovalDisposition(current), &postimage,
+		reply, dcjc.configStatusCleanup(scope.ID, dyncfg.StatusAccepted), afterApply,
+	)
 }
 
 // PlanDependentStart resumes the activation a PlanDependentStop retained.

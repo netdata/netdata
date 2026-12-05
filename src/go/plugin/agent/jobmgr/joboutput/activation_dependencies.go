@@ -25,6 +25,14 @@ func (cmf *ConfigModuleFactory) dependencyKeys(config confgroup.Config) ([]activ
 			name: name,
 		})
 	}
+	// The unit is known only at construction, so a job that can be shared
+	// waits on its own ID.
+	if config.HA() != nil || config.Vnode() != "" {
+		keys = append(keys, activationDependency{
+			kind: OwnershipDependencyKind,
+			name: config.FullName(),
+		})
+	}
 	stores, err := cmf.config.Configs.StoreReferences(config)
 	if err != nil {
 		return nil, err
@@ -67,7 +75,9 @@ func (cmf *ConfigModuleFactory) namedDependencies(config confgroup.Config) (depe
 	}
 	seen := make(map[activationDependency]struct{}, len(dependencies))
 	for _, dependency := range dependencies {
-		if dependency.Kind == "" || dependency.Name == "" || dependency.Ready == nil || dependency.Kind == "vnode" || dependency.Kind == "secretstore" {
+		reserved := dependency.Kind == "vnode" || dependency.Kind == "secretstore" ||
+			dependency.Kind == OwnershipDependencyKind
+		if dependency.Kind == "" || dependency.Name == "" || dependency.Ready == nil || reserved {
 			return nil, invalidJobConfiguration(errors.New("job output: invalid named activation dependency"))
 		}
 		key := activationDependency{dependency.Kind, dependency.Name}

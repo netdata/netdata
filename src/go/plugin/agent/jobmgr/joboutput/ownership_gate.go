@@ -1,0 +1,246 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package joboutput
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"sync/atomic"
+
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
+)
+
+// OwnershipDependencyKind is the activation dependency kind of a job shared
+// for high availability. Its name is the job ID: a shared job waits on it
+// until its member collects the job's unit.
+const OwnershipDependencyKind = "ownership"
+
+// OwnershipGate decides whether a job shared for high availability collects.
+//
+// Ownership is only an activation dependency: a shared job installs a
+// runtime only after the installing transaction read a collect decision, and
+// every way back to collecting is the activation wake. Keys are job IDs.
+//
+// Wait, Installed, Stopped and Remove run on the kernel, in the apply of the
+// transaction that commits the outcome. Collects and Granted may run on any
+// goroutine. Only the read made while preparing the installing transaction
+// decides; it runs on the job's lane, so a later change is handled by a
+// check queued behind it on the same lane. Every other read is a hint.
+type OwnershipGate interface {
+	// Collects reports whether the job holds unit and its member collects
+	// it now. A job not registered with unit does not collect.
+	Collects(id string, unit ownershipunit.Unit) bool
+	// Wait registers unit for the job and reports whether it collects now.
+	Wait(id string, unit ownershipunit.Unit) bool
+	// Granted reports the decision of the job's registered unit.
+	Granted(id string) (collect, registered bool)
+	// Installed records that a runtime of the registered job is installed.
+	Installed(id string)
+	// Stopped records that the job's runtime is no longer installed.
+	Stopped(id string)
+	// Remove drops the job's registration; the unit is released when no
+	// other job holds it.
+	Remove(id string)
+}
+
+// ownershipWaitMessage answers a restart whose rebuilt job waits for
+// ownership.
+const ownershipWaitMessage = "high availability: another Agent collects this job; it stays in standby."
+
+// ownershipWaitError is the activation error of a shared job whose member
+// does not collect its unit. It carries the unit for the waiting commit.
+type ownershipWaitError struct {
+	unit ownershipunit.Unit
+}
+
+func (e *ownershipWaitError) Error() string {
+	return "high availability: another Agent collects this job"
+}
+
+func newOwnershipWait(id string, unit ownershipunit.Unit) error {
+	return &collectorapi.ActivationDependencyUnavailableError{
+		Kind: OwnershipDependencyKind,
+		Name: id,
+		Cause: &ownershipWaitError{
+			unit: unit,
+		},
+	}
+}
+
+// ownershipWaitUnit returns the unit of an ownership wait.
+func ownershipWaitUnit(err error) (ownershipunit.Unit, bool) {
+	var wait *ownershipWaitError
+	if !errors.As(err, &wait) {
+		return ownershipunit.Unit{}, false
+	}
+	return wait.unit, true
+}
+
+// ownershipCollects is the gate read of a constructed shared job. Without a
+// gate every job collects.
+func (f *Factory) ownershipCollects(id string, unit ownershipunit.Unit) bool {
+	if f == nil || f.config.Ownership == nil {
+		return true
+	}
+	return f.config.Ownership.Collects(id, unit)
+}
+
+func (dcjc *DynCfgJobController) ownershipGate() OwnershipGate {
+	if dcjc == nil || dcjc.factory == nil {
+		return nil
+	}
+	return dcjc.factory.config.Ownership
+}
+
+// publishedStatus is the status a job shows outside the job manager. A job
+// whose accepted activation waits for ownership stays accepted internally
+// and is published as standby.
+func (dcjc *DynCfgJobController) publishedStatus(id string, status dyncfg.Status) dyncfg.Status {
+	if status != dyncfg.StatusAccepted || dcjc.ownershipGate() == nil || dcjc.scheduler == nil ||
+		!dcjc.scheduler.accepted.ownershipWaiting(id) {
+		return status
+	}
+	return dyncfg.StatusStandby
+}
+
+// prepareOwnershipWait commits a shared job that does not collect: accepted
+// in the graph, published as standby, with its activation parked on the
+// ownership dependency. No job configuration failure is recorded, and a
+// restart waiting for this activation is answered.
+func (dcjc *DynCfgJobController) prepareOwnershipWait(
+	ctx context.Context,
+	attempt acceptedActivationAttempt,
+	current lifecycle.ReadyResource,
+	scope lifecycle.ResourceTransactionScope,
+	permit lifecycle.LongLivedPermit,
+	unit ownershipunit.Unit,
+) (lifecycle.PreparedResourceTransaction, error) {
+	token := attempt.spec.work.Token
+	delta, err := dcjc.candidates.prepareOutcome(
+		scope.ID,
+		token,
+		candidateOutcome{
+			Kind:         candidateWaiting,
+			Listed:       true,
+			AdmitWaiting: true,
+		},
+		dcjc.scheduler.retries.now(),
+	)
+	if err != nil {
+		return nil, err
+	}
+	postimage, err := candidateGraphBinding(scope.ID, delta.Decision.Binding)
+	if err != nil {
+		return nil, err
+	}
+	prepared, err := dcjc.prepareCandidateDecision(ctx, scope, current, permit, delta, candidateDecisionOptions{
+		lifecycle: preparedJobConfigLifecycle{
+			identity: dcjc.postimageJobConfigLifecycleGraphState(postimage).identity,
+		},
+		restart: restartObservationTransition{
+			settlement: &activationRestartSettlement{
+				work: token,
+				result: rejectedResult(jobFailure{
+					class:   failureUnavailable,
+					message: ownershipWaitMessage,
+				}),
+			},
+		},
+		published: dyncfg.StatusStandby,
+	})
+	if err != nil {
+		return nil, err
+	}
+	gate := dcjc.ownershipGate()
+	wait := func() {
+		if !dcjc.scheduler.accepted.waitForOwnership(scope.ID, attempt.token) || gate == nil {
+			return
+		}
+		// A unit another job of this member holds, a unit past the no-answer
+		// grace or an invalid unit collects at once; no change follows.
+		if gate.Wait(scope.ID, unit) {
+			dcjc.NotifyDependencyChanged(OwnershipDependencyKind, scope.ID)
+		}
+	}
+	return &candidateCompletionTransaction{
+		PreparedResourceTransaction: prepared,
+		applied:                     composeAfterApply(wait, attempt.markApplied()),
+	}, nil
+}
+
+// ownershipInstalled records the installed successor with the gate. An
+// unshared successor drops a registration left by its shared predecessor.
+func (dcjc *DynCfgJobController) ownershipInstalled(id string, successor PreparedJob) func() {
+	gate := dcjc.ownershipGate()
+	if gate == nil || successor.state == nil {
+		return nil
+	}
+	_, shared := successor.state.constructed.OwnershipUnit()
+	return func() {
+		if shared {
+			gate.Installed(id)
+		} else {
+			gate.Remove(id)
+		}
+	}
+}
+
+func (dcjc *DynCfgJobController) ownershipStopped(id string) func() {
+	gate := dcjc.ownershipGate()
+	if gate == nil {
+		return nil
+	}
+	return func() { gate.Stopped(id) }
+}
+
+var ownershipCheckSequence atomic.Uint64
+
+// CheckOwnership submits the ownership check of a job on its lane. It returns
+// once the check is admitted; a run that is stopping rejects it.
+func (dcjc *DynCfgJobController) CheckOwnership(ctx context.Context, id string) error {
+	if dcjc == nil || dcjc.commands == nil || id == "" {
+		return errors.New("job output: ownership check is unavailable")
+	}
+	return dcjc.commands.SubmitPrepared(ctx, jobmgr.Request{
+		UID:     fmt.Sprintf("jobmgr-ownership-check-%d-%d", dcjc.generation, ownershipCheckSequence.Add(1)),
+		LaneKey: id,
+		Source:  lifecycle.SourceJobManager,
+		Route:   "internal/jobs/ownership-check",
+	}, dcjc.planOwnershipCheck(id))
+}
+
+// planOwnershipCheck stops an installed shared job whose member no longer
+// collects its unit, keeps it enabled, and re-arms accepted activation in the
+// same transaction. The re-armed activation reaches the gate and commits the
+// standby wait or installs again. Every other job is left alone.
+func (dcjc *DynCfgJobController) planOwnershipCheck(id string) jobmgr.WorkPlan {
+	return jobmgr.WorkPlan{
+		Claims:     []string{DynCfgJobGraphClaim},
+		NoResponse: true,
+		Transaction: &jobmgr.ResourceTransactionPlan{
+			ID: id,
+			Prepare: func(ctx context.Context, current lifecycle.ReadyResource, scope lifecycle.ResourceTransactionScope, permit lifecycle.LongLivedPermit) (lifecycle.PreparedResourceTransaction, error) {
+				if permit.Valid() || scope.ID != id {
+					return nil, errors.New("job output: invalid ownership check scope")
+				}
+				record, exists := dcjc.graph.Lookup(id)
+				if err := validateGraphResourcePair(record, exists, current, scope); err != nil {
+					return nil, err
+				}
+				gate := dcjc.ownershipGate()
+				if gate == nil || current == nil || !exists {
+					return dcjc.noop(scope, current, permit, noResponseResult())
+				}
+				if collect, registered := gate.Granted(id); collect || !registered {
+					return dcjc.noop(scope, current, permit, noResponseResult())
+				}
+				return dcjc.prepareDependentStop(ctx, record, current, scope, permit, false, nil)
+			},
+		},
+	}
+}
