@@ -471,7 +471,7 @@ func (p *PlanCapture) recordedEvents(
 		}
 		plan, cut := capText(text.text, maxEventPlanBytes)
 		ev.Plan, ev.PlanTruncated = plan, cut || text.truncated
-		root := explain.TextLabel(strings.SplitN(text.text, "\n", 2)[0])
+		root := explain.TextRootLabel(text.text)
 		if write(newPlanEvent(now, &item.stmt, item.id, ev, root)) == nil {
 			st.written[key] = now
 		}

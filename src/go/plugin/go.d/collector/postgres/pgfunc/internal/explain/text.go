@@ -194,7 +194,7 @@ func parseTextNode(line, label string, id, parent, depth int) Row {
 		if m := textPlanCosts.FindStringSubmatch(suffix); m != nil {
 			row.StartupCost, _ = strconv.ParseFloat(m[1], 64)
 			row.TotalCost, _ = strconv.ParseFloat(m[2], 64)
-			row.Rows = json.Number(m[3])
+			row.PlanRows = json.Number(m[3])
 			row.Width, _ = strconv.ParseInt(m[4], 10, 64)
 			row.Estimated = true
 		}
@@ -305,8 +305,9 @@ func joinPlanText(have, add string) string {
 	return have + "; " + add
 }
 
-// TextLabel returns the label of a plan's first line, without its estimates, for selector labels.
-func TextLabel(line string) string {
+// TextRootLabel returns the label of a text plan's first line, without its estimates, for selector labels.
+func TextRootLabel(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
 	label, _ := cutTextPlanSuffix(strings.TrimSpace(line))
 	return label
 }

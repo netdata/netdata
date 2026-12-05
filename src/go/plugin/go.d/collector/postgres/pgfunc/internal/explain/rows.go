@@ -52,7 +52,7 @@ type Row struct {
 	Index        string
 	StartupCost  float64
 	TotalCost    float64
-	Rows         json.Number // EXPLAIN estimates can exceed int64
+	PlanRows     json.Number // EXPLAIN estimates can exceed int64
 	Width        int64
 	Estimated    bool // the node has cost, row and width estimates
 	Conditions   string
@@ -83,7 +83,7 @@ func planRows(root *planNode) []Row {
 			Index:        n.text("Index Name"),
 			StartupCost:  n.number("Startup Cost"),
 			TotalCost:    n.number("Total Cost"),
-			Rows:         estimate,
+			PlanRows:     estimate,
 			Width:        int64(math.Round(n.number("Plan Width"))),
 			Estimated:    true,
 			Conditions:   conditions,

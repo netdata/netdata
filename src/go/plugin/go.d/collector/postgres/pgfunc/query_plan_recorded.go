@@ -444,7 +444,7 @@ const maxPlanRootLabelLength = 64
 // pg_stat_monitor can list one plan per literal value; the first node and the time share tell them apart.
 func (p recordedPlanSummary) label(kind recordedPlanKind) string {
 	var b strings.Builder
-	root := strmutil.TruncateText(explain.TextLabel(p.firstLine), maxPlanRootLabelLength)
+	root := strmutil.TruncateText(explain.TextRootLabel(p.firstLine), maxPlanRootLabelLength)
 	fmt.Fprintf(&b, "Plan %s: %s · %s", p.id, root, countCalls(p.calls))
 	if p.calls > 0 {
 		fmt.Fprintf(&b, " · %s mean", formatMillis(p.totalTime/float64(p.calls)))

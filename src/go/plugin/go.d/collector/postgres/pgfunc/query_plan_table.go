@@ -106,7 +106,7 @@ var planColumns = []planColumn{
 		Visible:   true,
 		Summary:   funcapi.FieldSummaryMax,
 		Filter:    funcapi.FieldFilterRange,
-	}, value: func(r *explain.Row) any { return estimate(r, r.Rows) }},
+	}, value: func(r *explain.Row) any { return estimate(r, r.PlanRows) }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "width",
 		Tooltip:   "Width",
