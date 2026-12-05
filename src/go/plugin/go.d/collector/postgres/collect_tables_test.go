@@ -129,7 +129,7 @@ func TestTableSourcesDatabaseIsolation(t *testing.T) {
 	primary, pm := newMock(t)
 	secondary, sm := newMock(t)
 	c.db, c.MaxDBTables = primary, 0
-	c.dbConns["secondary"] = &dbConn{db: secondary}
+	c.secondaryDBs["secondary"] = &secondaryDB{db: secondary}
 	pm.ExpectQuery(queryStatUserTables(false)).WillReturnError(errors.New("primary stats timeout"))
 	pm.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(tableIO(1, "t1", 100, 200))
 	sm.ExpectQuery(queryStatUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname", "relid", "schemaname", "relname", "n_tup_upd"}).AddRow("secondary", 1, "public", "t1", 50))
@@ -240,7 +240,7 @@ func TestTableIdentityAcrossDatabases(t *testing.T) {
 	primary, pm := newMock(t)
 	secondary, sm := newMock(t)
 	c.db = primary
-	c.dbConns["app_x"] = &dbConn{db: secondary}
+	c.secondaryDBs["app_x"] = &secondaryDB{db: secondary}
 	c.MaxDBTables = 0
 	rows := func(db, schema string, updates, hot int64) *sqlmock.Rows {
 		return sqlmock.NewRows([]string{"datname", "relid", "schemaname", "relname", "parent_relname", "n_tup_upd", "n_tup_hot_upd", "total_relation_size"}).

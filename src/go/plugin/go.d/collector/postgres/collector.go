@@ -88,7 +88,7 @@ func New() *Collector {
 		stmts:            newStatementStats(),
 		now:              time.Now,
 		functionConnTurn: make(chan struct{}, 1),
-		dbConns:          make(map[string]*dbConn),
+		secondaryDBs:     make(map[string]*secondaryDB),
 		mx: &collectedMetrics{
 			dbs:       make(map[string]*dbMetrics),
 			indexes:   make(map[indexKey]*indexMetrics),
@@ -120,7 +120,7 @@ type (
 		metricsDB                  atomic.Pointer[sql.DB]
 		functionConnTurn           chan struct{}
 		functionsShareMetricsUntil atomic.Int64
-		dbConns                    map[string]*dbConn
+		secondaryDBs               map[string]*secondaryDB
 		relations                  map[*sql.DB]*databaseRelations
 
 		server          serverInfo
@@ -141,12 +141,6 @@ type (
 		planHistory  *PlanHistory
 		planCapture  *pgfunc.PlanCapture
 		captureQueue chan []pgfunc.CaptureStatement
-	}
-	dbConn struct {
-		db         *sql.DB
-		connErrors int
-		// retryAt delays the next connection attempt after the server refused one because of a connection limit.
-		retryAt time.Time
 	}
 )
 
@@ -250,7 +244,7 @@ func (c *Collector) Cleanup(ctx context.Context) {
 	c.db = nil
 
 	c.relations = nil
-	for dbname, conn := range c.dbConns {
+	for dbname, conn := range c.secondaryDBs {
 		c.removeSecondaryDatabase(dbname, conn)
 	}
 }

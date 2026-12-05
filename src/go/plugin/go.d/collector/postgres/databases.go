@@ -7,7 +7,19 @@ import (
 	"time"
 )
 
-const connErrMax = 3
+const (
+	connErrMax = 3
+	// Repeated per-database and pg_stat_statements query failures are logged at most once per window.
+	queryWarningEvery = 5 * time.Minute
+)
+
+// secondaryDB is the pool of one database matched by collect_databases_matching, other than the DSN's database.
+type secondaryDB struct {
+	db         *sql.DB
+	connErrors int
+	// retryAt delays the next connection attempt after the server refused one because of a connection limit.
+	retryAt time.Time
+}
 
 func (c *Collector) refreshSecondaryDatabases() error {
 	q := queryConnectableDatabases()
@@ -27,10 +39,10 @@ func (c *Collector) refreshSecondaryDatabases() error {
 	for _, dbname := range dbs {
 		seen[dbname] = true
 
-		conn, ok := c.dbConns[dbname]
+		conn, ok := c.secondaryDBs[dbname]
 		if !ok {
-			conn = &dbConn{}
-			c.dbConns[dbname] = conn
+			conn = &secondaryDB{}
+			c.secondaryDBs[dbname] = conn
 		}
 
 		if conn.db != nil || conn.connErrors >= connErrMax || time.Now().Before(conn.retryAt) {
@@ -53,7 +65,7 @@ func (c *Collector) refreshSecondaryDatabases() error {
 		conn.db = db
 	}
 
-	for dbname, conn := range c.dbConns {
+	for dbname, conn := range c.secondaryDBs {
 		if seen[dbname] {
 			continue
 		}
@@ -63,9 +75,9 @@ func (c *Collector) refreshSecondaryDatabases() error {
 	return nil
 }
 
-func (c *Collector) removeSecondaryDatabase(dbname string, conn *dbConn) {
+func (c *Collector) removeSecondaryDatabase(dbname string, conn *secondaryDB) {
 	c.retireDatabaseRelations(conn.db)
-	delete(c.dbConns, dbname)
+	delete(c.secondaryDBs, dbname)
 	if conn.db != nil {
 		_ = conn.db.Close()
 	}
@@ -74,7 +86,7 @@ func (c *Collector) removeSecondaryDatabase(dbname string, conn *dbConn) {
 // forEachDatabase passes an empty name for the DSN database.
 func (c *Collector) forEachDatabase(fn func(name string, db *sql.DB)) {
 	fn("", c.db)
-	for name, conn := range c.dbConns {
+	for name, conn := range c.secondaryDBs {
 		if conn.db != nil {
 			fn(name, conn.db)
 		}

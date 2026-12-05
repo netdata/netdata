@@ -51,7 +51,7 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 	assert.Empty(t, c.relationsFor(c.db).tables.selected)
 	// Indexes rank by size from the first observation: a_pkey is the largest.
 	assert.Equal(t, []string{"a_pkey"}, selectedNames(c.relationsFor(c.db).indexes))
-	secondary := c.dbConns["netdata_top_secondary"]
+	secondary := c.secondaryDBs["netdata_top_secondary"]
 	require.NotNil(t, secondary)
 	require.NotNil(t, secondary.db)
 	assert.Empty(t, c.relationsFor(secondary.db).tables.selected)
@@ -148,7 +148,7 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 	_, err = db.Exec(`ALTER DATABASE netdata_top_secondary ALLOW_CONNECTIONS false`)
 	require.NoError(t, err)
 	require.NoError(t, c.refreshSecondaryDatabases())
-	assert.NotContains(t, c.dbConns, "netdata_top_secondary")
+	assert.NotContains(t, c.secondaryDBs, "netdata_top_secondary")
 	assert.NotContains(t, c.relations, secondary.db)
 }
 

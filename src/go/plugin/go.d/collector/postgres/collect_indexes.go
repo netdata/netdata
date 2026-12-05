@@ -39,7 +39,7 @@ func (c *Collector) collectIndexStatsIn(db *sql.DB) error {
 		case "relname":
 			table = value
 		case "indexrelname":
-			name = removeSpaces(value)
+			name = chartSafeName(value)
 			m = &indexMetrics{owner: db, oid: oid, db: dbname, schema: schema, name: name, relname: value, table: table}
 			if old, ok := c.mx.indexes[m.key()]; ok && old.owner == db && old.oid == oid {
 				*m = *old

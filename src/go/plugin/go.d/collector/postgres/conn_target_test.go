@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestPlanConnConfig(t *testing.T) {
+func TestTargetDatabaseConfig(t *testing.T) {
 	dir := t.TempDir()
 	passfile := filepath.Join(dir, "pgpass")
 	servicefile := filepath.Join(dir, "pg_service.conf")

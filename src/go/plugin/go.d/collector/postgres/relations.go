@@ -18,8 +18,6 @@ const (
 	// A selected table also stays against tables below this many rows per second, so a trickle of rows does not
 	// rotate the idle tail of a selection.
 	relationIdleRowsPerSecond = 1.0
-	// Repeated per-database query failures are logged at most once per window.
-	queryWarningEvery = 5 * time.Minute
 )
 
 // OIDs belong to a connection's database. Public chart identities still use names.
@@ -94,7 +92,7 @@ func (c *Collector) refreshRelations(now time.Time) {
 // choose ranks tables by recent row activity, a rate that needs two observations, and indexes by size.
 // A selected object keeps its place unless another scores more than relationRetainFactor times higher;
 // a selected table also keeps it against tables below relationIdleRowsPerSecond.
-func (s *relationSelection) choose(rows map[uint32]relationActivity, reset string, now time.Time, limit int64, bySize bool) {
+func (s *relationSelection) choose(rows map[uint32]relationActivity, reset string, now time.Time, limit int64, indexes bool) {
 	type scored struct {
 		relationActivity
 		score    float64
@@ -104,7 +102,7 @@ func (s *relationSelection) choose(rows map[uint32]relationActivity, reset strin
 	seconds := now.Sub(s.observed).Seconds()
 	for oid, row := range rows {
 		item := scored{relationActivity: row}
-		if bySize {
+		if indexes {
 			item.score = float64(row.size)
 		} else {
 			item.score = s.activityRate(oid, row, reset, seconds)
@@ -112,7 +110,7 @@ func (s *relationSelection) choose(rows map[uint32]relationActivity, reset strin
 		if selected, ok := s.selected[oid]; ok && sameRelation(selected, row) {
 			item.retained = true
 			item.score *= relationRetainFactor
-			if !bySize {
+			if !indexes {
 				item.score = max(item.score, relationIdleRowsPerSecond)
 			}
 		}
@@ -136,7 +134,7 @@ func (s *relationSelection) choose(rows map[uint32]relationActivity, reset strin
 	})
 	selected := make(map[uint32]relationActivity)
 	// A first observation cannot establish recent activity in an oversized database.
-	s.warmed = bySize || !s.observed.IsZero() || int64(len(rows)) <= limit
+	s.warmed = indexes || !s.observed.IsZero() || int64(len(rows)) <= limit
 	if s.warmed {
 		for i, row := range ranked {
 			if int64(i) >= limit {
@@ -146,7 +144,7 @@ func (s *relationSelection) choose(rows map[uint32]relationActivity, reset strin
 		}
 	}
 	s.previous = nil
-	if !bySize {
+	if !indexes {
 		s.previous = rows
 	}
 	s.selected, s.reset, s.observed = selected, reset, now
@@ -248,7 +246,7 @@ func (c *Collector) retireUnselected(db *sql.DB, indexes bool) {
 	if indexes {
 		for key, m := range c.mx.indexes {
 			row, ok := r.indexes.selected[m.oid]
-			if m.owner == db && (!ok || removeSpaces(row.name) != m.name || row.schema != m.schema || row.table != m.table) {
+			if m.owner == db && (!ok || chartSafeName(row.name) != m.name || row.schema != m.schema || row.table != m.table) {
 				delete(c.mx.indexes, key)
 			}
 		}

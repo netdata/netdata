@@ -46,11 +46,11 @@ func (c *Collector) collectBloatIn(db *sql.DB) error {
 		case "tablename":
 			table = value
 		case "wastedbytes":
-			tableWasted = parseFloat(value)
+			tableWasted = parseFloatTruncated(value)
 		case "iname":
 			iname = value
 		case "wastedibytes":
-			idxWasted = parseFloat(value)
+			idxWasted = parseFloatTruncated(value)
 		}
 		if !rowEnd {
 			return
@@ -98,7 +98,7 @@ func (c *Collector) collectBloatIn(db *sql.DB) error {
 		}
 		// Index metrics are keyed by the chart-safe name; names that differ only in whitespace share that key,
 		// so the PostgreSQL name selects the index that holds it.
-		key := indexKey{db: row.database, schema: row.schema, table: row.table, name: removeSpaces(row.index)}
+		key := indexKey{db: row.database, schema: row.schema, table: row.table, name: chartSafeName(row.index)}
 		if v := c.mx.indexes[key]; v != nil && v.owner == db && v.updated && v.relname == row.index {
 			v.bloatSize, v.bloatSizePerc = new(row.indexWasted), new(calcPercentage(row.indexWasted, v.size))
 		}

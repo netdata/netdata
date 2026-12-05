@@ -136,7 +136,7 @@ func (c *Collector) collectUptime() error {
 		return err
 	}
 
-	c.mx.uptime = parseFloat(s)
+	c.mx.uptime = parseFloatTruncated(s)
 
 	return nil
 }

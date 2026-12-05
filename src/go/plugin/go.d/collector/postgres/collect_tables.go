@@ -82,13 +82,13 @@ func (c *Collector) collectTableStatsIn(db *sql.DB) error {
 		case "n_dead_tup":
 			m.nDeadTup = parseInt(value)
 		case "last_vacuum":
-			m.lastVacuumAgo = parseFloat(value)
+			m.lastVacuumAgo = parseFloatTruncated(value)
 		case "last_autovacuum":
-			m.lastAutoVacuumAgo = parseFloat(value)
+			m.lastAutoVacuumAgo = parseFloatTruncated(value)
 		case "last_analyze":
-			m.lastAnalyzeAgo = parseFloat(value)
+			m.lastAnalyzeAgo = parseFloatTruncated(value)
 		case "last_autoanalyze":
-			m.lastAutoAnalyzeAgo = parseFloat(value)
+			m.lastAutoAnalyzeAgo = parseFloatTruncated(value)
 		case "vacuum_count":
 			m.vacuumCount = parseInt(value)
 		case "autovacuum_count":

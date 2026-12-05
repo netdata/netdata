@@ -18,6 +18,8 @@ type serverInfo struct {
 	settingsCheckedAt time.Time
 }
 
+const recheckSettingsInterval = 30 * time.Minute
+
 func (c *Collector) readServerVersion() (int, error) {
 	q := queryServerVersion()
 

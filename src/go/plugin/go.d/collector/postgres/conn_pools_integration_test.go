@@ -115,8 +115,8 @@ func TestRefusedDatabaseIsCollectedLaterPostgreSQL(t *testing.T) {
 	}
 	// The metrics session uses the only slot, so the server refuses the database's own pool.
 	c := newOneConnectionCollector(t, "pgplans_one_conn_db")
-	require.Contains(t, c.dbConns, "pgplans_one_conn_db")
-	conn := c.dbConns["pgplans_one_conn_db"]
+	require.Contains(t, c.secondaryDBs, "pgplans_one_conn_db")
+	conn := c.secondaryDBs["pgplans_one_conn_db"]
 	retryAt := conn.retryAt
 	require.True(t, retryAt.After(time.Now()), "a refused database is tried again later")
 	for range 3 {
@@ -146,8 +146,8 @@ func TestDatabaseLimitKeepsFunctionsOnTheirOwnConnectionPostgreSQL(t *testing.T)
 	}
 	// A role without a connection limit: only the database refuses it.
 	c := newRoleCollector(t, "pgplans_db_limit", -1, "pgplans_closed_db")
-	require.Contains(t, c.dbConns, "pgplans_closed_db")
-	assert.Nil(t, c.dbConns["pgplans_closed_db"].db)
+	require.Contains(t, c.secondaryDBs, "pgplans_closed_db")
+	assert.Nil(t, c.secondaryDBs["pgplans_closed_db"].db)
 
 	for _, method := range functionMethods {
 		assert.Equal(t, 200, callFunction(t, c, method), method)

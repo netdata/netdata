@@ -141,7 +141,7 @@ func TestRefreshRelationsPrimaryAndSecondary(t *testing.T) {
 	primary, pm := newMock(t)
 	secondary, sm := newMock(t)
 	c.db = primary
-	c.dbConns["secondary"] = &dbConn{db: secondary}
+	c.secondaryDBs["secondary"] = &secondaryDB{db: secondary}
 	c.MaxDBTables, c.MaxDBIndexes = 1, 1
 	now := time.Unix(1000, 0)
 	for _, m := range []sqlmock.Sqlmock{pm, sm} {

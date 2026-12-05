@@ -16,8 +16,8 @@ type planConn struct {
 	conn *pgconn.PgConn
 }
 
-func (p planConn) SimpleQuery(ctx context.Context, sql string) ([]string, error) {
-	results, err := p.conn.Exec(ctx, sql).ReadAll()
+func (p planConn) SimpleQuery(ctx context.Context, query string) ([]string, error) {
+	results, err := p.conn.Exec(ctx, query).ReadAll()
 	if err != nil {
 		return nil, err
 	}
@@ -27,8 +27,8 @@ func (p planConn) SimpleQuery(ctx context.Context, sql string) ([]string, error)
 	return firstColumn(results[0].Rows), nil
 }
 
-func (p planConn) Query(ctx context.Context, sql string, args ...string) ([]string, error) {
-	res := p.execParams(ctx, sql, args)
+func (p planConn) Query(ctx context.Context, query string, args ...string) ([]string, error) {
+	res := p.execParams(ctx, query, args)
 	if res.Err != nil {
 		return nil, res.Err
 	}
@@ -56,16 +56,16 @@ func (p planConn) QueryRow(ctx context.Context, query string, args ...string) ([
 	return row, nil
 }
 
-func (p planConn) execParams(ctx context.Context, sql string, args []string) *pgconn.Result {
+func (p planConn) execParams(ctx context.Context, query string, args []string) *pgconn.Result {
 	params := make([][]byte, len(args))
 	for i, a := range args {
 		params[i] = []byte(a)
 	}
-	return p.conn.ExecParams(ctx, sql, params, nil, nil, nil).Read()
+	return p.conn.ExecParams(ctx, query, params, nil, nil, nil).Read()
 }
 
-func (p planConn) Parse(ctx context.Context, sql string) error {
-	_, err := p.conn.Prepare(ctx, "", sql, nil)
+func (p planConn) Parse(ctx context.Context, query string) error {
+	_, err := p.conn.Prepare(ctx, "", query, nil)
 	return err
 }
 
