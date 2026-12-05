@@ -9,8 +9,8 @@ import (
 	"errors"
 )
 
-// Queryer runs the queries of one Function request.
-type Queryer interface {
+// queryer runs the queries of one Function request.
+type queryer interface {
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }

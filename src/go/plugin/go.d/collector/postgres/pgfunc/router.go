@@ -110,7 +110,7 @@ func (r *Router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, 
 }
 
 // version returns the server version number (for example 170002), querying it on first use.
-func (r *Router) version(ctx context.Context, db Queryer) (int, error) {
+func (r *Router) version(ctx context.Context, db queryer) (int, error) {
 	r.mu.RLock()
 	v := r.serverVersion
 	r.mu.RUnlock()
@@ -131,7 +131,7 @@ func (r *Router) version(ctx context.Context, db Queryer) (int, error) {
 
 const serverVersionSQL = "SHOW server_version_num"
 
-func readServerVersion(ctx context.Context, db Queryer) (int, error) {
+func readServerVersion(ctx context.Context, db queryer) (int, error) {
 	var version int
 	err := db.QueryRowContext(ctx, serverVersionSQL).Scan(&version)
 	return version, err

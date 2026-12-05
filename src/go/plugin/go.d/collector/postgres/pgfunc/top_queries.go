@@ -22,7 +22,7 @@ const (
 
 // detectStatsView detects the best installed query statistics extension in the DSN database, preferring
 // pg_stat_monitor. A detected source is cached; a missing one is checked again on the next call.
-func (r *Router) detectStatsView(ctx context.Context, db Queryer) (statsView, error) {
+func (r *Router) detectStatsView(ctx context.Context, db queryer) (statsView, error) {
 	r.mu.RLock()
 	cached := r.statsSource
 	r.mu.RUnlock()
@@ -61,7 +61,7 @@ func (r *Router) cachedStatsView() (statsView, map[string]bool) {
 }
 
 // visibleViewColumns returns the column names of the source view, querying them on first use.
-func (r *Router) visibleViewColumns(ctx context.Context, db Queryer, src statsView) (map[string]bool, error) {
+func (r *Router) visibleViewColumns(ctx context.Context, db queryer, src statsView) (map[string]bool, error) {
 	r.mu.RLock()
 	cols := r.statsColumns[src.name]
 	r.mu.RUnlock()
@@ -195,7 +195,7 @@ func declaredSortOptions() []funcapi.ParamOption {
 }
 
 // collectTopQueries returns one row per statement identity from pg_stat_monitor or pg_stat_statements.
-func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, timeout functionTimeout, sortColumn string) *funcapi.FunctionResponse {
+func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, timeout functionTimeout, sortColumn string) *funcapi.FunctionResponse {
 	src, err := f.router.detectStatsView(ctx, db)
 	if err != nil {
 		return timeout.queryError(ctx, err, "failed to detect query stats source")
@@ -231,7 +231,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db Queryer, time
 	}
 	defer func() { _ = rows.Close() }()
 
-	data, err := f.scanDynamicRows(rows, cols)
+	data, err := scanTopQueriesRows(rows, cols)
 	if err != nil {
 		return timeout.queryError(ctx, err, "query failed")
 	}
@@ -283,9 +283,9 @@ func resolveSortColumn(requested string, cols []statementColumn) string {
 	return fallback
 }
 
-// scanDynamicRows scans rows into the data array based on column types.
+// scanTopQueriesRows scans rows into the data array based on column types.
 // Uses sql.Null* types to handle NULL values safely.
-func (f *funcTopQueries) scanDynamicRows(rows dbRows, cols []statementColumn) ([][]any, error) {
+func scanTopQueriesRows(rows sqlquery.RowScanner, cols []statementColumn) ([][]any, error) {
 	specs := make([]sqlquery.ScanColumnSpec, len(cols))
 	for i, col := range cols {
 		specs[i] = topQueriesScanSpec(col)
@@ -356,13 +356,6 @@ func (f *funcTopQueries) topQueriesSortParam(queryCols []statementColumn) (funca
 
 // Cleanup implements funcapi.MethodHandler.
 func (f *funcTopQueries) Cleanup(ctx context.Context) {}
-
-// dbRows interface for testing
-type dbRows interface {
-	Next() bool
-	Scan(dest ...any) error
-	Err() error
-}
 
 // forgetStatsView drops the detected query statistics source and its view columns, so the next call detects them
 // again.

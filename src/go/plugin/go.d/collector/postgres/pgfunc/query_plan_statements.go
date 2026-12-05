@@ -170,7 +170,7 @@ func (r *Router) openStatementSource(
 
 // pgsmTextLimit returns pg_stat_monitor's statement text limit in bytes. pg_settings keeps the number of bytes, where
 // current_setting() would answer with a unit, such as "1kB".
-func pgsmTextLimit(ctx context.Context, db Queryer) (int, error) {
+func pgsmTextLimit(ctx context.Context, db queryer) (int, error) {
 	var limit sql.NullString
 	query := "SELECT setting FROM pg_catalog.pg_settings WHERE name = 'pg_stat_monitor.pgsm_query_max_len'"
 	if err := db.QueryRowContext(ctx, query).Scan(&limit); err != nil && !errors.Is(err, sql.ErrNoRows) {

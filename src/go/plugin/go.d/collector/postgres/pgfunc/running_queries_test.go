@@ -240,9 +240,9 @@ func TestFuncRunningQueries_formatValue(t *testing.T) {
 func TestFuncRunningQueries_formatValue_QueryTruncation(t *testing.T) {
 	f := &funcRunningQueries{}
 
-	// Create a string longer than runningQueriesMaxTextLength (4096)
+	// Create a string longer than maxQueryTextLength (4096)
 	longQuery := strings.Repeat("SELECT * FROM very_long_table_name WHERE id = 1; ", 200)
-	assert.Greater(t, len(longQuery), runningQueriesMaxTextLength)
+	assert.Greater(t, len(longQuery), maxQueryTextLength)
 
 	col := runningQueriesColumn{
 		ColumnMeta: funcapi.ColumnMeta{Name: "query", Type: funcapi.FieldTypeString},
@@ -251,7 +251,7 @@ func TestFuncRunningQueries_formatValue_QueryTruncation(t *testing.T) {
 	result := f.formatValue(longQuery, col)
 	resultStr := result.(string)
 
-	assert.LessOrEqual(t, len(resultStr), runningQueriesMaxTextLength+50, // Allow some buffer for truncation marker
+	assert.LessOrEqual(t, len(resultStr), maxQueryTextLength+50, // Allow some buffer for truncation marker
 		"query text should be truncated")
 }
 

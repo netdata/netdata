@@ -12,10 +12,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
-const (
-	runningQueriesMethodID      = "running-queries"
-	runningQueriesMaxTextLength = 4096
-)
+const runningQueriesMethodID = "running-queries"
 
 func runningQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
@@ -279,8 +276,8 @@ func (f *funcRunningQueries) formatValue(v any, col runningQueriesColumn) any {
 	case funcapi.FieldTypeString:
 		s := fmt.Sprintf("%v", v)
 		// Truncate long strings (like query text)
-		if col.Name == "query" && len(s) > runningQueriesMaxTextLength {
-			s = strmutil.TruncateText(s, runningQueriesMaxTextLength)
+		if col.Name == "query" && len(s) > maxQueryTextLength {
+			s = strmutil.TruncateText(s, maxQueryTextLength)
 		}
 		return s
 	case funcapi.FieldTypeInteger:

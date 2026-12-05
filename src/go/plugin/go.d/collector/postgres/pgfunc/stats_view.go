@@ -180,7 +180,7 @@ WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped`
 	return readColumnNames(ctx, tx, columnsSQL, viewOID)
 }
 
-func readColumnNames(ctx context.Context, db Queryer, query string, args ...any) (map[string]bool, error) {
+func readColumnNames(ctx context.Context, db queryer, query string, args ...any) (map[string]bool, error) {
 	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
