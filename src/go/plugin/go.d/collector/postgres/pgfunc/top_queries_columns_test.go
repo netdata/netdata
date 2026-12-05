@@ -42,8 +42,8 @@ func TestTopQueriesColumns_HasValidMetadata(t *testing.T) {
 		}
 
 		// Sort options must have labels
-		if col.IsSortOption {
-			assert.NotEmpty(t, col.SortLabel, "sort option column %s must have SortLabel", col.Name)
+		if col.sortOpt {
+			assert.NotEmpty(t, col.sortLbl, "sort option column %s must have SortLabel", col.Name)
 		}
 	}
 }

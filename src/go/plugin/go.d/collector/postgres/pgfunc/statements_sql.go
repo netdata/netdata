@@ -85,10 +85,20 @@ type statementColumn struct {
 	countSrc string
 	totalSrc string
 
-	IsSortOption  bool
-	SortLabel     string
-	IsDefaultSort bool
+	// sortOpt indicates whether this column appears in the sort dropdown
+	sortOpt bool
+	// sortLbl is the label shown in the sort dropdown
+	sortLbl string
+	// defaultSort indicates whether this is the default sort column
+	defaultSort bool
 }
+
+// funcapi.SortableColumn interface implementation.
+func (c statementColumn) IsSortOption() bool  { return c.sortOpt }
+func (c statementColumn) SortLabel() string   { return c.sortLbl }
+func (c statementColumn) IsDefaultSort() bool { return c.defaultSort }
+func (c statementColumn) ColumnName() string  { return c.Name }
+func (c statementColumn) SortColumn() string  { return "" }
 
 func (c statementColumn) wrap(value string) string {
 	if c.format == "" {

@@ -106,22 +106,23 @@ func (c *statsViewCache) forget() {
 
 func topQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
-		ID:           topQueriesMethodID,
-		Name:         "Top Queries",
-		UpdateEvery:  10,
-		Help:         "Top SQL queries from pg_stat_statements",
-		RequireCloud: true,
-		RequiredParams: []funcapi.ParamConfig{
-			{
-				ID:         paramSort,
-				Name:       "Filter By",
-				Help:       "Select the primary sort column",
-				Selection:  funcapi.ParamSelect,
-				Options:    declaredSortOptions(),
-				UniqueView: true,
-			},
-		},
+		ID:             topQueriesMethodID,
+		Name:           "Top Queries",
+		UpdateEvery:    10,
+		Help:           "Top SQL queries from pg_stat_statements",
+		RequireCloud:   true,
+		RequiredParams: []funcapi.ParamConfig{declaredSortParam()},
 	}
+}
+
+// declaredSortParam returns the sort options of every Top Queries column, which apply until the statistics view is
+// detected.
+func declaredSortParam() funcapi.ParamConfig {
+	param := funcapi.BuildSortParam(topQueriesColumns)
+	for i := range param.Options {
+		param.Options[i].Name = "Top queries by " + param.Options[i].Name
+	}
+	return param
 }
 
 // Compile-time interface check.
@@ -156,8 +157,7 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.
 			return nil, nil
 		}
 	}
-	sortParam, _ := f.topQueriesSortParam(cols)
-	return []funcapi.ParamConfig{sortParam}, nil
+	return []funcapi.ParamConfig{funcapi.BuildSortParam(cols)}, nil
 }
 
 // detectColumns detects the statistics view on a connection of its own and returns its Top Queries columns. It
@@ -216,24 +216,6 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 	return f.collectTopQueries(ctx, conn, timeout, params.Column(paramSort))
 }
 
-// declaredSortOptions builds sort options from topQueriesColumns.
-func declaredSortOptions() []funcapi.ParamOption {
-	var opts []funcapi.ParamOption
-	sortDir := funcapi.FieldSortDescending
-	for _, col := range topQueriesColumns {
-		if col.IsSortOption {
-			opts = append(opts, funcapi.ParamOption{
-				ID:      col.Name,
-				Column:  col.Name,
-				Name:    "Top queries by " + col.SortLabel,
-				Default: col.IsDefaultSort,
-				Sort:    &sortDir,
-			})
-		}
-	}
-	return opts
-}
-
 // collectTopQueries returns one row per statement identity from pg_stat_monitor or pg_stat_statements.
 func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, timeout functionTimeout, sortColumn string) *funcapi.FunctionResponse {
 	src, view, cols, resp := f.resolveColumns(ctx, db, timeout)
@@ -264,7 +246,6 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 		return timeout.queryError(ctx, err, "rows iteration error")
 	}
 
-	sortParam, _ := f.topQueriesSortParam(cols)
 	cs := topQueriesColumnSet(decorateTopQueriesColumns(cols))
 
 	helpMsg := "Top SQL queries from pg_stat_statements"
@@ -278,7 +259,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 		Columns:           cs.BuildColumns(),
 		Data:              data,
 		DefaultSortColumn: resolveSortColumn("", cols),
-		RequiredParams:    []funcapi.ParamConfig{sortParam},
+		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(cols)},
 		ChartingConfig:    cs.BuildCharting(),
 	}
 }
@@ -287,13 +268,13 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 func resolveSortColumn(requested string, cols []statementColumn) string {
 	var fallback string
 	for _, col := range cols {
-		if !col.IsSortOption {
+		if !col.sortOpt {
 			continue
 		}
 		if col.Name == requested {
 			return col.Name
 		}
-		if fallback == "" || col.IsDefaultSort {
+		if fallback == "" || col.defaultSort {
 			fallback = col.Name
 		}
 	}
@@ -334,41 +315,6 @@ func topQueriesScanSpec(col statementColumn) sqlquery.ScanColumnSpec {
 		spec.Type = sqlquery.ScanValueString
 	}
 	return spec
-}
-
-// buildDynamicSortOptions builds sort options from available columns.
-// Returns only sort options for columns that actually exist in the database.
-func (f *funcTopQueries) buildDynamicSortOptions(cols []statementColumn) []funcapi.ParamOption {
-	var sortOpts []funcapi.ParamOption
-	seen := make(map[string]bool)
-	sortDir := funcapi.FieldSortDescending
-
-	for _, col := range cols {
-		if col.IsSortOption && !seen[col.Name] {
-			seen[col.Name] = true
-			sortOpts = append(sortOpts, funcapi.ParamOption{
-				ID:      col.Name,
-				Column:  col.Name,
-				Name:    col.SortLabel,
-				Default: col.IsDefaultSort,
-				Sort:    &sortDir,
-			})
-		}
-	}
-	return sortOpts
-}
-
-func (f *funcTopQueries) topQueriesSortParam(queryCols []statementColumn) (funcapi.ParamConfig, []funcapi.ParamOption) {
-	sortOptions := f.buildDynamicSortOptions(queryCols)
-	sortParam := funcapi.ParamConfig{
-		ID:         paramSort,
-		Name:       "Filter By",
-		Help:       "Select the primary sort column",
-		Selection:  funcapi.ParamSelect,
-		Options:    sortOptions,
-		UniqueView: true,
-	}
-	return sortParam, sortOptions
 }
 
 // Cleanup implements funcapi.MethodHandler.
