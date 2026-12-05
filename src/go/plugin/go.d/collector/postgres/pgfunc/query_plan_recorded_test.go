@@ -70,14 +70,6 @@ func (pt *planTest) expectPgsmListing(stmts ...providerStatement) {
 	pt.expectRankedRead(500).WillReturnRows(statementRows(stmts...)).RowsWillBeClosed()
 }
 
-func pgsmStatement(text string, recordedPlans int) providerStatement {
-	stmt := shopStatement(`[16384, 10, -42, true, "app", "10.0.0.1"]`, text)
-	stmt.recordedPlans = recordedPlans
-	return stmt
-}
-
-var seenAt = time.Date(2026, 12, 4, 10, 20, 0, 0, time.UTC)
-
 func planOptionIDs(t *testing.T, resp *funcapi.FunctionResponse) (ids []string, defaults []string) {
 	t.Helper()
 	require.Len(t, resp.RequiredParams, 2)

@@ -54,18 +54,3 @@ func newMockRouter(t *testing.T) (*Router, sqlmock.Sqlmock) {
 	t.Cleanup(func() { _ = db.Close() })
 	return NewRouter(testDeps{db: db}, Config{Timeout: time.Second}), mock
 }
-
-type planConnectionAttempts struct {
-	testDeps
-	listing, target int
-}
-
-func (d *planConnectionAttempts) Conn(context.Context) (*sql.Conn, bool, error) {
-	d.listing++
-	return nil, false, ErrNotReady
-}
-
-func (d *planConnectionAttempts) ConnectDatabase(context.Context, string) (PlanConn, error) {
-	d.target++
-	return nil, ErrNotReady
-}

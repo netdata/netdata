@@ -20,16 +20,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func targetRoleCalls(version int, widen bool, roleOID string) []planCall {
-	return []planCall{
-		{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
-		{kind: "simple", sql: utf8ClientEncodingSQL},
-		{kind: "row", sql: planStartupSQL},
-		{kind: "simple", sql: catalogSearchPathSQL},
-		{kind: "row", sql: targetRoleSQL(version, widen), args: []string{roleOID}},
-	}
-}
-
 func TestFuncQueryPlan_Routes(t *testing.T) {
 	joinText := strings.TrimSuffix(*stmtJoin.text, ";")
 	tests := map[string]struct {
@@ -437,4 +427,118 @@ func TestPlanHelp_Settings(t *testing.T) {
 	help := generic.help(stmt)
 	assert.Contains(t, help, `search_path: "app", public. Source: role. Effective schemas: ["pg_catalog","app","public"].`)
 	assert.Contains(t, help, "Planner settings that differ from their defaults: enable_seqscan = off, work_mem = 64MB.")
+}
+
+func TestFuncQueryPlan_Errors(t *testing.T) {
+	tests := map[string]struct {
+		connectErr error
+		fail       map[string]error
+		plan       string // EXPLAIN output fixture
+		wantStatus int
+		wantMsg    string
+	}{
+		"connection refused": {
+			connectErr: &pgconn.PgError{
+				Severity: "FATAL",
+				Code:     "42501",
+				Message:  `permission denied for database "shop"`,
+			},
+			wantStatus: 500,
+			wantMsg:    `failed to connect to database "shop": FATAL: permission denied for database "shop"`,
+		},
+		"target connection canceled": {
+			connectErr: context.Canceled,
+			wantStatus: 499,
+			wantMsg:    "query canceled",
+		},
+		"target connection deadline": {
+			connectErr: context.DeadlineExceeded,
+			wantStatus: 504,
+			wantMsg:    "query timed out",
+		},
+		"connection limit": {
+			connectErr: &pgconn.PgError{
+				Severity: "FATAL",
+				Code:     "53300",
+				Message:  `too many connections for role "netdata"`,
+			},
+			wantStatus: 503,
+			wantMsg:    `refused a connection to database "shop" because of a connection limit`,
+		},
+		"connection limit at begin": {
+			fail:       map[string]error{"BEGIN": &pgconn.PgError{Code: "53300"}},
+			wantStatus: 503,
+			wantMsg:    `refused a connection to database "shop" because of a connection limit`,
+		},
+		"several statements": {
+			fail: map[string]error{"PREPARE": &pgconn.PgError{
+				Code:    "42601",
+				Message: "cannot insert multiple commands into a prepared statement",
+			}},
+			wantStatus: 400,
+			wantMsg:    "cannot insert multiple commands into a prepared statement",
+		},
+		"missing privilege": {
+			fail: map[string]error{"EXPLAIN": &pgconn.PgError{
+				Code:    "42501",
+				Message: "permission denied for table orders",
+			}},
+			wantStatus: 400,
+			wantMsg:    "permission denied for table orders",
+		},
+		"encoding error on the target": {
+			fail: map[string]error{"PREPARE": &pgconn.PgError{
+				Code:    "22P05",
+				Message: "character has no equivalent in the target encoding",
+			}},
+			wantStatus: 500,
+			wantMsg:    "character has no equivalent in the target encoding",
+		},
+		"locked table": {
+			fail: map[string]error{"EXPLAIN": &pgconn.PgError{
+				Code:    "55P03",
+				Message: `canceling statement due to lock timeout`,
+			}},
+			wantStatus: 503,
+			wantMsg:    "locked",
+		},
+		"statement timeout": {
+			fail: map[string]error{"EXPLAIN": &pgconn.PgError{
+				Code:    "57014",
+				Message: "canceling statement due to statement timeout",
+			}},
+			wantStatus: 504,
+			wantMsg:    "canceling statement due to statement timeout",
+		},
+		"data-modifying plan": {
+			plan:       "pg17_update.json",
+			wantStatus: 400,
+			wantMsg:    reasonModifiesData,
+		},
+		"server error": {
+			fail: map[string]error{"BEGIN": &pgconn.PgError{
+				Code:    "XX000",
+				Message: "internal error",
+			}},
+			wantStatus: 500,
+			wantMsg:    "failed to start a read-only transaction",
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.conn.fail, pt.connectErr = tc.fail, tc.connectErr
+			if tc.plan != "" {
+				pt.conn.plan = readPlanFixture(t, tc.plan)
+			}
+			pt.expectVersion("170002")
+			pt.expectStatements(stmtJoin)
+
+			resp := pt.handle(funcapi.RawMethodRequest{})
+			require.Equal(t, tc.wantStatus, resp.Status, resp.Message)
+			assert.Contains(t, resp.Message, tc.wantMsg)
+			assert.Equal(t, tc.connectErr == nil, pt.conn.closed, "an opened plan connection is closed")
+		})
+	}
 }

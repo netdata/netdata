@@ -416,3 +416,21 @@ func selectorOptions(t *testing.T, resp *funcapi.FunctionResponse) []funcapi.Par
 	require.Equal(t, paramPlan, resp.RequiredParams[1].ID)
 	return resp.RequiredParams[0].Options
 }
+
+func targetRoleCalls(version int, widen bool, roleOID string) []planCall {
+	return []planCall{
+		{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
+		{kind: "simple", sql: utf8ClientEncodingSQL},
+		{kind: "row", sql: planStartupSQL},
+		{kind: "simple", sql: catalogSearchPathSQL},
+		{kind: "row", sql: targetRoleSQL(version, widen), args: []string{roleOID}},
+	}
+}
+
+func pgsmStatement(text string, recordedPlans int) providerStatement {
+	stmt := shopStatement(`[16384, 10, -42, true, "app", "10.0.0.1"]`, text)
+	stmt.recordedPlans = recordedPlans
+	return stmt
+}
+
+var seenAt = time.Date(2026, 12, 4, 10, 20, 0, 0, time.UTC)
