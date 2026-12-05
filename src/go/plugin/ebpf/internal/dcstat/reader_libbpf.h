@@ -6,13 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-// Keys in dcstat_global in the dcstat object.
-enum nd_dcstat_counter {
-    ND_DCSTAT_REFERENCE = 0,
-    ND_DCSTAT_SLOW,
-    ND_DCSTAT_MISS,
-    ND_DCSTAT_COUNTERS,
-};
+#include "counters.h"
 
 struct nd_dcstat_reader;
 
