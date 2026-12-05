@@ -169,7 +169,7 @@ On `5ab0c7a820` in #25234, the reader returned all six large replies and their s
 
 For each of the six 3,437-byte replies, the offline comparison placed disjoint pieces of the captured payload in the production queue, then passed the last out-of-order piece and the missing in-sequence data through the TCP reader. In the overlap cases, two adjacent pieces shared eight bytes. Every queued piece contributed new bytes. The other exchanges used their original packets. We sampled through the five-second timeout deadline and checked each row's question, client port, response code and timeout status. There were no duplicate rows or pending questions at the end of any run.
 
-A full queue drained when the next in-sequence bytes arrived. These results leave open what happens to the DNS rows when a further out-of-order range needs admission to an already full queue. [TCP reader](internal/dns/tcp.go) · [Overlap review thread](https://github.com/netdata/netdata/pull/25234#discussion_r4805234950)
+Both saved Debian captures also ran unchanged against this reader. Each returned 26/26 successful replies with a peak queue depth of zero. The controlled full queue drained when the next in-sequence bytes arrived. Neither capture supplied an instance of a further out-of-order range needing admission to an already full queue, so the row outcome for that case remains unmeasured. [TCP reader](internal/dns/tcp.go) · [Overlap review thread](https://github.com/netdata/netdata/pull/25234#discussion_r4805234950)
 
 ## Earlier kernel checks that changed the implementation
 
