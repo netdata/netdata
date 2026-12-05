@@ -146,7 +146,8 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.
 	}
 	cols, err := availableColumns(f.views.detected())
 	if err != nil {
-		if cols, err = f.detectColumns(ctx); err != nil {
+		var ok bool
+		if cols, ok = f.detectColumns(ctx); !ok {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 				// The controller answers 504 with this error: name the option that sets the timeout.
 				return nil, errors.New(f.router.cfg.topQueriesTimeout().String())
@@ -159,30 +160,46 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.
 	return []funcapi.ParamConfig{sortParam}, nil
 }
 
-// detectColumns detects the statistics view and returns its Top Queries columns, caching what it detects.
-func (f *funcTopQueries) detectColumns(ctx context.Context) ([]statementColumn, error) {
-	conn, _, resp := f.router.conn(ctx, f.router.cfg.topQueriesTimeout())
+// detectColumns detects the statistics view on a connection of its own and returns its Top Queries columns. It
+// reports false when the view cannot be used; Handle detects it again and reports why.
+func (f *funcTopQueries) detectColumns(ctx context.Context) ([]statementColumn, bool) {
+	timeout := f.router.cfg.topQueriesTimeout()
+	conn, _, resp := f.router.conn(ctx, timeout)
 	if resp != nil {
-		return nil, errors.New(resp.Message)
+		return nil, false
 	}
 	defer func() { _ = conn.Close() }()
-	src, err := f.views.detectView(ctx, conn)
+	_, _, cols, resp := f.resolveColumns(ctx, conn, timeout)
+	return cols, resp == nil
+}
+
+// resolveColumns detects the statistics view and returns it with its visible columns and its Top Queries columns,
+// caching what it detects. When the view cannot be used it returns the response that reports why.
+func (f *funcTopQueries) resolveColumns(
+	ctx context.Context,
+	db queryer,
+	timeout functionTimeout,
+) (statsView, map[string]bool, []statementColumn, *funcapi.FunctionResponse) {
+	src, err := f.views.detectView(ctx, db)
 	if err != nil {
-		return nil, err
+		return statsView{}, nil, nil, timeout.queryError(ctx, err, "failed to detect query stats source")
 	}
 	if !src.found() {
-		return nil, errors.New("no query statistics extension is installed")
+		return statsView{}, nil, nil, noQueryStatsResponse()
 	}
-	view, err := f.views.viewColumns(ctx, conn, src)
+
+	view, err := f.views.viewColumns(ctx, db, src)
 	if err != nil {
-		return nil, err
+		return statsView{}, nil, nil, timeout.queryError(ctx, err, "failed to detect available columns")
 	}
 	cols, err := availableColumns(src, view)
 	if err != nil {
-		// As in Handle: detect the view again next time, so that granting SELECT on it takes effect at once.
+		// The view is unreadable or gone. Detect it again on the next request, so that granting SELECT on it, or
+		// installing the other extension, takes effect without restarting the job.
 		f.views.forget()
+		return statsView{}, nil, nil, funcapi.InternalErrorResponse("%v", err)
 	}
-	return cols, err
+	return src, view, cols, nil
 }
 
 // Handle implements funcapi.MethodHandler.
@@ -219,24 +236,9 @@ func declaredSortOptions() []funcapi.ParamOption {
 
 // collectTopQueries returns one row per statement identity from pg_stat_monitor or pg_stat_statements.
 func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, timeout functionTimeout, sortColumn string) *funcapi.FunctionResponse {
-	src, err := f.views.detectView(ctx, db)
-	if err != nil {
-		return timeout.queryError(ctx, err, "failed to detect query stats source")
-	}
-	if !src.found() {
-		return noQueryStatsResponse()
-	}
-
-	view, err := f.views.viewColumns(ctx, db, src)
-	if err != nil {
-		return timeout.queryError(ctx, err, "failed to detect available columns")
-	}
-	cols, err := availableColumns(src, view)
-	if err != nil {
-		// The view is unreadable or gone. Detect it again on the next request, so that granting SELECT on it, or
-		// installing the other extension, takes effect without restarting the job.
-		f.views.forget()
-		return funcapi.InternalErrorResponse("%v", err)
+	src, view, cols, resp := f.resolveColumns(ctx, db, timeout)
+	if resp != nil {
+		return resp
 	}
 
 	sortCol := resolveSortColumn(sortColumn, cols)
