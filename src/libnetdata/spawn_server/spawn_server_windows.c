@@ -22,22 +22,10 @@ static void update_cygpath_env(void) {
     if(done) return;
     done = true;
 
-#if defined(__CYGWIN__) || defined(__MSYS__)
-    char win_path[MAX_PATH];
-    // Convert Cygwin root path to Windows path
-    errno_clear();
-    if(cygwin_conv_path(CCP_POSIX_TO_WIN_A, "/", win_path, sizeof(win_path)) != 0) {
-        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Cannot convert Cygwin/MSYS2 base path to Windows path: %s", strerror(errno));
-        return;
-    }
-    nd_setenv("NETDATA_CYGWIN_BASE_PATH", win_path, 1);
-    nd_log(NDLS_COLLECTORS, NDLP_INFO, "Cygwin/MSYS2 base path set to '%s'", win_path);
-#else
     CLEAN_CHAR_P *runtime_prefix = nd_windows_detect_install_prefix();
     const char *install_prefix = runtime_prefix ? runtime_prefix : NETDATA_WINDOWS_PATH_PREFIX;
     nd_setenv("NETDATA_CYGWIN_BASE_PATH", install_prefix, 1);
     nd_log(NDLS_COLLECTORS, NDLP_INFO, "Windows install prefix set to '%s'", install_prefix);
-#endif
 }
 
 SPAWN_SERVER* spawn_server_create(SPAWN_SERVER_OPTIONS options __maybe_unused, const char *name, spawn_request_callback_t cb  __maybe_unused, int argc __maybe_unused, const char **argv __maybe_unused) {
@@ -67,19 +55,8 @@ void spawn_server_destroy(SPAWN_SERVER *server) {
 
 static BUFFER *argv_to_windows(const char **argv) {
     // argv[0] is the path
-#if defined(__CYGWIN__) || defined(__MSYS__)
-    ssize_t converted_size = cygwin_conv_path(CCP_POSIX_TO_WIN_A | CCP_ABSOLUTE, argv[0], NULL, 0);
-    if(converted_size <= 0)
-        return NULL;
-
-    size_t b_size = (size_t)converted_size;
-    CLEAN_CHAR_P *b = mallocz(b_size);
-    if(cygwin_conv_path(CCP_POSIX_TO_WIN_A | CCP_ABSOLUTE, argv[0], b, b_size) != 0)
-        return NULL;
-#else
     CLEAN_CHAR_P *translated_argv0 = os_translate_msys_to_windows_path(argv[0]);
     CLEAN_CHAR_P *b = strdupz(translated_argv0);
-#endif
 
     BUFFER *wb = buffer_create(0, NULL);
 
@@ -514,12 +491,8 @@ SPAWN_INSTANCE* spawn_server_exec(SPAWN_SERVER *server, int stderr_fd __maybe_un
 
     // Store process information in instance
     instance->dwProcessId = pi.dwProcessId;
-#if defined(__CYGWIN__) || defined(__MSYS__)
-    instance->child_pid = cygwin_winpid_to_pid((pid_t)pi.dwProcessId);
-#else
     // On UCRT64, the Windows process ID is the native PID directly.
     instance->child_pid = (pid_t)pi.dwProcessId;
-#endif
     instance->process_handle = pi.hProcess;
     instance->job_handle = job;
 
