@@ -172,6 +172,18 @@ func (r planRecorder) topLevelFilter(alias string) string {
 	return ""
 }
 
+// Filters the recorded-plan reads share, so that the plan count, a statement's plans and an identity's plans agree on
+// which plans count.
+const (
+	// auroraPlanTypeFilter keeps the Aurora plan types Query Plan reads.
+	auroraPlanTypeFilter = `a.plan_type::pg_catalog.text = ANY (ARRAY['estimate', 'actual'])`
+	// pgsmPlanRowFilter keeps the pg_stat_monitor rows of commands with a plan ID. readTextProvenance excludes the
+	// same cmd_type 0 diagnostic rows from the listing.
+	pgsmPlanRowFilter = `s.cmd_type <> 0 AND s.planid IS NOT NULL`
+	// planTextFilter drops grouped plans without text or with text the monitoring user cannot see.
+	planTextFilter = `g.plan_text IS NOT NULL AND g.plan_text <> '` + insufficientPrivilegeText + `'`
+)
+
 // planCountSQL returns what a statement read adds to count each statement's recorded plans: a CTE, its join and the
 // count expression. Aurora keeps plans outside the statistics view, so one grouped read serves all listed rows.
 func (r planRecorder) planCountSQL() (cte, join, count string) {
@@ -182,7 +194,7 @@ func (r planRecorder) planCountSQL() (cte, join, count string) {
 		cte = `, aurora_plans AS MATERIALIZED (
   SELECT ` + rowIDSQL(r.keys, "a.") + ` AS "rowId", pg_catalog.count(DISTINCT a.planid) AS n
   FROM pg_catalog.aurora_stat_plans(false) a
-  WHERE a.plan_type::pg_catalog.text = ANY (ARRAY['estimate', 'actual'])` + r.topLevelFilter("a") + `
+  WHERE ` + auroraPlanTypeFilter + r.topLevelFilter("a") + `
   GROUP BY 1
 )`
 		return cte, ` LEFT JOIN aurora_plans ap ON ap."rowId" = s."rowId"`, "COALESCE(ap.n, 0)"
@@ -201,14 +213,14 @@ func (r planRecorder) statementPlansSQL(limit int) string {
     pg_catalog.sum(s.total_exec_time)::pg_catalog.float8 AS total_time, pg_catalog.sum(s.rows)::pg_catalog.int8 AS rows,
     pg_catalog.max(s.bucket_start_time) AS seen, pg_catalog.max(s.query_plan) AS plan_text
   FROM ` + r.view + ` s
-  WHERE s.cmd_type <> 0 AND s.planid IS NOT NULL AND ` + rowIDSQL(r.keys, "s.") + ` = $3
+  WHERE ` + pgsmPlanRowFilter + ` AND ` + rowIDSQL(r.keys, "s.") + ` = $3
   GROUP BY s.planid`
 	case auroraRecorder:
 		group = `SELECT a.planid::pg_catalog.text AS planid, pg_catalog.sum(a.calls)::pg_catalog.int8 AS calls,
     pg_catalog.sum(a.total_exec_time)::pg_catalog.float8 AS total_time, pg_catalog.sum(a.rows)::pg_catalog.int8 AS rows,
     pg_catalog.max(a.plan_captured_time) AS seen, pg_catalog.max(a.explain_plan) AS plan_text
   FROM pg_catalog.aurora_stat_plans(true) a
-  WHERE a.plan_type::pg_catalog.text = ANY (ARRAY['estimate', 'actual']) AND ` + rowIDSQL(r.keys, "a.") + ` = $3
+  WHERE ` + auroraPlanTypeFilter + ` AND ` + rowIDSQL(r.keys, "a.") + ` = $3
   GROUP BY a.planid`
 	}
 	// Only the top plan and the requested one need their text.
@@ -219,7 +231,7 @@ FROM verified LEFT JOIN (
   SELECT g.*, pg_catalog.row_number() OVER (ORDER BY g.total_time DESC NULLS LAST, g.planid) AS rank,
     pg_catalog.sum(g.total_time) OVER () AS all_time
   FROM (` + group + `) g
-  WHERE g.plan_text IS NOT NULL AND g.plan_text <> '` + insufficientPrivilegeText + `'
+  WHERE ` + planTextFilter + `
 ) p ON verified.ok AND (p.rank <= ` + strconv.Itoa(limit) + ` OR p.planid = $4)
 ORDER BY p.rank`
 }
@@ -315,7 +327,7 @@ func (r planRecorder) identityPlansSQL() string {
     SELECT s.planid, s.calls, s.total_exec_time, s.query_plan, s.bucket_start_time,
       pg_catalog.max(s.bucket_start_time) OVER (PARTITION BY s.planid) AS seen
     FROM ` + r.view + ` s
-    WHERE s.cmd_type <> 0 AND s.planid IS NOT NULL AND s.dbid = $3 AND s.userid = $4 AND s.queryid = $5` + r.topLevelFilter("s") + `
+    WHERE ` + pgsmPlanRowFilter + ` AND s.dbid = $3 AND s.userid = $4 AND s.queryid = $5` + r.topLevelFilter("s") + `
   ) b GROUP BY b.planid, b.seen`
 	case auroraRecorder:
 		group = `SELECT a.planid::pg_catalog.text AS planid, pg_catalog.sum(a.calls)::pg_catalog.int8 AS calls,
@@ -323,7 +335,7 @@ func (r planRecorder) identityPlansSQL() string {
     NULL::pg_catalog.int8 AS latest_calls,
     pg_catalog.max(a.explain_plan) AS plan_text
   FROM pg_catalog.aurora_stat_plans(true) a
-  WHERE a.plan_type::pg_catalog.text = ANY (ARRAY['estimate', 'actual']) AND a.dbid = $3 AND a.userid = $4
+  WHERE ` + auroraPlanTypeFilter + ` AND a.dbid = $3 AND a.userid = $4
     AND a.queryid = $5` + r.topLevelFilter("a") + `
   GROUP BY a.planid`
 	}
@@ -331,7 +343,7 @@ func (r planRecorder) identityPlansSQL() string {
   CASE WHEN p.planid <> ALL ($6::pg_catalog.text[]) THEN p.plan_text END, pg_catalog.octet_length(p.plan_text), verified.ok
 FROM verified LEFT JOIN (
   SELECT g.* FROM (` + group + `) g
-  WHERE g.plan_text IS NOT NULL AND g.plan_text <> '` + insufficientPrivilegeText + `'
+  WHERE ` + planTextFilter + `
 ) p ON verified.ok
 ORDER BY p.total_time DESC NULLS LAST, p.planid`
 }

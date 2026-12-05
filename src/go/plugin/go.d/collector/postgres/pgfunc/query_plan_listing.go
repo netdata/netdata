@@ -293,7 +293,8 @@ func (s *statsViewReader) readTextProvenance(
 		return textProvenance{}, s.timeout.queryError(ctx, err, "failed to read pg_stat_monitor.pgsm_query_max_len")
 	}
 	return textProvenance{
-		// Diagnostic rows can contain the outer session's SQL. Exclude them before choosing a group's text.
+		// Diagnostic rows can contain the outer session's SQL. Exclude them before choosing a group's text, as
+		// pgsmPlanRowFilter does for recorded plans.
 		filter:     "s.cmd_type OPERATOR(pg_catalog.<>) 0",
 		maxTextLen: limit,
 		// pg_stat_monitor returns the recorded bytes in the listing database without transcoding them.
