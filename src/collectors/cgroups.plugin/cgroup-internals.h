@@ -32,7 +32,6 @@ struct pids {
 
 #if defined(OS_LINUX)
 typedef struct cgroup_ebpfgo_publish_cachestat {
-    uint64_t ct;
     long long ratio;
     long long dirty;
     long long hit;
@@ -581,6 +580,7 @@ bool cgroup_ebpfgo_cachestat_refresh(void);
 // Controls whether cachestat charts update this tick (set after reading SHM flags).
 void cgroup_ebpfgo_cachestat_set_snapshot_ready(bool ready);
 void cgroup_ebpfgo_cachestat_update_locked(void);
+void cgroup_ebpfgo_cachestat_cleanup(void);
 void cgroup_ebpfgo_cachestat_update_charts(struct cgroup *cg);
 
 // Controls whether dcstat charts update this tick (set after reading SHM flags).
@@ -604,6 +604,7 @@ static inline void cgroup_ebpfgo_release_pid_lists(void) {}
 static inline bool cgroup_ebpfgo_cachestat_refresh(void) { return false; }
 static inline void cgroup_ebpfgo_cachestat_set_snapshot_ready(bool ready) { (void)ready; }
 static inline void cgroup_ebpfgo_cachestat_update_locked(void) {}
+static inline void cgroup_ebpfgo_cachestat_cleanup(void) {}
 static inline void cgroup_ebpfgo_cachestat_update_charts(struct cgroup *cg) { (void)cg; }
 
 static inline void cgroup_ebpfgo_dcstat_set_snapshot_ready(bool ready) { (void)ready; }

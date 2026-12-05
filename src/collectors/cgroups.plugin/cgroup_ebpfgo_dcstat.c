@@ -25,9 +25,8 @@ static inline uint64_t cgroup_ebpfgo_dcstat_delta(uint64_t current, uint64_t pre
  * delta is computed per PID here.  cgroups.plugin ticks faster than the Go
  * publisher, so a PID only contributes when its ct is newer than the ct this
  * cgroup consumed last tick — without that gate every delta would be counted
- * once per tick until the next publish.  This mirrors the cachestat consumer;
- * it can under-count a PID whose ct trails the cgroup's newest ct, but it never
- * double-counts. */
+ * once per tick until the next publish. A PID whose ct trails a peer's can
+ * be missed, and a PID that moves can qualify in another cgroup. */
 static void cgroup_ebpfgo_dcstat_sum_pids(struct cgroup *cg)
 {
     uint64_t prev_ct = cg->dcstat.ct;
