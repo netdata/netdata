@@ -97,7 +97,7 @@ func (s *planSession) authorizeRole(ctx context.Context, widen bool, roleOID uin
 		}
 		return row[1], nil
 	case "denied", "switched", "missing":
-		return "", funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", decision.reason())
+		return "", notExplainedResponse(decision.reason())
 	case "unsafe":
 		return "", funcapi.ErrorResponse(503, "refusing to plan: %s. Check the monitoring login, session and effective roles", reasonUnsafeWidening)
 	default:

@@ -234,7 +234,7 @@ func (s *statsViewReader) requestedStatement(
 	}
 	// The plan choice decides whether a statement with recorded plans needs to be explainable.
 	if stmt.refusal != "" && stmt.recordedPlans == 0 {
-		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", stmt.refusal)
+		return nil, notExplainedResponse(stmt.refusal)
 	}
 	return &stmt, nil
 }

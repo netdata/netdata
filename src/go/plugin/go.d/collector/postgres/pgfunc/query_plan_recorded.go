@@ -66,11 +66,7 @@ func (s *statsViewReader) choosePlan(
 	switch choice {
 	case planChoiceGeneric:
 		if stmt.refusal != "" {
-			return funcapi.ErrorResponse(
-				400,
-				"Netdata does not explain this statement: %s. Choose a recorded plan instead.",
-				stmt.refusal,
-			)
+			return notExplainedResponse(stmt.refusal + ". Choose a recorded plan instead.")
 		}
 	case planChoiceAuto:
 		if len(request.plans) > 0 {

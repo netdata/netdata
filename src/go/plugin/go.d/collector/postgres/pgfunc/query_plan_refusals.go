@@ -3,9 +3,15 @@
 package pgfunc
 
 import (
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/sqlcheck"
 )
+
+// notExplainedResponse refuses to explain the statement for the reason given.
+func notExplainedResponse(reason string) *funcapi.FunctionResponse {
+	return funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reason)
+}
 
 // Provider refusals shown for statements whose complete text cannot be used.
 const (

@@ -246,7 +246,7 @@ func (s *planSession) readPlan(ctx context.Context, statementSQL string) (*expla
 		return nil, funcapi.InternalErrorResponse("%v", err)
 	}
 	if reason := planRefusal(plan.Inspect(), s.startup.version); reason != "" {
-		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reason)
+		return nil, notExplainedResponse(reason)
 	}
 	return plan, nil
 }
