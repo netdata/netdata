@@ -241,13 +241,15 @@ static void rrd2rrdr_group_by_stamp_partial(RRDR *r, struct group_by_expectation
             uint32_t gbc = r->gbc[idx];
             uint32_t hgbc = r->hgbc ? r->hgbc[idx] : 0;
             uint32_t wanted = expected->gbc[d];
+            uint32_t wanted_hidden = expected->hgbc ? expected->hgbc[d] : 0;
+            uint32_t missing_hidden = wanted_hidden - MIN(wanted_hidden, hgbc & HGBC_COUNT_MASK);
             if(check_trim && (r->od[d] & RRDR_DIMENSION_QUERIED)) {
                 actual += gbc;
                 missing += wanted - MIN(wanted, gbc);
+                missing += missing_hidden;
             }
 
-            if(gbc && (gbc < wanted || (hgbc & HGBC_PARTIAL_FLAG) ||
-                       (expected->hgbc && (hgbc & HGBC_COUNT_MASK) < expected->hgbc[d])))
+            if(gbc && (gbc < wanted || missing_hidden || (hgbc & HGBC_PARTIAL_FLAG)))
                 r->o[idx] |= RRDR_VALUE_PARTIAL;
         }
 

@@ -14,13 +14,18 @@ import (
 
 func TestCase049LateContributors(t *testing.T) {
 	const (
-		context  = "fixture.case049"
-		contract = "CASE-049/late-contributors"
-		rows     = 8
+		context        = "fixture.case049"
+		valuesContract = "CASE-049/late-contributor-values"
+		preJoin        = "CASE-049/pre-join-completeness"
+		postJoin       = "CASE-049/post-join-gap-annotations"
+		firstLateRow   = 4
+		rows           = 8
 	)
 	cases := []string{"one-pass", "two-pass", "two-pass-raw", "cardinality-fold"}
 	for _, name := range cases {
-		registerContractComponent(t, contract, name)
+		registerContractComponent(t, valuesContract, name)
+		registerContractComponent(t, preJoin, name)
+		registerContractComponent(t, postJoin, name)
 	}
 
 	// One late source joins an existing group and another creates a new
@@ -30,8 +35,8 @@ func TestCase049LateContributors(t *testing.T) {
 		id, start, gap, ram int
 	}{
 		{"case049-base", "a", 550, 1, 0, 2},
-		{"case049-late-a", "a", 551, 4, 6, 4},
-		{"case049-late-b", "b", 552, 4, 7, 8},
+		{"case049-late-a", "a", 551, firstLateRow, 6, 4},
+		{"case049-late-b", "b", 552, firstLateRow, 7, 8},
 	}
 	for _, src := range sources {
 		dim := fixture.Dimension{ID: "ram"}
@@ -55,7 +60,6 @@ func TestCase049LateContributors(t *testing.T) {
 
 	for _, name := range cases {
 		t.Run(name, func(t *testing.T) {
-			trackContractComponent(t, contract, name)
 			params := daemon.DataParams(context, fixture.T0, fixture.T0+rows, rows)
 			params.Set("aggregation", "sum")
 			switch name {
@@ -91,27 +95,44 @@ func TestCase049LateContributors(t *testing.T) {
 				if len(col) != rows {
 					t.Fatalf("got %d rows, want %d", len(col), rows)
 				}
-				for i, pt := range col {
-					row := i + 1
-					var wantPA int64
-					wantValue := 0
-					for _, src := range sources {
-						if row < src.start {
-							continue
+				t.Run("values", func(t *testing.T) {
+					trackContractComponent(t, valuesContract, name)
+					for i, pt := range col {
+						row := i + 1
+						wantValue := 0
+						for _, src := range sources {
+							if row >= src.start && row != src.gap {
+								wantValue += src.ram
+							}
 						}
-						if row == src.gap {
-							wantPA = canon.AnnotationPartial
-						} else {
-							wantValue += src.ram
+						if pt.T != fixture.T0+int64(row) || pt.Value == nil || *pt.Value != float64(wantValue) {
+							t.Errorf("row %d: timestamp or value differs from the fixture: %+v, want value %d", row, pt, wantValue)
 						}
 					}
-					if pt.T != fixture.T0+int64(row) || pt.Value == nil || *pt.Value != float64(wantValue) {
-						t.Fatalf("row %d: timestamp or value differs from the fixture: %+v, want value %d", row, pt, wantValue)
+				})
+				t.Run("before-join", func(t *testing.T) {
+					trackContractComponent(t, preJoin, name)
+					for i, pt := range col[:firstLateRow-1] {
+						if pt.PA != 0 {
+							t.Errorf("row %d: annotation %d, want 0", i+1, pt.PA)
+						}
 					}
-					if pt.PA != wantPA {
-						t.Errorf("row %d: annotation %d, want %d", row, pt.PA, wantPA)
+				})
+				t.Run("after-join", func(t *testing.T) {
+					trackContractComponent(t, postJoin, name)
+					for i, pt := range col[firstLateRow-1:] {
+						row := firstLateRow + i
+						var wantPA int64
+						for _, src := range sources {
+							if row == src.gap {
+								wantPA = canon.AnnotationPartial
+							}
+						}
+						if pt.PA != wantPA {
+							t.Errorf("row %d: annotation %d, want %d", row, pt.PA, wantPA)
+						}
 					}
-				}
+				})
 			}
 		})
 	}

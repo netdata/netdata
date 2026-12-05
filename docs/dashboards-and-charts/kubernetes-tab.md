@@ -32,7 +32,7 @@ their associated pods.
 
 ## Kubernetes Containers overview
 
-For **Partial Data**, Netdata starts expecting a pod's metrics at the chart point that includes its earliest retained sample.
+For **Partial Data** in grouped Kubernetes charts, Netdata starts expecting each metric source at the chart point containing its earliest retained sample.
 
 At the top of the Kubernetes containers section, there is a map that with a given context colorizes the containers in terms of their utilization.
 

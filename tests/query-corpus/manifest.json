@@ -1076,6 +1076,10 @@
     "proves": "within twice the maximum collection interval of the live edge, a decline in contributing dimensions trims the response at the first incomplete row instead of publishing unstable partial aggregates. A complete two-dimension control keeps all six requested rows; when one dimension is delayed by two samples, both columns end after the last four complete rows while view.after/view.before/view.update_every remain request-derived. DEBUG metadata reports twice the fixture collection interval as max_update_every, before minus that bound as expected_after, and the exact data-dependent trimmed_after."
   },
   {
+    "name": "CASE-034/near-live-partial-denominator-is-trimmed",
+    "proves": "a near-live percentage query trims the response at the first missing hidden denominator contribution even when the selected numerator still reports"
+  },
+  {
     "name": "CASE-035/completed-rollup-keeps-original-cadence",
     "proves": "when collection cadence changes, every fully completed higher-tier rollup is persisted with its original page cadence. Separate fixtures pin both internal states: a completed point already delayed in last_completed_point and a boundary-ending point still held in virtual_point. Two complete pre-transition SUM rows at forced tiers 1 and 2 in both the 1-to-10 and 10-to-1 directions preserve exact fixture-measured rate x collection interval volume; exact-boundary cases also pin two complete rows on the reset new-cadence grid twice, so false gap caching cannot hide the first new page on a repeated query. Every request timestamp is exact and unchanged. The separate transition-volume contracts own the active mixed-cadence row that V1 cannot represent exactly",
     "components": [
@@ -1865,8 +1869,28 @@
     ]
   },
   {
-    "name": "CASE-049/late-contributors",
-    "proves": "single-pass, two-pass, raw two-pass, and cardinality-folded groups mark gaps after the first sample partial and leave rows before a contributor's first sample complete",
+    "name": "CASE-049/late-contributor-values",
+    "proves": "single-pass, two-pass, raw two-pass, and cardinality-folded groups sum the samples present at each timestamp across late joins and gaps",
+    "components": [
+      "one-pass",
+      "two-pass",
+      "two-pass-raw",
+      "cardinality-fold"
+    ]
+  },
+  {
+    "name": "CASE-049/pre-join-completeness",
+    "proves": "single-pass, two-pass, raw two-pass, and cardinality-folded groups leave rows before a contributor's first sample complete",
+    "components": [
+      "one-pass",
+      "two-pass",
+      "two-pass-raw",
+      "cardinality-fold"
+    ]
+  },
+  {
+    "name": "CASE-049/post-join-gap-annotations",
+    "proves": "single-pass, two-pass, raw two-pass, and cardinality-folded groups mark missing samples after the first sample partial and leave complete rows unmarked",
     "components": [
       "one-pass",
       "two-pass",
