@@ -929,7 +929,8 @@ gets an ownership unit when the factory constructs it, from configuration alone:
 - The unit is fixed per constructed job (`ConstructedJob.OwnershipUnit`) and carried through candidate attachment.
   Resolution errors fail construction as public invalid-configuration errors.
 - A job without the option, reporting into no shared vnode, makes no new collector call. Without a vnode it also
-  takes no new allocation; a job of a vnode carries a holding for [the node rule](#the-node-rule).
+  takes no new allocation; a job of a vnode carries a holding for [the node rule](#the-node-rule), whose cost that
+  section states.
 
 Grammar, resolution order and the target hash are owned by
 [ownership units](../../framework/ownershipunit/README.md).
@@ -1014,8 +1015,15 @@ or declared against declared.
   a shared job and an unshared twin that write one node are not detected (the same happens without high
   availability). The index (`joboutput/ownership_node.go`) is per run; a job holds its node from its install or
   standby commit until a graph change removes it, disables it, or leaves it without `ha` and a vnode, or until it is
-  refused on a new node. A vnode job's node and sharing are read from the vnode when the rule is checked, because a
-  GUID edit of a vnode without `ha` moves its jobs without a rebuild.
+  refused on a new node. Vnode jobs are indexed by vnode, and the index caches each held vnode's node (its identity
+  GUID: `guid`, or for an SNMP vnode without one the GUID derived from its address) and sharing, keyed by that node.
+  The first job of a vnode seeds the entry from the vnode's configuration; the vnode route's apply re-keys it when an
+  edit commits, under `dyncfg:jobs`, because a GUID edit of a vnode without `ha` moves its jobs without a rebuild. The
+  entry goes when the vnode's last job leaves.
+- **Cost.** A check reads the holdings that write the job's node: declared jobs on it and jobs of vnodes cached on
+  it. It copies no vnode snapshot; only the first job of a vnode reads the vnode's GUID and `ha` from configuration. A
+  vnode job costs one holding, and each held vnode one cache entry. Admitting jobs that each have their own vnode is
+  linear in the number of jobs (`BenchmarkNodeRuleUnsharedVnodeJobs`).
 - **First holder keeps the node.** Members load equal configuration files in the same order; DynCfg jobs added in a
   different order on different members can be refused on different sides, and the message makes that visible.
 - **Where it is checked.** Before the standby commit and before the deciding read of an installation. A job that

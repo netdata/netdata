@@ -288,6 +288,7 @@ func newRunGeneration(
 		Runtime:         config.Jobs.Runtime,
 		Publication:     config.Publication,
 		Vnode:           vnodeConfig.Lookup,
+		VnodeOwnership:  vnodeConfig.Ownership,
 		HandlerStager:   functionJobs,
 		HandlerAttacher: functionJobs,
 		Scheduler:       scheduler,

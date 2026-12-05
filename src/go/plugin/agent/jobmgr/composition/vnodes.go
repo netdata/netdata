@@ -46,6 +46,9 @@ type vnodeOwnershipRules interface {
 	// VnodeEditConflict returns the public error of an edit that would make
 	// the vnode's jobs break the node rule.
 	VnodeEditConflict(next *vnodes.Config) error
+	// VnodeCommitted records the vnode's new ownership, or its removal when
+	// next is nil; it runs in the apply of the commit and never blocks.
+	VnodeCommitted(name string, next *vnodes.Config)
 	// VnodeChanged follows a committed vnode change without blocking.
 	VnodeChanged(name string)
 }
@@ -206,7 +209,24 @@ func (vb *vnodeBinding) prepareAdd(
 	if err != nil {
 		return nil, err
 	}
-	return newPreparedVNodeTransaction(scope, prepared, mustDynCfgMessage(202, ""), vb.configCreateCleanup(next))
+	return vb.newPreparedVNodeUpsert(scope, prepared, next)
+}
+
+// newPreparedVNodeUpsert commits a vnode add or update; the apply records the
+// vnode's new ownership for the node rule right after the commit.
+func (vb *vnodeBinding) newPreparedVNodeUpsert(
+	scope lifecycle.ResourceTransactionScope,
+	prepared agentdiscovery.PreparedVNode,
+	next *vnodes.Config,
+) (lifecycle.PreparedResourceTransaction, error) {
+	transaction, err := newPreparedVNodeTransaction(scope, prepared, mustDynCfgMessage(202, ""), vb.configCreateCleanup(next))
+	if err != nil {
+		return nil, err
+	}
+	if vb.ownership != nil {
+		transaction.committed = func() { vb.ownership.VnodeCommitted(next.Name, next) }
+	}
+	return transaction, nil
 }
 
 // resolveConfiguredVNode extracts the vnode name from input and looks up its
@@ -255,7 +275,7 @@ func (vb *vnodeBinding) prepareUpdate(
 	if err != nil {
 		return nil, err
 	}
-	return newPreparedVNodeTransaction(scope, prepared, mustDynCfgMessage(202, ""), vb.configCreateCleanup(next))
+	return vb.newPreparedVNodeUpsert(scope, prepared, next)
 }
 
 func (vb *vnodeBinding) prepareRemove(
@@ -297,7 +317,14 @@ func (vb *vnodeBinding) prepareRemove(
 	if err != nil {
 		return nil, err
 	}
-	return newPreparedVNodeTransaction(scope, prepared, mustDynCfgMessage(200, ""), vb.configDeleteCleanup(name))
+	transaction, err := newPreparedVNodeTransaction(scope, prepared, mustDynCfgMessage(200, ""), vb.configDeleteCleanup(name))
+	if err != nil {
+		return nil, err
+	}
+	if vb.ownership != nil {
+		transaction.committed = func() { vb.ownership.VnodeCommitted(name, nil) }
+	}
+	return transaction, nil
 }
 
 func (vb *vnodeBinding) get(input functionadapter.HandlerInput) (lifecycle.SealedResult, error) {
@@ -644,6 +671,9 @@ type preparedVNodeTransaction struct {
 	prepared agentdiscovery.PreparedVNode       // the prepared vnode mutation to commit
 	result   lifecycle.SealedResult             // sealed dyncfg response
 	cleanup  lifecycle.TaskCleanup              // post-commit protocol emit
+	// committed runs in the apply right after the commit, still under the
+	// transaction's claims; nil when nothing follows the commit there.
+	committed func()
 }
 
 func newPreparedVNodeTransaction(
@@ -691,6 +721,9 @@ func (pvt *preparedVNodeTransaction) Apply(context.Context) (lifecycle.AppliedRe
 	}
 	if _, err := prepared.Commit(); err != nil {
 		return lifecycle.AppliedResourceTransaction{}, errors.Join(err, prepared.Abort())
+	}
+	if pvt.committed != nil {
+		pvt.committed()
 	}
 	return lifecycle.NewAppliedResourceTransaction(
 		scope,

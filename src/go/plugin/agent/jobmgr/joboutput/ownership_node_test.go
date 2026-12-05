@@ -286,13 +286,9 @@ func TestNodeIndexConflict(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			index := newNodeIndex()
 			for id, h := range test.holdings {
-				index.set(id, h)
+				index.set(id, h, test.vnodes[h.vnode])
 			}
-			vnode := func(name string) (vnodeOwnership, bool) {
-				o, ok := test.vnodes[name]
-				return o, ok
-			}
-			assert.Equal(t, test.want, index.conflict(test.id, test.node, test.sharing, test.skip, vnode))
+			assert.Equal(t, test.want, index.conflict(test.id, test.node, test.sharing, test.skip))
 		})
 	}
 }
@@ -335,10 +331,10 @@ func TestNodeIndexSetWakesWaitingJobs(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			index := newNodeIndex()
 			if test.before != nil {
-				index.set("m_x", test.before)
+				index.set("m_x", test.before, vnodeOwnership{})
 			}
 			index.wait("m_w")
-			assert.Equal(t, test.want, index.set("m_x", test.after))
+			assert.Equal(t, test.want, index.set("m_x", test.after, vnodeOwnership{}))
 			if test.want != nil {
 				assert.Empty(t, index.takeWaiting(), "woken jobs are forgotten")
 			}
@@ -379,7 +375,7 @@ func TestNodeIndexRefuse(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			index := newNodeIndex()
 			if test.held {
-				index.set("m_x", holding)
+				index.set("m_x", holding, vnodeOwnership{})
 			}
 			index.wait("m_w")
 			index.wait("m_x")
@@ -398,16 +394,66 @@ func TestNodeIndexVnodeHolders(t *testing.T) {
 		index.set(id, &nodeHolding{
 			label: id,
 			vnode: "db",
-		})
+		}, vnodeOwnership{})
 	}
 	index.set("m_c", &nodeHolding{
 		label: "m_c",
 		vnode: "other",
-	})
+	}, vnodeOwnership{})
 	assert.Equal(t, []string{"m_a", "m_b"}, index.vnodeHolders("db"))
-	index.set("m_a", nil)
+	index.set("m_a", nil, vnodeOwnership{})
 	assert.Equal(t, []string{"m_b"}, index.vnodeHolders("db"))
 	assert.Empty(t, index.vnodeHolders("none"))
+}
+
+func TestNodeIndexTracksVnodes(t *testing.T) {
+	sharedA := nodeSharing{
+		shared: true,
+		unit:   "manual:a",
+	}
+	onA := vnodeOwnership{
+		node: testNodeA,
+	}
+	onB := vnodeOwnership{
+		node: testNodeB,
+	}
+	holding := func(id string) *nodeHolding {
+		return &nodeHolding{
+			label: "m:" + id,
+			vnode: "db",
+		}
+	}
+	index := newNodeIndex()
+
+	// The first job of a vnode tracks it with the ownership it is given;
+	// later jobs keep the tracked value.
+	index.set("m_x", holding("x"), onA)
+	index.set("m_y", holding("y"), onB)
+	now, tracked := index.vnode("db")
+	assert.True(t, tracked)
+	assert.Equal(t, onA, now)
+	assert.Equal(t, "m:x", index.conflict("m_z", testNodeA, sharedA, ""))
+	assert.Empty(t, index.conflict("m_z", testNodeB, sharedA, ""))
+
+	// A committed edit moves the vnode's jobs to the new node.
+	index.rekey("db", onB)
+	assert.Empty(t, index.conflict("m_z", testNodeA, sharedA, ""))
+	assert.Equal(t, "m:x", index.conflict("m_z", testNodeB, sharedA, ""))
+
+	// A job that holds the vnode again keeps the tracked value.
+	index.set("m_x", holding("x"), onA)
+	now, _ = index.vnode("db")
+	assert.Equal(t, onB, now)
+
+	// An untracked vnode is not re-keyed; the last job's leaving untracks it.
+	index.rekey("other", onA)
+	index.set("m_x", nil, vnodeOwnership{})
+	index.refuse("m_y")
+	_, tracked = index.vnode("db")
+	assert.False(t, tracked)
+	assert.Empty(t, index.vnodes)
+	assert.Empty(t, index.vnodesByNode)
+	assert.Empty(t, index.byVnode)
 }
 
 func TestKeepsNodeHolding(t *testing.T) {

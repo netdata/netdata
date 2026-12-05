@@ -10,20 +10,23 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
 
-// vnodeOwnershipNow reads a configured vnode's current ownership.
+// vnodeOwnershipNow returns a configured vnode's current ownership: from the
+// node index when its jobs are indexed, otherwise from the vnode authority.
 func (dcjc *DynCfgJobController) vnodeOwnershipNow(name string) (vnodeOwnership, bool) {
-	if dcjc == nil || dcjc.factory == nil || dcjc.factory.config.Vnode == nil {
+	if now, ok := dcjc.nodes.vnode(name); ok {
+		return now, true
+	}
+	if dcjc.factory == nil || dcjc.factory.config.VnodeOwnership == nil {
 		return vnodeOwnership{}, false
 	}
-	snapshot, ok := dcjc.factory.config.Vnode(name)
-	if !ok || snapshot.Vnode == nil {
+	guid, ha, ok := dcjc.factory.config.VnodeOwnership(name)
+	if !ok {
 		return vnodeOwnership{}, false
 	}
-	return vnodeOwnershipOf(snapshot), true
+	return vnodeOwnershipFrom(name, guid, ha), true
 }
 
 // checkNodeRule returns the public error of a job whose holding breaks the
@@ -41,7 +44,7 @@ func (dcjc *DynCfgJobController) checkNodeRule(id string, h *nodeHolding) error 
 		}
 		node, sharing = now.node, now.nodeSharing
 	}
-	if other := dcjc.nodes.conflict(id, node, sharing, h.vnode, dcjc.vnodeOwnershipNow); other != "" {
+	if other := dcjc.nodes.conflict(id, node, sharing, h.vnode); other != "" {
 		return nodeConflictError(other)
 	}
 	return nil
@@ -51,7 +54,11 @@ func (dcjc *DynCfgJobController) checkNodeRule(id string, h *nodeHolding) error 
 // installs it or parks it in standby, and wakes jobs whose conflict the
 // change may resolve.
 func (dcjc *DynCfgJobController) holdNode(id string, h *nodeHolding) {
-	dcjc.wakeNodeConflicts(dcjc.nodes.set(id, h))
+	var now vnodeOwnership
+	if h != nil && h.vnode != "" {
+		now, _ = dcjc.vnodeOwnershipNow(h.vnode)
+	}
+	dcjc.wakeNodeConflicts(dcjc.nodes.set(id, h, now))
 }
 
 func (dcjc *DynCfgJobController) wakeNodeConflicts(ids []string) {
@@ -132,18 +139,29 @@ func (dcjc *DynCfgJobController) VnodeEditConflict(next *vnodes.Config) error {
 	if dcjc == nil || next == nil || dcjc.ownershipGate() == nil {
 		return nil
 	}
-	if len(dcjc.nodes.vnodeHolders(next.Name)) == 0 {
+	if _, tracked := dcjc.nodes.vnode(next.Name); !tracked {
 		return nil
 	}
-	vnode := next.VirtualNode
-	now := vnodeOwnershipOf(jobruntime.VnodeSnapshot{
-		Vnode: &vnode,
-		HA:    next.HA,
-	})
-	if other := dcjc.nodes.conflict("", now.node, now.nodeSharing, next.Name, dcjc.vnodeOwnershipNow); other != "" {
+	now := vnodeConfigOwnership(next)
+	if other := dcjc.nodes.conflict("", now.node, now.nodeSharing, next.Name); other != "" {
 		return nodeConflictError(other)
 	}
 	return nil
+}
+
+// VnodeCommitted records a vnode's new ownership in the node index; next is
+// nil when the vnode was removed. The vnode route calls it in the apply of the
+// transaction that commits the vnode, so no job check runs between the commit
+// and the index update.
+func (dcjc *DynCfgJobController) VnodeCommitted(name string, next *vnodes.Config) {
+	if dcjc == nil || dcjc.ownershipGate() == nil {
+		return
+	}
+	var now vnodeOwnership // a removed vnode writes no node
+	if next != nil {
+		now = vnodeConfigOwnership(next)
+	}
+	dcjc.nodes.rekey(name, now)
 }
 
 // VnodeChanged follows a committed vnode change: it queues the ownership

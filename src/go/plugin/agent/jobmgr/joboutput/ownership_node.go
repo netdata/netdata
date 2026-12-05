@@ -12,6 +12,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 	"gopkg.in/yaml.v2"
 )
 
@@ -39,10 +40,20 @@ func vnodeOwnershipOf(snapshot jobruntime.VnodeSnapshot) vnodeOwnership {
 	if snapshot.Vnode == nil {
 		return vnodeOwnership{}
 	}
+	return vnodeOwnershipFrom(snapshot.Vnode.Name, snapshot.Vnode.GUID, snapshot.HA)
+}
+
+// vnodeConfigOwnership is the ownership a vnode configuration decides; its
+// node is the identity GUID, the GUID the resolved vnode carries.
+func vnodeConfigOwnership(config *vnodes.Config) vnodeOwnership {
+	return vnodeOwnershipFrom(config.Name, config.IdentityGUID(), config.HA)
+}
+
+func vnodeOwnershipFrom(name, guid string, ha *ownershipunit.Option) vnodeOwnership {
 	vnode := ownershipunit.Vnode{
-		Name:   snapshot.Vnode.Name,
-		GUID:   snapshot.Vnode.GUID,
-		Option: snapshot.HA,
+		Name:   name,
+		GUID:   guid,
+		Option: ha,
 	}
 	if unit, shared, err := vnode.Unit(); err == nil && shared {
 		return vnodeOwnership{
@@ -125,51 +136,110 @@ func waitingHolding(config confgroup.Config, unit ownershipunit.Unit) *nodeHoldi
 
 // nodeIndex holds the node of every admitted job of one run that holds one.
 // A job holds its node from its install or standby commit until a graph
-// change removes, disables or unshares it; its next install or standby
-// commit replaces the holding. Changes are made in the apply of job graph
-// transactions, which hold the job graph claim; the lock also serves the
-// vnode route's commit cleanup.
+// change removes, disables or unshares it, or it is refused on a new node;
+// its next install or standby commit replaces the holding.
+//
+// The index also keeps the current ownership of every vnode its jobs report
+// into, keyed by the vnode's current node, so a check reads only the jobs of
+// one node. The vnode route updates it in the apply of the commit that
+// changes or removes the vnode. Every change is made in the apply of a transaction that
+// holds the job graph claim, and every check runs under that claim, so
+// checks never see the vnode authority and the index disagree.
 type nodeIndex struct {
 	mu      sync.Mutex
 	jobs    map[string]*nodeHolding        // job ID → holding
 	byNode  map[string]map[string]struct{} // declared node → job IDs
 	byVnode map[string]map[string]struct{} // vnode name → job IDs
 	waiting map[string]struct{}            // jobs waiting because of a conflict
+
+	vnodes       map[string]vnodeOwnership      // vnode with jobs → its current ownership
+	vnodesByNode map[string]map[string]struct{} // current node → vnodes with jobs
 }
 
 func newNodeIndex() *nodeIndex {
 	return &nodeIndex{
-		jobs:    make(map[string]*nodeHolding),
-		byNode:  make(map[string]map[string]struct{}),
-		byVnode: make(map[string]map[string]struct{}),
-		waiting: make(map[string]struct{}),
+		jobs:         make(map[string]*nodeHolding),
+		byNode:       make(map[string]map[string]struct{}),
+		byVnode:      make(map[string]map[string]struct{}),
+		waiting:      make(map[string]struct{}),
+		vnodes:       make(map[string]vnodeOwnership),
+		vnodesByNode: make(map[string]map[string]struct{}),
 	}
 }
 
-// set records the job's holding, or drops it when h is nil. It returns the
-// jobs waiting on a conflict when the change can resolve one; the caller
-// wakes them.
-func (ni *nodeIndex) set(id string, h *nodeHolding) (wake []string) {
+// vnode returns the current ownership of a vnode the index tracks: one that
+// jobs of the index report into.
+func (ni *nodeIndex) vnode(name string) (vnodeOwnership, bool) {
+	ni.mu.Lock()
+	defer ni.mu.Unlock()
+	o, ok := ni.vnodes[name]
+	return o, ok
+}
+
+// set records the job's holding, or drops it when h is nil. now is the
+// current ownership of h's vnode; it is used only when the index does not
+// track that vnode yet. set returns the jobs waiting on a conflict when the
+// change can resolve one; the caller wakes them.
+func (ni *nodeIndex) set(id string, h *nodeHolding, now vnodeOwnership) (wake []string) {
 	ni.mu.Lock()
 	defer ni.mu.Unlock()
 	old := ni.jobs[id]
 	if old == nil && h == nil {
 		return nil
 	}
-	if old != nil {
-		removeIndexed(ni.byNode, old.node, id)
-		removeIndexed(ni.byVnode, old.vnode, id)
-		delete(ni.jobs, id)
+	if h != nil && h.vnode != "" {
+		if current, tracked := ni.vnodes[h.vnode]; tracked {
+			now = current
+		}
 	}
+	ni.dropLocked(id)
 	if h != nil {
 		ni.jobs[id] = h
 		addIndexed(ni.byNode, h.node, id)
-		addIndexed(ni.byVnode, h.vnode, id)
+		if h.vnode != "" {
+			if _, tracked := ni.vnodes[h.vnode]; !tracked {
+				ni.vnodes[h.vnode] = now
+				addIndexed(ni.vnodesByNode, now.node, h.vnode)
+			}
+			addIndexed(ni.byVnode, h.vnode, id)
+		}
 	}
 	if old == nil || (h != nil && *old == *h) {
 		return nil
 	}
 	return ni.takeWaitingLocked()
+}
+
+// dropLocked removes the job's holding, and the vnode it reports into when
+// it was the vnode's last job.
+func (ni *nodeIndex) dropLocked(id string) {
+	old := ni.jobs[id]
+	if old == nil {
+		return
+	}
+	delete(ni.jobs, id)
+	removeIndexed(ni.byNode, old.node, id)
+	if old.vnode == "" {
+		return
+	}
+	removeIndexed(ni.byVnode, old.vnode, id)
+	if _, used := ni.byVnode[old.vnode]; !used {
+		removeIndexed(ni.vnodesByNode, ni.vnodes[old.vnode].node, old.vnode)
+		delete(ni.vnodes, old.vnode)
+	}
+}
+
+// rekey records a vnode's new ownership when the index tracks the vnode.
+func (ni *nodeIndex) rekey(name string, now vnodeOwnership) {
+	ni.mu.Lock()
+	defer ni.mu.Unlock()
+	old, tracked := ni.vnodes[name]
+	if !tracked {
+		return
+	}
+	removeIndexed(ni.vnodesByNode, old.node, name)
+	ni.vnodes[name] = now
+	addIndexed(ni.vnodesByNode, now.node, name)
 }
 
 // refuse drops the holding of a job that now waits on a conflict, and records
@@ -179,13 +249,10 @@ func (ni *nodeIndex) refuse(id string) (wake []string) {
 	ni.mu.Lock()
 	defer ni.mu.Unlock()
 	ni.waiting[id] = struct{}{}
-	old := ni.jobs[id]
-	if old == nil {
+	if ni.jobs[id] == nil {
 		return nil
 	}
-	removeIndexed(ni.byNode, old.node, id)
-	removeIndexed(ni.byVnode, old.vnode, id)
-	delete(ni.jobs, id)
+	ni.dropLocked(id)
 	wake = ni.takeWaitingLocked()
 	wake = slices.DeleteFunc(wake, func(other string) bool { return other == id })
 	ni.waiting[id] = struct{}{}
@@ -233,48 +300,39 @@ func (ni *nodeIndex) vnodeHolders(name string) []string {
 	return slices.Sorted(maps.Keys(ni.byVnode[name]))
 }
 
-// conflict returns the label of another job that writes node with a
-// different sharing than sharing, or "" when there is none. Jobs of the
-// vnode named skip are not compared: they share it by definition. vnode
-// reads a vnode's current ownership; it is called without the index lock.
-func (ni *nodeIndex) conflict(
-	id string,
-	node string,
-	sharing nodeSharing,
-	skip string,
-	vnode func(string) (vnodeOwnership, bool),
-) string {
+// conflict returns the smallest label of another job that writes node with
+// a different sharing than sharing, or "" when there is none. Jobs of the
+// vnode named skip are not compared: they share it by definition. The cost
+// is the number of jobs that write node.
+func (ni *nodeIndex) conflict(id, node string, sharing nodeSharing, skip string) string {
 	if node == "" {
 		return ""
 	}
-	var conflicts []string
-	vnodeLabels := make(map[string][]string)
 	ni.mu.Lock()
-	for other := range ni.byNode[node] {
-		if h := ni.jobs[other]; other != id && h.sharing != sharing {
-			conflicts = append(conflicts, h.label)
+	defer ni.mu.Unlock()
+	var found string
+	consider := func(other string) {
+		if other == id {
+			return
+		}
+		if label := ni.jobs[other].label; found == "" || label < found {
+			found = label
 		}
 	}
-	for name, ids := range ni.byVnode {
-		if name == skip {
+	for other := range ni.byNode[node] {
+		if ni.jobs[other].sharing != sharing {
+			consider(other)
+		}
+	}
+	for name := range ni.vnodesByNode[node] {
+		if name == skip || ni.vnodes[name].nodeSharing == sharing {
 			continue
 		}
-		for other := range ids {
-			if other != id {
-				vnodeLabels[name] = append(vnodeLabels[name], ni.jobs[other].label)
-			}
+		for other := range ni.byVnode[name] {
+			consider(other)
 		}
 	}
-	ni.mu.Unlock()
-	for name, labels := range vnodeLabels {
-		if current, ok := vnode(name); ok && current.node == node && current.nodeSharing != sharing {
-			conflicts = append(conflicts, labels...)
-		}
-	}
-	if len(conflicts) == 0 {
-		return ""
-	}
-	return slices.Min(conflicts)
+	return found
 }
 
 func addIndexed(index map[string]map[string]struct{}, key, id string) {

@@ -14,6 +14,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
 
@@ -320,6 +321,21 @@ func (vc *VNodeConfiguration) LookupGUID(name string) (string, bool) {
 	}
 	guid, err := vnodes.ConfiguredGUIDKey(r.config.IdentityGUID())
 	return guid, err == nil
+}
+
+// Ownership reads what a configured vnode decides about the ownership of its
+// jobs: its identity GUID and its ha option. It copies no host metadata.
+func (vc *VNodeConfiguration) Ownership(name string) (guid string, ha *ownershipunit.Option, ok bool) {
+	if vc == nil {
+		return "", nil, false
+	}
+	vc.mu.Lock()
+	defer vc.mu.Unlock()
+	r, ok := vc.records[name]
+	if !ok || r.config == nil {
+		return "", nil, false
+	}
+	return r.config.IdentityGUID(), r.config.HA.Copy(), true
 }
 
 func (vc *VNodeConfiguration) Lookup(id string) (jobruntime.VnodeSnapshot, bool) {

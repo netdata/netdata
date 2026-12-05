@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package joboutput
+
+import (
+	"fmt"
+	"testing"
+
+	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
+)
+
+// BenchmarkNodeRuleUnsharedVnodeJobs admits n jobs without ha, each on its
+// own configured vnode, through the node rule check and the holding the
+// controller records, as a plugin start or reload does. One op is the whole
+// admission. The check reads only the jobs of the job's node, so the total
+// grows linearly with n. ns/op is a dev-machine trend, not a gate.
+func BenchmarkNodeRuleUnsharedVnodeJobs(b *testing.B) {
+	for _, n := range []int{100, 1000, 5000} {
+		b.Run(fmt.Sprintf("jobs=%d", n), func(b *testing.B) {
+			configs := make(map[string]*vnodes.Config, n)
+			names := make([]string, n)
+			for i := range n {
+				name := fmt.Sprintf("vnode%d", i)
+				names[i] = name
+				configs[name] = &vnodes.Config{
+					VirtualNode: vnodes.VirtualNode{
+						Name:     name,
+						Hostname: name,
+						GUID:     fmt.Sprintf("22222222-2222-2222-2222-%012d", i),
+						Labels: map[string]string{
+							"region": "eu",
+							"role":   "db",
+							"env":    "prod",
+						},
+					},
+				}
+			}
+			holdings := make([]*nodeHolding, n)
+			for i, name := range names {
+				holdings[i] = &nodeHolding{
+					label: fmt.Sprintf("m:job%d", i),
+					vnode: name,
+				}
+			}
+			ids := make([]string, n)
+			for i := range n {
+				ids[i] = fmt.Sprintf("m_job%d", i)
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				dcjc := newNodeRuleController(configs)
+				for i, h := range holdings {
+					if err := dcjc.checkNodeRule(ids[i], h); err != nil {
+						b.Fatal(err)
+					}
+					dcjc.holdNode(ids[i], h)
+				}
+			}
+		})
+	}
+}
