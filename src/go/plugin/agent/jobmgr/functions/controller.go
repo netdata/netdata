@@ -14,7 +14,6 @@ import (
 	"slices"
 	"strconv"
 	"sync"
-	"sync/atomic"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
@@ -24,8 +23,6 @@ import (
 
 type Controller struct {
 	mu sync.Mutex // guards mutable fields
-
-	pendingAgentModules atomic.Pointer[[]string] // immutable first-publication snapshot for the scheduler
 
 	epoch       uint64 // run generation this controller belongs to
 	attempts    jobmgr.ProcessAttemptAuthority
@@ -382,21 +379,15 @@ func newControllerWithPlans(
 		)
 	}
 	slices.Sort(names)
-	var pending []string
 	for _, module := range names {
-		owner := functionOwner{name: module}
-		group, err := controller.buildAgentGroup(owner)
+		group, err := controller.buildAgentGroup(functionOwner{name: module})
 		if err != nil {
 			return nil, nil, cleanupConstruction(err)
 		}
 		if group != nil {
 			controller.groups[group.key] = group
 		}
-		if controller.awaitingAgentPublication(owner) {
-			pending = append(pending, module)
-		}
 	}
-	controller.pendingAgentModules.Store(&pending)
 	if err := controller.validateProcessNames(initial); err != nil {
 		return nil, nil, cleanupConstruction(err)
 	}
@@ -781,7 +772,6 @@ func (c *Controller) reconcileOwnerLocked(ctx context.Context, owner functionOwn
 		c.dirty = errors.Join(c.dirty, err)
 		return err
 	}
-	c.removePublishedAgentModule(owner)
 	return nil
 }
 

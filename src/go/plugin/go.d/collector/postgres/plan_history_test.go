@@ -256,7 +256,9 @@ func TestCreator(t *testing.T) {
 	assert.True(t, fn.RawRequest)
 	assert.True(t, fn.RequireCloud)
 	require.NotNil(t, fn.Available)
-	assert.False(t, fn.Available(), "published once the stream exists")
+	assert.False(t, fn.Available())
+	require.NoError(t, h.Write(t.Context(), "primary", pgfunc.PlanEvent{Message: "First plan recorded"}))
+	assert.True(t, fn.Available())
 
 	var shared []string
 	for _, cfg := range creator.SharedFunctions() {

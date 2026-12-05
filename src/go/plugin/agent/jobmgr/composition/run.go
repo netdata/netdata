@@ -567,6 +567,5 @@ func (jrf joinedRunFinalizer) FinalizeRun(ctx context.Context, generation uint64
 
 // tick shares the process cadence with collector scheduling; providers need no job.
 func (rg *runGeneration) tick(ctx context.Context, clock int) error {
-	controller := rg.functions.controller
-	return errors.Join(rg.scheduler.Tick(ctx, clock, controller.ModulesAwaitingPublication()...), controller.ReconcileProcessProviders(ctx))
+	return errors.Join(rg.scheduler.Tick(ctx, clock), rg.functions.controller.ReconcileProcessProviders(ctx))
 }

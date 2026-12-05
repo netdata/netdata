@@ -110,9 +110,7 @@ func (s *Scheduler) Unregister(identity lifecycle.ResourceIdentity, job RuntimeJ
 	return nil
 }
 
-// Tick reconciles each scheduled module and each additional module once. additionalModules
-// contains distinct module names whose Agent Functions are awaiting first publication.
-func (s *Scheduler) Tick(ctx context.Context, clock int, additionalModules ...string) error {
+func (s *Scheduler) Tick(ctx context.Context, clock int) error {
 	if s == nil || ctx == nil {
 		return errors.New("job output: invalid scheduler tick")
 	}
@@ -125,14 +123,9 @@ func (s *Scheduler) Tick(ctx context.Context, clock int, additionalModules ...st
 	for _, job := range s.jobs {
 		job.Tick(clock)
 	}
-	modules := make([]string, 0, len(s.modules)+len(additionalModules))
+	modules := make([]string, 0, len(s.modules))
 	for module := range s.modules {
 		modules = append(modules, module)
-	}
-	for _, module := range additionalModules {
-		if s.modules[module] == 0 {
-			modules = append(modules, module)
-		}
 	}
 	s.mu.Unlock()
 
