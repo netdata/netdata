@@ -12,6 +12,30 @@
 
 #include "../ebpf.plugin/ebpfgo.plugin/apps_ebpf_shared_pid_row.h"
 
+// Reader-local identity. The base producer can publish new intervals with the same ct.
+typedef struct {
+    uint64_t ct;
+    struct ebpf_cachestat current, prev;
+} ebpfgo_cachestat_interval_t;
+
+static inline bool ebpfgo_cachestat_same_interval(const ebpfgo_cachestat_interval_t *last,
+                                                  const struct ebpf_publish_cachestat *sample)
+{
+    return last->ct == sample->ct &&
+           memcmp(&last->current, &sample->current, sizeof(last->current)) == 0 &&
+           memcmp(&last->prev, &sample->prev, sizeof(last->prev)) == 0;
+}
+
+static inline bool ebpfgo_cachestat_take_interval(ebpfgo_cachestat_interval_t *last,
+                                                  const struct ebpf_publish_cachestat *sample)
+{
+    if (!sample->ct || ebpfgo_cachestat_same_interval(last, sample))
+        return false;
+
+    *last = (ebpfgo_cachestat_interval_t){ .ct = sample->ct, .current = sample->current, .prev = sample->prev };
+    return true;
+}
+
 // Established page-cache charts report 100% in an interval with no counted accesses.
 static inline uint64_t ebpfgo_cachestat_hit_ratio(uint64_t hits, uint64_t misses)
 {

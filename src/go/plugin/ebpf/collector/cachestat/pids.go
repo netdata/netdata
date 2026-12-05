@@ -227,7 +227,8 @@ func (p *pidTracker) scan(ctx context.Context, samples []native.PIDSnapshot, sta
 		ratio, totals := pageCacheActivity(g.delta)
 		g.row.Ratio = int64(ratio)
 		g.row.Hit, g.row.Miss, g.row.Dirty = int64(totals.hits), int64(totals.misses), int64(totals.dirty)
-		// The cgroup reader holds one watermark across all member PIDs.
+		// Stamp all rows from this scan together for older v6 readers.
+		// Counting an interval once across cgroup moves requires per-PID tracking in the reader.
 		g.row.CT = stamp
 		p.nextGroups[pid] = g
 		p.rows = append(p.rows, g.row)
