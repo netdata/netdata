@@ -93,19 +93,9 @@ func (c *Collector) writeServerMetrics() {
 		si.walArchiveFilesDone.Observe(float64(mx.walArchiveFilesDone))
 	}
 
-	relkindCounts := [len(catalogRelkinds)]int64{
-		mx.relkindOrdinaryTable, mx.relkindIndex, mx.relkindSequence, mx.relkindTOASTTable, mx.relkindView,
-		mx.relkindMatView, mx.relkindCompositeType, mx.relkindForeignTable, mx.relkindPartitionedTable,
-		mx.relkindPartitionedIndex,
-	}
-	relkindSizes := [len(catalogRelkinds)]int64{
-		mx.relkindOrdinaryTableSize, mx.relkindIndexSize, mx.relkindSequenceSize, mx.relkindTOASTTableSize,
-		mx.relkindViewSize, mx.relkindMatViewSize, mx.relkindCompositeTypeSize, mx.relkindForeignTableSize,
-		mx.relkindPartitionedTableSize, mx.relkindPartitionedIndexSize,
-	}
 	for i := range catalogRelkinds {
-		si.relkindCount[i].Observe(float64(relkindCounts[i]))
-		si.relkindSize[i].Observe(float64(relkindSizes[i]))
+		si.relkindCount[i].Observe(float64(mx.relkindCount[i]))
+		si.relkindSize[i].Observe(float64(mx.relkindSize[i]))
 	}
 
 	si.autovacuumAnalyze.Observe(float64(mx.autovacuumWorkersAnalyze))
@@ -116,10 +106,9 @@ func (c *Collector) writeServerMetrics() {
 
 	var locksHeld int64
 	for _, m := range c.mx.dbs {
-		locksHeld += m.accessShareLockHeld + m.rowShareLockHeld +
-			m.rowExclusiveLockHeld + m.shareUpdateExclusiveLockHeld +
-			m.shareLockHeld + m.shareRowExclusiveLockHeld +
-			m.exclusiveLockHeld + m.accessExclusiveLockHeld
+		for _, n := range m.locksHeld {
+			locksHeld += n
+		}
 	}
 	si.databasesCount.Observe(float64(len(c.mx.dbs)))
 	si.locksUtilization.Observe(float64(calcPercentage(locksHeld, mx.maxLocksHeld)))
@@ -175,17 +164,9 @@ func (c *Collector) writeDatabaseMetrics(m *dbMetrics) {
 		di.conflDeadlock.ObserveTotal(float64(m.conflDeadlock))
 	}
 
-	held := [len(lockModes)]int64{
-		m.accessShareLockHeld, m.rowShareLockHeld, m.rowExclusiveLockHeld, m.shareUpdateExclusiveLockHeld,
-		m.shareLockHeld, m.shareRowExclusiveLockHeld, m.exclusiveLockHeld, m.accessExclusiveLockHeld,
-	}
-	awaited := [len(lockModes)]int64{
-		m.accessShareLockAwaited, m.rowShareLockAwaited, m.rowExclusiveLockAwaited, m.shareUpdateExclusiveLockAwaited,
-		m.shareLockAwaited, m.shareRowExclusiveLockAwaited, m.exclusiveLockAwaited, m.accessExclusiveLockAwaited,
-	}
 	for i := range lockModes {
-		di.locksHeld[i].Observe(float64(held[i]))
-		di.locksAwaited[i].Observe(float64(awaited[i]))
+		di.locksHeld[i].Observe(float64(m.locksHeld[i]))
+		di.locksAwaited[i].Observe(float64(m.locksAwaited[i]))
 	}
 
 	if c.server.version >= pgVersion10 {

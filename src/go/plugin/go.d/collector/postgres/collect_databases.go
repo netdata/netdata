@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"fmt"
+	"slices"
 )
 
 func (c *Collector) collectDatabases() error {
@@ -119,41 +120,14 @@ func (c *Collector) collectDatabaseLocks() error {
 		case "granted":
 			granted = value == "true" || value == "t"
 		case "locks_count":
-			// https://github.com/postgres/postgres/blob/7c34555f8c39eeefcc45b3c3f027d7a063d738fc/src/include/storage/lockdefs.h#L36-L45
-			// https://www.postgresql.org/docs/7.2/locking-tables.html
-			switch {
-			case mode == "AccessShareLock" && granted:
-				c.getDBMetrics(db).accessShareLockHeld = parseInt(value)
-			case mode == "AccessShareLock":
-				c.getDBMetrics(db).accessShareLockAwaited = parseInt(value)
-			case mode == "RowShareLock" && granted:
-				c.getDBMetrics(db).rowShareLockHeld = parseInt(value)
-			case mode == "RowShareLock":
-				c.getDBMetrics(db).rowShareLockAwaited = parseInt(value)
-			case mode == "RowExclusiveLock" && granted:
-				c.getDBMetrics(db).rowExclusiveLockHeld = parseInt(value)
-			case mode == "RowExclusiveLock":
-				c.getDBMetrics(db).rowExclusiveLockAwaited = parseInt(value)
-			case mode == "ShareUpdateExclusiveLock" && granted:
-				c.getDBMetrics(db).shareUpdateExclusiveLockHeld = parseInt(value)
-			case mode == "ShareUpdateExclusiveLock":
-				c.getDBMetrics(db).shareUpdateExclusiveLockAwaited = parseInt(value)
-			case mode == "ShareLock" && granted:
-				c.getDBMetrics(db).shareLockHeld = parseInt(value)
-			case mode == "ShareLock":
-				c.getDBMetrics(db).shareLockAwaited = parseInt(value)
-			case mode == "ShareRowExclusiveLock" && granted:
-				c.getDBMetrics(db).shareRowExclusiveLockHeld = parseInt(value)
-			case mode == "ShareRowExclusiveLock":
-				c.getDBMetrics(db).shareRowExclusiveLockAwaited = parseInt(value)
-			case mode == "ExclusiveLock" && granted:
-				c.getDBMetrics(db).exclusiveLockHeld = parseInt(value)
-			case mode == "ExclusiveLock":
-				c.getDBMetrics(db).exclusiveLockAwaited = parseInt(value)
-			case mode == "AccessExclusiveLock" && granted:
-				c.getDBMetrics(db).accessExclusiveLockHeld = parseInt(value)
-			case mode == "AccessExclusiveLock":
-				c.getDBMetrics(db).accessExclusiveLockAwaited = parseInt(value)
+			i := slices.Index(lockModes[:], mode)
+			if i < 0 {
+				return
+			}
+			if m := c.getDBMetrics(db); granted {
+				m.locksHeld[i] = parseInt(value)
+			} else {
+				m.locksAwaited[i] = parseInt(value)
 			}
 		}
 	})
