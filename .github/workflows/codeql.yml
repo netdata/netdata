@@ -51,10 +51,13 @@ jobs:
         run: |
           # Only a successful, empty diff can skip the scan. Keep deletions and both sides of moves.
           run=true
+          diff=(git diff --quiet --no-renames --ignore-submodules=none "$BASE_SHA...$HEAD_SHA" --)
+          # The default Agent build does not compile private Go eBPF sources. Build inputs still apply everywhere.
           if [ "$ALWAYS" = false ] && [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] && \
-             git diff --quiet --no-renames --ignore-submodules=none "$BASE_SHA...$HEAD_SHA" -- \
+             "${diff[@]}" \
               ':(icase)*.[ch]' ':(icase)*.cc' ':(icase)*.hh' ':(icase)*.[ch]pp' ':(icase)*.[ch]xx' ':(icase)*.[ch]++' \
-              '*.inl' '*.ipp' '*.[ch].in' '*.cmake' '*.cmake.in' CMakeLists.txt '*/CMakeLists.txt' \
+              '*.inl' '*.ipp' ':(exclude)src/go/plugin/ebpf' && \
+             "${diff[@]}" '*.[ch].in' '*.cmake' '*.cmake.in' CMakeLists.txt '*/CMakeLists.txt' \
               '.github/codeql/c-cpp-config.yml' '.github/workflows/codeql.yml' .gitmodules \
               src/aclk/aclk-schemas src/collectors/debugfs.plugin/libsensors/vendored \
               'src/exporting/prometheus/remote_write/*.proto' netdata-installer.sh \

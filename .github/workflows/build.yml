@@ -86,6 +86,7 @@ jobs:
             src/aclk/aclk-schemas/
           files_ignore: |
             src/go/otel-collector/release-config.yaml.in
+            src/go/plugin/ebpf/**/*.{c,cc,h,hh}
             **/*.md
       - name: Check build files
         id: check-build-files

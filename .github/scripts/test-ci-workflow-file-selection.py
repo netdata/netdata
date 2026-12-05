@@ -91,6 +91,29 @@ def literal_block(step: list[str], key: str) -> set[str]:
 
 
 class WorkflowFileSelectionTest(unittest.TestCase):
+    def test_agent_builds_skip_private_ebpf_sources(self) -> None:
+        selectors = {
+            "build.yml": "Check source files",
+            "checks.yml": "Check source files",
+            "docker.yml": "Check source files",
+            "packaging.yml": "Check files",
+        }
+        for filename, name in selectors.items():
+            with self.subTest(workflow=filename):
+                workflow = (ROOT / ".github/workflows" / filename).read_text()
+                step = workflow_step(workflow, name)
+                self.assertIn("src/go/plugin/ebpf/**/*.{c,cc,h,hh}", literal_block(step, "files_ignore"))
+                self.assertTrue({"**/*.c", "**/*.cc", "**/*.h", "**/*.hh"} <= literal_block(step, "files"))
+                self.assertIn("output_renamed_files_as_deleted_and_added: true", "\n".join(step))
+
+        checks = (ROOT / ".github/workflows/checks.yml").read_text()
+        step = workflow_step(checks, "Check development eBPF plugin files")
+        self.assertTrue({"src/go/plugin/ebpf/**", "src/go/cmd/ebpfplugin/**",
+                         "packaging/cmake/Modules/FindGo.cmake",
+                         "packaging/cmake/Modules/NetdataDependencies.cmake",
+                         "packaging/cmake/build-ebpf-dev.cmake.in"} <= literal_block(step, "files"))
+        self.assertIn("**/*.md", literal_block(step, "files_ignore"))
+
     @unittest.skipUnless(shutil.which('node'), 'requires Node.js')
     def test_prometheus_selection_uses_changed_and_previous_paths(self) -> None:
         workflow = (ROOT / '.github/workflows/prometheus-profile-tests.yml').read_text(encoding='utf-8')
@@ -188,13 +211,32 @@ new AsyncFunction('github', 'context', input.script)(github, context).then(conso
             docs = git("rev-parse", "HEAD")
             self.assertEqual(selected(base, docs), "run=false")
             self.assertEqual(selected(base, docs, always="true"), "run=true")
+            private = repo / "src/go/plugin/ebpf/bpf/dcstat.bpf.c"
+            private.parent.mkdir(parents=True)
+            for name in (private.name, "probe.h", "reader.cc", "layout.hh", "native.CPP", "upper.C", "reader.inl"):
+                with self.subTest(private_source=name):
+                    source = private.with_name(name)
+                    source.write_text(f"probe {name}\n")
+                    git("add", "--", str(source.relative_to(repo)))
+                    git("commit", "-qm", f"private {name} source")
+                    self.assertEqual(selected(docs, "HEAD"), "run=false")
+            self.assertEqual(selected(docs, "HEAD", always="true"), "run=true")
+            shared = "src/collectors/ebpf.plugin/ebpfgo.plugin/apps_ebpf_shared_pid_row.h"
+            (repo / shared).parent.mkdir(parents=True)
+            git("mv", str(private.relative_to(repo)), shared)
+            git("commit", "-qm", "move across plugin boundary")
+            self.assertEqual(selected("HEAD^", "HEAD"), "run=true")
+            self.assertEqual(selected(docs, "HEAD"), "run=true")
+            git("mv", shared, str(private.relative_to(repo)))
+            git("commit", "-qm", "move into private plugin")
+            self.assertEqual(selected("HEAD^", "HEAD"), "run=true")
             for missing_base, missing_head in (("", docs), (base, ""), ("", ""), ("missing-base", docs)):
                 with self.subTest(base=missing_base, head=missing_head):
                     self.assertEqual(selected(missing_base, missing_head), "run=true")
             # Each input should independently activate the query suite.
             for path in ("src/libnetdata/aral/aral.c", "src/a.cc", "src/a.h", "src/a.cpp", "src/a.hxx", "src/a.c++",
-                         "src/deep/CMakeLists.txt", "packaging/cmake/config.cmake.h.in",
-                         ".github/codeql/c-cpp-config.yml",
+                         "src/deep/CMakeLists.txt", "src/go/plugin/ebpf/CMakeLists.txt",
+                         "packaging/cmake/config.cmake.h.in", ".github/codeql/c-cpp-config.yml",
                          "src/exporting/prometheus/remote_write/remote_write.proto"):
                 with self.subTest(path=path):
                     before = git("rev-parse", "HEAD")
