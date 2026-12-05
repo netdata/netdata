@@ -213,6 +213,21 @@ The worker spent one reader poll in the destination and returned 2.684 s and 2.7
 
 The C reader regression failed on parent `257a74324b`. The idle move added 10 hits, 81 misses and 2 dirty pages to the destination. In a separate poll, the reader missed 1 hit and 4 misses when the timestamp stayed fixed but the counters advanced. The same test passed with the fix on Linux arm64, including a fresh interval counted at the destination and a PID listed twice in one group and once in another. The apps cachestat regression also passed. [Cgroup reader regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_cachestat.c)
 
+### Cgroup socket bandwidth after a delayed publication
+
+On Debian 13 amd64 (Linux 6.12.111), master `37a1a067dc` charted a single 1 MiB TCP transfer as **1 MiB with normal publication and 2 MiB when the next publication was delayed**. We ran each case twice in reverse order. The sender stayed alone in its cgroup and the receiver stayed outside it on the same host. In every trial, the sender wrote and the receiver read exactly 1,048,576 bytes with matching payload hashes. Both endpoints then stayed connected and idle.
+
+The development socket collector published every six seconds and the cgroup reader polled every second. After the transfer appeared in shared memory, we let the writer run normally or paused it through its next deadline. In all four trials, the kernel PID map and the semaphore-protected PID rows independently showed 1,048,576 bytes sent by the sender and received by the peer. The published rows covered six seconds.
+
+| Next publication | Measured gaps in the two runs | Nonzero one-second samples per run | Bytes from stored outbound chart per run |
+| --- | ---: | ---: | ---: |
+| On time | 5.999 s, 6.001 s | 6 | 1,048,575.975 |
+| Delayed | 11.653 s, 11.722 s | 12 | 2,097,151.950 |
+
+We integrated the `sent` dimension of `cgroup.net_total_bandwidth` through its return to zero. Each nonzero one-second sample was 1,398.1013 kilobits/s. Multiplying the sum by 125 converts it to bytes. At full precision the raw chart inputs gave exactly 1 MiB and 2 MiB, respectively.
+
+The cgroup reader divides the published byte delta by the row interval on every poll. During the missed deadline the publication timestamp and PID rows stayed fixed, and the endpoints and kernel counters showed no additional payload. The reader continued reporting the previous transfer’s rate for six extra polls, until the writer published again. [Socket PID delta and interval](https://github.com/netdata/netdata/blob/37a1a067dc5a97d4613144c09624a62a02a64016/src/go/plugin/ebpf/collector/socket/pids.go#L33-L55) · [Cgroup PID aggregation](https://github.com/netdata/netdata/blob/37a1a067dc5a97d4613144c09624a62a02a64016/src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c#L21-L50) · [Bandwidth chart conversion](https://github.com/netdata/netdata/blob/37a1a067dc5a97d4613144c09624a62a02a64016/src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c#L139-L158)
+
 ## Recovery, framing and configuration
 
 | Check | Workload and independent reference | Finding |
