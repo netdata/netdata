@@ -1164,7 +1164,7 @@ modules:
         - id: plan-history
           name: Plan History
           description: |
-            Shows plans captured for the busiest statements in the Logs view. Use it to compare plans before and after a slowdown. Capture reports a plan as `changed` when two successive nonempty captures from the same source each find one distinct plan and the plan changes. For recorded plans, capture looks for executions. For generic plans, it compares estimates, which can change even if the statement has not run again. When a capture finds several plans, newly reported plans get an `observed` event.
+            Shows plans captured for the busiest statements in the Logs view. Use it to compare plans before and after a slowdown. Capture reports a plan as `changed` when two successive nonempty captures from the same source each find one distinct plan and the plan changes. For recorded plans, capture looks for executions. For generic plans, it compares estimates, which can change even if the statement has not run again. When a capture finds several plans, newly reported plans get an `observed` event. With `pg_stat_monitor`, expiring statistics buckets can occasionally hide a late call to the previous plan. In that case history can report `changed` even though both plans ran.
 
             A running job logs each fingerprint of a statement at most once per source in 24 hours. Restarting the job or the Agent starts a new comparison and can produce another `observed` event for the same plan. Earlier events remain in the journal.
 

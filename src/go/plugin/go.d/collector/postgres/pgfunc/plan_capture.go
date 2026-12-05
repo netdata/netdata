@@ -160,6 +160,7 @@ type planActivity struct {
 func (a planActivity) advancedSince(previous planActivity) bool {
 	// The retained total includes late writes to an older bucket. It can also fall
 	// when a bucket expires even as calls in the newest bucket continue to rise.
+	// Expiry can mask a late call in an older bucket when the newest bucket stays idle.
 	return a.calls > previous.calls || a.latestCalls > previous.latestCalls || a.seen.After(previous.seen)
 }
 
