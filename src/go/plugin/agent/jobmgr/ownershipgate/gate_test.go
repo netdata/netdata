@@ -192,6 +192,20 @@ func TestGateRegistrationFollowsJobLifecycle(t *testing.T) {
 	}
 }
 
+func TestGateUnregisteredJobChangeIsFree(t *testing.T) {
+	gate, consumer, _ := newTestGate(t)
+	run := gate.NewRun()
+	postimage := &dyncfg.GraphConfig{Status: dyncfg.StatusRunning.String(), Payload: []byte("name: job\nmodule: test\n")}
+	allocs := testing.AllocsPerRun(100, func() {
+		commit, err := run.PrepareJobChange("job", postimage)
+		require.NoError(t, err)
+		commit()
+	})
+	require.Zero(t, allocs, "a job change of an unregistered job allocates nothing")
+	keys, _ := consumer.state()
+	require.Empty(t, keys)
+}
+
 func TestGateIgnoresRetiredRun(t *testing.T) {
 	gate, consumer, _ := newTestGate(t)
 	old := gate.NewRun()

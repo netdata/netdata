@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -34,6 +35,8 @@ type gateFakeConsumer struct {
 	decisions  map[string]ownership.Decision // by unit ID
 	collecting map[string]bool
 	sets       int
+	// onDecision, when set, sees every decision read, outside the lock.
+	onDecision func(key string, d ownership.Decision)
 }
 
 func newGateFakeConsumer() *gateFakeConsumer {
@@ -81,15 +84,60 @@ func (f *gateFakeConsumer) Remove(key string) {
 
 func (f *gateFakeConsumer) Decision(key string) (ownership.Decision, bool) {
 	f.mu.Lock()
-	defer f.mu.Unlock()
 	u, ok := f.keys[key]
 	if !ok {
+		f.mu.Unlock()
 		return ownership.Decision{}, false
 	}
-	return f.decisionLocked(u.ID), true
+	d := f.decisionLocked(u.ID)
+	hook := f.onDecision
+	f.mu.Unlock()
+	if hook != nil {
+		hook(key, d)
+	}
+	return d, true
 }
 
 func (f *gateFakeConsumer) Run(ctx context.Context) { <-ctx.Done() }
+
+// set changes the decision of a unit without notifying.
+func (f *gateFakeConsumer) set(unitID string, collect bool, answer ownership.Status) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.decisions[unitID] = ownership.Decision{Collect: collect, Answer: answer}
+}
+
+// onceReadFrom calls change once, from the first decision read that answers
+// collect and is made under the named function. A rename of that function
+// makes the read never match, which the caller's wait reports.
+func (f *gateFakeConsumer) onceReadFrom(function string, collect bool, change func(key string)) (fired func() bool) {
+	var done atomic.Bool
+	f.mu.Lock()
+	f.onDecision = func(key string, d ownership.Decision) {
+		if d.Collect != collect || !calledFrom(function) || !done.CompareAndSwap(false, true) {
+			return
+		}
+		change(key)
+	}
+	f.mu.Unlock()
+	return done.Load
+}
+
+// calledFrom reports whether a function whose name contains name is on the
+// caller's stack.
+func calledFrom(name string) bool {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs)])
+	for {
+		frame, more := frames.Next()
+		if strings.Contains(frame.Function, name) {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
 
 // decide sets the decision of a unit and notifies the jobs holding it.
 func (f *gateFakeConsumer) decide(unitID string, collect bool, answer ownership.Status) {
@@ -477,6 +525,15 @@ func (h *gateHarness) waitPublished(want dyncfg.Status) {
 	h.t.Helper()
 	require.Eventually(h.t, func() bool { return h.lastStatus() == want.String() }, 5*time.Second, time.Millisecond,
 		"published %v, want %q", h.statusFrames(), want)
+}
+
+// waitPublishedSince waits until the job publishes want after the output
+// offset mark.
+func (h *gateHarness) waitPublishedSince(mark int, want dyncfg.Status) {
+	h.t.Helper()
+	frame := "CONFIG " + gateExternal + " status " + want.String()
+	require.Eventually(h.t, func() bool { return strings.Contains(h.output.String()[mark:], frame) }, 5*time.Second,
+		time.Millisecond, "published %v, want %q", h.statusFrames(), want)
 }
 
 func (h *gateHarness) waitRegistered() {

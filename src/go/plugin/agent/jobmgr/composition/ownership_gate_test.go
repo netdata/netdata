@@ -59,16 +59,33 @@ func TestOwnershipGateLossDuringBuild(t *testing.T) {
 	h.consumer.grant(gateUnitID)
 	gateReached(t, entered)
 	h.consumer.lose(gateUnitID)
+	mark := len(h.output.String())
 	release()
-	// The installing read sees the loss: the probed job is not installed.
-	h.waitPublished(dyncfg.StatusStandby)
-	require.Never(
-		t,
-		func() bool { return h.graphStatus() == dyncfg.StatusRunning.String() },
-		200*time.Millisecond,
-		time.Millisecond,
-	)
+	// The installing read sees the loss: the wait commit publishes standby
+	// and the probed job is never installed.
+	h.waitPublishedSince(mark, dyncfg.StatusStandby)
+	require.NotContains(t, h.output.String()[mark:], "status running")
+	require.Equal(t, dyncfg.StatusAccepted.String(), h.graphStatus())
 	require.False(t, h.consumer.isCollecting(gateJobID))
+	h.noMoreProbes(1, 1)
+}
+
+func TestOwnershipGateLossAfterDecidingRead(t *testing.T) {
+	h := newGateHarness(t)
+	h.addShared("")
+	h.standby()
+	// The loss lands right after the read that decides installation said
+	// collect: the check queued on the job's lane stops the installed job.
+	fired := h.consumer.onceReadFrom("prepareControllerActivation", true, func(key string) {
+		h.consumer.set(gateUnitID, false, ownership.StatusStandby)
+		go h.gate.OnChange(key)
+	})
+	h.consumer.grant(gateUnitID)
+	require.Eventually(t, fired, 5*time.Second, time.Millisecond, "the deciding read was not reached")
+	require.Eventually(t, func() bool {
+		return h.lastStatus() == dyncfg.StatusStandby.String() && !h.consumer.isCollecting(gateJobID)
+	}, 5*time.Second, time.Millisecond, "published %v", h.statusFrames())
+	h.standby()
 	h.noMoreProbes(1, 1)
 }
 
@@ -76,20 +93,36 @@ func TestOwnershipGateGrantDuringBuild(t *testing.T) {
 	h := newGateHarness(t)
 	h.addShared("")
 	h.standby()
-	entered, release := h.probe.holdCreate()
-	// A changed option rebuilds the standby job; the grant lands while that
-	// build is held and must not be lost.
+	// A changed option rebuilds the standby job; the grant lands right after
+	// the build's advisory read said "not collect" and must not be lost.
+	fired := h.consumer.onceReadFrom("preparedJobCandidate).run", false, func(key string) {
+		h.consumer.set(gateUnitID, true, ownership.StatusOwned)
+		go h.gate.OnChange(key)
+	})
 	submitted := h.submit(
 		[]string{gateExternal, "update"},
 		`{"update_every":1,"option_str":"changed","ha":{"name":"`+gateUnitName+`"}}`,
 	)
-	gateReached(t, entered)
-	h.consumer.grant(gateUnitID)
-	release()
 	h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+submitted+" ")
 	code, _ := h.result(submitted)
 	require.Equal(t, 202, code)
+	require.Eventually(t, fired, 5*time.Second, time.Millisecond, "the advisory read was not reached")
 	h.running()
+}
+
+func TestOwnershipGateRestartFailedJobAfterLoss(t *testing.T) {
+	h := newGateHarness(t)
+	h.probe.failCheck.Store(true)
+	h.addShared(`,"autodetection_retry":0`)
+	h.consumer.grant(gateUnitID)
+	h.waitGraph(dyncfg.StatusFailed)
+	h.consumer.lose(gateUnitID)
+	// The restart's preflight reaches the gate: the job waits in standby and
+	// the restart is answered.
+	code, body := h.reply([]string{gateExternal, "restart"}, "")
+	require.Equal(t, 503, code)
+	require.Contains(t, body, "standby")
+	h.standby()
 }
 
 func TestOwnershipGateLossDuringUpdatePreflight(t *testing.T) {

@@ -952,8 +952,9 @@ collects.
   check on the same lane: it stops the installed runtime, keeps the job enabled and re-arms accepted activation in one
   transaction, without `Failed` or a retry.
 - **Registration follows the job.** The waiting commit registers the unit (`Set`); installation and stop report
-  `SetCollecting`; disable, remove and a configuration without `ha` or a vnode release it. An unshared job never
-  reaches the gate and costs no allocation.
+  `SetCollecting`; disable, remove and a configuration without `ha` or a vnode release it. An unshared job makes no
+  consumer call and has no per-cycle cost: its construction allocates nothing more, and its graph changes,
+  installation and stop only look up a registration.
 - **Reload reconciliation.** The gate outlives run generations. A new run clears every `collecting` report; jobs the
   new run has not shown within `ReloadReconcileGrace` (30 s, equal to the default lease and below the consumer's
   no-answer grace) are released. The Agent replays saved configurations without an end marker, so a fixed bound

@@ -124,8 +124,16 @@ func (g *Gate) removeLocked(id string) {
 // PrepareJobChange follows the run's job graph. A job that is removed,
 // disabled, or whose configuration can no longer be shared releases its
 // registration; a live job that can be shared is kept by reload
-// reconciliation.
+// reconciliation. A job with no registration has nothing to follow: only
+// Wait registers, on the job's lane after its change commits.
 func (r *Run) PrepareJobChange(id string, postimage *dyncfg.GraphConfig) (func(), error) {
+	g := r.gate
+	g.mu.Lock()
+	_, registered := g.jobs[id]
+	g.mu.Unlock()
+	if !registered {
+		return noJobChange, nil
+	}
 	keep := postimage != nil && postimage.Status != dyncfg.StatusDisabled.String() && shareable(postimage.Payload)
 	return func() {
 		g := r.gate
@@ -146,6 +154,8 @@ func (r *Run) PrepareJobChange(id string, postimage *dyncfg.GraphConfig) (func()
 		}
 	}, nil
 }
+
+func noJobChange() {}
 
 // shareable reports whether a job configuration can be shared: it sets the
 // high availability option or reports into a vnode. Such a job has an
