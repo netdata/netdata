@@ -447,18 +447,29 @@ func (dcjc *DynCfgJobController) prepareControllerWait(ctx context.Context, atte
 	if unit, ok := ownershipWaitUnit(cause); ok && release == nil {
 		return dcjc.prepareOwnershipWait(ctx, attempt, current, scope, permit, unit)
 	}
-	return dcjc.prepareDependencyWait(ctx, attempt, current, scope, permit, cause, release, ownershipResolution{})
+	return dcjc.prepareDependencyWait(ctx, attempt, current, scope, permit, dependencyWait{cause: cause, release: release})
+}
+
+// dependencyWait is how a job's activation waits on a dependency.
+type dependencyWait struct {
+	cause error
+	// release, when set, ends the wait instead of a dependency notification.
+	release <-chan struct{}
+	// resolution is what the wait tells the job's ownership claim.
+	resolution ownershipResolution
+	// restart answers a restart waiting for this activation; a dependency
+	// wait answers none by default.
+	restart restartObservationTransition
 }
 
 // prepareDependencyWait commits a job whose activation waits on a dependency.
-// resolution is what the wait tells the job's ownership claim.
-func (dcjc *DynCfgJobController) prepareDependencyWait(ctx context.Context, attempt acceptedActivationAttempt, current lifecycle.ReadyResource, scope lifecycle.ResourceTransactionScope, permit lifecycle.LongLivedPermit, cause error, release <-chan struct{}, resolution ownershipResolution) (lifecycle.PreparedResourceTransaction, error) {
-	admit := dcjc.configModules.activationWaitsForDependency(attempt.spec.config, cause)
+func (dcjc *DynCfgJobController) prepareDependencyWait(ctx context.Context, attempt acceptedActivationAttempt, current lifecycle.ReadyResource, scope lifecycle.ResourceTransactionScope, permit lifecycle.LongLivedPermit, wait dependencyWait) (lifecycle.PreparedResourceTransaction, error) {
+	admit := dcjc.configModules.activationWaitsForDependency(attempt.spec.config, wait.cause)
 	delta, err := dcjc.candidates.prepareOutcome(scope.ID, attempt.spec.work.Token, candidateOutcome{
 		Kind:         candidateWaiting,
 		Listed:       true,
 		AdmitWaiting: admit,
-		Ownership:    resolution,
+		Ownership:    wait.resolution,
 	}, dcjc.scheduler.retries.now())
 	if err != nil {
 		return nil, err
@@ -470,16 +481,17 @@ func (dcjc *DynCfgJobController) prepareDependencyWait(ctx context.Context, atte
 	prepared, err := dcjc.prepareCandidateDecision(ctx, scope, current, permit, delta, candidateDecisionOptions{
 		lifecycle: preparedJobConfigLifecycle{
 			identity: dcjc.postimageJobConfigLifecycleGraphState(postimage).identity,
-			failure:  jobConfigFailure(cause, "activation"),
+			failure:  jobConfigFailure(wait.cause, "activation"),
 		},
+		restart: wait.restart,
 	})
 	if err != nil {
 		return nil, err
 	}
-	wait := func() { dcjc.scheduler.accepted.waitForController(scope.ID, attempt.token, release) }
+	park := func() { dcjc.scheduler.accepted.waitForController(scope.ID, attempt.token, wait.release) }
 	return &candidateCompletionTransaction{
 		PreparedResourceTransaction: prepared,
-		applied:                     composeAfterApply(wait, attempt.markApplied()),
+		applied:                     composeAfterApply(park, attempt.markApplied()),
 	}, nil
 }
 

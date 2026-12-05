@@ -68,7 +68,8 @@ func (dcjc *DynCfgJobController) wakeNodeConflicts(ids []string) {
 
 // prepareNodeConflictWait commits a job that breaks the node rule as
 // accepted, its activation waiting on its ownership dependency. A change of
-// any node holding, or of a vnode, wakes it to check again.
+// any node holding, or of a vnode, wakes it to check again. A restart waiting
+// for this activation is answered with the conflict, as its preflight would.
 func (dcjc *DynCfgJobController) prepareNodeConflictWait(
 	ctx context.Context,
 	attempt acceptedActivationAttempt,
@@ -93,7 +94,19 @@ func (dcjc *DynCfgJobController) prepareNodeConflictWait(
 	}
 	// The commit drops the node the job held and keeps its unit: the job no
 	// longer writes the node it held, and it waits with its unit held.
-	return dcjc.prepareDependencyWait(ctx, attempt, current, scope, permit, cause, nil, nodeRefusedResolution())
+	return dcjc.prepareDependencyWait(ctx, attempt, current, scope, permit, dependencyWait{
+		cause:      cause,
+		resolution: nodeRefusedResolution(),
+		restart: restartObservationTransition{
+			settlement: &activationRestartSettlement{
+				work: attempt.spec.work.Token,
+				result: rejectedResult(jobFailure{
+					class:   failureBadRequest,
+					message: conflict.Error(),
+				}),
+			},
+		},
+	})
 }
 
 // preflightNodeRule checks the node rule for an interactive command's

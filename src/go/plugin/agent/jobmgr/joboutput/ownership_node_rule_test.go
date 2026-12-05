@@ -119,3 +119,36 @@ func TestVnodeCommittedRemovalReleasesNode(t *testing.T) {
 
 	require.NoError(t, dcjc.checkNodeRule("m_b", shared))
 }
+
+func TestNodeConflictWaitAnswersRestart(t *testing.T) {
+	// RESTART passes its preflight, then a shared job claims the vnode's node
+	// before the activation installs: the activation waits on the conflict,
+	// and the restart is answered with it.
+	fixture := restartContinuationNew(t, nil)
+	ruled := newNodeRuleController(map[string]*vnodes.Config{
+		"db": {VirtualNode: vnodes.VirtualNode{Name: "db", Hostname: "db", GUID: "11111111-1111-1111-1111-111111111111"}},
+	})
+	fixture.controller.factory.config.Ownership = ruled.factory.config.Ownership
+	fixture.controller.factory.config.Vnode = ruled.factory.config.Vnode
+	fixture.controller.factory.config.VnodeOwnership = ruled.factory.config.VnodeOwnership
+	fixture.config.Set("vnode", "db")
+	seedDynCfgJobGraphRecord(t, fixture.controller, fixture.graph, fixture.config, dyncfg.StatusFailed)
+	fixture.start(t)
+
+	fixture.controller.holdNode("other", &nodeHolding{
+		label: "test:other",
+		node:  "11111111-1111-1111-1111-111111111111",
+		sharing: nodeSharing{
+			shared: true,
+			unit:   "manual:other",
+		},
+	})
+	fixture.apply(t, "internal/jobs/accepted-activation", 2)
+	require.Nil(t, fixture.current)
+	record, exists := fixture.graph.Lookup(fixture.config.FullName())
+	require.True(t, exists)
+	require.Equal(t, dyncfg.StatusAccepted.String(), record.Status)
+	outcome := fixture.outcome(t)
+	require.NoError(t, outcome.err)
+	require.Equal(t, messageResult(400, nodeConflictError("test:other").Error()), outcome.result)
+}

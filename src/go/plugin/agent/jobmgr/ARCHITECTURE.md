@@ -833,7 +833,8 @@ the plugin restarts. Echo replies update status or record rejection without repl
   returns `200` only after readiness/publication commits, or the classified failure. Stop/replacement invalidates the
   receipt; a later retry cannot satisfy it. Caller timeout/cancellation detaches observation without undoing adoption.
 - **Restart observation ownership.** Pending observation follows `{run, intent, candidate}` across fresh physical
-  attempts. Executor replacement, dependency waits and preflight interruption do not settle it. Committed controller
+  attempts. Executor replacement, dependency waits and preflight interruption do not settle it; the ownership waits
+  do (standby, and a refusal by [the node rule](#the-node-rule)). Committed controller
   transitions complete classified terminal outcomes before retry effects, or retire observation when its semantic
   authority disappears. Successful installation moves the receipt to the exact runtime identity. Run stop drains both
   pending and installed observations, including interrupted continuations with no executor.
@@ -1043,7 +1044,8 @@ or declared against declared.
   other job, and wakes when a holding changes or a vnode commits. The refused job keeps its unit held while it waits;
   only its node is dropped, which wakes the jobs refused on that node. A refusal resolves nothing, so a refused changed
   configuration leaves the claim dormant, as any changed configuration that has not resolved does. Interactive UPDATE
-  and RESTART also check their preflight and reply `400` naming the other job. ENABLE keeps its contract: it accepts
+  and RESTART also check their preflight and reply `400` naming the other job; a RESTART whose activation meets a
+  conflict after its preflight is answered the same way while the job waits. ENABLE keeps its contract: it accepts
   enabled intent, and the activation waits.
 - **Vnode edits.** A vnode `add` or `update` that would make its jobs break the rule is rejected with `400`. A committed
   edit that changes the vnode's sharing, unit or GUID while it is shared on either side rebuilds its jobs: the gate
