@@ -86,6 +86,7 @@ func TestTCPDirectionLimitPreservesCompleteMessages(t *testing.T) {
 		link.tcpFlow("aligned.test", dnsmessage.TypeA, 35, 5),
 		timedOut,
 	}, flows.snapshot(10+queryTimeoutUsec))
+	flows.snapshot(35 + queryTimeoutUsec)
 	require.Empty(t, flows.tcp.connections)
 }
 
@@ -115,12 +116,58 @@ func TestTCPAlignedQueryKeepsItsHandshakeAtDirectionLimit(t *testing.T) {
 	flows.observeFrame(link.frameWithTCPHeaderAndAck(q, false, 600, testTCPACK, 900), 35)
 	flows.observeFrame(ack, 36)
 	flows.observeFrame(link.frameWithTCPHeader(r, true, 900, testTCPACK), 40)
+	// The first answer released its pending question. A subsequent exchange
+	// on the same connection must still recognize its opening handshake.
+	flows.observeFrame(link.frameWithTCPHeaderAndAck(q2, false, 600+uint32(len(q)), testTCPACK, 900+uint32(len(r))), 45)
+	flows.observeFrame(ack, 46)
+	flows.observeFrame(link.frameWithTCPHeader(r2, true, 900+uint32(len(r)), testTCPACK), 52)
 	require.Equal(t, []Flow{
 		link.tcpFlow("aligned.test", dnsmessage.TypeA, 20, 10),
 		link.tcpFlow("early.test", dnsmessage.TypeA, 20, 10),
 		link.tcpFlow("aligned.test", dnsmessage.TypeA, 40, 5),
-	}, flows.snapshot(40+queryTimeoutUsec))
+		link.tcpFlow("early.test", dnsmessage.TypeA, 52, 7),
+	}, flows.snapshot(52+queryTimeoutUsec))
 	require.Empty(t, flows.tcp.connections)
+}
+
+func TestTCPRecentAlignedHandshakesStayBounded(t *testing.T) {
+	var flows tracker
+	for i := range tcpDirectionLimit {
+		flows.observeFrame(tcpTestPeer(i).frameWithTCPHeader(nil, false, 99, testTCPSYN), 1)
+	}
+	q := tcpPayload(dnsMessage(t, 7, "recent.test.", dnsmessage.TypeA, false, 0))
+	r := tcpPayload(dnsMessage(t, 7, "recent.test.", dnsmessage.TypeA, true, 0))
+	var now uint64 = 10
+	for i := range pendingLimit {
+		link := tcpTestPeer(tcpDirectionLimit + i)
+		flows.observeFrame(link.frameWithTCPHeaderAndAck(q, false, 100, testTCPACK, 400), now)
+		flows.observeFrame(link.frameWithTCPHeaderAndAck(r, true, 400, testTCPACK, 100+uint32(len(q))), now+1)
+		now += 2
+	}
+	require.Equal(t, pendingLimit, flows.tcp.recentAligned.Len())
+
+	// An unanswered question on the oldest connection retains its own reference
+	// when another completed exchange displaces the remembered handshake.
+	first := tcpTestPeer(tcpDirectionLimit)
+	request := first.frameWithTCPHeaderAndAck(q, false, 100+uint32(len(q)), testTCPACK, 400+uint32(len(r)))
+	flows.observeFrame(request, now)
+	extra := tcpTestPeer(tcpDirectionLimit + pendingLimit)
+	flows.observeFrame(extra.frameWithTCPHeaderAndAck(q, false, 100, testTCPACK, 400), now+1)
+	flows.observeFrame(extra.frameWithTCPHeader(r, true, 400, testTCPACK), now+2)
+	require.Equal(t, pendingLimit, flows.tcp.recentAligned.Len())
+	require.Len(t, flows.tcp.connections, tcpDirectionLimit+pendingLimit+1)
+	flows.observeFrame(first.frameWithTCPHeader(r, true, 400+uint32(len(r)), testTCPACK), now+3)
+	rows := flows.snapshot(now + 3)
+	require.Len(t, rows, pendingLimit+2)
+	require.Equal(t, first.tcpFlow("recent.test", dnsmessage.TypeA, now+3, 3), rows[len(rows)-1])
+	require.Len(t, flows.tcp.connections, tcpDirectionLimit+pendingLimit)
+
+	// Only the last matched reply remains within the retention window.
+	flows.snapshot(now + 2 + queryTimeoutUsec)
+	require.Len(t, flows.tcp.connections, 1)
+	flows.snapshot(now + 3 + queryTimeoutUsec)
+	require.Empty(t, flows.tcp.connections)
+	require.Zero(t, flows.tcp.recentAligned.Len())
 }
 
 func TestTCPAlignedHandshakeSurvivesStreamAdmission(t *testing.T) {

@@ -57,6 +57,9 @@ func (t *tracker) respond(key questionKey, now uint64, rcode uint16) {
 	if !exists {
 		return
 	}
+	if c := key.connection; c != nil && c.aligned != nil {
+		t.tcp.rememberAlignedReply(c, now)
+	}
 	t.removeQuestion(key)
 	t.record(key, now, now-start, rcode, false)
 }
