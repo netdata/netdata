@@ -36,15 +36,7 @@ type viewStatement struct {
 	refusal      string // text, database or provenance refusal, independent of the role preview
 	// recordedPlans counts the plan IDs the provider recorded for the statement, 0 when its text is unavailable.
 	recordedPlans int64
-	identity      statementIdentity
-}
-
-// statementIdentity is the pg_stat_statements identity of a statement: the database and role OIDs the provider
-// recorded, and the query ID. pg_stat_monitor computes the same query ID. Several Row IDs can share one identity.
-type statementIdentity struct {
-	databaseOID uint32
-	roleOID     uint32
-	queryID     int64
+	identity      CaptureStatement
 }
 
 // A provider row is a Top Queries row. A chart combines applications and clients of one statement.
@@ -168,10 +160,10 @@ func (s *statsViewReader) readStatements(ctx context.Context, query string, look
 			startupName: startupName.String,
 			roleName:    user.String,
 			roleOID:     roleOID.V,
-			identity: statementIdentity{
-				databaseOID: statementDBID.V,
-				roleOID:     roleOID.V,
-				queryID:     queryID.Int64,
+			identity: CaptureStatement{
+				DatabaseOID: statementDBID.V,
+				RoleOID:     roleOID.V,
+				QueryID:     queryID.Int64,
 			},
 			rolePreview: decision,
 			previewOnly: partial.Bool,
@@ -245,20 +237,20 @@ const captureIdentityJoin = `JOIN ROWS FROM (pg_catalog.unnest($3::pg_catalog.te
 // statementsByIdentity reads one statement per chart across its eligible provider rows.
 func (s *statsViewReader) statementsByIdentity(
 	ctx context.Context,
-	ids []statementIdentity,
-) (map[statementIdentity]viewStatement, error) {
+	ids []CaptureStatement,
+) (map[CaptureStatement]viewStatement, error) {
 	dbids, roles, queryIDs := make([]string, len(ids)), make([]string, len(ids)), make([]string, len(ids))
 	for i, id := range ids {
-		dbids[i] = strconv.FormatUint(uint64(id.databaseOID), 10)
-		roles[i] = strconv.FormatUint(uint64(id.roleOID), 10)
-		queryIDs[i] = strconv.FormatInt(id.queryID, 10)
+		dbids[i] = strconv.FormatUint(uint64(id.DatabaseOID), 10)
+		roles[i] = strconv.FormatUint(uint64(id.RoleOID), 10)
+		queryIDs[i] = strconv.FormatInt(id.QueryID, 10)
 	}
 	query := s.verifiedStatementsSQL(s.statementsQuery, `s."query"`, "false")
 	rows, err := s.readStatements(ctx, query, dbids, roles, queryIDs)
 	if err != nil {
 		return nil, err
 	}
-	found := make(map[statementIdentity]viewStatement, len(rows))
+	found := make(map[CaptureStatement]viewStatement, len(rows))
 	for _, row := range rows {
 		found[row.identity] = row
 	}

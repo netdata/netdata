@@ -29,7 +29,9 @@ const planConfirmInterval = 24 * time.Hour
 // A failed statement skips at most one day of five-minute rankings.
 const captureRoundsPerDay = 24 * 60 / 5
 
-// CaptureStatement is a charted statement, by the pg_stat_statements identity of its charts.
+// CaptureStatement is the pg_stat_statements identity of a statement: the database and role OIDs the provider
+// recorded, and the query ID, which pg_stat_monitor computes the same way. A capture round names the charted
+// statements by it; several Row IDs can share one.
 type CaptureStatement struct {
 	DatabaseOID uint32
 	RoleOID     uint32
@@ -48,14 +50,14 @@ type CaptureRound struct {
 // rounds.
 type PlanCapture struct {
 	router *Router
-	states map[statementIdentity]*statementCapture
+	states map[CaptureStatement]*statementCapture
 }
 
 // NewPlanCapture creates independent capture state using this job's planning configuration and connections.
 func (r *Router) NewPlanCapture() *PlanCapture {
 	return &PlanCapture{
 		router: r,
-		states: make(map[statementIdentity]*statementCapture),
+		states: make(map[CaptureStatement]*statementCapture),
 	}
 }
 
@@ -132,9 +134,9 @@ func (p *PlanCapture) Round(
 	stmts []CaptureStatement,
 	write func(PlanEvent) error,
 ) (CaptureRound, error) {
-	charted := make(map[statementIdentity]bool, len(stmts))
+	charted := make(map[CaptureStatement]bool, len(stmts))
 	for _, stmt := range stmts {
-		charted[stmt.identity()] = true
+		charted[stmt] = true
 	}
 	for id, st := range p.states {
 		maps.DeleteFunc(st.written, func(_ planEventKey, written time.Time) bool {
@@ -154,14 +156,13 @@ func (p *PlanCapture) Round(
 		return round, nil
 	}
 
-	var due []statementIdentity
+	var due []CaptureStatement
 	for _, stmt := range stmts {
-		id := stmt.identity()
-		if st := p.states[id]; st != nil && st.skip > 0 {
+		if st := p.states[stmt]; st != nil && st.skip > 0 {
 			st.skip--
 			continue
 		}
-		due = append(due, id)
+		due = append(due, stmt)
 	}
 	if len(due) == 0 {
 		return round, nil
@@ -195,17 +196,8 @@ func (p *PlanCapture) Round(
 	return round, ctx.Err()
 }
 
-func (s CaptureStatement) identity() statementIdentity {
-	return statementIdentity{
-		databaseOID: s.DatabaseOID,
-		roleOID:     s.RoleOID,
-		queryID:     s.QueryID,
-	}
-}
-
 // captureCandidate is a statement found in the statistics view, with its recorded plans when the provider records them.
 type captureCandidate struct {
-	id       statementIdentity
 	stmt     viewStatement
 	recorder planRecorder
 	recorded []recordedPlanSnapshot // read for statements with recorded plans
@@ -214,7 +206,7 @@ type captureCandidate struct {
 
 // readRound reads the due statements, and the recorded plans of those that have them, in one statistics read that
 // it releases before any planning connection opens.
-func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([]captureCandidate, string, error) {
+func (p *PlanCapture) readRound(ctx context.Context, due []CaptureStatement) ([]captureCandidate, string, error) {
 	timeout := p.router.cfg.queryPlanTimeout()
 	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
 	defer cancel()
@@ -243,7 +235,6 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 			continue // not in the view now: no event
 		}
 		item := captureCandidate{
-			id:       id,
 			stmt:     stmt,
 			recorder: reader.recorded,
 		}
@@ -279,10 +270,10 @@ func (p *PlanCapture) capture(
 	if item.stmt.recordedPlans > 0 {
 		source = item.recorder.planSource()
 	}
-	st := p.states[item.id]
+	st := p.states[item.stmt.identity]
 	if st == nil {
 		st = &statementCapture{written: make(map[planEventKey]time.Time)}
-		p.states[item.id] = st
+		p.states[item.stmt.identity] = st
 	}
 	if st.source != source {
 		st.resetReads()
@@ -349,7 +340,7 @@ func (p *PlanCapture) genericEvent(
 		PreviousFingerprint: previous,
 	}
 	ev.Plan, ev.PlanTruncated = capText(generic.plan.Text(), maxEventPlanBytes)
-	if write(newPlanEvent(now, &stmt, item.id, ev, generic.plan.RootLabel())) == nil {
+	if write(newPlanEvent(now, &stmt, ev, generic.plan.RootLabel())) == nil {
 		st.written[key] = now
 	}
 	return 0
@@ -468,7 +459,7 @@ func (p *PlanCapture) recordedEvents(
 		plan, cut := capText(text.text, maxEventPlanBytes)
 		ev.Plan, ev.PlanTruncated = plan, cut || text.truncated
 		root := explain.TextRootLabel(text.text)
-		if write(newPlanEvent(now, &item.stmt, item.id, ev, root)) == nil {
+		if write(newPlanEvent(now, &item.stmt, ev, root)) == nil {
 			st.written[key] = now
 		}
 	}
@@ -476,11 +467,11 @@ func (p *PlanCapture) recordedEvents(
 
 // newPlanEvent completes an event with the statement and a message that names the event, the root node and the
 // fingerprint.
-func newPlanEvent(now time.Time, stmt *viewStatement, id statementIdentity, ev PlanEvent, root string) PlanEvent {
+func newPlanEvent(now time.Time, stmt *viewStatement, ev PlanEvent, root string) PlanEvent {
 	ev.Time = now
 	ev.Database = stmt.database
 	ev.User = stmt.roleName
-	ev.QueryID = id.queryID
+	ev.QueryID = stmt.identity.QueryID
 	ev.Statement, _ = capText(stmt.text, maxEventStatementBytes)
 
 	kind := "Generic plan"
@@ -503,7 +494,7 @@ func newPlanEvent(now time.Time, stmt *viewStatement, id statementIdentity, ev P
 	if ev.PreviousFingerprint != "" {
 		fmt.Fprintf(&b, ", was %s", ev.PreviousFingerprint)
 	}
-	fmt.Fprintf(&b, ") for query ID %d in database %s as %s", id.queryID, orUnknown(ev.Database), orUnknown(ev.User))
+	fmt.Fprintf(&b, ") for query ID %d in database %s as %s", ev.QueryID, orUnknown(ev.Database), orUnknown(ev.User))
 	ev.Message = b.String()
 	return ev
 }

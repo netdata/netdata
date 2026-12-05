@@ -352,14 +352,14 @@ ORDER BY p.total_time DESC NULLS LAST, p.planid`
 // plans whose IDs are not known.
 func (s *statsViewReader) readIdentityPlans(
 	ctx context.Context,
-	id statementIdentity,
+	id CaptureStatement,
 	known []string,
 ) ([]recordedPlanSnapshot, error) {
 	if known == nil {
 		known = []string{}
 	}
 	rows, err := s.tx.QueryContext(ctx, s.recorded.identityPlansSQL(), s.view.extensionOID, s.view.viewOID,
-		id.databaseOID, id.roleOID, id.queryID, known)
+		id.DatabaseOID, id.RoleOID, id.QueryID, known)
 	if err != nil {
 		return nil, err
 	}
