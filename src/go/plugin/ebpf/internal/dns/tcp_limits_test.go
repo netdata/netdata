@@ -123,6 +123,44 @@ func TestTCPAlignedQueryKeepsItsHandshakeAtDirectionLimit(t *testing.T) {
 	require.Empty(t, flows.tcp.connections)
 }
 
+func TestTCPAlignedHandshakeSurvivesStreamAdmission(t *testing.T) {
+	var flows tracker
+	for i := range tcpDirectionLimit {
+		flows.observeFrame(tcpTestPeer(i).frameWithTCPHeader(nil, false, 99, testTCPSYN), 1)
+	}
+	link := tcpTestPeer(tcpDirectionLimit)
+	earlyLink := tcpTestPeer(tcpDirectionLimit + 1)
+	q1 := tcpPayload(dnsMessage(t, 1, "first.test.", dnsmessage.TypeA, false, 0))
+	r1 := tcpPayload(dnsMessage(t, 1, "first.test.", dnsmessage.TypeA, true, 0))
+	q2 := tcpPayload(dnsMessage(t, 2, "second.test.", dnsmessage.TypeA, false, 0))
+	r2 := tcpPayload(dnsMessage(t, 2, "second.test.", dnsmessage.TypeA, true, 0))
+	synAck := link.tcpSYNACK(899, 600)
+	flows.observeFrame(synAck, 10)
+	flows.observeFrame(link.frameWithTCPHeaderAndAck(q1, false, 600, testTCPACK, 900), 15)
+	early := earlyLink.frameWithTCPHeader(q1, false, 99, testTCPSYN)
+	flows.observeFrame(early, 18)
+
+	// The next query and its reply acquire direction slots on this connection.
+	for i := range 2 {
+		flows.observeFrame(tcpTestPeer(i).frameWithTCPHeader(nil, false, 100, testTCPRST), 20)
+	}
+	flows.observeFrame(link.frameWithTCPHeaderAndAck(q2, false, 600+uint32(len(q1)), testTCPACK, 900), 25)
+	flows.observeFrame(link.frameWithTCPHeader(r2, true, 900, testTCPACK), 30)
+	flows.observeFrame(synAck, 32)
+	flows.observeFrame(link.frameWithTCPHeader(r1, true, 900+uint32(len(r2)), testTCPACK), 40)
+
+	// The server gets a slot before an opening SYN carrying data is repeated.
+	flows.observeFrame(tcpTestPeer(2).frameWithTCPHeader(nil, false, 100, testTCPRST), 41)
+	flows.observeFrame(earlyLink.tcpSYNACK(499, 100+uint32(len(q1))), 42)
+	flows.observeFrame(early, 44)
+	flows.observeFrame(earlyLink.frameWithTCPHeader(r1, true, 500, testTCPACK), 48)
+	require.Equal(t, []Flow{
+		link.tcpFlow("second.test", dnsmessage.TypeA, 30, 5),
+		link.tcpFlow("first.test", dnsmessage.TypeA, 40, 25),
+		earlyLink.tcpFlow("first.test", dnsmessage.TypeA, 48, 30),
+	}, flows.snapshot(48+queryTimeoutUsec))
+}
+
 // Closed connections still reject retransmits, but must not exclude new
 // segmented replies during a burst of short-lived TCP connections.
 func TestTCPAdmissionAfterGracefulCloses(t *testing.T) {
