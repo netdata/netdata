@@ -15,7 +15,7 @@ var (
 	textPlanCosts  = regexp.MustCompile(`\(cost=(\d+(?:\.\d+)?)\.\.(\d+(?:\.\d+)?) rows=(\d+) width=(\d+)\)`)
 	textPlanActual = regexp.MustCompile(`\(actual ([^)]*)\)`)
 	// Subplan headers such as "InitPlan 1 (returns $0)", "SubPlan 2" and "CTE recent" introduce child plans.
-	textPlanHeader = regexp.MustCompile(`^(?:InitPlan|SubPlan) \d+\b|^CTE \S`)
+	textPlanHeader = regexp.MustCompile(`^(?:InitPlan|SubPlan) \d+\b|^CTE `)
 )
 
 // Scan nodes whose object after "on" is not a relation.
@@ -40,7 +40,7 @@ type textPlanFrame struct {
 	headerCol int
 }
 
-// textPlanLines keeps newlines within quoted node identifiers and deparsed SQL expressions.
+// textPlanLines preserves newlines in quoted node identifiers, SQL expressions and raw CTE headers.
 func textPlanLines(text string) []string {
 	var lines []string
 	haveRoot := false
@@ -61,7 +61,14 @@ func textPlanLines(text string) []string {
 			}
 			end = textPlanLineEnd(text, end-len(content), end, `"`)
 		case strings.HasPrefix(content, "CTE "):
-			// CTE section headers print the name raw.
+			// EXPLAIN prints the name raw, then its child arrow one level deeper. A truncated
+			// header may end before the arrow. The delimiter itself is unescaped in a name.
+			indent := text[:end-len(content)]
+			child := strings.Index(text[end:], "\n"+indent+"  ->  ")
+			if child < 0 {
+				return append(lines, text)
+			}
+			end += child
 		default:
 			expr := textPlanExpression(content)
 			end = textPlanLineEnd(text, end-len(expr), end, `'"`)

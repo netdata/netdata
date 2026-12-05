@@ -292,6 +292,29 @@ func TestParseTextPlan_CTERawName(t *testing.T) {
 	assert.Equal(t, name, rows[0].label.alias)
 }
 
+func TestParseTextPlan_MultilineCTEHeader(t *testing.T) {
+	// PostgreSQL prints the materialized CTE's name raw in the header and quoted in the scan.
+	for _, name := range []string{"sales\nforecast", "\nforecast"} {
+		text := "Seq Scan on fp_outer\n  Filter: (id > (InitPlan 2).col1)\n  InitPlan 2\n" +
+			"    ->  Aggregate\n          CTE " + name + "\n            ->  Seq Scan on fp_inner\n" +
+			"                  Filter: (qty > 1)\n          ->  CTE Scan on \"" + name + "\""
+		for _, plan := range []string{text, pgsmFingerprintText(text, false)} {
+			rows := parseTextPlan(plan)
+			require.Len(t, rows, 4)
+			assert.Equal(t, rows[1].id, rows[2].parent)
+			assert.Equal(t, "CTE "+name, rows[2].relationship)
+			assert.Equal(t, rows[1].id, rows[3].parent)
+			assert.Empty(t, rows[3].relationship)
+			assert.Equal(t, name, rows[3].label.alias)
+		}
+	}
+
+	// A recorded plan can end in the raw name, before the CTE's first child.
+	cut := "Result\n  CTE sales\n->  forecast"
+	assert.Len(t, parseTextPlan(cut), 1)
+	assert.Equal(t, "Result", pgsmFingerprintText(cut, true))
+}
+
 func TestTextPlanTarget(t *testing.T) {
 	tests := map[string]struct {
 		label                     string
