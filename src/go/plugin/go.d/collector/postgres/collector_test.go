@@ -856,7 +856,7 @@ func TestCollector_VanishedEntitiesStopTheirSeries(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
 	db, mock := newRelationsMock(t)
-	c.db, c.pgVersion, c.superUser, c.dbSelector = db, 140004, new(true), matcher.TRUE()
+	c.db, c.server.version, c.server.superUser, c.dbSelector = db, 140004, new(true), matcher.TRUE()
 
 	// without drops the fixture rows that mention name when vanished is set.
 	without := func(data []byte, name string, vanished bool) []byte {
@@ -870,9 +870,9 @@ func TestCollector_VanishedEntitiesStopTheirSeries(t *testing.T) {
 	}
 	cycle := func(vanished bool) map[string]float64 {
 		c.resetMetrics()
-		mockExpect(t, mock, queryReplicationStandbyAppDelta(c.pgVersion), without(dataVer140004ReplStandbyAppDelta, "phys-standby2", vanished))
+		mockExpect(t, mock, queryReplicationStandbyAppDelta(c.server.version), without(dataVer140004ReplStandbyAppDelta, "phys-standby2", vanished))
 		mockExpect(t, mock, queryReplicationStandbyAppLag(), without(dataVer140004ReplStandbyAppLag, "phys-standby2", vanished))
-		mockExpect(t, mock, queryReplicationSlotFiles(c.pgVersion), without(dataVer140004ReplSlotFiles, "ocean", vanished))
+		mockExpect(t, mock, queryReplicationSlotFiles(c.server.version), without(dataVer140004ReplSlotFiles, "ocean", vanished))
 		require.NoError(t, c.collectReplication())
 		mockExpect(t, mock, queryDatabaseStats(), without(dataVer140004DatabaseStats, "production", vanished))
 		require.NoError(t, c.collectDatabaseStats())

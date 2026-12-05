@@ -103,7 +103,7 @@ func newStatementStats() statementStats {
 func (c *Collector) collectStatements(now time.Time) {
 	s := &c.stmts
 	// pg_has_role('pg_read_all_stats', ...) needs PostgreSQL 10.
-	if c.pgVersion < pgVersion10 {
+	if c.server.version < pgVersion10 {
 		return
 	}
 	if s.source == nil {

@@ -11,13 +11,13 @@ func (c *Collector) collectReplication() error {
 		return fmt.Errorf("querying replication standby app wal delta error: %v", err)
 	}
 
-	if c.pgVersion >= pgVersion10 {
+	if c.server.version >= pgVersion10 {
 		if err := c.collectStandbyAppWALLag(); err != nil {
 			return fmt.Errorf("querying replication standby app wal lag error: %v", err)
 		}
 	}
 
-	if c.pgVersion >= pgVersion10 && c.canQueryReplicationSlotFiles() {
+	if c.server.version >= pgVersion10 && c.canQueryReplicationSlotFiles() {
 		if err := c.collectReplicationSlotFiles(); err != nil {
 			return fmt.Errorf("querying replication slot files error: %v", err)
 		}
@@ -27,7 +27,7 @@ func (c *Collector) collectReplication() error {
 }
 
 func (c *Collector) collectStandbyAppWALDelta() error {
-	q := queryReplicationStandbyAppDelta(c.pgVersion)
+	q := queryReplicationStandbyAppDelta(c.server.version)
 
 	var app string
 	return c.queryRows(q, func(column, value string, _ bool) {
@@ -74,7 +74,7 @@ func (c *Collector) collectStandbyAppWALLag() error {
 }
 
 func (c *Collector) collectReplicationSlotFiles() error {
-	q := queryReplicationSlotFiles(c.pgVersion)
+	q := queryReplicationSlotFiles(c.server.version)
 
 	var slot string
 	return c.queryRows(q, func(column, value string, _ bool) {

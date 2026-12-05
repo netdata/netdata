@@ -229,7 +229,7 @@ func TestCollector_StatementColumnSets(t *testing.T) {
 			c := New()
 			require.NoError(t, c.Init(context.Background()))
 			db, mock := newStatementsMock(t)
-			c.db, c.pgVersion, c.UpdateEvery, c.MaxStatements = db, test.pgVersion, 1, 1
+			c.db, c.server.version, c.UpdateEvery, c.MaxStatements = db, test.pgVersion, 1, 1
 			now := time.Unix(1_800_000_000, 0)
 
 			entries := fx.entries(t)
@@ -328,7 +328,7 @@ func newStatementHarness(t *testing.T, src statementSource) *statementHarness {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
 	db, mock := newStatementsMock(t)
-	c.db, c.pgVersion, c.UpdateEvery, c.MaxStatements = db, 170006, 1, 0
+	c.db, c.server.version, c.UpdateEvery, c.MaxStatements = db, 170006, 1, 0
 	src.started = "2023-11-14T22:13:20.000000Z"
 	c.stmts.source = &src
 	h := &statementHarness{t: t, c: c, mock: mock, now: time.Unix(1_800_000_000, 0),
@@ -1064,7 +1064,7 @@ func TestStatementsOff(t *testing.T) {
 	})
 	t.Run("PostgreSQL before 10 is not read", func(t *testing.T) {
 		h := newStatementHarness(t, statementSourceV17)
-		h.c.pgVersion = 90600
+		h.c.server.version = 90600
 		assert.Empty(t, h.cycle(10*time.Second))
 	})
 }

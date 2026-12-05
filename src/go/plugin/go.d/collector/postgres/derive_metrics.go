@@ -47,7 +47,7 @@ func (c *Collector) resetMetrics() {
 // Check included, so the first Collect after Check measures deltas from Check's observation; the transactions ratio
 // instead follows what was sent (ratioSent), as the Agent's percentage-of-incremental-row algorithm did.
 func (c *Collector) deriveMetrics() {
-	if c.pgVersion >= pgVersion10 {
+	if c.server.version >= pgVersion10 {
 		c.mx.xactTimeHist.commitSample()
 		c.mx.queryTimeHist.commitSample()
 	}

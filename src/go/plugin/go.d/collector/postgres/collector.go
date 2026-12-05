@@ -115,13 +115,9 @@ type (
 		dbConns                    map[string]*dbConn
 		relations                  map[*sql.DB]*databaseRelations
 
-		superUser           *bool
-		canExecutePgLsDir   *bool
-		inRecovery          *bool
-		pgVersion           int
-		dbSelector          matcher.Matcher
-		recheckSettingsTime time.Time
-		slowQueriesTime     time.Time
+		server          serverInfo
+		dbSelector      matcher.Matcher
+		slowQueriesTime time.Time
 
 		azureTokenProvider *cloudauth.TokenProvider
 

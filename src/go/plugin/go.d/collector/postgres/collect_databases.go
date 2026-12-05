@@ -68,7 +68,7 @@ func (c *Collector) collectDatabaseStats() error {
 }
 
 func (c *Collector) collectDatabaseSize() error {
-	q := queryDatabaseSize(c.pgVersion)
+	q := queryDatabaseSize(c.server.version)
 
 	var db string
 	return c.queryRows(q, func(column, value string, _ bool) {

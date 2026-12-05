@@ -63,7 +63,7 @@ func (c *Collector) writeServerMetrics() {
 	si.connStateDisabled.Observe(float64(mx.connStateDisabled))
 
 	// pg_stat_activity has 'backend_type' since PostgreSQL 10.
-	if c.pgVersion >= pgVersion10 {
+	if c.server.version >= pgVersion10 {
 		si.xactTimeHist.ObservePoint(mx.xactTimeHist.point)
 		si.queryTimeHist.ObservePoint(mx.queryTimeHist.point)
 		writeActiveSessions(&si.activeSessions, &mx.activeSessions)
@@ -188,7 +188,7 @@ func (c *Collector) writeDatabaseMetrics(m *dbMetrics) {
 		di.locksAwaited[i].Observe(float64(awaited[i]))
 	}
 
-	if c.pgVersion >= pgVersion10 {
+	if c.server.version >= pgVersion10 {
 		writeActiveSessions(&di.activeSessions, &m.activeSessions)
 	}
 }

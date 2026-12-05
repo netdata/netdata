@@ -29,12 +29,12 @@ func (c *Collector) collectServerMetrics() error {
 	if err := c.collectCatalogRelations(); err != nil {
 		return fmt.Errorf("querying catalog relations error: %v", err)
 	}
-	if c.pgVersion >= pgVersion94 {
+	if c.server.version >= pgVersion94 {
 		if err := c.collectAutovacuumWorkers(); err != nil {
 			return fmt.Errorf("querying autovacuum workers error: %v", err)
 		}
 	}
-	if c.pgVersion >= pgVersion10 {
+	if c.server.version >= pgVersion10 {
 		if err := c.collectXactQueryRunningTime(); err != nil {
 			return fmt.Errorf("querying xact/query running time: %v", err)
 		}
@@ -47,7 +47,7 @@ func (c *Collector) collectServerMetrics() error {
 		return nil
 	}
 
-	if c.pgVersion >= pgVersion94 {
+	if c.server.version >= pgVersion94 {
 		if err := c.collectWALFiles(); err != nil {
 			return fmt.Errorf("querying wal files error: %v", err)
 		}
@@ -100,7 +100,7 @@ func (c *Collector) collectConnectionsState() error {
 }
 
 func (c *Collector) collectCheckpoints() error {
-	q := queryCheckpoints(c.pgVersion)
+	q := queryCheckpoints(c.server.version)
 
 	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
@@ -157,7 +157,7 @@ func (c *Collector) collectTXIDWraparound() error {
 }
 
 func (c *Collector) collectWALWrites() error {
-	q := queryWALWrites(c.pgVersion)
+	q := queryWALWrites(c.server.version)
 
 	var v int64
 	if err := c.queryRow(q, &v); err != nil {
@@ -170,7 +170,7 @@ func (c *Collector) collectWALWrites() error {
 }
 
 func (c *Collector) collectWALFiles() error {
-	q := queryWALFiles(c.pgVersion)
+	q := queryWALFiles(c.server.version)
 
 	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
@@ -183,7 +183,7 @@ func (c *Collector) collectWALFiles() error {
 }
 
 func (c *Collector) collectWALArchiveFiles() error {
-	q := queryWALArchiveFiles(c.pgVersion)
+	q := queryWALArchiveFiles(c.server.version)
 
 	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
