@@ -104,6 +104,30 @@ An earlier single-process cachestat test attached the released ring and the nati
 
 **Transport decision.** Keep native process maps for cachestat and socket on amd64 and arm64. Cachestat retains the released per-thread fallback on other architectures. The native maps aggregate in the kernel and do not need a queue entry for every operation. We skipped further arena comparisons for those two jobs after the fd and dcstat results. Their arena loss rates remain unmeasured. Revisit transport if a representative deployment shows map exhaustion, contention or excessive CPU. The native dcstat PID ring now reports failed reservations as `ebpf.dcstat_pid_ring_drops`.
 
+### Page-cache hit ratios across worker exits and cgroup moves
+
+On revision `7b5f31a150`, an 8-vCPU Debian 13 amd64 guest on Linux 6.12.111 ran three ext4 readers in one app. The source and destination cgroups each had one permanent worker. A third worker in the source cgroup accumulated a cold-heavy history, then exited or moved to the destination while both permanent workers kept their membership. In the transition interval each permanent worker completed **768 warm and 256 cold reads**. The third worker issued no fixture reads in that interval.
+
+The workers checked page residency before and after each burst. Independent probes counted all four cachestat hooks by worker PID, including after the last requested read. We matched two-second v6 publications with timestamped, as-collected samples from the one-second app and cgroup charts. We verified the loaded maps for three configurations. Each ran each scenario twice, once with normal reader scheduling and once with the Agent and apps briefly paused across the membership change and publication.
+
+| Writer and event | App hit ratio | Source cgroup | Destination cgroup |
+|------------------|--------------:|--------------:|-------------------:|
+| Expected from the two permanent workers | 75% | 75% | 75% |
+| Development writer, exit | 100% | 100% | 75% |
+| Development writer, move | 75% | 100% | 36% |
+| Shipped default buffer, exit | 100% | 100% | 75% |
+| Shipped default buffer, move | 75% | 100% | 37% |
+| Shipped base object, exit | 100% | 75% normal / 100% paused | 75% |
+| Shipped base object, move | 75% | 100% | 37% |
+
+The table gives the first chart sample after the transition publication. In the normally scheduled base-object exit, the source cgroup sampled the membership change before the new publication. Each exit also generated **154 additional access hooks** on the departing PID, with zero cache insertions. Including those hooks gives an event-time ratio of **76.75% for the app** (1,690 hits, 512 misses) and **78.27% for the source** (922 hits, 256 misses). The mover generated zero hooks during migration, so 75% is the reference for that entire interval under either membership.
+
+With both the development writer and the shipped default buffer, the app counted 1,536 hits and 512 misses and each cgroup counted 768 and 256 in every transition sample. A fixed-membership control with a cold-heavy third worker produced the expected 30% for the app, 22% for the source and 75% for the destination in all eight runs. All three ratios returned to 75% on the next active publication. One publication later, the shipped buffer omitted the idle mover from both migration runs. Its app and destination ratios rose to 100% again while their hit and miss counts still gave 75%. With the development writer, both recovery publications matched in every scope. Its cgroups also showed a separate startup effect. Both initially displayed 0% on their first counted 75% interval while initializing their cumulative baseline.
+
+The shared readers compute the ratio by subtracting consecutive sums of **current members’ cumulative counters**. On exit, removing the third worker’s history can make the aggregate decrease. The readers clamp the decrease to zero and report 100% despite fresh misses. On migration, the destination includes the incoming worker’s earlier reads, and app membership stays constant. The same readers already consume stamped per-PID interval counts for their hit and miss charts. [App aggregation](../../../collectors/apps.plugin/apps_ebpf_shared_memory.c) · [Cgroup aggregation](../../../collectors/cgroups.plugin/cgroup_ebpfgo_cachestat.c)
+
+Selecting the shipped base object with `ebpf co-re tracing = probe` exposed a separate freshness problem under fixed membership. The loaded `cstat_pid` per-CPU hash stamped new entries at creation. Worker timestamps stayed constant as their counters advanced. All four runs omitted every worker row in two active publications, one before and one after the transition. In all four transition samples the two permanent workers had the expected v6 hit and miss deltas, yet both cgroups counted zero hits and zero misses. The cgroup reader accepts interval counts only when the PID timestamp exceeds its previous group watermark. The first active interval after the transition therefore did not establish recovery with this writer. [Shipped writer’s timestamp and stale-row handling](../../../collectors/ebpf.plugin/ebpfgo.plugin/cachestat_shared_memory.go)
+
 ## Recovery, framing and configuration
 
 | Check | Workload and independent reference | Finding |
