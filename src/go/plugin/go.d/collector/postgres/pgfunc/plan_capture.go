@@ -340,7 +340,7 @@ func (p *PlanCapture) genericEvent(
 		PreviousFingerprint: previous,
 	}
 	ev.Plan, ev.PlanTruncated = capText(generic.plan.Text(), maxEventPlanBytes)
-	if write(newPlanEvent(now, &stmt, ev, generic.plan.RootLabel())) == nil {
+	if write(newPlanEvent(&stmt, ev, generic.plan.RootLabel())) == nil {
 		st.written[key] = now
 	}
 	return 0
@@ -459,7 +459,7 @@ func (p *PlanCapture) recordedEvents(
 		plan, cut := capText(text.text, maxEventPlanBytes)
 		ev.Plan, ev.PlanTruncated = plan, cut || text.truncated
 		root := explain.TextRootLabel(text.text)
-		if write(newPlanEvent(now, &item.stmt, ev, root)) == nil {
+		if write(newPlanEvent(&item.stmt, ev, root)) == nil {
 			st.written[key] = now
 		}
 	}
@@ -467,8 +467,7 @@ func (p *PlanCapture) recordedEvents(
 
 // newPlanEvent completes an event with the statement and a message that names the event, the root node and the
 // fingerprint.
-func newPlanEvent(now time.Time, stmt *viewStatement, ev PlanEvent, root string) PlanEvent {
-	ev.Time = now
+func newPlanEvent(stmt *viewStatement, ev PlanEvent, root string) PlanEvent {
 	ev.Database = stmt.database
 	ev.User = stmt.roleName
 	ev.QueryID = stmt.identity.QueryID

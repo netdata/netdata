@@ -165,6 +165,7 @@ const (
 // PlanEvent is one plan history event: a plan a statement used, when capture first saw it, saw it replace another
 // or confirmed it.
 type PlanEvent struct {
+	// Time is when the event was written: the plan history writer sets it, and with it Job and MonotonicUsec.
 	Time                time.Time
 	Job                 string
 	Database            string
