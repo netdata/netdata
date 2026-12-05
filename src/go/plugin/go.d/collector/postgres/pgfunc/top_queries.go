@@ -15,11 +15,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
-const (
-	topQueriesMethodID = "top-queries"
-	maxQueryTextLength = 4096
-	paramSort          = "__sort"
-)
+const topQueriesMethodID = "top-queries"
 
 // statsViewCache holds the statistics view and its columns that Top Queries detected. Detection results live for the
 // job runtime. The lock is never held across a query, so a request waiting for the pool keeps honoring its own

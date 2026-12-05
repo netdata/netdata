@@ -118,6 +118,11 @@ func (r *Router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, 
 }
 
 const (
+	maxQueryTextLength = 4096
+	paramSort          = "__sort"
+)
+
+const (
 	pgVersion10 = 10_00_00
 	pgVersion12 = 12_00_00
 	pgVersion13 = 13_00_00

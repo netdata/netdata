@@ -143,7 +143,7 @@ func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcap
 	}
 
 	cols := runningQueriesColumnsForVersion(version)
-	sortCol := resolveSortColumn(params.Column("__sort"), cols)
+	sortCol := resolveSortColumn(params.Column(paramSort), cols)
 	query := runningQueriesSQL(cols, sortCol)
 
 	rows, err := conn.QueryContext(ctx, query)
