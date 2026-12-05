@@ -78,6 +78,9 @@ func (c *checkingGate) mismatch(id string) string {
 		return ""
 	}
 	claim, enabled := records.OwnershipClaim(id)
+	if !claim.HoldsUnit() {
+		claim = nil // a node-only claim never reaches the gate
+	}
 	unit, claimant, dormant, ok := c.OwnershipGate.Claim(id)
 	switch {
 	case claim == nil && ok:
@@ -98,7 +101,25 @@ func (c *checkingGate) mismatch(id string) string {
 	return ""
 }
 
-// claimsAgree waits until the job's registration equals its record's claim.
+// nodeMismatch describes how the node index differs from the job's claim,
+// or "" when it holds a node exactly while the claim does.
+func (c *checkingGate) nodeMismatch(id string) string {
+	records := c.records.Load()
+	if records == nil {
+		return ""
+	}
+	claim, _ := records.OwnershipClaim(id)
+	switch held := records.NodeHeld(id); {
+	case claim.HoldsNode() && !held:
+		return "the record's claim holds a node the index does not"
+	case !claim.HoldsNode() && held:
+		return "the index holds a node the record's claim does not"
+	}
+	return ""
+}
+
+// claimsAgree waits until the job's registration equals its record's claim,
+// and the node index holds a node exactly while the claim does.
 func (h *gateHarness) claimsAgree() {
 	h.t.Helper()
 	if h.check == nil {
@@ -107,6 +128,9 @@ func (h *gateHarness) claimsAgree() {
 	var last string
 	require.Eventually(h.t, func() bool {
 		last = h.check.mismatch(gateJobID)
+		if last == "" {
+			last = h.check.nodeMismatch(gateJobID)
+		}
 		return last == ""
 	}, 5*time.Second, time.Millisecond, "registration and record disagree")
 	if last != "" {

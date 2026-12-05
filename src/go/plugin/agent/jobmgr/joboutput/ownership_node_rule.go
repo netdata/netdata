@@ -9,7 +9,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
 
@@ -50,9 +49,9 @@ func (dcjc *DynCfgJobController) checkNodeRule(id string, h *nodeHolding) error 
 	return nil
 }
 
-// holdNode records the job's node holding in the apply of the commit that
-// installs it or parks it in standby, and wakes jobs whose conflict the
-// change may resolve.
+// holdNode records the job's node holding, nil to drop it, in the apply of
+// the commit that changes the node of its claim, and wakes jobs whose
+// conflict the change may resolve.
 func (dcjc *DynCfgJobController) holdNode(id string, h *nodeHolding) {
 	var now vnodeOwnership
 	if h != nil && h.vnode != "" {
@@ -65,15 +64,6 @@ func (dcjc *DynCfgJobController) wakeNodeConflicts(ids []string) {
 	for _, id := range ids {
 		dcjc.NotifyDependencyChanged(OwnershipDependencyKind, id)
 	}
-}
-
-// prepareNodeJobChange drops the node holding of a job that a graph change
-// removes, disables or leaves without ha and vnode.
-func (dcjc *DynCfgJobController) prepareNodeJobChange(id string, postimage *dyncfg.GraphConfig) func() {
-	if _, ok := dcjc.nodes.holding(id); !ok || keepsNodeHolding(postimage) {
-		return nil
-	}
-	return func() { dcjc.holdNode(id, nil) }
 }
 
 // prepareNodeConflictWait commits a job that breaks the node rule as
@@ -101,15 +91,9 @@ func (dcjc *DynCfgJobController) prepareNodeConflictWait(
 		Name:  scope.ID,
 		Cause: withJobConfigFailure(conflict, "ownership", "node_conflict"),
 	}
-	prepared, err := dcjc.prepareControllerWait(ctx, attempt, current, scope, permit, cause, nil)
-	if err != nil {
-		return nil, err
-	}
-	// A job refused on its new node no longer writes the node it held.
-	return &candidateCompletionTransaction{
-		PreparedResourceTransaction: prepared,
-		applied:                     func() { dcjc.wakeNodeConflicts(dcjc.nodes.refuse(scope.ID)) },
-	}, nil
+	// The commit drops the node the job held and keeps its unit: the job no
+	// longer writes the node it held, and it waits with its unit held.
+	return dcjc.prepareDependencyWait(ctx, attempt, current, scope, permit, cause, nil, nodeRefusedResolution())
 }
 
 // preflightNodeRule checks the node rule for an interactive command's

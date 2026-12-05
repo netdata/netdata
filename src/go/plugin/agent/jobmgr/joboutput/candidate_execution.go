@@ -447,11 +447,18 @@ func (dcjc *DynCfgJobController) prepareControllerWait(ctx context.Context, atte
 	if unit, ok := ownershipWaitUnit(cause); ok && release == nil {
 		return dcjc.prepareOwnershipWait(ctx, attempt, current, scope, permit, unit)
 	}
+	return dcjc.prepareDependencyWait(ctx, attempt, current, scope, permit, cause, release, ownershipResolution{})
+}
+
+// prepareDependencyWait commits a job whose activation waits on a dependency.
+// resolution is what the wait tells the job's ownership claim.
+func (dcjc *DynCfgJobController) prepareDependencyWait(ctx context.Context, attempt acceptedActivationAttempt, current lifecycle.ReadyResource, scope lifecycle.ResourceTransactionScope, permit lifecycle.LongLivedPermit, cause error, release <-chan struct{}, resolution ownershipResolution) (lifecycle.PreparedResourceTransaction, error) {
 	admit := dcjc.configModules.activationWaitsForDependency(attempt.spec.config, cause)
 	delta, err := dcjc.candidates.prepareOutcome(scope.ID, attempt.spec.work.Token, candidateOutcome{
 		Kind:         candidateWaiting,
 		Listed:       true,
 		AdmitWaiting: admit,
+		Ownership:    resolution,
 	}, dcjc.scheduler.retries.now())
 	if err != nil {
 		return nil, err

@@ -176,7 +176,7 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 			Listed:        true,
 			AdmitWaiting:  true,
 			OwnershipWait: true,
-			Ownership:     sharedResolution(attempt.spec.work.Config, unit),
+			Ownership:     sharedResolution(attempt.spec.work.Config, unit, holding),
 		},
 		dcjc.scheduler.retries.now(),
 	)
@@ -206,9 +206,9 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 		return nil, err
 	}
 	gate := dcjc.ownershipGate()
-	// The commit registered unit; the wait only reads the decision.
+	// The commit registered unit and held the node; the wait only reads the
+	// decision.
 	wait := func() {
-		dcjc.holdNode(scope.ID, holding)
 		if !dcjc.scheduler.accepted.waitForOwnership(scope.ID, attempt.token) || gate == nil {
 			return
 		}
@@ -224,23 +224,19 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 	}, nil
 }
 
-// ownershipInstalled records an installed shared successor with the gate,
-// and the successor's node holding with the node index. The installing commit
-// already reconciled the job's claim: an unshared successor released the unit
-// of its shared predecessor.
+// ownershipInstalled records an installed shared successor with the gate.
+// The installing commit already reconciled the job's claim: it registered
+// the unit and held the node, and an unshared successor released the unit of
+// its shared predecessor.
 func (dcjc *DynCfgJobController) ownershipInstalled(id string, successor PreparedJob) func() {
 	gate := dcjc.ownershipGate()
 	if gate == nil || successor.state == nil {
 		return nil
 	}
-	_, shared := successor.state.constructed.OwnershipUnit()
-	holding := successor.state.constructed.nodeHolding
-	return func() {
-		if shared {
-			gate.Installed(id)
-		}
-		dcjc.holdNode(id, holding)
+	if _, shared := successor.state.constructed.OwnershipUnit(); !shared {
+		return nil
 	}
+	return func() { gate.Installed(id) }
 }
 
 func (dcjc *DynCfgJobController) ownershipStopped(id string) func() {

@@ -13,7 +13,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
-	"gopkg.in/yaml.v2"
 )
 
 // Node rule: within one plugin, every job whose node GUID is known from its
@@ -134,10 +133,9 @@ func waitingHolding(config confgroup.Config, unit ownershipunit.Unit) *nodeHoldi
 	return holdingOf(config, &unit, vnode)
 }
 
-// nodeIndex holds the node of every admitted job of one run that holds one.
-// A job holds its node from its install or standby commit until a graph
-// change removes, disables or unshares it, or it is refused on a new node;
-// its next install or standby commit replaces the holding.
+// nodeIndex holds the node of every held claim of one run that carries one.
+// The claim's commit hook is its only writer for jobs (prepareOwnershipClaim):
+// it moves the index from the record's node to the claim's node.
 //
 // The index also keeps the current ownership of every vnode its jobs report
 // into, keyed by the vnode's current node, so a check reads only the jobs of
@@ -366,18 +364,8 @@ func nodeConflictError(other string) error {
 	return dyncfg.NewPublicError(message, fmt.Errorf("%s", message))
 }
 
-// keepsNodeHolding reports whether a graph change keeps a job's node
-// holding: the job stays enabled and still sets ha or references a vnode.
-func keepsNodeHolding(postimage *dyncfg.GraphConfig) bool {
-	if postimage == nil || postimage.Status == dyncfg.StatusDisabled.String() {
-		return false
-	}
-	var config struct {
-		HA    any    `yaml:"ha"`
-		Vnode string `yaml:"vnode"`
-	}
-	if err := yaml.Unmarshal(postimage.Payload, &config); err != nil {
-		return true // the job's next build decides
-	}
-	return config.HA != nil || config.Vnode != ""
+// sameSource reports whether two holdings name the same node source: the
+// same vnode, or the same declared node and sharing.
+func (h *nodeHolding) sameSource(other nodeHolding) bool {
+	return h.vnode == other.vnode && h.node == other.node && h.sharing == other.sharing
 }

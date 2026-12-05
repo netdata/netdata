@@ -6,14 +6,16 @@ import (
 	"fmt"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
 
 // BenchmarkNodeRuleUnsharedVnodeJobs admits n jobs without ha, each on its
-// own configured vnode, through the node rule check and the holding the
-// controller records, as a plugin start or reload does. One op is the whole
-// admission. The check reads only the jobs of the job's node, so the total
-// grows linearly with n. ns/op is a dev-machine trend, not a gate.
+// own configured vnode, as a plugin start or reload does: the node rule
+// check, the node-only claim the install commit derives, and the holding its
+// hook records. One op is the whole admission. The check reads only the jobs
+// of the job's node, so the total grows linearly with n. ns/op is a
+// dev-machine trend, not a gate.
 func BenchmarkNodeRuleUnsharedVnodeJobs(b *testing.B) {
 	for _, n := range []int{100, 1000, 5000} {
 		b.Run(fmt.Sprintf("jobs=%d", n), func(b *testing.B) {
@@ -43,8 +45,27 @@ func BenchmarkNodeRuleUnsharedVnodeJobs(b *testing.B) {
 				}
 			}
 			ids := make([]string, n)
+			deltas := make([]*candidateDelta, n)
 			for i := range n {
 				ids[i] = fmt.Sprintf("m_job%d", i)
+				config := confgroup.Config{
+					"module": "m",
+					"name":   fmt.Sprintf("job%d", i),
+					"vnode":  names[i],
+				}
+				deltas[i] = &candidateDelta{
+					after: &candidateRecord{
+						Binding:    &candidateBinding{Config: config},
+						Enablement: candidateEnabled,
+						Phase:      candidateRunning,
+					},
+					resolution: ownershipResolution{
+						known:  true,
+						config: config,
+						node:   holdings[i],
+						ruled:  true,
+					},
+				}
 			}
 			b.ReportAllocs()
 			for b.Loop() {
@@ -53,7 +74,8 @@ func BenchmarkNodeRuleUnsharedVnodeJobs(b *testing.B) {
 					if err := dcjc.checkNodeRule(ids[i], h); err != nil {
 						b.Fatal(err)
 					}
-					dcjc.holdNode(ids[i], h)
+					claim := nextClaim(nil, deltas[i])
+					dcjc.holdNode(ids[i], claim.node)
 				}
 			}
 		})

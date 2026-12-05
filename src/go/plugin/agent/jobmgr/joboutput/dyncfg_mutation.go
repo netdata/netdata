@@ -119,7 +119,7 @@ func (dcjc *DynCfgJobController) prepareMutationAfterApplyAndFallback(
 			return nil, err
 		}
 	}
-	dependencyCommit = composeAfterApply(dependencyCommit, dcjc.prepareNodeJobChange(scope.ID, postimage), jobConfigReconcile)
+	dependencyCommit = composeAfterApply(dependencyCommit, jobConfigReconcile)
 	if err := dcjc.validateCandidateAdmission(ctx, reply.candidate); err != nil {
 		if successor != nil {
 			err = rollbackSuccessorMutation(successor, err)
@@ -202,7 +202,6 @@ func (dcjc *DynCfgJobController) newActivationFallback(
 	}
 	dependencyCommit = composeAfterApply(
 		dependencyCommit,
-		dcjc.prepareNodeJobChange(id, postimage),
 		dcjc.prepareJobConfigLifecycleReconcile(
 			id,
 			postimage,

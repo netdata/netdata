@@ -3,10 +3,13 @@
 package composition
 
 import (
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/stretchr/testify/require"
@@ -333,4 +336,182 @@ func TestOwnershipNodeRuleFollowsUnsharedVnodeGUIDEdit(t *testing.T) {
 		300*time.Millisecond, 10*time.Millisecond, "a shared job installed on the node of the vnode job")
 	h.waitGraphOf("test_a", dyncfg.StatusAccepted)
 	h.waitGraph(dyncfg.StatusRunning)
+}
+
+// waitNodeHeld waits until the node index holds a node for the job, or holds
+// none.
+func (h *gateHarness) waitNodeHeld(id string, held bool) {
+	h.t.Helper()
+	require.Eventually(h.t, func() bool { return h.generation.dyncfg.NodeHeld(id) == held }, 5*time.Second,
+		time.Millisecond, "node held by %s, want %v", id, held)
+}
+
+// nodeConflicts returns the node rule warnings logged for the job.
+func (h *gateHarness) nodeConflicts(id string) []string {
+	var warnings []string
+	for _, event := range h.diagnostic.snapshot() {
+		if event.Resource == id && event.Level == jobmgr.DiagnosticWarning &&
+			event.Name == "job not admitted by the high availability node rule" && event.Err != nil {
+			warnings = append(warnings, event.Err.Error())
+		}
+	}
+	return warnings
+}
+
+// waitNodeConflict waits until the job is refused by the node rule with a
+// warning naming the job other.
+func (h *gateHarness) waitNodeConflict(id, other string) {
+	h.t.Helper()
+	require.Eventually(h.t, func() bool {
+		return slices.ContainsFunc(h.nodeConflicts(id), func(warning string) bool {
+			return strings.Contains(warning, "job '"+other+"'")
+		})
+	}, 5*time.Second, time.Millisecond, "node rule warnings of %s: %q", id, h.nodeConflicts(id))
+}
+
+// retry runs the scheduler until the job's Check ran again.
+func (h *gateHarness) retry() {
+	h.t.Helper()
+	checks := h.probe.checks.Load()
+	require.Eventually(h.t, func() bool {
+		h.tick(1)
+		return h.probe.checks.Load() > checks
+	}, 10*time.Second, time.Millisecond, "the job was not retried")
+}
+
+// A Passive re-add turns the claim dormant: the job no longer holds its node.
+// The ENABLE build passes the node rule and holds it again.
+func TestOwnershipNodeClaimPassiveAddFreesNode(t *testing.T) {
+	h := newGateHarness(t)
+	guid := nodeGUIDA
+	h.probe.nodeGUID.Store(&guid)
+	h.addShared("")
+	h.consumer.grant(gateUnitID)
+	h.running()
+	h.waitNodeHeld(gateJobID, true)
+
+	require.Equal(t, 202, h.command([]string{"go.d:collector:test", "add", "job"},
+		`{"update_every":1,"ha":{"name":"`+gateUnitName+`"}}`))
+	h.waitGraph(dyncfg.StatusAccepted)
+	h.waitNodeHeld(gateJobID, false)
+	_, registered := h.consumer.registered(gateJobID)
+	require.True(t, registered, "the dormant claim keeps the unit")
+
+	require.Equal(t, 202, h.command([]string{gateExternal, "enable"}, ""))
+	h.running()
+	h.waitNodeHeld(gateJobID, true)
+	h.claimsAgree()
+}
+
+// A changed configuration that waits before its build resolves anything
+// leaves a dormant claim, which holds no node: another job takes the node,
+// and the changed job, once built, waits on it.
+func TestOwnershipNodeClaimChangedConfigurationFreesNode(t *testing.T) {
+	h := newGateHarness(t)
+	guid := nodeGUIDA
+	h.probe.nodeGUID.Store(&guid)
+	h.addShared("")
+	h.consumer.grant(gateUnitID)
+	h.running()
+	h.waitNodeHeld(gateJobID, true)
+
+	// A re-add with another configuration, enabled while its vnode does not
+	// exist: the job waits on the vnode with nothing built.
+	require.Equal(t, 202, h.command([]string{"go.d:collector:test", "add", "job"}, `{"update_every":1,"vnode":"db"}`))
+	h.waitGraph(dyncfg.StatusAccepted)
+	require.Equal(t, 202, h.command([]string{gateExternal, "enable"}, ""))
+	h.waitGraph(dyncfg.StatusAccepted)
+	require.True(t, h.generation.dyncfg.ActivationEnabled(gateJobID))
+	h.waitNodeHeld(gateJobID, false)
+
+	h.consumer.grant("manual:unit-b")
+	code, _ := h.addJob("b", `{"update_every":1,"ha":{"name":"unit-b"}}`)
+	require.Equal(t, 202, code)
+	h.waitGraphOf("test_b", dyncfg.StatusRunning)
+	h.waitNodeHeld("test_b", true)
+
+	// The vnode writes the node job b holds, without ha: the job is refused.
+	code, _ = h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, ""))
+	require.Equal(t, 202, code)
+	h.waitNodeConflict(gateJobID, "test:b")
+	h.waitGraph(dyncfg.StatusAccepted)
+	require.False(t, h.generation.dyncfg.NodeHeld(gateJobID))
+	h.waitGraphOf("test_b", dyncfg.StatusRunning)
+	h.claimsAgree()
+}
+
+// The node-only claim of an unshared vnode job is never dormant: where a unit
+// claim would turn dormant, it ends, and it never reaches the gate.
+func TestOwnershipNodeOnlyClaimEndsWhenPassive(t *testing.T) {
+	h := newGateHarness(t)
+	code, _ := h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, ""))
+	require.Equal(t, 202, code)
+	code, _ = h.addJob("job", `{"update_every":1,"vnode":"db"}`)
+	require.Equal(t, 202, code)
+	h.waitGraph(dyncfg.StatusRunning)
+	h.waitNodeHeld(gateJobID, true)
+	claim, _ := h.generation.dyncfg.OwnershipClaim(gateJobID)
+	require.True(t, claim.HoldsNode())
+	require.False(t, claim.HoldsUnit())
+
+	require.Equal(t, 202, h.command([]string{"go.d:collector:test", "add", "job"}, `{"update_every":1,"vnode":"db"}`))
+	h.waitGraph(dyncfg.StatusAccepted)
+	h.waitNodeHeld(gateJobID, false)
+	claim, _ = h.generation.dyncfg.OwnershipClaim(gateJobID)
+	require.Nil(t, claim)
+	require.Zero(t, h.consumer.setCount(), "an unshared job reached the gate")
+	h.claimsAgree()
+}
+
+// A shared job in automatic retry whose failed builds resolve its node keeps
+// it: a job that conflicts with it keeps waiting.
+func TestOwnershipNodeClaimRetryKeepsNode(t *testing.T) {
+	h := newGateHarness(t)
+	guid := nodeGUIDA
+	h.probe.nodeGUID.Store(&guid)
+	h.addShared(`,"autodetection_retry":1,"option_str":"` + unreachableOption + `"`)
+	h.consumer.grant(gateUnitID)
+	h.waitGraph(dyncfg.StatusFailed)
+	h.waitNodeHeld(gateJobID, true)
+
+	code, _ := h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, ""))
+	require.Equal(t, 202, code)
+	code, _ = h.addJob("v", `{"update_every":1,"vnode":"db"}`)
+	require.Equal(t, 202, code)
+	h.waitNodeConflict("test_v", "test:job")
+
+	h.retry()
+	h.retry()
+	h.waitGraph(dyncfg.StatusFailed)
+	require.True(t, h.generation.dyncfg.NodeHeld(gateJobID))
+	require.Never(t, func() bool { return h.graphStatusOf("test_v") == dyncfg.StatusRunning.String() },
+		200*time.Millisecond, 10*time.Millisecond, "the vnode job installed on the node of the job in retry")
+	h.waitGraphOf("test_v", dyncfg.StatusAccepted)
+	h.claimsAgree()
+}
+
+// A failed build that resolves another node never passed the node rule for
+// it: the claim holds no node, and the node it held becomes free.
+func TestOwnershipNodeClaimFailedBuildOnAnotherNodeFreesNode(t *testing.T) {
+	h := newGateHarness(t)
+	guid := nodeGUIDA
+	h.probe.nodeGUID.Store(&guid)
+	h.addShared(`,"autodetection_retry":1,"option_str":"` + unreachableOption + `"`)
+	h.consumer.grant(gateUnitID)
+	h.waitGraph(dyncfg.StatusFailed)
+	h.waitNodeHeld(gateJobID, true)
+
+	code, _ := h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, ""))
+	require.Equal(t, 202, code)
+	code, _ = h.addJob("v", `{"update_every":1,"vnode":"db"}`)
+	require.Equal(t, 202, code)
+	h.waitNodeConflict("test_v", "test:job")
+
+	other := nodeGUIDB
+	h.probe.nodeGUID.Store(&other)
+	h.retry()
+	h.waitNodeHeld(gateJobID, false)
+	h.waitGraphOf("test_v", dyncfg.StatusRunning)
+	h.waitRegisteredNode(gateJobID, gateUnitID, nodeGUIDB)
+	h.claimsAgree()
 }

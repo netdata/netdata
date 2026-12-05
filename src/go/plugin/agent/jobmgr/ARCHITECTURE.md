@@ -1013,9 +1013,20 @@ or declared against declared.
 - **Who holds a node.** Every job that reports into a configured vnode, and every shared job whose collector declares
   its node (`ownershipunit.Unit.Node`). An unshared job without a vnode holds nothing and makes no collector call, so
   a shared job and an unshared twin that write one node are not detected (the same happens without high
-  availability). The index (`joboutput/ownership_node.go`) is per run; a job holds its node from its install or
-  standby commit until a graph change removes it, disables it, or leaves it without `ha` and a vnode, or until it is
-  refused on a new node. Vnode jobs are indexed by vnode, and the index caches each held vnode's node (its identity
+  availability).
+- **The node rides on the claim.** The job's claim (see [the ownership gate](#the-ownership-gate)) carries the node,
+  and the index (`joboutput/ownership_node.go`, per run) holds exactly the nodes of held claims: the commit hook that
+  reconciles the gate also moves the index from the record's node to the claim's node. An unshared vnode job has a
+  node-only claim, which never reaches the gate and ends where a unit claim would turn dormant.
+  - Only a build that passed the rule sets the node: the install and the standby commit.
+  - The node is cleared by dormancy, by a refusal (below), and by a failed build that resolves another node. A
+    failure never sets it; any other held commit keeps it, so a job in automatic retry whose failed build resolved
+    the same node, or nothing, keeps its node, and a job that conflicts with it keeps waiting.
+  - A claim that turns held again, for example on ENABLE after a Passive re-add, holds no node until its next build
+    passes the rule.
+  - The node is named by its source (the vnode, or the node a shared job's collector declares), never by a resolved
+    vnode GUID, so a vnode edit rewrites no claim.
+- **The vnode cache.** Vnode jobs are indexed by vnode, and the index caches each held vnode's node (its identity
   GUID: `guid`, or for an SNMP vnode without one the GUID derived from its address) and sharing, keyed by that node.
   The first job of a vnode seeds the entry from the vnode's configuration; the vnode route's apply re-keys it when an
   edit commits, under `dyncfg:jobs`, because a GUID edit of a vnode without `ha` moves its jobs without a rebuild. The
@@ -1028,7 +1039,9 @@ or declared against declared.
   different order on different members can be refused on different sides, and the message makes that visible.
 - **Where it is checked.** Before the standby commit and before the deciding read of an installation. A job that
   breaks the rule is not admitted: its activation waits on its `ownership` dependency, accepted, with a warning
-  naming the other job, and wakes when a holding changes or a vnode commits. Interactive UPDATE and RESTART also
+  naming the other job, and wakes when a holding changes or a vnode commits. The refused job keeps its unit held
+  while it waits; only its node is dropped, which wakes the jobs refused on that node. A refusal resolves nothing, so
+  a refused changed configuration leaves the claim dormant, as any changed configuration that has not resolved does. Interactive UPDATE and RESTART also
   check their preflight and reply `400` naming the other job. ENABLE keeps its contract: it accepts enabled intent,
   and the activation waits.
 - **Vnode edits.** A vnode `add` or `update` that would make its jobs break the rule is rejected with `400`. A

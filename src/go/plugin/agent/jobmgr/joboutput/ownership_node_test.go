@@ -5,7 +5,6 @@ package joboutput
 import (
 	"testing"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
@@ -454,46 +453,4 @@ func TestNodeIndexTracksVnodes(t *testing.T) {
 	assert.Empty(t, index.vnodes)
 	assert.Empty(t, index.vnodesByNode)
 	assert.Empty(t, index.byVnode)
-}
-
-func TestKeepsNodeHolding(t *testing.T) {
-	config := func(status dyncfg.Status, payload string) *dyncfg.GraphConfig {
-		return &dyncfg.GraphConfig{
-			Status:  status.String(),
-			Payload: []byte(payload),
-		}
-	}
-	tests := map[string]struct {
-		postimage *dyncfg.GraphConfig
-		want      bool
-	}{
-		"removed": {
-			want: false,
-		},
-		"disabled": {
-			postimage: config(dyncfg.StatusDisabled, `{"ha":{"name":"a"}}`),
-			want:      false,
-		},
-		"enabled with ha": {
-			postimage: config(dyncfg.StatusAccepted, `{"ha":{"name":"a"}}`),
-			want:      true,
-		},
-		"enabled with a vnode": {
-			postimage: config(dyncfg.StatusAccepted, `{"vnode":"db"}`),
-			want:      true,
-		},
-		"enabled without ha and vnode": {
-			postimage: config(dyncfg.StatusAccepted, `{"update_every":1}`),
-			want:      false,
-		},
-		"unparsable payload is left to the next build": {
-			postimage: config(dyncfg.StatusAccepted, `{`),
-			want:      true,
-		},
-	}
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, test.want, keepsNodeHolding(test.postimage))
-		})
-	}
 }

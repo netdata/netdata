@@ -39,15 +39,18 @@ type autoDetectionFailure struct {
 	built  bool
 	shared bool
 	unit   ownershipunit.Unit
+	node   *nodeHolding
 }
 
 // resolveOwnership records the sharing of the constructed job that failed.
 func (f *autoDetectionFailure) resolveOwnership(job ConstructedJob) {
 	f.unit, f.shared = job.OwnershipUnit()
+	f.node = job.nodeHolding
 	f.built = true
 }
 
-// ownership is what the failed build resolved about sharing.
+// ownership is what the failed build resolved about sharing and its node. It
+// never passed the node rule, so it sets no node on the claim.
 func (f *autoDetectionFailure) ownership(config confgroup.Config) ownershipResolution {
 	if !f.built {
 		return ownershipResolution{}
@@ -57,6 +60,7 @@ func (f *autoDetectionFailure) ownership(config confgroup.Config) ownershipResol
 		shared: f.shared,
 		unit:   f.unit,
 		config: config,
+		node:   f.node,
 	}
 }
 

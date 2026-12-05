@@ -219,18 +219,24 @@ type gateProbe struct {
 
 	createHold    chan struct{} // Create waits on it when set
 	createEntered chan struct{}
-	failCheck     atomic.Bool
+	failCheck     atomic.Bool // every Check fails; a job whose option_str is unreachableOption always fails it
 	// nodeGUID, when set, is the node every created collector declares.
 	nodeGUID atomic.Pointer[string]
 }
 
+// unreachableOption is the option_str of a job whose Check always fails.
+const unreachableOption = "unreachable"
+
 // gateDeclaringCollector declares a fixed node GUID as its target.
 type gateDeclaringCollector struct {
 	*collectorapi.MockCollectorV1
-	guid string
+	// Config receives the job's configuration: the embedded collector is a
+	// pointer, which the decoder does not inline.
+	Config collectorapi.MockConfiguration `yaml:",inline" json:""`
+	guid   string
 }
 
-func (c gateDeclaringCollector) TargetIdentity(func(any) error) (ownershipunit.TargetIdentity, error) {
+func (c *gateDeclaringCollector) TargetIdentity(func(any) error) (ownershipunit.TargetIdentity, error) {
 	return ownershipunit.TargetIdentity{
 		NodeGUID: c.guid,
 	}, nil
@@ -282,6 +288,13 @@ func (p *gateProbe) creator() collectorapi.Creator {
 				<-hold
 			}
 			c := &collectorapi.MockCollectorV1{}
+			var declaring *gateDeclaringCollector
+			unreachable := func() bool {
+				if declaring != nil {
+					return declaring.Config.OptionStr == unreachableOption
+				}
+				return c.Config.OptionStr == unreachableOption
+			}
 			c.InitFunc = func(ctx context.Context) error {
 				p.inits.Add(1)
 				p.mu.Lock()
@@ -299,7 +312,7 @@ func (p *gateProbe) creator() collectorapi.Creator {
 			}
 			c.CheckFunc = func(context.Context) error {
 				p.checks.Add(1)
-				if p.failCheck.Load() {
+				if p.failCheck.Load() || unreachable() {
 					return errors.New("target is unreachable")
 				}
 				return nil
@@ -307,10 +320,11 @@ func (p *gateProbe) creator() collectorapi.Creator {
 			c.ChartsFunc = func() *collectorapi.Charts { return &collectorapi.Charts{} }
 			c.CollectFunc = func(context.Context) map[string]int64 { return map[string]int64{"x": 1} }
 			if guid := p.nodeGUID.Load(); guid != nil {
-				return gateDeclaringCollector{
+				declaring = &gateDeclaringCollector{
 					MockCollectorV1: c,
 					guid:            *guid,
 				}
+				return declaring
 			}
 			return c
 		},
@@ -323,6 +337,7 @@ type gateHarness struct {
 	gate       *ownershipgate.Gate
 	probe      *gateProbe
 	output     *processSynchronizedBuffer
+	diagnostic *recordingCompositionDiagnosticObserver
 	generation *runGeneration
 	uid        atomic.Int64
 	runs       uint64
@@ -384,6 +399,7 @@ func startGateHarnessWith(
 	t.Helper()
 	h.t, h.consumer, h.gate = t, consumer, gate
 	h.probe, h.output = &gateProbe{}, newProcessSynchronizedBuffer()
+	h.diagnostic = &recordingCompositionDiagnosticObserver{}
 	if setup != nil {
 		setup(h.probe)
 	}
@@ -432,6 +448,7 @@ func (h *gateHarness) startRun(configs ...confgroup.Config) {
 		Jobs:              jobs,
 		Discovery:         discovery,
 		DependencySources: []DependencySource{h.gate},
+		Diagnostics:       h.diagnostic,
 	})
 	require.NoError(t, err)
 	if check != nil {
