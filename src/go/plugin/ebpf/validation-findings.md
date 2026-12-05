@@ -68,6 +68,22 @@ In each run, **all 43 polls that started and finished while workers were issuing
 
 All ten polls started after the workers stopped in each run returned the same cumulative loss, 719,171 after the first run and 1,483,948 after the second. The fresh worker PID rows independently showed the worker deficits in the table. The remaining loss belongs to background activity in the guest, which includes pathname lookups from launching the diagnostic. This workload demonstrates that the on-demand check can verify loss after traffic subsides and can remain unavailable throughout an active incident.
 
+### Live metric for failed dcstat ring reservations
+
+The benchmark ran on `master` at `f3d8dc5bdf` with the dcstat change published in `7093d31b41`. Both dcstat ring probes count failed reservations per CPU. The chart `ebpf.dcstat_pid_ring_drops` reports its whole-job rate in `dropped` (events/s). Host-only dcstat and the ringless PID map omit the chart. The independent drained check above still uses only attempted lookups and ring positions.
+
+The same Debian 13 amd64 guest configuration on kernel 6.12.111 repeated the four-worker control and two overload runs. Each worker issued the calibrated lookup mix throughout 12 seconds of unrestricted collection, 16 seconds under a collector-only quota and 16 seconds of recovery. The collector sampled every two seconds. We polled the installed Agent once per second for the latest stored rate and the raw cumulative sample. Detection time starts when the collector quota took effect and ends when the Agent returned a fresh positive rate. Final comparisons use distinct raw collection timestamps after drain.
+
+| Run | Host attempts | Ring accepts | Failed reservations | Increase in raw Agent counter | First positive Agent rate | Observed after throttle began |
+|-----|--------------:|-------------:|--------------------:|------------------------------:|--------------------------:|------------------------------:|
+| Control, 1 ms CPU per 100 ms | 2,141,569 | 2,141,569 | 0 | 0 | 0 events/s throughout | â€” |
+| Overload 1, 1 ms CPU per second | 2,466,286 | 1,785,825 | 680,461 | 680,461 | 27,345 events/s | 4.98 s |
+| Overload 2, 1 ms CPU per second | 2,332,394 | 1,707,361 | 625,033 | 625,033 | 17,515 events/s | 5.99 s |
+
+All 44 once-per-second polls started during each workload returned a numeric rate. Direct reads of the kernel counter first observed loss 1.00 s and 1.08 s after throttling began. All four workers made progress around each positive Agent observation. The collector still had 11.02 s and 10.01 s of throttling left in the two runs. The earlier on-demand diagnostic ran alongside the metric and returned no stable sample on all 43 polls completed entirely under load in each overload run.
+
+After drain, five fresh Agent samples per run agreed with the sum of all 16 per-CPU slots and with the independent attempted-minus-accepted total. The same attachment carried the counter from zero to 680,461 and then to 1,305,494. The four worker PID rows were short by 624,622 and 582,373 events. The remaining 55,839 and 42,660 failures came from other guest activity. The rate chart showed loss during active traffic in both runs. Its update time includes the collector cadence, available CPU, and the one-second polling interval.
+
 ### Page-cache accesses from short-lived threads
 
 Revision `2f44b18a70`, Debian 13.8 amd64, Linux 6.12.111. One persistent process opened independent file descriptions on a warmed ext4 file. Each new reader thread used a separate CPU and verified one byte per `pread` from its own pages. Establish the parent's baseline and verify a positive marker before measuring. A separate PID-filtered probe on `folio_mark_accessed` counted leader and reader events independently.
@@ -86,7 +102,7 @@ Worker CPU includes thread creation through join. At 15 threads, all 15 readersâ
 
 An earlier single-process cachestat test attached the released ring and the native process map to the same access hook. For 500,000 warmed reads, draining the released ring once per second delivered 18,724 of 500,198 observed events. A 100 ms drain delivered 150,301 of 500,208. Continuous drainage with a minimal C callback delivered 500,199 of 500,199. Use actual kernel hook counts when calibrating a new workload. [Earlier cachestat transport test](https://github.com/netdata/netdata/pull/25127)
 
-**Transport decision.** Keep native process maps for cachestat and socket on amd64 and arm64. Cachestat retains the released per-thread fallback on other architectures. The native maps aggregate in the kernel and do not need a queue entry for every operation. We skipped further arena comparisons for those two jobs after the fd and dcstat results. Their arena loss rates remain unmeasured. Revisit transport if a representative deployment shows map exhaustion, contention or excessive CPU. Continuous loss reporting for the native dcstat ring is a separate question.
+**Transport decision.** Keep native process maps for cachestat and socket on amd64 and arm64. Cachestat retains the released per-thread fallback on other architectures. The native maps aggregate in the kernel and do not need a queue entry for every operation. We skipped further arena comparisons for those two jobs after the fd and dcstat results. Their arena loss rates remain unmeasured. Revisit transport if a representative deployment shows map exhaustion, contention or excessive CPU. The native dcstat PID ring now reports failed reservations as `ebpf.dcstat_pid_ring_drops`.
 
 ## Recovery, framing and configuration
 
