@@ -213,10 +213,24 @@ func readExplainPlan(
 	if err != nil {
 		return nil, funcapi.InternalErrorResponse("%v", err)
 	}
-	if reason := plan.refusalReason(version); reason != "" {
+	if reason := planRefusal(plan.inspect(), version); reason != "" {
 		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reason)
 	}
 	return plan, nil
+}
+
+// planRefusal returns why a decoded generic plan is not shown, or "" when it may be shown.
+func planRefusal(in planInspection, version int) string {
+	switch {
+	case in.modifiesData:
+		return reasonModifiesData
+	case in.locksRows:
+		return reasonLocksRows
+	case version < pgVersion16 && in.removedSubplans:
+		return "PostgreSQL omitted partition scans during initialization, so the complete generic plan is unavailable"
+	default:
+		return ""
+	}
 }
 
 func releasePlanTransaction(ctx context.Context, conn PlanConn, timeout functionTimeout, version int) *funcapi.FunctionResponse {

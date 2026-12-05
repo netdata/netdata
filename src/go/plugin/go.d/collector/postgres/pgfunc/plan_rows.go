@@ -85,19 +85,26 @@ func (n *planNode) flag(key string) bool {
 	return b
 }
 
-// refusalReason checks the decoded plan before any rows are produced.
-func (p *explainPlan) refusalReason(version int) string {
-	var modifiesData, locksRows, prunedPartitions bool
+// planInspection holds the plan properties that decide whether the plan may be shown.
+type planInspection struct {
+	modifiesData    bool // a ModifyTable node
+	locksRows       bool // a LockRows node
+	removedSubplans bool // an Append or Merge Append node with "Subplans Removed" > 0
+}
+
+// inspect walks the decoded plan before any rows are produced.
+func (p *explainPlan) inspect() planInspection {
+	var in planInspection
 	var visit func(*planNode)
 	visit = func(n *planNode) {
 		switch n.text("Node Type") {
 		case "ModifyTable":
-			modifiesData = true
+			in.modifiesData = true
 		case "LockRows":
-			locksRows = true
+			in.locksRows = true
 		case "Append", "Merge Append":
-			if version < pgVersion16 && n.number("Subplans Removed") > 0 {
-				prunedPartitions = true
+			if n.number("Subplans Removed") > 0 {
+				in.removedSubplans = true
 			}
 		}
 		for _, child := range n.children {
@@ -105,17 +112,7 @@ func (p *explainPlan) refusalReason(version int) string {
 		}
 	}
 	visit(p.root)
-
-	switch {
-	case modifiesData:
-		return reasonModifiesData
-	case locksRows:
-		return reasonLocksRows
-	case prunedPartitions:
-		return "PostgreSQL omitted partition scans during initialization, so the complete generic plan is unavailable"
-	default:
-		return ""
-	}
+	return in
 }
 
 // planLabel identifies the node, its source and index, and its effective column qualifier.
