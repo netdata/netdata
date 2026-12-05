@@ -23,7 +23,7 @@ type genericPlan struct {
 	plan         *explain.Plan
 	version      int
 	planningRole string
-	path         planSearchPath
+	path         searchPathSetting
 	schemas      string
 }
 
@@ -33,14 +33,14 @@ type genericPlan struct {
 func (r *Router) planGeneric(
 	ctx context.Context,
 	timeout functionTimeout,
-	stmt *planStatement,
-	usedMetricsConnection bool,
+	stmt *viewStatement,
+	sharedMetricsConn bool,
 ) (*genericPlan, *funcapi.FunctionResponse) {
 	checkAdmission := func() *funcapi.FunctionResponse {
 		if resp := timeout.interruption(ctx, nil); resp != nil {
 			return resp
 		}
-		if usedMetricsConnection || !r.deps.PlanConnAllowed() {
+		if sharedMetricsConn || !r.deps.PlanConnAllowed() {
 			return funcapi.ErrorResponse(503, "Query Plan is reserving the connection for metrics collection. Retry when a separate connection is available.")
 		}
 		return nil
@@ -62,7 +62,7 @@ func (r *Router) planGeneric(
 	if resp := checkAdmission(); resp != nil {
 		return nil, resp
 	}
-	startup, resp := readPlanStartup(ctx, conn, timeout, stmt)
+	startup, resp := readTargetStartup(ctx, conn, timeout, stmt)
 	if resp != nil {
 		return nil, resp
 	}
@@ -77,12 +77,12 @@ func (r *Router) planGeneric(
 	}
 	// The recorded role may have been renamed since listing. Use the name resolved from its OID.
 	stmt.roleName = roleName
-	path, resp := statementSearchPath(ctx, conn, timeout, stmt, startup.version, startup.searchPath, startup.planningRole)
+	path, resp := resolveSearchPath(ctx, conn, timeout, stmt, startup.version, startup.searchPath, startup.planningRole)
 	if resp != nil {
 		return nil, resp
 	}
 	budget := timeout.duration.Milliseconds()
-	_, err = conn.Query(ctx, planSessionSQL,
+	_, err = conn.Query(ctx, planTransactionSettingsSQL,
 		strconv.FormatInt(max(budget, 1), 10), strconv.FormatInt(max(budget/2, 1), 10), path.value)
 	if err != nil {
 		return nil, timeout.queryError(ctx, err, "failed to configure the plan session")
@@ -100,7 +100,7 @@ func (r *Router) planGeneric(
 	if resp != nil {
 		return nil, resp
 	}
-	if resp := releasePlanTransaction(ctx, conn, timeout, startup.version); resp != nil {
+	if resp := endPlanTransaction(ctx, conn, timeout, startup.version); resp != nil {
 		return nil, resp
 	}
 	generic := &genericPlan{
@@ -113,43 +113,43 @@ func (r *Router) planGeneric(
 	return generic, nil
 }
 
-type planSessionStartup struct {
+type targetStartup struct {
 	version       int
-	searchPath    planSearchPath
+	searchPath    searchPathSetting
 	planningRole  string
 	databaseLabel string
 }
 
-// readPlanStartup verifies the database route and captures the original search_path before session setup.
-func readPlanStartup(
-	ctx context.Context, conn PlanConn, timeout functionTimeout, stmt *planStatement,
-) (planSessionStartup, *funcapi.FunctionResponse) {
+// readTargetStartup verifies the database route and captures the original search_path before session setup.
+func readTargetStartup(
+	ctx context.Context, conn PlanConn, timeout functionTimeout, stmt *viewStatement,
+) (targetStartup, *funcapi.FunctionResponse) {
 	if _, err := conn.SimpleQuery(ctx, utf8ClientEncodingSQL); err != nil {
-		return planSessionStartup{}, timeout.queryError(ctx, err, "setting the planning connection's client encoding")
+		return targetStartup{}, timeout.queryError(ctx, err, "setting the planning connection's client encoding")
 	}
 	row, err := conn.QueryRow(ctx, planStartupSQL)
 	if err != nil {
-		return planSessionStartup{}, timeout.verificationError(ctx, err,
+		return targetStartup{}, timeout.verificationError(ctx, err,
 			"failed to verify the planning connection for database %q (OID %d)", stmt.database, stmt.databaseOID)
 	}
 	// The path may be empty, and the version has its own diagnostic.
 	if len(row) != 7 || slices.Contains(row[2:], "") {
-		return planSessionStartup{}, funcapi.ErrorResponse(503,
+		return targetStartup{}, funcapi.ErrorResponse(503,
 			"incomplete startup information on the planning connection for database %q (OID %d)",
 			stmt.database, stmt.databaseOID)
 	}
 	targetName, targetOID, nameHex := row[4], row[5], row[6]
 	if targetOID != strconv.FormatUint(uint64(stmt.databaseOID), 10) {
-		return planSessionStartup{}, funcapi.ErrorResponse(503,
+		return targetStartup{}, funcapi.ErrorResponse(503,
 			"expected database %q (OID %d) but the planning connection reached %q (OID %s)",
 			stmt.database, stmt.databaseOID, targetName, targetOID)
 	}
 	version, err := strconv.Atoi(row[0])
 	if err != nil {
-		return planSessionStartup{}, funcapi.InternalErrorResponse("invalid plan server version %q", row[0])
+		return targetStartup{}, funcapi.InternalErrorResponse("invalid plan server version %q", row[0])
 	}
 	if resp := unsupportedPlanVersion(version); resp != nil {
-		return planSessionStartup{}, resp
+		return targetStartup{}, resp
 	}
 	// The same catalog name can render differently in two database encodings. Keep its listing
 	// label unless the name changed or only the target can supply a UTF8 label.
@@ -157,9 +157,9 @@ func readPlanStartup(
 	if nameHex != hex.EncodeToString([]byte(stmt.startupName)) || !utf8.ValidString(databaseLabel) {
 		databaseLabel = targetName
 	}
-	startup := planSessionStartup{
+	startup := targetStartup{
 		version:       version,
-		searchPath:    planSearchPath{value: row[1], source: row[2]},
+		searchPath:    searchPathSetting{value: row[1], source: row[2]},
 		planningRole:  row[3],
 		databaseLabel: databaseLabel,
 	}
@@ -199,7 +199,7 @@ func readExplainPlan(
 	return plan, nil
 }
 
-func releasePlanTransaction(ctx context.Context, conn PlanConn, timeout functionTimeout, version int) *funcapi.FunctionResponse {
+func endPlanTransaction(ctx context.Context, conn PlanConn, timeout functionTimeout, version int) *funcapi.FunctionResponse {
 	// A transaction pooler can release the backend as soon as ROLLBACK succeeds.
 	// Remove the named SQL statement while still pinned. Native EXPLAIN uses an unnamed protocol statement.
 	if version < pgVersion16 {
@@ -215,9 +215,9 @@ func releasePlanTransaction(ctx context.Context, conn PlanConn, timeout function
 
 const preparedPlanName = "netdata_query_plan"
 
-// planSessionSQL configures the plan transaction: the statement and lock timeouts in milliseconds, the statement's
-// search_path, the string syntax the statement check assumes, and generic plans for prepared statements.
-const planSessionSQL = `SELECT pg_catalog.set_config('statement_timeout', $1, true), pg_catalog.set_config('lock_timeout', $2, true), ` +
+// planTransactionSettingsSQL configures the plan transaction: the statement and lock timeouts in milliseconds, the
+// statement's search_path, the string syntax the statement check assumes, and generic plans for prepared statements.
+const planTransactionSettingsSQL = `SELECT pg_catalog.set_config('statement_timeout', $1, true), pg_catalog.set_config('lock_timeout', $2, true), ` +
 	`pg_catalog.set_config('standard_conforming_strings', 'on', true), pg_catalog.set_config('search_path', $3, true), ` +
 	`pg_catalog.set_config('plan_cache_mode', 'force_generic_plan', true)`
 
@@ -283,7 +283,7 @@ func planError(
 }
 
 // planHelp describes the plan: what it is, the statement, and what it was planned with.
-func planHelp(version int, stmt *planStatement, planningRole string, path planSearchPath, schemas string, plan *explain.Plan) string {
+func planHelp(version int, stmt *viewStatement, planningRole string, path searchPathSetting, schemas string, plan *explain.Plan) string {
 	route := "EXPLAIN (GENERIC_PLAN)"
 	if version < pgVersion16 {
 		route = "PREPARE with plan_cache_mode = force_generic_plan"

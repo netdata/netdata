@@ -12,11 +12,11 @@ import (
 type planRoleDecision string
 
 const (
-	reasonRolePrivilege   = "its role cannot assume the monitoring role, so planning it could run its code with more privileges"
-	reasonPlanAllRole     = "plan_all_statements needs a non-superuser monitoring role without server-file access; see the setup documentation"
-	reasonSwitchedMonitor = "default planning requires the monitoring login, session role and effective role to match"
-	reasonMissingPlanRole = "the recorded statement role no longer exists or its identity is unavailable"
-	reasonUnknownMonitor  = "could not establish the login, session and effective roles of the monitoring connection"
+	reasonRoleCannotAssume = "its role cannot assume the monitoring role, so planning it could run its code with more privileges"
+	reasonUnsafeWidening   = "plan_all_statements needs a non-superuser monitoring role without server-file access; see the setup documentation"
+	reasonSwitchedMonitor  = "default planning requires the monitoring login, session role and effective role to match"
+	reasonMissingPlanRole  = "the recorded statement role no longer exists or its identity is unavailable"
+	reasonUnknownMonitor   = "could not establish the login, session and effective roles of the monitoring connection"
 )
 
 func (decision planRoleDecision) reason() string {
@@ -24,11 +24,11 @@ func (decision planRoleDecision) reason() string {
 	case "allowed":
 		return ""
 	case "denied":
-		return reasonRolePrivilege
+		return reasonRoleCannotAssume
 	case "switched":
 		return reasonSwitchedMonitor
 	case "unsafe":
-		return reasonPlanAllRole
+		return reasonUnsafeWidening
 	case "missing":
 		return reasonMissingPlanRole
 	default:
@@ -99,7 +99,7 @@ func authorizePlanRole(
 	case "denied", "switched", "missing":
 		return "", funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", decision.reason())
 	case "unsafe":
-		return "", funcapi.ErrorResponse(503, "refusing to plan: %s. Check the monitoring login, session and effective roles", reasonPlanAllRole)
+		return "", funcapi.ErrorResponse(503, "refusing to plan: %s. Check the monitoring login, session and effective roles", reasonUnsafeWidening)
 	default:
 		return "", funcapi.UnavailableResponse(reasonUnknownMonitor)
 	}

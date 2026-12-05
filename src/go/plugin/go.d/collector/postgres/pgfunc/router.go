@@ -98,10 +98,10 @@ func Methods() []funcapi.FunctionConfig {
 
 // conn returns a connection for one request, or the response that reports why there is none.
 func (r *Router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, bool, *funcapi.FunctionResponse) {
-	conn, usingMetrics, err := r.deps.Conn(ctx)
+	conn, sharedMetricsConn, err := r.deps.Conn(ctx)
 	switch {
 	case err == nil:
-		return conn, usingMetrics, nil
+		return conn, sharedMetricsConn, nil
 	case errors.Is(err, ErrNotReady):
 		return nil, false, funcapi.UnavailableResponse("collector is still initializing, please retry in a few seconds")
 	default:

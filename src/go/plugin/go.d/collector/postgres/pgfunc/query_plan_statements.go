@@ -20,8 +20,8 @@ import (
 // insufficientPrivilegeText is what the statistics views show instead of another role's statement text.
 const insufficientPrivilegeText = "<insufficient privilege>"
 
-// planStatement is a statement of the statistics view that a plan request can name.
-type planStatement struct {
+// viewStatement is a statement of the statistics view that a plan request can name.
+type viewStatement struct {
 	rowID        string // the top-queries Row ID
 	text         string
 	database     string           // "" when the database was dropped
@@ -50,15 +50,15 @@ type statementIdentity struct {
 }
 
 // A provider row is a Top Queries row. A chart combines applications and clients of one statement.
-type statementScope int
+type statementGrouping int
 
 const (
-	providerRows statementScope = iota
-	chartedStatements
+	groupByRowID statementGrouping = iota
+	groupByChartIdentity
 )
 
-// statementSource reads the verified view using the transaction that holds its lock.
-type statementSource struct {
+// statsViewReader reads the verified view using the transaction that holds its lock.
+type statsViewReader struct {
 	tx         *sql.Tx
 	view       statsViewIdentity
 	statements string // provider rows grouped for the requested scope
@@ -66,11 +66,11 @@ type statementSource struct {
 	maxTextLen int
 	version    int
 	planAll    bool
-	recorded   recordedPlanSource
+	recorded   planRecorder
 }
 
 // These public columns share their SQL definitions with Top Queries.
-var planSourceColumns = []string{"rowId", "query", "database", "user", "totalTime"}
+var sharedStatementColumns = []string{"rowId", "query", "database", "user", "totalTime"}
 
 // openStatementSource detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
 func (r *Router) openStatementSource(
@@ -78,8 +78,8 @@ func (r *Router) openStatementSource(
 	tx *sql.Tx,
 	timeout functionTimeout,
 	version int,
-	scope statementScope,
-) (*statementSource, *funcapi.FunctionResponse) {
+	scope statementGrouping,
+) (*statsViewReader, *funcapi.FunctionResponse) {
 	locked, resp := lockStatsView(ctx, tx, timeout)
 	if resp != nil {
 		return nil, resp
@@ -94,9 +94,9 @@ func (r *Router) openStatementSource(
 		return nil, funcapi.UnavailableResponse(err.Error())
 	}
 	cols := slices.DeleteFunc(available, func(col statementColumn) bool {
-		return !slices.Contains(planSourceColumns, col.Name)
+		return !slices.Contains(sharedStatementColumns, col.Name)
 	})
-	if len(cols) != len(planSourceColumns) {
+	if len(cols) != len(sharedStatementColumns) {
 		return nil, funcapi.InternalErrorResponse("%s lacks the columns a plan request reads", src.name)
 	}
 
@@ -104,12 +104,16 @@ func (r *Router) openStatementSource(
 	cols = append(cols,
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "roleOID"}, agg: aggKey, src: "userid"},
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "databaseOID"}, agg: aggCatalog, expr: "d.oid"},
-		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "startupName"}, agg: aggCatalog, expr: databaseStartupBytesSQL},
+		statementColumn{
+			ColumnMeta: funcapi.ColumnMeta{Name: "startupName"},
+			agg:        aggCatalog,
+			expr:       databaseStartupBytesSQL,
+		},
 		// Plan capture looks statements up by the pg_stat_statements identity its charts use.
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "statementDBID"}, agg: aggKey, src: "dbid"},
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "queryID"}, agg: aggKey, src: "queryid"},
 	)
-	source := &statementSource{
+	source := &statsViewReader{
 		tx:      tx,
 		view:    locked,
 		version: version,
@@ -139,12 +143,12 @@ func (r *Router) openStatementSource(
 	if source.recorded, err = detectRecordedPlans(ctx, tx, src, view); err != nil {
 		return nil, timeout.queryError(ctx, err, "failed to detect recorded plans")
 	}
-	if col, ok := source.recorded.countColumn(); ok {
+	if col, ok := source.recorded.planCountColumn(); ok {
 		cols = append(cols, col)
 	}
 	keys := identityKeys(view)
 	var fromSuffix string
-	if scope == chartedStatements {
+	if scope == groupByChartIdentity {
 		keys = []string{"dbid", "userid", "queryid"}
 		fromSuffix = captureIdentityJoin
 		// PG12/13 chart the whole triple. Since PG14 only top-level statements can be ranked.
@@ -184,22 +188,23 @@ func pgsmTextLimit(ctx context.Context, db Queryer) (int, error) {
 }
 
 // rankedStatements returns the statements with the largest total execution time.
-func (s *statementSource) rankedStatements(ctx context.Context, limit int) ([]planStatement, error) {
+func (s *statsViewReader) rankedStatements(ctx context.Context, limit int) ([]viewStatement, error) {
 	inner := rankStatementsSQL(s.statements, "totalTime", limit)
 	preview := fmt.Sprintf(`pg_catalog.left(s."query", %d)`, maxQueryTextLength)
 	// Compare lengths on the server, before client encoding conversion.
-	query := s.verifiedRowsSQL(inner, preview, `pg_catalog.octet_length(p.text) < pg_catalog.octet_length(s."query")`)
+	textCut := `pg_catalog.octet_length(p.text) < pg_catalog.octet_length(s."query")`
+	query := s.verifiedStatementsSQL(inner, preview, textCut)
 	return s.readStatements(ctx, query+` ORDER BY s."totalTime" DESC NULLS LAST`)
 }
 
 // statementsByID returns the current full rows from the same verified source as the ranking.
-func (s *statementSource) statementsByID(ctx context.Context, ids []string) (map[string]planStatement, error) {
+func (s *statsViewReader) statementsByID(ctx context.Context, ids []string) (map[string]viewStatement, error) {
 	inner := `SELECT * FROM (` + s.statements + `) s WHERE s."rowId" = ANY($3::pg_catalog.text[])`
-	rows, err := s.readStatements(ctx, s.verifiedRowsSQL(inner, `s."query"`, "false"), ids)
+	rows, err := s.readStatements(ctx, s.verifiedStatementsSQL(inner, `s."query"`, "false"), ids)
 	if err != nil {
 		return nil, err
 	}
-	found := make(map[string]planStatement, len(rows))
+	found := make(map[string]viewStatement, len(rows))
 	for _, row := range rows {
 		found[row.rowID] = row
 	}
@@ -208,7 +213,7 @@ func (s *statementSource) statementsByID(ctx context.Context, ids []string) (map
 
 var errStatsViewChanged = errors.New("statistics view membership or access changed")
 
-func (s *statementSource) readError(ctx context.Context, timeout functionTimeout, err error, operation string) *funcapi.FunctionResponse {
+func (s *statsViewReader) readError(ctx context.Context, timeout functionTimeout, err error, operation string) *funcapi.FunctionResponse {
 	if ctx.Err() == nil {
 		qualified := s.view.qualifiedView()
 		if errors.Is(err, errStatsViewChanged) {
@@ -231,8 +236,8 @@ func (s *statementSource) readError(ctx context.Context, timeout functionTimeout
 }
 
 // Both the ranked preview and the full lookup verify membership and access in the same statement that reads the text.
-func (s *statementSource) verifiedRowsSQL(inner, textExpr, previewOnly string) string {
-	plansCTE, plansJoin, plansCount := s.recorded.listingCount()
+func (s *statsViewReader) verifiedStatementsSQL(inner, textExpr, previewOnly string) string {
+	plansCTE, plansJoin, plansCount := s.recorded.planCountSQL()
 	return verifiedStatsReadSQL + ", " + monitorRolesCTE + plansCTE + ` SELECT s."rowId", p.text, s."database", s."user", pg_catalog.octet_length(s."query"),
 		` + planRoleDecisionSQL(s.version, s.planAll) + `,
 		s."roleOID", s."databaseOID", s."startupName", verified.ok, s."unsupportedEncoding", ` + previewOnly + `, ` + plansCount + `,
@@ -241,7 +246,7 @@ func (s *statementSource) verifiedRowsSQL(inner, textExpr, previewOnly string) s
 		CROSS JOIN LATERAL (SELECT CASE WHEN s."databaseOID" IS NOT NULL AND s."unsupportedEncoding" IS NULL THEN ` + textExpr + ` END AS text) p`
 }
 
-func (s *statementSource) readStatements(ctx context.Context, query string, lookupArgs ...any) ([]planStatement, error) {
+func (s *statsViewReader) readStatements(ctx context.Context, query string, lookupArgs ...any) ([]viewStatement, error) {
 	args := append([]any{s.view.extensionOID, s.view.viewOID}, lookupArgs...)
 	rows, err := s.tx.QueryContext(ctx, query, args...)
 	if err != nil {
@@ -249,7 +254,7 @@ func (s *statementSource) readStatements(ctx context.Context, query string, look
 	}
 	defer func() { _ = rows.Close() }()
 
-	var found []planStatement
+	var found []viewStatement
 	for rows.Next() {
 		var id, text, database, startupName, user, unsupportedEncoding sql.NullString
 		var partial sql.NullBool
@@ -269,7 +274,7 @@ func (s *statementSource) readStatements(ctx context.Context, query string, look
 		if !id.Valid { // The verified view has no matching statement.
 			continue
 		}
-		stmt := planStatement{
+		stmt := viewStatement{
 			rowID:       id.String,
 			text:        text.String,
 			database:    database.String,
@@ -298,7 +303,7 @@ func (s *statementSource) readStatements(ctx context.Context, query string, look
 		case unsupportedEncoding.Valid:
 			stmt.refusal = fmt.Sprintf("pg_stat_monitor recorded its text in %s, which differs from the listing database encoding", unsupportedEncoding.String)
 		default:
-			if err := s.check(ctx, &stmt); err != nil {
+			if err := s.classifyText(ctx, &stmt); err != nil {
 				return nil, err
 			}
 		}
@@ -307,7 +312,7 @@ func (s *statementSource) readStatements(ctx context.Context, query string, look
 	return found, rows.Err()
 }
 
-func (s *statementSource) check(ctx context.Context, stmt *planStatement) error {
+func (s *statsViewReader) classifyText(ctx context.Context, stmt *viewStatement) error {
 	var err error
 	switch {
 	case stmt.text == insufficientPrivilegeText:
@@ -345,21 +350,22 @@ const captureIdentityJoin = `JOIN ROWS FROM (pg_catalog.unnest($3::pg_catalog.te
     AND s.queryid OPERATOR(pg_catalog.=) k.queryid::pg_catalog.int8`
 
 // statementsByIdentity reads one statement per chart across its eligible provider rows.
-func (s *statementSource) statementsByIdentity(
+func (s *statsViewReader) statementsByIdentity(
 	ctx context.Context,
 	ids []statementIdentity,
-) (map[statementIdentity]planStatement, error) {
+) (map[statementIdentity]viewStatement, error) {
 	dbids, roles, queryIDs := make([]string, len(ids)), make([]string, len(ids)), make([]string, len(ids))
 	for i, id := range ids {
 		dbids[i] = strconv.FormatUint(uint64(id.databaseOID), 10)
 		roles[i] = strconv.FormatUint(uint64(id.roleOID), 10)
 		queryIDs[i] = strconv.FormatInt(id.queryID, 10)
 	}
-	rows, err := s.readStatements(ctx, s.verifiedRowsSQL(s.statements, `s."query"`, "false"), dbids, roles, queryIDs)
+	query := s.verifiedStatementsSQL(s.statements, `s."query"`, "false")
+	rows, err := s.readStatements(ctx, query, dbids, roles, queryIDs)
 	if err != nil {
 		return nil, err
 	}
-	found := make(map[statementIdentity]planStatement, len(rows))
+	found := make(map[statementIdentity]viewStatement, len(rows))
 	for _, row := range rows {
 		found[row.identity] = row
 	}

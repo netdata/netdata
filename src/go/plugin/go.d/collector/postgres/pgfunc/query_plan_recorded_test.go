@@ -221,7 +221,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 		},
 		"auto shows the recorded plan of a statement whose role Netdata cannot assume": {
 			stmt:         roleDenied,
-			recordedOnly: reasonRolePrivilege,
+			recordedOnly: reasonRoleCannotAssume,
 			plans:        onePlan,
 			status:       200,
 			wantRows:     explain.ParseText(indexOnly),
@@ -544,12 +544,12 @@ func TestFuncQueryPlan_InvalidPlanChoice(t *testing.T) {
 
 func TestRecordedPlanLabel(t *testing.T) {
 	tests := map[string]struct {
-		plan recordedPlan
+		plan recordedPlanSummary
 		kind recordedPlanKind
 		want string
 	}{
 		"pg_stat_monitor plan": {
-			plan: recordedPlan{
+			plan: recordedPlanSummary{
 				id:        "-42",
 				calls:     35,
 				totalTime: 7,
@@ -557,12 +557,12 @@ func TestRecordedPlanLabel(t *testing.T) {
 				firstLine: "Index Only Scan using p3_orders_customer on p3_orders",
 				allTime:   10,
 			},
-			kind: recordedPlansPgStatMonitor,
+			kind: pgStatMonitorRecorder,
 			want: "Plan -42: Index Only Scan using p3_orders_customer on p3_orders · 35 calls · 0.200 ms mean · " +
 				"70% of recorded time · latest bucket started 2026-12-04 10:20 UTC",
 		},
 		"Aurora plan with one call and a small share": {
-			plan: recordedPlan{
+			plan: recordedPlanSummary{
 				id:        "7",
 				calls:     1,
 				totalTime: 0.5,
@@ -570,7 +570,7 @@ func TestRecordedPlanLabel(t *testing.T) {
 				firstLine: "Update on p3_orders  (cost=0.29..8.47 rows=0 width=0)",
 				allTime:   100,
 			},
-			kind: recordedPlansAurora,
+			kind: auroraRecorder,
 			want: "Plan 7: Update on p3_orders · 1 call · 0.500 ms mean · <1% of recorded time · captured 2026-12-04 10:20 UTC",
 		},
 	}

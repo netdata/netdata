@@ -14,10 +14,10 @@ import (
 )
 
 type testDeps struct {
-	db           *sql.DB
-	connect      func(ctx context.Context, database string) (PlanConn, error)
-	planAllowed  func() bool
-	usingMetrics bool
+	db                *sql.DB
+	connect           func(ctx context.Context, database string) (PlanConn, error)
+	planAllowed       func() bool
+	sharedMetricsConn bool
 }
 
 func (d testDeps) PlanConnAllowed() bool {
@@ -29,11 +29,11 @@ func (d testDeps) Conn(ctx context.Context) (*sql.Conn, bool, error) {
 		return nil, false, ErrNotReady
 	}
 	conn, err := d.db.Conn(ctx)
-	return conn, d.usingMetrics, err
+	return conn, d.sharedMetricsConn, err
 }
 
 func (d testDeps) PrivateConn(ctx context.Context) (*sql.Conn, error) {
-	if d.usingMetrics {
+	if d.sharedMetricsConn {
 		return nil, ErrMetricsReserved
 	}
 	conn, _, err := d.Conn(ctx)

@@ -48,21 +48,21 @@ type CaptureRound struct {
 // rounds.
 type PlanCapture struct {
 	router *Router
-	states map[statementIdentity]*captureState
+	states map[statementIdentity]*statementCapture
 }
 
 // NewPlanCapture creates independent capture state using this job's planning configuration and connections.
 func (r *Router) NewPlanCapture() *PlanCapture {
 	return &PlanCapture{
 		router: r,
-		states: make(map[statementIdentity]*captureState),
+		states: make(map[statementIdentity]*statementCapture),
 	}
 }
 
-// captureState is what capture remembers about one statement between rounds. A statement out of the charts keeps
+// statementCapture is what capture remembers about one statement between rounds. A statement out of the charts keeps
 // its last comparison and recent event times while an event younger than planConfirmInterval holds back another. A
 // statement back in the charts gets no event its plans already had.
-type captureState struct {
+type statementCapture struct {
 	source string // the plan source this state belongs to
 
 	failures int // consecutive failed rounds
@@ -72,8 +72,8 @@ type captureState struct {
 	lastSingle string                     // sole fingerprint in the previous nonempty interval, empty if there were several
 
 	// Recorded plans.
-	plans map[string]capturedPlanState // by engine plan ID, as the last read returned them; nil before the first
-	texts map[string]capturedPlanText  // by fingerprint of the plans last read, the text of a plan with it
+	plans map[string]knownPlan       // by engine plan ID, as the last read returned them; nil before the first
+	texts map[string]fingerprintText // by fingerprint of the plans last read, the text of a plan with it
 }
 
 type planEventKey struct {
@@ -81,7 +81,7 @@ type planEventKey struct {
 }
 
 // observe advances the comparison once for the whole nonempty interval. A mixed interval has no sole plan.
-func (st *captureState) observe(single string) (event, previous string) {
+func (st *statementCapture) observe(single string) (event, previous string) {
 	previous = st.lastSingle
 	st.lastSingle = single
 	if previous != "" && single != "" && previous != single {
@@ -91,12 +91,12 @@ func (st *captureState) observe(single string) (event, previous string) {
 }
 
 // resetReads discards retry and provider state when the source changes or a statement leaves the charts.
-func (st *captureState) resetReads() {
+func (st *statementCapture) resetReads() {
 	st.failures, st.skip = 0, 0
 	st.plans, st.texts = nil, nil
 }
 
-type capturedPlanState struct {
+type knownPlan struct {
 	fingerprint string
 	activity    planActivity
 }
@@ -115,7 +115,7 @@ func (a planActivity) advancedSince(previous planActivity) bool {
 	return a.calls > previous.calls || a.latestCalls > previous.latestCalls || a.seen.After(previous.seen)
 }
 
-type capturedPlanText struct {
+type fingerprintText struct {
 	planID    string
 	text      string
 	truncated bool
@@ -203,18 +203,18 @@ func (s CaptureStatement) identity() statementIdentity {
 	}
 }
 
-// captureWork is a statement found in the statistics view, with its recorded plans when the provider records them.
-type captureWork struct {
+// captureCandidate is a statement found in the statistics view, with its recorded plans when the provider records them.
+type captureCandidate struct {
 	id       statementIdentity
-	stmt     planStatement
-	source   recordedPlanSource
-	recorded []capturedPlan // read for statements with recorded plans
-	readErr  error          // reading the recorded plans failed
+	stmt     viewStatement
+	source   planRecorder
+	recorded []recordedPlanSnapshot // read for statements with recorded plans
+	readErr  error                  // reading the recorded plans failed
 }
 
 // readRound reads the due statements, and the recorded plans of those that have them, in one statistics read that
 // it releases before any planning connection opens.
-func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([]captureWork, string, error) {
+func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([]captureCandidate, string, error) {
 	timeout := p.router.cfg.queryPlanTimeout()
 	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
 	defer cancel()
@@ -231,7 +231,7 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 		return nil, "", fmt.Errorf("opening the statistics view: %s", resp.Message)
 	}
 	defer read.close()
-	source, resp := p.router.openListingSource(ctx, read.tx, timeout, chartedStatements)
+	source, resp := p.router.openListingSource(ctx, read.tx, timeout, groupByChartIdentity)
 	if resp != nil {
 		return nil, "", fmt.Errorf("opening the statistics view: %s", resp.Message)
 	}
@@ -239,14 +239,14 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 	if err != nil {
 		return nil, "", fmt.Errorf("reading the charted statements: %w", err)
 	}
-	var work []captureWork
+	var work []captureCandidate
 	var readFailed bool
 	for _, id := range due {
 		stmt, ok := found[id]
 		if !ok {
 			continue // not in the view now: no event
 		}
-		item := captureWork{
+		item := captureCandidate{
 			id:     id,
 			stmt:   stmt,
 			source: source.recorded,
@@ -262,7 +262,7 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 			if st != nil && st.source == source.recorded.planSource() {
 				known = slices.Sorted(maps.Keys(st.plans))
 			}
-			item.recorded, item.readErr = source.readCapturePlans(ctx, id, known)
+			item.recorded, item.readErr = source.readIdentityPlans(ctx, id, known)
 			readFailed = item.readErr != nil
 		}
 		work = append(work, item)
@@ -276,7 +276,7 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 func (p *PlanCapture) capture(
 	ctx context.Context,
 	now time.Time,
-	item captureWork,
+	item captureCandidate,
 	write func(PlanEvent) error,
 ) (status int, reserved bool) {
 	source := PlanSourceGeneric
@@ -285,7 +285,7 @@ func (p *PlanCapture) capture(
 	}
 	st := p.states[item.id]
 	if st == nil {
-		st = &captureState{written: make(map[planEventKey]time.Time)}
+		st = &statementCapture{written: make(map[planEventKey]time.Time)}
 		p.states[item.id] = st
 	}
 	if st.source != source {
@@ -298,7 +298,7 @@ func (p *PlanCapture) capture(
 		status = 503
 	case source != PlanSourceGeneric:
 		p.recordedEvents(now, st, item, write)
-	case item.stmt.listingReason() != "":
+	case item.stmt.refusalReason() != "":
 		// No planning connection was opened. The next ranking may have a server-recorded plan.
 		st.failures = 0
 		return 400, false
@@ -327,8 +327,8 @@ func (p *PlanCapture) capture(
 func (p *PlanCapture) genericEvent(
 	ctx context.Context,
 	now time.Time,
-	st *captureState,
-	item captureWork,
+	st *statementCapture,
+	item captureCandidate,
 	write func(PlanEvent) error,
 ) int {
 	timeout := p.router.cfg.queryPlanTimeout()
@@ -360,17 +360,22 @@ func (p *PlanCapture) genericEvent(
 }
 
 // recordedEvents groups the plans used since the previous round before classifying their events.
-func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captureWork, write func(PlanEvent) error) {
+func (p *PlanCapture) recordedEvents(
+	now time.Time,
+	st *statementCapture,
+	item captureCandidate,
+	write func(PlanEvent) error,
+) {
 	first := st.plans == nil
 	// The texts of the fingerprints of the plans read now: a plan ID read again later brings its text again.
-	texts := make(map[string]capturedPlanText)
+	texts := make(map[string]fingerprintText)
 	type inUse struct {
 		fingerprint string
-		text        *capturedPlanText // of the plan with the most time among those in use, when read now
+		text        *fingerprintText // of the plan with the most time among those in use, when read now
 	}
 	var order []*inUse
 	byFingerprint := make(map[string]*inUse)
-	plans := make(map[string]capturedPlanState, len(item.recorded))
+	plans := make(map[string]knownPlan, len(item.recorded))
 	type planStats struct {
 		calls     int64
 		totalTime float64
@@ -379,18 +384,18 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 
 	for _, plan := range item.recorded { // ranked by total time
 		state, known := st.plans[plan.id]
-		var read *capturedPlanText
+		var read *fingerprintText
 		if !known || plan.hasText {
 			text := plan.text
-			truncated := item.source.kind == recordedPlansPgStatMonitor && plan.textBytes >= explain.PgsmPlanTextLimit
-			if item.source.kind == recordedPlansPgStatMonitor {
+			truncated := item.source.kind == pgStatMonitorRecorder && plan.textBytes >= explain.PgsmPlanTextLimit
+			if item.source.kind == pgStatMonitorRecorder {
 				text = explain.PgsmFingerprintText(text, truncated)
 			}
 			fingerprint := explain.Fingerprint(explain.ParseText(text))
 			if fingerprint == "" {
 				continue // nothing complete to fingerprint
 			}
-			read = &capturedPlanText{
+			read = &fingerprintText{
 				planID:    plan.id,
 				text:      plan.text,
 				truncated: truncated,
@@ -402,7 +407,7 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 		}
 		used := false
 		switch {
-		case first && item.source.kind == recordedPlansAurora:
+		case first && item.source.kind == auroraRecorder:
 			// Aurora keeps plans and their statistics until a reset, so the plan with the most time may be one no
 			// longer in use: the first read is the baseline.
 		case first:
@@ -475,7 +480,7 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 
 // newPlanEvent completes an event with the statement and a message that names the event, the root node and the
 // fingerprint.
-func newPlanEvent(now time.Time, stmt *planStatement, id statementIdentity, ev PlanEvent, root string) PlanEvent {
+func newPlanEvent(now time.Time, stmt *viewStatement, id statementIdentity, ev PlanEvent, root string) PlanEvent {
 	ev.Time = now
 	ev.Database = stmt.database
 	ev.User = stmt.roleName

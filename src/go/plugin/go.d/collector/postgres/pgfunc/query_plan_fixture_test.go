@@ -72,7 +72,7 @@ func (c *fakePlanConn) do(kind, query string, args []string) ([]string, error) {
 		return []string{c.schemas}, nil
 	case strings.Contains(query, "cardinality(parameter_types)"):
 		return []string{c.params}, nil
-	case query == planSessionSQL:
+	case query == planTransactionSettingsSQL:
 		return []string{"1000"}, nil
 	}
 	return nil, nil

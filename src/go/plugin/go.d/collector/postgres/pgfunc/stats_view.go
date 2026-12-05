@@ -47,24 +47,24 @@ const catalogSearchPathSQL = "SET LOCAL search_path TO pg_catalog, pg_temp"
 const utf8ClientEncodingSQL = "SET LOCAL client_encoding TO UTF8"
 
 type statsRead struct {
-	conn         *sql.Conn
-	tx           *sql.Tx
-	usingMetrics bool
+	conn              *sql.Conn
+	tx                *sql.Tx
+	sharedMetricsConn bool
 }
 
 func (r *Router) beginStatsRead(ctx context.Context, timeout functionTimeout) (*statsRead, *funcapi.FunctionResponse) {
-	conn, usingMetrics, resp := r.conn(ctx, timeout)
+	conn, sharedMetricsConn, resp := r.conn(ctx, timeout)
 	if resp != nil {
 		return nil, resp
 	}
-	return beginStatsReadOn(ctx, conn, usingMetrics, timeout)
+	return beginStatsReadOn(ctx, conn, sharedMetricsConn, timeout)
 }
 
 // beginStatsReadOn starts a statistics read on conn, which it closes when the read cannot start.
 func beginStatsReadOn(
 	ctx context.Context,
 	conn *sql.Conn,
-	usingMetrics bool,
+	sharedMetricsConn bool,
 	timeout functionTimeout,
 ) (*statsRead, *funcapi.FunctionResponse) {
 	// The catalog check after LOCK must see commits that occurred while waiting for the lock.
@@ -73,7 +73,7 @@ func beginStatsReadOn(
 		_ = conn.Close()
 		return nil, timeout.queryError(ctx, err, "starting the query statistics transaction")
 	}
-	read := &statsRead{conn: conn, tx: tx, usingMetrics: usingMetrics}
+	read := &statsRead{conn: conn, tx: tx, sharedMetricsConn: sharedMetricsConn}
 	if _, err := tx.ExecContext(ctx, catalogSearchPathSQL); err != nil {
 		read.close()
 		return nil, timeout.queryError(ctx, err, "setting the query statistics search path")

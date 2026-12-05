@@ -14,7 +14,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 )
 
-type planSearchPath struct {
+type searchPathSetting struct {
 	value  string
 	source string
 }
@@ -36,17 +36,17 @@ LIMIT 1`
 // Read after set_config, under the statement's path. JSON preserves the order and quotes each schema name.
 const effectiveSchemasSQL = `SELECT pg_catalog.array_to_json(pg_catalog.current_schemas(true))::pg_catalog.text`
 
-func statementSearchPath(
-	ctx context.Context, conn PlanConn, timeout functionTimeout, stmt *planStatement,
-	version int, startup planSearchPath, monitor string,
-) (planSearchPath, *funcapi.FunctionResponse) {
-	var path planSearchPath
+func resolveSearchPath(
+	ctx context.Context, conn PlanConn, timeout functionTimeout, stmt *viewStatement,
+	version int, startup searchPathSetting, monitor string,
+) (searchPathSetting, *funcapi.FunctionResponse) {
+	var path searchPathSetting
 	row, err := conn.QueryRow(ctx, searchPathSQL, strconv.FormatUint(uint64(stmt.roleOID), 10))
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		switch startup.source {
 		case "default", "configuration file", "command line":
-			path = planSearchPath{value: startup.value, source: "server " + startup.source}
+			path = searchPathSetting{value: startup.value, source: "server " + startup.source}
 		default:
 			return path, funcapi.ErrorResponse(400, "cannot determine the search_path for role %q in database %q from shared defaults "+
 				"(planning connection source: %s). Set search_path for the application role or database", stmt.roleName, stmt.database, startup.source)
@@ -56,7 +56,7 @@ func statementSearchPath(
 	case len(row) != 2 || row[1] == "":
 		return path, funcapi.InternalErrorResponse("the plan connection returned an incomplete search_path setting")
 	default:
-		path = planSearchPath{value: row[0], source: row[1]}
+		path = searchPathSetting{value: row[0], source: row[1]}
 	}
 
 	expanded, ok := replaceUserInSearchPath(path.value, stmt.roleName, monitor, version)

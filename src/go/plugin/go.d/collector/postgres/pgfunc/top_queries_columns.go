@@ -93,7 +93,7 @@ var topQueriesColumns = []statementColumn{
 	{ColumnMeta: funcapi.ColumnMeta{Name: "bucketStartTime", Tooltip: "Oldest Bucket Start Time", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortDescending, Sortable: true, Visible: false}, sources: []string{"bucket_start_time"}, agg: aggOldestBucket},
 }
 
-// topQueriesChartGroups defines chart groupings for columns. These are applied at runtime via decorateTopQueriesColumns.
+// topQueriesChartGroups defines chart groupings for columns. decorateTopQueriesColumns applies them at runtime.
 var topQueriesChartGroups = []struct {
 	key          string
 	title        string

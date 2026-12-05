@@ -44,7 +44,7 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			fixture: "pg17_generic_join.json",
 			wantCalls: append(targetRoleCalls(170002, false, "10"), []planCall{
 				{kind: "row", sql: searchPathSQL, args: []string{"10"}},
-				{kind: "query", sql: planSessionSQL, args: []string{"1000", "500", `"app", public`}},
+				{kind: "query", sql: planTransactionSettingsSQL, args: []string{"1000", "500", `"app", public`}},
 				{kind: "row", sql: effectiveSchemasSQL},
 				{kind: "parse", sql: "PREPARE netdata_query_plan AS " + joinText},
 				{kind: "simple", sql: "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) " + joinText},
@@ -58,7 +58,7 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			params:  "2",
 			wantCalls: append(targetRoleCalls(130016, false, "10"), []planCall{
 				{kind: "row", sql: searchPathSQL, args: []string{"10"}},
-				{kind: "query", sql: planSessionSQL, args: []string{"1000", "500", `"app", public`}},
+				{kind: "query", sql: planTransactionSettingsSQL, args: []string{"1000", "500", `"app", public`}},
 				{kind: "row", sql: effectiveSchemasSQL},
 				{kind: "query", sql: "PREPARE netdata_query_plan AS " + joinText},
 				{kind: "query", sql: preparedParamsSQL, args: []string{"netdata_query_plan"}},
@@ -275,7 +275,7 @@ func TestFuncQueryPlan_MetricsPriority(t *testing.T) {
 func TestFuncQueryPlan_SharedListing(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	deps := pt.router.deps.(testDeps)
-	deps.usingMetrics = true // The listing borrowed metrics, but the live policy now allows a plan.
+	deps.sharedMetricsConn = true // The listing borrowed metrics, but the live policy now allows a plan.
 	pt.router.deps = deps
 	for _, tc := range []struct {
 		req    funcapi.RawMethodRequest
@@ -422,13 +422,13 @@ func TestPlanHelp_Settings(t *testing.T) {
 		"work_mem":"64MB","plan_cache_mode":"force_generic_plan","search_path":"app, public","enable_seqscan":"off"
 	}}]`))
 	require.NoError(t, err)
-	stmt := &planStatement{
+	stmt := &viewStatement{
 		text:     "SELECT 1",
 		database: "shop",
 		roleName: "app",
 	}
 
-	help := planHelp(170002, stmt, "monitor", planSearchPath{value: `"app", public`, source: "role"}, `["pg_catalog","app","public"]`, plan)
+	help := planHelp(170002, stmt, "monitor", searchPathSetting{value: `"app", public`, source: "role"}, `["pg_catalog","app","public"]`, plan)
 	assert.Contains(t, help, `search_path: "app", public. Source: role. Effective schemas: ["pg_catalog","app","public"].`)
 	assert.Contains(t, help, "Planner settings that differ from their defaults: enable_seqscan = off, work_mem = 64MB.")
 }

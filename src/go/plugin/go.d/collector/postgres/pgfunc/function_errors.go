@@ -53,7 +53,8 @@ func (t functionTimeout) interruption(ctx context.Context, err error) *funcapi.F
 // timedOut is the response to a query stopped by the Function timeout or the request deadline.
 func (t functionTimeout) timedOut() *funcapi.FunctionResponse {
 	return funcapi.ErrorResponse(504,
-		"query timed out: the Function timeout is %s (%s), but the request deadline may be shorter", t.duration, t.option)
+		"query timed out: the Function timeout is %s (%s), but the request deadline may be shorter",
+		t.duration, t.option)
 }
 
 // An unverifiable target is unavailable. Preserve the shared cancellation and timeout responses.

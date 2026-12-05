@@ -37,15 +37,15 @@ func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
 			previewDecision: "allowed", targetRow: []string{"unsafe", "app"}, wantStatus: 503,
 		},
 		{
-			name: "negative preview checks target and refuses", previewReason: reasonRolePrivilege,
+			name: "negative preview checks target and refuses", previewReason: reasonRoleCannotAssume,
 			previewDecision: "denied", targetRow: []string{"denied", "app"}, wantStatus: 400,
 		},
 		{
-			name: "negative preview checks target and can plan", previewReason: reasonRolePrivilege,
+			name: "negative preview checks target and can plan", previewReason: reasonRoleCannotAssume,
 			previewDecision: "denied", targetRow: []string{"allowed", "renamed"}, wantStatus: 200,
 		},
 		{
-			name: "unsafe preview checks target and can plan", widen: true, previewReason: reasonPlanAllRole,
+			name: "unsafe preview checks target and can plan", widen: true, previewReason: reasonUnsafeWidening,
 			previewDecision: "unsafe", targetRow: []string{"allowed", "app"}, wantStatus: 200,
 		},
 		{

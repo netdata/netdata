@@ -90,7 +90,7 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
 	defer cancel()
 
-	selection, resp := f.readPlanSelection(ctx, timeout, req.Info, rowID, choice)
+	selection, resp := f.resolveRequest(ctx, timeout, req.Info, rowID, choice)
 	if resp != nil {
 		return resp
 	}
@@ -100,7 +100,7 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 	case selection.recorded != nil:
 		resp = recordedPlanResponse(selection)
 	default:
-		resp = f.explain(ctx, timeout, selection)
+		resp = f.genericPlanResponse(ctx, timeout, selection)
 		if resp.Status != 200 {
 			return resp
 		}
@@ -110,22 +110,22 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 	return resp
 }
 
-// readPlanSelection reads the server version, the statement selector and, for a data request, the requested
+// resolveRequest reads the server version, the statement selector and, for a data request, the requested
 // statement and its recorded plans. It releases its connection before returning, so a plan request holds one
 // connection at a time.
-func (f *funcQueryPlan) readPlanSelection(
+func (f *funcQueryPlan) resolveRequest(
 	ctx context.Context,
 	timeout functionTimeout,
 	info bool,
 	rowID string,
 	choice string,
-) (*planSelection, *funcapi.FunctionResponse) {
+) (*queryPlanRequest, *funcapi.FunctionResponse) {
 	read, resp := f.router.beginStatsRead(ctx, timeout)
 	if resp != nil {
 		return nil, resp
 	}
 	defer read.close()
-	source, resp := f.router.openListingSource(ctx, read.tx, timeout, providerRows)
+	source, resp := f.router.openListingSource(ctx, read.tx, timeout, groupByRowID)
 	if resp != nil {
 		return nil, resp
 	}
@@ -134,18 +134,18 @@ func (f *funcQueryPlan) readPlanSelection(
 	if err != nil {
 		return nil, source.readError(ctx, timeout, err, "failed to list statements")
 	}
-	selection := &planSelection{
-		options:               make([]funcapi.ParamOption, len(listed)),
-		usedMetricsConnection: read.usingMetrics,
-		recordedSource:        source.recorded,
+	selection := &queryPlanRequest{
+		options:           make([]funcapi.ParamOption, len(listed)),
+		sharedMetricsConn: read.sharedMetricsConn,
+		recordedSource:    source.recorded,
 	}
 	for i, stmt := range listed {
-		selection.options[i] = stmt.option(stmt.listingReason())
+		selection.options[i] = stmt.option(stmt.refusalReason())
 	}
 	if info {
 		return selection, nil
 	}
-	filter := statementFilter{acceptRecorded: choice != planChoiceGeneric}
+	filter := selectionRule{acceptRecorded: choice != planChoiceGeneric}
 	if rowID != "" {
 		selection.statement, resp = source.requestedStatement(ctx, timeout, listed, rowID)
 	} else {
@@ -161,7 +161,7 @@ func (f *funcQueryPlan) readPlanSelection(
 }
 
 // openListingSource checks the listing server of a statistics read and opens its statement source.
-func (r *Router) openListingSource(ctx context.Context, tx *sql.Tx, timeout functionTimeout, scope statementScope) (*statementSource, *funcapi.FunctionResponse) {
+func (r *Router) openListingSource(ctx context.Context, tx *sql.Tx, timeout functionTimeout, scope statementGrouping) (*statsViewReader, *funcapi.FunctionResponse) {
 	var version int
 	var encoding string
 	err := tx.QueryRowContext(ctx, `SELECT current_setting('server_version_num'), current_setting('server_encoding')`).Scan(&version, &encoding)
@@ -185,14 +185,14 @@ func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {
 		"query plans need PostgreSQL 12 or later; this server runs PostgreSQL %d", version/10000))
 }
 
-// explain shows the statement's estimated generic plan.
-func (f *funcQueryPlan) explain(
+// genericPlanResponse shows the statement's estimated generic plan.
+func (f *funcQueryPlan) genericPlanResponse(
 	ctx context.Context,
 	timeout functionTimeout,
-	selection *planSelection,
+	selection *queryPlanRequest,
 ) *funcapi.FunctionResponse {
 	stmt := selection.statement
-	generic, resp := f.router.planGeneric(ctx, timeout, stmt, selection.usedMetricsConnection)
+	generic, resp := f.router.planGeneric(ctx, timeout, stmt, selection.sharedMetricsConn)
 	if resp != nil {
 		return resp
 	}
