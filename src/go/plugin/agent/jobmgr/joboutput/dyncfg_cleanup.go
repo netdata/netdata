@@ -53,6 +53,14 @@ func (dcjc *DynCfgJobController) configStatusCleanup(id string, status dyncfg.St
 	})
 }
 
+// configRestatementCleanup resends the status of a record the command left
+// unchanged.
+func (dcjc *DynCfgJobController) configRestatementCleanup(id string, status dyncfg.Status) lifecycle.TaskCleanup {
+	return dcjc.protocolCleanup(func(api *netdataapi.API) error {
+		return api.TryCONFIGSTATUS(dcjc.externalID(id), dcjc.restatedStatus(id, status).String())
+	})
+}
+
 func (dcjc *DynCfgJobController) configDeleteCleanup(externalID string) lifecycle.TaskCleanup {
 	return dcjc.protocolCleanup(func(api *netdataapi.API) error {
 		return api.TryCONFIGDELETE(externalID)

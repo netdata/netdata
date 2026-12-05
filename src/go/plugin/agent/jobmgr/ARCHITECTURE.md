@@ -945,7 +945,8 @@ collects.
   that does not collect parks its accepted activation on it; every way back to collecting is the activation wake
   from the gate's `OnChange`.
 - **Standby is published, never stored.** The graph keeps `accepted`; status publication shows `standby` while the
-  accepted activation waits for ownership. Any new activation clears the wait.
+  committed activation waits for ownership. Any new activation clears the wait. A command's preflight only suspends
+  it: a rejected change, and any command answered before the rejection resumes the wait, restates `standby`.
 - **The deciding read is lane-serialized.** The candidate stage reads the decision after construction, before Init
   and Check, as a hint that keeps standby jobs off their targets. The read that decides installation is made while
   preparing the installing transaction, on the job's lane. A loss after that read makes the gate submit an ownership

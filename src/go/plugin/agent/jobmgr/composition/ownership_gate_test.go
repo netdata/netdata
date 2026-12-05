@@ -301,6 +301,42 @@ func TestOwnershipGateCommandTable(t *testing.T) {
 	})
 }
 
+// A rejected change keeps a standby job waiting: every frame restates
+// standby, including those of commands queued behind the rejection, and a
+// later grant still starts the job.
+func TestOwnershipGateRejectedUpdateRestatesStandby(t *testing.T) {
+	tests := map[string]struct {
+		queueEnable bool
+	}{
+		"rejected update":                    {},
+		"enable queued behind the rejection": {queueEnable: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			h := newGateHarness(t)
+			h.addShared("")
+			h.standby()
+			mark := len(h.statusFrames())
+
+			uid := h.submit([]string{gateExternal, "update"},
+				`{"update_every":1,"vnode":"missing","ha":{"name":"`+gateUnitName+`"}}`)
+			last, frames := uid, 2 // the rejection's restatement and the wait's commit
+			if tc.queueEnable {
+				last, frames = h.submit([]string{gateExternal, "enable"}, ""), 3
+			}
+			h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+last+" ")
+			code, body := h.result(uid)
+			require.Equal(t, 503, code, body)
+			require.Eventually(t, func() bool { return len(h.statusFrames())-mark >= frames }, 5*time.Second,
+				time.Millisecond)
+			require.Equal(t, slices.Repeat([]string{dyncfg.StatusStandby.String()}, frames), h.statusFrames()[mark:])
+
+			h.consumer.grant(gateUnitID)
+			h.running()
+		})
+	}
+}
+
 func TestOwnershipGateRestartReachingStandbyAnswers503(t *testing.T) {
 	h := newGateHarness(t)
 	h.addShared("")

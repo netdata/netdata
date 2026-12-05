@@ -165,6 +165,9 @@ type candidateOutcome struct {
 	Block candidateBlockPolicy
 	// AdmitWaiting preserves the source-specific dependency/vnode acceptance boundary.
 	AdmitWaiting bool
+	// OwnershipWait marks a wait for collection ownership: the job is
+	// published as standby while it waits.
+	OwnershipWait bool
 	// Retry is supplied only for an eligible automatic retry.
 	Retry      candidateRetryPolicy
 	AfterReady bool
@@ -213,6 +216,9 @@ type candidateRecord struct {
 	Enablement       candidateEnablement
 	Scope            candidateScope
 	Phase            candidatePhase
+	// OwnershipWait tells, in the waiting phase, that the wait is for
+	// collection ownership. A preflight that suspends the activation keeps it.
+	OwnershipWait    bool
 	SearchClosed     bool
 	Entries          map[candidateKey]*candidateEntry
 	Pass             []candidateKey
@@ -363,6 +369,7 @@ type candidateView struct {
 	Proposal         *candidateWork
 	Enablement       candidateEnablement
 	Phase            candidatePhase
+	OwnershipWait    bool
 	Intent           uint64
 	SearchClosed     bool
 	FrameworkBlocked bool
@@ -376,7 +383,7 @@ func (c *candidateController) view(name string) *candidateView {
 	if r == nil || c.closed {
 		return nil
 	}
-	v := &candidateView{Enablement: r.Enablement, Phase: r.Phase, Intent: r.Intent, SearchClosed: r.SearchClosed, FrameworkBlocked: r.FrameworkBlocked, Manual: r.Manual}
+	v := &candidateView{Enablement: r.Enablement, Phase: r.Phase, OwnershipWait: r.OwnershipWait, Intent: r.Intent, SearchClosed: r.SearchClosed, FrameworkBlocked: r.FrameworkBlocked, Manual: r.Manual}
 	if r.Binding != nil {
 		binding := *r.Binding
 		v.Binding = &binding
@@ -1138,7 +1145,7 @@ func (c *candidateController) prepareOutcome(name string, token candidateWorkTok
 	}
 	if outcome.Kind == candidateWaiting && !outcome.AdmitWaiting {
 		if !tentative {
-			r.Phase = candidateWaitingPhase
+			r.Phase, r.OwnershipWait = candidateWaitingPhase, outcome.OwnershipWait
 		}
 		return d, nil
 	}
@@ -1181,7 +1188,7 @@ func (c *candidateController) prepareOutcome(name string, token candidateWorkTok
 		if err := c.admitOutcome(d, e.Key, dyncfg.StatusAccepted, true, tentative); err != nil {
 			return nil, err
 		}
-		r.Phase = candidateWaitingPhase
+		r.Phase, r.OwnershipWait = candidateWaitingPhase, outcome.OwnershipWait
 		return d, nil
 	case candidateSourceRevoked, candidateAdmittedInvalid:
 		reason, listed := candidateManualSourceRevoked, outcome.Listed
@@ -1235,7 +1242,7 @@ func (c *candidateController) prepareOutcome(name string, token candidateWorkTok
 		r.Block = outcome.Block
 		r.Phase = candidateBlocked
 		if outcome.Block == candidateBlockAcceptedWait {
-			r.Phase = candidateWaitingPhase
+			r.Phase, r.OwnershipWait = candidateWaitingPhase, false
 		}
 		if outcome.Block == candidateBlockFailedRetry && outcome.Retry.cadence > 0 {
 			e.setRetry(outcome.Retry, now)

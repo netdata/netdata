@@ -111,15 +111,35 @@ func (dcjc *DynCfgJobController) ownershipGate() OwnershipGate {
 	return dcjc.factory.config.Ownership
 }
 
-// publishedStatus is the status a job shows outside the job manager. A job
-// whose accepted activation waits for ownership stays accepted internally
-// and is published as standby.
+// publishedStatus is the status a transition publishes. A job whose
+// committed activation waits for ownership stays accepted internally and is
+// published as standby while that activation stays parked; any new activation
+// clears the wait.
 func (dcjc *DynCfgJobController) publishedStatus(id string, status dyncfg.Status) dyncfg.Status {
-	if status != dyncfg.StatusAccepted || dcjc.ownershipGate() == nil || dcjc.scheduler == nil ||
-		!dcjc.scheduler.accepted.ownershipWaiting(id) {
+	return dcjc.ownershipStatus(id, status, false)
+}
+
+// restatedStatus is the status a frame restating an unchanged record
+// publishes. A command's preflight suspends the waiting activation until the
+// rejection resumes it; that is no new activation, so a restatement meanwhile
+// still shows standby.
+func (dcjc *DynCfgJobController) restatedStatus(id string, status dyncfg.Status) dyncfg.Status {
+	return dcjc.ownershipStatus(id, status, true)
+}
+
+func (dcjc *DynCfgJobController) ownershipStatus(id string, status dyncfg.Status, suspended bool) dyncfg.Status {
+	if status != dyncfg.StatusAccepted || dcjc.ownershipGate() == nil || dcjc.scheduler == nil {
 		return status
 	}
-	return dyncfg.StatusStandby
+	record := dcjc.candidates.view(id)
+	if record == nil || record.Phase != candidateWaitingPhase || !record.OwnershipWait {
+		return status
+	}
+	present, waiting := dcjc.scheduler.accepted.parked(id)
+	if waiting || suspended && !present {
+		return dyncfg.StatusStandby
+	}
+	return status
 }
 
 // prepareOwnershipWait commits a shared job that does not collect: accepted
@@ -139,9 +159,10 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 		scope.ID,
 		token,
 		candidateOutcome{
-			Kind:         candidateWaiting,
-			Listed:       true,
-			AdmitWaiting: true,
+			Kind:          candidateWaiting,
+			Listed:        true,
+			AdmitWaiting:  true,
+			OwnershipWait: true,
 		},
 		dcjc.scheduler.retries.now(),
 	)
