@@ -18,7 +18,7 @@ import (
 )
 
 func TestQueryPlanTargetRolesPostgreSQL(t *testing.T) {
-	cluster := openQueryPlanTestCluster(t, queryPlanTestDSNEnv)
+	cluster := openQueryPlanTestCluster(t, testDSNEnv)
 	ctx := context.Background()
 	dsn, admin, version := cluster.dsn, cluster.admin, cluster.version
 
@@ -54,17 +54,14 @@ func TestQueryPlanTargetRolesPostgreSQL(t *testing.T) {
 	} {
 		exec(t, stmt)
 	}
-	appDB := openTestDB(t, queryPlanTestRoleDSN(t, dsn, "", app, password), "")
+	appDB := openTestDB(t, testRoleDSN(t, dsn, "", app, password), "")
 	statement := "SELECT value FROM " + relation
 	var value int
 	require.NoError(t, appDB.QueryRowContext(ctx, statement).Scan(&value))
 	require.Equal(t, 7, value)
 
-	loginDSN := queryPlanTestRoleDSN(t, dsn, "", login, password)
-	c := New()
-	c.DSN = loginDSN
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(ctx) })
+	loginDSN := testRoleDSN(t, dsn, "", login, password)
+	c := newTestCollector(t, loginDSN)
 	require.NoError(t, c.Check(ctx))
 	var id string
 	for _, row := range functionRows(t, callTopQueries(t, c, "calls")) {

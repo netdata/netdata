@@ -13,16 +13,11 @@ func (c *Collector) collectIndexes() {
 }
 
 func (c *Collector) collectIndexStatsIn(db *sql.DB) error {
-	filtered := c.MaxDBIndexes > 0
-	var args []any
-	if filtered {
-		ids := c.relationsFor(db).indexes.oids()
-		if len(ids) == 0 {
-			return nil
-		}
-		args = []any{ids}
+	args, skip := c.selectionArgs(db, true)
+	if skip {
+		return nil
 	}
-	q := queryStatUserIndexes(filtered)
+	q := queryStatUserIndexes(args != nil)
 
 	var dbname, schema, table, name string
 	var oid uint32
@@ -39,7 +34,7 @@ func (c *Collector) collectIndexStatsIn(db *sql.DB) error {
 		case "relname":
 			table = value
 		case "indexrelname":
-			name = removeSpaces(value)
+			name = chartSafeName(value)
 			m = &indexMetrics{owner: db, oid: oid, db: dbname, schema: schema, name: name, relname: value, table: table}
 			if old, ok := c.mx.indexes[m.key()]; ok && old.owner == db && old.oid == oid {
 				*m = *old

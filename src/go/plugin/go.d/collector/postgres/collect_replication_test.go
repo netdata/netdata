@@ -6,7 +6,6 @@ import (
 	"context"
 	"testing"
 
-	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -38,9 +37,7 @@ func TestCollector_collectReplication_replSlotFilesGate(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-			require.NoError(t, err)
-			defer func() { _ = db.Close() }()
+			db, mock := newMock(t)
 
 			collr := New()
 			collr.db = db

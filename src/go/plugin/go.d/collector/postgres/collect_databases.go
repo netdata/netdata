@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"fmt"
+	"slices"
 )
 
 func (c *Collector) collectDatabases() error {
@@ -27,42 +28,42 @@ func (c *Collector) collectDatabases() error {
 func (c *Collector) collectDatabaseStats() error {
 	q := queryDatabaseStats()
 
-	var db string
+	var m *dbMetrics
 	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
-			db = value
-			c.getDBMetrics(db).updated = true
+			m = c.getDBMetrics(value)
+			m.updated = true
 		case "numbackends":
-			c.getDBMetrics(db).numBackends = parseInt(value)
+			m.numBackends = parseInt(value)
 		case "datconnlimit":
-			c.getDBMetrics(db).datConnLimit = parseInt(value)
+			m.datConnLimit = parseInt(value)
 		case "xact_commit":
-			c.getDBMetrics(db).xactCommit.last = parseInt(value)
+			m.xactCommit.last = parseInt(value)
 		case "xact_rollback":
-			c.getDBMetrics(db).xactRollback.last = parseInt(value)
+			m.xactRollback.last = parseInt(value)
 		case "blks_read_bytes":
-			c.getDBMetrics(db).blksRead.last = parseInt(value)
+			m.blksRead.last = parseInt(value)
 		case "blks_hit_bytes":
-			c.getDBMetrics(db).blksHit.last = parseInt(value)
+			m.blksHit.last = parseInt(value)
 		case "tup_returned":
-			c.getDBMetrics(db).tupReturned.last = parseInt(value)
+			m.tupReturned.last = parseInt(value)
 		case "tup_fetched":
-			c.getDBMetrics(db).tupFetched.last = parseInt(value)
+			m.tupFetched.last = parseInt(value)
 		case "tup_inserted":
-			c.getDBMetrics(db).tupInserted = parseInt(value)
+			m.tupInserted = parseInt(value)
 		case "tup_updated":
-			c.getDBMetrics(db).tupUpdated = parseInt(value)
+			m.tupUpdated = parseInt(value)
 		case "tup_deleted":
-			c.getDBMetrics(db).tupDeleted = parseInt(value)
+			m.tupDeleted = parseInt(value)
 		case "conflicts":
-			c.getDBMetrics(db).conflicts = parseInt(value)
+			m.conflicts = parseInt(value)
 		case "temp_files":
-			c.getDBMetrics(db).tempFiles = parseInt(value)
+			m.tempFiles = parseInt(value)
 		case "temp_bytes":
-			c.getDBMetrics(db).tempBytes = parseInt(value)
+			m.tempBytes = parseInt(value)
 		case "deadlocks":
-			c.getDBMetrics(db).deadlocks = parseInt(value)
+			m.deadlocks = parseInt(value)
 		}
 	})
 }
@@ -70,13 +71,13 @@ func (c *Collector) collectDatabaseStats() error {
 func (c *Collector) collectDatabaseSize() error {
 	q := queryDatabaseSize(c.server.version)
 
-	var db string
+	var m *dbMetrics
 	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
-			db = value
+			m = c.getDBMetrics(value)
 		case "size":
-			c.getDBMetrics(db).size = new(parseInt(value))
+			m.size = new(parseInt(value))
 		}
 	})
 }
@@ -84,22 +85,22 @@ func (c *Collector) collectDatabaseSize() error {
 func (c *Collector) collectDatabaseConflicts() error {
 	q := queryDatabaseConflicts()
 
-	var db string
+	var m *dbMetrics
 	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
-			db = value
-			c.getDBMetrics(db).updated = true
+			m = c.getDBMetrics(value)
+			m.updated = true
 		case "confl_tablespace":
-			c.getDBMetrics(db).conflTablespace = parseInt(value)
+			m.conflTablespace = parseInt(value)
 		case "confl_lock":
-			c.getDBMetrics(db).conflLock = parseInt(value)
+			m.conflLock = parseInt(value)
 		case "confl_snapshot":
-			c.getDBMetrics(db).conflSnapshot = parseInt(value)
+			m.conflSnapshot = parseInt(value)
 		case "confl_bufferpin":
-			c.getDBMetrics(db).conflBufferpin = parseInt(value)
+			m.conflBufferpin = parseInt(value)
 		case "confl_deadlock":
-			c.getDBMetrics(db).conflDeadlock = parseInt(value)
+			m.conflDeadlock = parseInt(value)
 		}
 	})
 }
@@ -107,53 +108,27 @@ func (c *Collector) collectDatabaseConflicts() error {
 func (c *Collector) collectDatabaseLocks() error {
 	q := queryDatabaseLocks()
 
-	var db, mode string
+	var m *dbMetrics
+	var mode string
 	var granted bool
 	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "datname":
-			db = value
-			c.getDBMetrics(db).updated = true
+			m = c.getDBMetrics(value)
+			m.updated = true
 		case "mode":
 			mode = value
 		case "granted":
 			granted = value == "true" || value == "t"
 		case "locks_count":
-			// https://github.com/postgres/postgres/blob/7c34555f8c39eeefcc45b3c3f027d7a063d738fc/src/include/storage/lockdefs.h#L36-L45
-			// https://www.postgresql.org/docs/7.2/locking-tables.html
-			switch {
-			case mode == "AccessShareLock" && granted:
-				c.getDBMetrics(db).accessShareLockHeld = parseInt(value)
-			case mode == "AccessShareLock":
-				c.getDBMetrics(db).accessShareLockAwaited = parseInt(value)
-			case mode == "RowShareLock" && granted:
-				c.getDBMetrics(db).rowShareLockHeld = parseInt(value)
-			case mode == "RowShareLock":
-				c.getDBMetrics(db).rowShareLockAwaited = parseInt(value)
-			case mode == "RowExclusiveLock" && granted:
-				c.getDBMetrics(db).rowExclusiveLockHeld = parseInt(value)
-			case mode == "RowExclusiveLock":
-				c.getDBMetrics(db).rowExclusiveLockAwaited = parseInt(value)
-			case mode == "ShareUpdateExclusiveLock" && granted:
-				c.getDBMetrics(db).shareUpdateExclusiveLockHeld = parseInt(value)
-			case mode == "ShareUpdateExclusiveLock":
-				c.getDBMetrics(db).shareUpdateExclusiveLockAwaited = parseInt(value)
-			case mode == "ShareLock" && granted:
-				c.getDBMetrics(db).shareLockHeld = parseInt(value)
-			case mode == "ShareLock":
-				c.getDBMetrics(db).shareLockAwaited = parseInt(value)
-			case mode == "ShareRowExclusiveLock" && granted:
-				c.getDBMetrics(db).shareRowExclusiveLockHeld = parseInt(value)
-			case mode == "ShareRowExclusiveLock":
-				c.getDBMetrics(db).shareRowExclusiveLockAwaited = parseInt(value)
-			case mode == "ExclusiveLock" && granted:
-				c.getDBMetrics(db).exclusiveLockHeld = parseInt(value)
-			case mode == "ExclusiveLock":
-				c.getDBMetrics(db).exclusiveLockAwaited = parseInt(value)
-			case mode == "AccessExclusiveLock" && granted:
-				c.getDBMetrics(db).accessExclusiveLockHeld = parseInt(value)
-			case mode == "AccessExclusiveLock":
-				c.getDBMetrics(db).accessExclusiveLockAwaited = parseInt(value)
+			i := slices.Index(lockModes[:], mode)
+			if i < 0 {
+				return
+			}
+			if granted {
+				m.locksHeld[i] = parseInt(value)
+			} else {
+				m.locksAwaited[i] = parseInt(value)
 			}
 		}
 	})

@@ -22,7 +22,7 @@ func TestTableSourcesIndependent(t *testing.T) {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
 			c := New()
 			require.NoError(t, c.Init(context.Background()))
-			db, mock := newRelationsMock(t)
+			db, mock := newMock(t)
 			c.db, c.MaxDBTables = db, limit
 			c.relationsFor(db).tables.selected = activityRows(activity(1, "t1", 0))
 			collect := func(stats, io *sqlmock.Rows) map[string]float64 {
@@ -78,7 +78,7 @@ func TestTableSourcesIndependent(t *testing.T) {
 func TestTableIOInitialObservationAndIdentity(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
-	db, mock := newRelationsMock(t)
+	db, mock := newMock(t)
 	c.db, c.MaxDBTables = db, 0
 	collect := func(stats *sqlmock.Rows, oid uint32, name string) map[string]float64 {
 		c.resetMetrics()
@@ -126,10 +126,10 @@ func TestTableIOInitialObservationAndIdentity(t *testing.T) {
 func TestTableSourcesDatabaseIsolation(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
-	primary, pm := newRelationsMock(t)
-	secondary, sm := newRelationsMock(t)
+	primary, pm := newMock(t)
+	secondary, sm := newMock(t)
 	c.db, c.MaxDBTables = primary, 0
-	c.dbConns["secondary"] = &dbConn{db: secondary}
+	c.secondaryDBs["secondary"] = &secondaryDB{db: secondary}
 	pm.ExpectQuery(queryStatUserTables(false)).WillReturnError(errors.New("primary stats timeout"))
 	pm.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(tableIO(1, "t1", 100, 200))
 	sm.ExpectQuery(queryStatUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname", "relid", "schemaname", "relname", "n_tup_upd"}).AddRow("secondary", 1, "public", "t1", 50))
@@ -142,4 +142,172 @@ func TestTableSourcesDatabaseIsolation(t *testing.T) {
 	assert.Equal(t, 300.0, mx[tableSeries("table_heap_blks_read", "secondary", "public", "t1")])
 	assert.NoError(t, pm.ExpectationsWereMet())
 	assert.NoError(t, sm.ExpectationsWereMet())
+}
+
+func tableDetails(oid uint32, name string, updates, hot int64) *sqlmock.Rows {
+	return sqlmock.NewRows([]string{"datname", "relid", "schemaname", "relname", "parent_relname", "n_tup_upd", "n_tup_hot_upd", "total_relation_size"}).AddRow("db", oid, "public", name, "", updates, hot, 10000)
+}
+
+func TestRelationDetailsFailureRotationAndReturn(t *testing.T) {
+	c := New()
+	require.NoError(t, c.Init(context.Background()))
+	db, mock := newMock(t)
+	c.db = db
+	c.MaxDBTables = 1
+	s := &c.relationsFor(db).tables
+	s.selected = activityRows(activity(1, "t1", 0))
+	mock.ExpectQuery(queryStatUserTables(true)).WithArgs(sqlmock.AnyArg()).WillReturnRows(tableDetails(1, "t1", 100, 20))
+	require.NoError(t, c.collectTableStatsIn(db))
+	hot := tableSeries("table_n_tup_hot_upd_perc", "db", "public", "t1")
+	upd := tableSeries("table_n_tup_upd", "db", "public", "t1")
+	mx := publishCycle(t, c)
+	assert.NotContains(t, mx, hot)
+	// Public metric identities are preserved across selection changes.
+	require.NotEmpty(t, mx[upd])
+	c.resetMetrics()
+	mock.ExpectQuery(queryStatUserTables(true)).WithArgs(sqlmock.AnyArg()).WillReturnRows(tableDetails(1, "t1", 120, 40))
+	require.NoError(t, c.collectTableStatsIn(db))
+	mx = publishCycle(t, c)
+	assert.Equal(t, 100.0, mx[hot])
+	c.resetMetrics()
+	mock.ExpectQuery(queryStatUserTables(true)).WithArgs(sqlmock.AnyArg()).WillReturnError(errors.New("timeout"))
+	require.Error(t, c.collectTableStatsIn(db))
+	mx = publishCycle(t, c)
+	assert.NotContains(t, mx, upd)
+	assert.Len(t, c.mx.tables, 1)
+	s.selected = activityRows(activity(2, "t2", 0))
+	c.retireUnselected(db, false)
+	assert.Empty(t, c.mx.tables)
+	s.selected = activityRows(activity(1, "t1", 0))
+	mock.ExpectQuery(queryStatUserTables(true)).WithArgs(sqlmock.AnyArg()).WillReturnRows(tableDetails(1, "t1", 10000, 9000))
+	require.NoError(t, c.collectTableStatsIn(db))
+	mx = publishCycle(t, c)
+	assert.Equal(t, 10000.0, mx[upd])
+	assert.NotContains(t, mx, hot)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestRelationDetailsCommitOnlyCompleteQueries(t *testing.T) {
+	c := New()
+	require.NoError(t, c.Init(context.Background()))
+	db, mock := newMock(t)
+	c.db = db
+	c.MaxDBTables, c.MaxDBIndexes = 0, 0
+	mock.ExpectQuery(queryStatUserTables(false)).WillReturnRows(tableDetails(1, "t1", 100, 20))
+	require.NoError(t, c.collectTableStatsIn(db))
+	publishCycle(t, c)
+	c.resetMetrics()
+	mock.ExpectQuery(queryStatUserTables(false)).WillReturnRows(tableDetails(1, "t1", 99999, 99999).AddRow("db", 2, "public", "t2", "", 1, 1, 100).RowError(1, errors.New("partial")))
+	require.Error(t, c.collectTableStatsIn(db))
+	assert.Len(t, c.mx.tables, 1)
+	assert.Equal(t, int64(100), c.mx.tables[tableKey{db: "db", schema: "public", name: "t1"}].nTupUpd.last)
+	mock.ExpectQuery(queryStatUserTables(false)).WillReturnRows(tableDetails(1, "t1", 120, 30))
+	require.NoError(t, c.collectTableStatsIn(db))
+	mx := publishCycle(t, c)
+	assert.NotContains(t, mx, tableSeries("table_n_tup_hot_upd_perc", "db", "public", "t1"))
+	// Recreation under the same name cannot inherit derivative or slow-value state.
+	c.resetMetrics()
+	mock.ExpectQuery(queryStatUserTables(false)).WillReturnRows(tableDetails(2, "t1", 200, 100))
+	require.NoError(t, c.collectTableStatsIn(db))
+	assert.Equal(t, uint32(2), c.mx.tables[tableKey{db: "db", schema: "public", name: "t1"}].oid)
+	assert.False(t, c.mx.tables[tableKey{db: "db", schema: "public", name: "t1"}].sampled)
+	// A successful empty index query retires indexes; failures keep them, with a gap in their series.
+	idxRows := func() *sqlmock.Rows {
+		return sqlmock.NewRows([]string{"datname", "indexrelid", "schemaname", "relname", "indexrelname", "idx_scan"}).AddRow("db", 11, "public", "t1", "i1", 10)
+	}
+	mock.ExpectQuery(queryStatUserIndexes(false)).WillReturnRows(idxRows())
+	require.NoError(t, c.collectIndexStatsIn(db))
+	size := indexSeries("index_size", "db", "public", "t1", "i1")
+	mx = publishCycle(t, c)
+	assert.Contains(t, mx, size)
+	c.resetMetrics()
+	idx := c.mx.indexes[indexKey{db: "db", schema: "public", table: "t1", name: "i1"}]
+	mock.ExpectQuery(queryStatUserIndexes(false)).WillReturnError(errors.New("timeout"))
+	require.Error(t, c.collectIndexStatsIn(db))
+	mx = publishCycle(t, c)
+	assert.Same(t, idx, c.mx.indexes[indexKey{db: "db", schema: "public", table: "t1", name: "i1"}])
+	assert.NotContains(t, mx, size)
+	mock.ExpectQuery(queryStatUserIndexes(false)).WillReturnRows(sqlmock.NewRows([]string{"datname", "indexrelid", "schemaname", "relname", "indexrelname", "idx_scan"}))
+	require.NoError(t, c.collectIndexStatsIn(db))
+	assert.Empty(t, c.mx.indexes)
+	assert.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestTableIdentityAcrossDatabases(t *testing.T) {
+	t.Skip(joinedChartIDLimitation)
+	c := New()
+	require.NoError(t, c.Init(context.Background()))
+	primary, pm := newMock(t)
+	secondary, sm := newMock(t)
+	c.db = primary
+	c.secondaryDBs["app_x"] = &secondaryDB{db: secondary}
+	c.MaxDBTables = 0
+	rows := func(db, schema string, updates, hot int64) *sqlmock.Rows {
+		return sqlmock.NewRows([]string{"datname", "relid", "schemaname", "relname", "parent_relname", "n_tup_upd", "n_tup_hot_upd", "total_relation_size"}).
+			AddRow(db, 1, schema, "t", "", updates, hot, 1)
+	}
+	hotChart := func(db, schema string) string {
+		return manifestChart{Context: "postgres.table_ops_rows_hot_ratio", Labels: map[string]string{
+			"database": db, "schema": schema, "table": "t", "parent_table": "",
+		}}.key()
+	}
+	// "t" in app/x_s and "t" in app_x/s are distinct charts.
+	want := []string{hotChart("app", "x_s"), hotChart("app_x", "s")}
+	r := newChartRenderer()
+	for cycle := range 3 {
+		c.resetMetrics()
+		n := int64(cycle)
+		pm.ExpectQuery(queryStatUserTables(false)).WillReturnRows(rows("app", "x_s", 100+10*n, 5*n))
+		pm.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname"}))
+		sm.ExpectQuery(queryStatUserTables(false)).WillReturnRows(rows("app_x", "s", 100+10*n, 5*n))
+		sm.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname"}))
+		c.collectTables()
+		publishCycle(t, c)
+		charts := r.plan(t, c)
+		assert.Empty(t, r.removed, "cycle %d", cycle)
+		if cycle == 0 {
+			continue
+		}
+		assert.Equal(t, want, r.live("postgres.table_ops_rows_hot_ratio"), "cycle %d", cycle)
+		for _, ch := range charts {
+			if ch.Context == "postgres.table_ops_rows_hot_ratio" {
+				assert.Equal(t, 50.0, valueOrNaN(ch.Dims[0].Value), "cycle %d: chart %s", cycle, ch.key())
+			}
+		}
+	}
+	assert.NoError(t, pm.ExpectationsWereMet())
+	assert.NoError(t, sm.ExpectationsWereMet())
+}
+
+func TestRelationIOUnavailablePairSeedsBaseline(t *testing.T) {
+	c := New()
+	require.NoError(t, c.Init(context.Background()))
+	db, mock := newMock(t)
+	c.db = db
+	c.MaxDBTables = 0
+	stats := func() {
+		mock.ExpectQuery(queryStatUserTables(false)).WillReturnRows(tableDetails(1, "t1", 100, 20))
+		require.NoError(t, c.collectTableStatsIn(db))
+	}
+	io := func(read, hit any) {
+		mock.ExpectQuery(queryStatIOUserTables(false)).WillReturnRows(sqlmock.NewRows([]string{"datname", "relid", "schemaname", "relname", "heap_blks_read_bytes", "heap_blks_hit_bytes", "idx_blks_read_bytes", "idx_blks_hit_bytes"}).AddRow("db", 1, "public", "t1", 0, 10, read, hit))
+		require.NoError(t, c.collectTableIOIn(db, true))
+	}
+	stats()
+	io(nil, nil)
+	publishCycle(t, c)
+	c.resetMetrics()
+	stats()
+	io(100, 200)
+	read := tableSeries("table_idx_blks_read", "db", "public", "t1")
+	miss := tableSeries("table_idx_blks_read_perc", "db", "public", "t1")
+	mx := publishCycle(t, c)
+	assert.Contains(t, mx, read)
+	assert.NotContains(t, mx, miss)
+	c.resetMetrics()
+	stats()
+	io(110, 240)
+	mx = publishCycle(t, c)
+	assert.Equal(t, 20.0, mx[miss])
+	assert.NoError(t, mock.ExpectationsWereMet())
 }

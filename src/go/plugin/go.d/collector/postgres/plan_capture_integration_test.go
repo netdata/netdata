@@ -22,7 +22,7 @@ import (
 // encoding must be declared (not SQL_ASCII).
 func TestPlanCapturePostgreSQL(t *testing.T) {
 	for provider, env := range map[string]string{
-		"pg_stat_statements": queryPlanTestDSNEnv,
+		"pg_stat_statements": testDSNEnv,
 		"pg_stat_monitor":    "NETDATA_POSTGRES_PGSM_TEST_DSN",
 	} {
 		t.Run(provider, func(t *testing.T) {
@@ -33,7 +33,7 @@ func TestPlanCapturePostgreSQL(t *testing.T) {
 
 // testPlanCapture charts a statement through real collections, captures its plan after the ranking, and captures it
 // again after its index is dropped: the second round records the change.
-func testPlanCapture(t *testing.T, cluster queryPlanTestCluster, provider string) {
+func testPlanCapture(t *testing.T, cluster testCluster, provider string) {
 	t.Helper()
 	ctx := t.Context()
 	var preloaded bool
@@ -89,9 +89,9 @@ func testPlanCapture(t *testing.T, cluster queryPlanTestCluster, provider string
 	// role, runs a second statement: only plan_all_statements plans it.
 	const statement = "SELECT count(*) FROM sample.readings WHERE value = 7"
 	const otherStatement = "SELECT count(*) FROM sample.readings WHERE id = 5"
-	roleDSN := queryPlanTestRoleDSN(t, cluster.dsn, name, name, password)
+	roleDSN := testRoleDSN(t, cluster.dsn, name, name, password)
 	workload := openTestDB(t, roleDSN, "")
-	otherWorkload := openTestDB(t, queryPlanTestRoleDSN(t, cluster.dsn, name, other, password), "")
+	otherWorkload := openTestDB(t, testRoleDSN(t, cluster.dsn, name, other, password), "")
 	run := func(t *testing.T) {
 		t.Helper()
 		for range 20 {
@@ -122,7 +122,7 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 		require.NoError(t, c.Init(ctx))
 		t.Cleanup(func() { c.Cleanup(context.Background()) })
 		require.NoError(t, c.Check(ctx))
-		require.NotNil(t, c.planCapture)
+		require.NotNil(t, c.capture)
 		return c
 	}
 	c := newCollector(t, "default", false)
@@ -137,7 +137,7 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 		require.NoError(t, collectCycle(t, c))
 		var stmts []pgfunc.CaptureStatement
 		select {
-		case stmts = <-c.captureQueue:
+		case stmts = <-c.capture.queue:
 		default:
 			t.Fatal("the ranking queued no capture round")
 		}
@@ -195,14 +195,14 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 		require.NoError(t, off.Init(ctx))
 		t.Cleanup(func() { off.Cleanup(context.Background()) })
 		require.NoError(t, off.Check(ctx))
-		require.Nil(t, off.planCapture)
+		require.Nil(t, off.capture)
 
 		require.NoError(t, collectCycle(t, off))
 		run(t)
 		offNow = offNow.Add(statementReadEvery)
 		require.NoError(t, collectCycle(t, off))
 		assert.NotEmpty(t, off.stmts.selected, "the job charts statements")
-		assert.Nil(t, off.captureQueue, "rankings are not queued for capture")
+		assert.Nil(t, off.capture, "rankings are not queued for capture")
 		assert.Empty(t, events(t, "off", want))
 	})
 
@@ -289,7 +289,7 @@ func TestPlanCaptureChartScope(t *testing.T) {
 	exec("GRANT SELECT ON readings TO " + role)
 
 	c := New()
-	c.DSN = queryPlanTestRoleDSN(t, cluster.dsn, name, name, password)
+	c.DSN = testRoleDSN(t, cluster.dsn, name, name, password)
 	c.Functions.QueryPlan.History = true
 	c.planHistory = newTestPlanHistory(t)
 	require.NoError(t, c.Init(ctx))
@@ -347,7 +347,7 @@ FROM pg_stat_monitor WHERE dbid = $1 AND userid = $2 AND queryid = $3`, id.Datab
 				require.Equal(t, 1, recordedNested)
 			}
 			var events []pgfunc.PlanEvent
-			round, err := c.planCapture.Round(ctx, time.Now(), []pgfunc.CaptureStatement{id}, func(ev pgfunc.PlanEvent) error {
+			round, err := c.capture.plans.Round(ctx, time.Now(), []pgfunc.CaptureStatement{id}, func(ev pgfunc.PlanEvent) error {
 				events = append(events, ev)
 				return nil
 			})

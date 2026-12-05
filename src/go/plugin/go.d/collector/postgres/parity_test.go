@@ -264,9 +264,7 @@ func readManifestGolden(t *testing.T) map[string][][]manifestChart {
 }
 
 func runManifestScenario(t *testing.T, sc manifestScenario, collectCycle func(t *testing.T, c *Collector) []manifestChart) [][]manifestChart {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
+	db, mock := newMock(t)
 
 	collr := New()
 	collr.db = db

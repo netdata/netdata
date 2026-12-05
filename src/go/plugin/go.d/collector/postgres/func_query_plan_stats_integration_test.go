@@ -23,7 +23,7 @@ func TestQueryPlanStatisticsViewPostgreSQL(t *testing.T) {
 	}{
 		"pg_stat_statements": {
 			provider: "pg_stat_statements",
-			env:      queryPlanTestDSNEnv,
+			env:      testDSNEnv,
 		},
 		"pg_stat_monitor": {
 			provider: "pg_stat_monitor",
@@ -43,7 +43,7 @@ func TestQueryPlanStatisticsViewPostgreSQL(t *testing.T) {
 	}
 }
 
-func testQueryPlanStatisticsView(t *testing.T, cluster queryPlanTestCluster, provider, apiVersion string) {
+func testQueryPlanStatisticsView(t *testing.T, cluster testCluster, provider, apiVersion string) {
 	t.Helper()
 	ctx := context.Background()
 	dsn, admin := cluster.dsn, cluster.admin
@@ -103,19 +103,16 @@ SELECT EXISTS (SELECT 1 FROM pg_available_extension_versions WHERE name = $1 AND
 
 	const relation = "sample.readings"
 	const statement = "SELECT value FROM " + relation
-	roleDSN := queryPlanTestRoleDSN(t, dsn, name, name, password)
+	roleDSN := testRoleDSN(t, dsn, name, name, password)
 	workload := openTestDB(t, roleDSN, "")
 	var value int
 	require.NoError(t, workload.QueryRowContext(ctx, statement).Scan(&value))
 	require.Equal(t, 7, value)
 
-	c := New()
-	c.DSN = roleDSN
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(ctx) })
+	c := newTestCollector(t, roleDSN)
 	require.NoError(t, c.Check(ctx))
 	// Keep the single Function session available for checking the same backend after each request.
-	c.functionDB.SetMaxIdleConns(1)
+	c.functionConns.pool.SetMaxIdleConns(1)
 	type sessionState struct {
 		pid  int
 		path string
@@ -123,7 +120,7 @@ SELECT EXISTS (SELECT 1 FROM pg_available_extension_versions WHERE name = $1 AND
 	readSession := func(t *testing.T) sessionState {
 		t.Helper()
 		var state sessionState
-		require.NoError(t, c.functionDB.QueryRowContext(ctx,
+		require.NoError(t, c.functionConns.pool.QueryRowContext(ctx,
 			`SELECT pg_catalog.pg_backend_pid(), pg_catalog.current_setting('search_path')`).Scan(&state.pid, &state.path))
 		return state
 	}

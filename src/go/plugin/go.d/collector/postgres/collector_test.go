@@ -178,8 +178,8 @@ func TestCollector_Init_AzureADInitializesTokenProvider(t *testing.T) {
 	defer c.Cleanup(context.Background())
 	assert.NotNil(t, c.azureTokenProvider)
 	// The Function pool authenticates with the same token provider; creating it does not dial or fetch a token.
-	require.NotNil(t, c.functionDB)
-	assert.Zero(t, c.functionDB.Stats().OpenConnections)
+	require.NotNil(t, c.functionConns.pool)
+	assert.Zero(t, c.functionConns.pool.Stats().OpenConnections)
 }
 
 func TestArtifacts(t *testing.T) {
@@ -300,15 +300,11 @@ func TestCollector_Check(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(
-				sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual),
-			)
-			require.NoError(t, err)
+			db, mock := newMock(t)
 
 			collr := New()
 			collr.db = db
 			collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
-			defer func() { _ = db.Close() }()
 
 			require.NoError(t, collr.Init(context.Background()))
 
@@ -737,15 +733,11 @@ func TestCollector_Collect(t *testing.T) {
 
 	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			db, mock, err := sqlmock.New(
-				sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual),
-			)
-			require.NoError(t, err)
+			db, mock := newMock(t)
 
 			collr := New()
 			collr.db = db
 			collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
-			defer func() { _ = db.Close() }()
 
 			require.NoError(t, collr.Init(context.Background()))
 
@@ -820,9 +812,7 @@ func TestCollector_ChartCoverage(t *testing.T) {
 // The Agent's percentage-of-incremental-row algorithm sends 0 for the first sample it receives; Check's collection is
 // never sent, so the first Collect after Check still sends 0 and only the next one a ratio.
 func TestCollector_TransactionsRatioFirstSample(t *testing.T) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
+	db, mock := newMock(t)
 
 	collr := New()
 	collr.db = db
@@ -855,7 +845,7 @@ func TestCollector_TransactionsRatioFirstSample(t *testing.T) {
 func TestCollector_VanishedEntitiesStopTheirSeries(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
-	db, mock := newRelationsMock(t)
+	db, mock := newMock(t)
 	c.db, c.server.version, c.server.superUser, c.dbSelector = db, 140004, new(true), matcher.TRUE()
 
 	// without drops the fixture rows that mention name when vanished is set.

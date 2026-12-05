@@ -12,6 +12,10 @@ import (
 
 type collectedMetrics struct {
 	serverMetrics
+	// The running time histograms are cumulative, so they outlive each cycle's serverMetrics.
+	xactTimeHist  *runningTimeHistogram
+	queryTimeHist *runningTimeHistogram
+
 	dbs       map[string]*dbMetrics
 	tables    map[tableKey]*tableMetrics
 	indexes   map[indexKey]*indexMetrics
@@ -19,35 +23,13 @@ type collectedMetrics struct {
 	replSlots map[string]*replSlotMetrics
 }
 
+// serverMetrics are the server-wide observations of one collection cycle.
 type serverMetrics struct {
-	xactTimeHist  *runningTimeHistogram
-	queryTimeHist *runningTimeHistogram
-
-	maxConnections int64
-	maxLocksHeld   int64
-
 	uptime int64
 
-	relkindOrdinaryTable        int64
-	relkindIndex                int64
-	relkindSequence             int64
-	relkindTOASTTable           int64
-	relkindView                 int64
-	relkindMatView              int64
-	relkindCompositeType        int64
-	relkindForeignTable         int64
-	relkindPartitionedTable     int64
-	relkindPartitionedIndex     int64
-	relkindOrdinaryTableSize    int64
-	relkindIndexSize            int64
-	relkindSequenceSize         int64
-	relkindTOASTTableSize       int64
-	relkindViewSize             int64
-	relkindMatViewSize          int64
-	relkindCompositeTypeSize    int64
-	relkindForeignTableSize     int64
-	relkindPartitionedTableSize int64
-	relkindPartitionedIndexSize int64
+	// Indexed like catalogRelkinds.
+	relkindCount [len(catalogRelkinds)]int64
+	relkindSize  [len(catalogRelkinds)]int64
 
 	connUsed                      int64
 	connStateActive               int64
@@ -124,22 +106,9 @@ type dbMetrics struct {
 	conflBufferpin  int64
 	conflDeadlock   int64
 
-	accessShareLockHeld             int64
-	rowShareLockHeld                int64
-	rowExclusiveLockHeld            int64
-	shareUpdateExclusiveLockHeld    int64
-	shareLockHeld                   int64
-	shareRowExclusiveLockHeld       int64
-	exclusiveLockHeld               int64
-	accessExclusiveLockHeld         int64
-	accessShareLockAwaited          int64
-	rowShareLockAwaited             int64
-	rowExclusiveLockAwaited         int64
-	shareUpdateExclusiveLockAwaited int64
-	shareLockAwaited                int64
-	shareRowExclusiveLockAwaited    int64
-	exclusiveLockAwaited            int64
-	accessExclusiveLockAwaited      int64
+	// Indexed like lockModes.
+	locksHeld    [len(lockModes)]int64
+	locksAwaited [len(lockModes)]int64
 
 	activeSessions [waitClassCount]int64
 }
@@ -160,6 +129,23 @@ const (
 	waitOther // a wait event type this collector does not know
 	waitClassCount
 )
+
+// catalogRelkinds are the pg_class relkind codes in chart dimension order.
+// https://www.postgresql.org/docs/current/catalog-pg-class.html
+var catalogRelkinds = [...]string{"r", "i", "S", "t", "v", "m", "c", "f", "p", "I"}
+
+// lockModes are the pg_locks modes in chart dimension order. Other modes, such as SIReadLock, are not collected.
+// https://github.com/postgres/postgres/blob/7c34555f8c39eeefcc45b3c3f027d7a063d738fc/src/include/storage/lockdefs.h#L36-L45
+var lockModes = [...]string{
+	"AccessShareLock",
+	"RowShareLock",
+	"RowExclusiveLock",
+	"ShareUpdateExclusiveLock",
+	"ShareLock",
+	"ShareRowExclusiveLock",
+	"ExclusiveLock",
+	"AccessExclusiveLock",
+}
 
 // waitClassNames are the metric name suffixes and chart dimension names, indexed by waitClass.
 var waitClassNames = [waitClassCount]string{

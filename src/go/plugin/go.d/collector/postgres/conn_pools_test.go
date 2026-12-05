@@ -30,16 +30,16 @@ func TestCollector_FunctionPoolLifecycle(t *testing.T) {
 	c.DSN = "postgres://netdata@127.0.0.1:0/postgres"
 	require.NoError(t, c.Init(ctx))
 	defer c.Cleanup(ctx)
-	require.NotNil(t, c.functionDB)
+	require.NotNil(t, c.functionConns.pool)
 	assert.Nil(t, c.db)
-	assert.Equal(t, 1, c.functionDB.Stats().MaxOpenConnections)
-	assert.Zero(t, c.functionDB.Stats().OpenConnections)
+	assert.Equal(t, 1, c.functionConns.pool.Stats().MaxOpenConnections)
+	assert.Zero(t, c.functionConns.pool.Stats().OpenConnections)
 
 	// Partial initialization: Functions have a pool, but metrics never connected.
-	db := c.functionDB
+	db := c.functionConns.pool
 	c.Cleanup(ctx)
 	c.Cleanup(ctx)
-	assert.Same(t, db, c.functionDB)
+	assert.Same(t, db, c.functionConns.pool)
 	assert.ErrorContains(t, db.PingContext(ctx), "database is closed")
 	for _, method := range functionMethods {
 		response := c.funcRouter.Handle(ctx, method, funcapi.ResolvedParams{})
@@ -66,7 +66,7 @@ func TestPostgresFunctions_CanceledBeforeFirstConnection(t *testing.T) {
 				response := c.funcRouter.Handle(ctx, method, funcapi.ResolvedParams{})
 				assert.Equal(t, wantStatus, response.Status, response.Message)
 			}
-			assert.Zero(t, c.functionDB.Stats().OpenConnections)
+			assert.Zero(t, c.functionConns.pool.Stats().OpenConnections)
 			assert.Nil(t, c.db)
 		})
 	}
@@ -81,7 +81,7 @@ func TestCollector_CleanupClosesBothPools(t *testing.T) {
 	require.NoError(t, err)
 	defer func() { _ = functions.Close() }()
 	c.db = metrics
-	c.functionDB = functions
+	c.functionConns.pool = functions
 	metricsMock.ExpectClose()
 	functionsMock.ExpectClose()
 
@@ -89,7 +89,7 @@ func TestCollector_CleanupClosesBothPools(t *testing.T) {
 	c.Cleanup(context.Background())
 
 	assert.Nil(t, c.db)
-	assert.Same(t, functions, c.functionDB)
+	assert.Same(t, functions, c.functionConns.pool)
 	require.NoError(t, metricsMock.ExpectationsWereMet())
 	require.NoError(t, functionsMock.ExpectationsWereMet())
 }
@@ -103,13 +103,12 @@ func TestPostgresFunctions_ShareMetricsConnectionWhenRefused(t *testing.T) {
 
 	// The server refuses the Function pool a connection, as for a role created with CONNECTION LIMIT 1.
 	var attempts atomic.Int32
-	require.NoError(t, c.functionDB.Close())
-	c.functionDB = c.newDSNPool(refusedConnector{attempts: &attempts})
-	c.functionDB.SetMaxIdleConns(0) // as Init configures the Function pool
+	require.NoError(t, c.functionConns.pool.Close())
+	c.functionConns.setPool(c.newDSNPool(refusedConnector{attempts: &attempts}))
 	metrics, mock, err := sqlmock.New()
 	require.NoError(t, err)
 	c.db = metrics
-	c.metricsDB.Store(metrics) // as collect does when it connects
+	c.functionConns.metrics.Store(metrics) // as collect does when it connects
 
 	mock.ExpectQuery(`SHOW server_version_num`).WillReturnRows(sqlmock.NewRows([]string{"server_version_num"}).AddRow("170002"))
 	for range 3 {
@@ -124,14 +123,14 @@ func TestPostgresFunctions_ShareMetricsConnectionWhenRefused(t *testing.T) {
 	runningQueries()
 	runningQueries()
 	assert.EqualValues(t, 1, attempts.Load(), "a refused Function connection is not attempted again at once")
-	assert.WithinDuration(t, time.Now().Add(refusedConnRetryInterval), time.Unix(0, c.functionsShareMetricsUntil.Load()),
+	assert.WithinDuration(t, time.Now().Add(refusedConnRetryInterval), time.Unix(0, c.functionConns.sharedUntil.Load()),
 		time.Minute, "sharing ends")
 
 	// The retry interval passes: Functions try their own pool again, and share again when it is still refused.
-	c.functionsShareMetricsUntil.Store(time.Now().Add(-time.Second).UnixNano())
+	c.functionConns.sharedUntil.Store(time.Now().Add(-time.Second).UnixNano())
 	runningQueries()
 	assert.EqualValues(t, 2, attempts.Load(), "Functions try their own pool again after the retry interval")
-	assert.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano())
+	assert.Greater(t, c.functionConns.sharedUntil.Load(), time.Now().UnixNano())
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
@@ -144,13 +143,12 @@ func TestPostgresFunctions_ConcurrentRequestsShareAfterOneRefusal(t *testing.T) 
 
 	// Refusing takes a while, as on a real server, so the requests arrive while the first connection is refused.
 	var attempts atomic.Int32
-	require.NoError(t, c.functionDB.Close())
-	c.functionDB = c.newDSNPool(refusedConnector{attempts: &attempts, delay: 50 * time.Millisecond})
-	c.functionDB.SetMaxIdleConns(0) // as Init configures the Function pool
+	require.NoError(t, c.functionConns.pool.Close())
+	c.functionConns.setPool(c.newDSNPool(refusedConnector{attempts: &attempts, delay: 50 * time.Millisecond}))
 	metrics, _, err := sqlmock.New()
 	require.NoError(t, err)
 	c.db = metrics
-	c.metricsDB.Store(metrics)
+	c.functionConns.metrics.Store(metrics)
 
 	const requests = 4
 	errs := make(chan error, requests)
@@ -180,13 +178,12 @@ func TestPostgresFunctions_UseMetricsPoolWhileItHasNoSession(t *testing.T) {
 	defer c.Cleanup(ctx)
 
 	var attempts, metricsSessions atomic.Int32
-	require.NoError(t, c.functionDB.Close())
-	c.functionDB = c.newDSNPool(refusedConnector{attempts: &attempts})
-	c.functionDB.SetMaxIdleConns(0) // as Init configures the Function pool
+	require.NoError(t, c.functionConns.pool.Close())
+	c.functionConns.setPool(c.newDSNPool(refusedConnector{attempts: &attempts}))
 	// The metrics pool has no session, as after its connection lifetime ended and before metrics reconnect.
 	metrics := c.newDSNPool(acceptingConnector{sessions: &metricsSessions})
 	c.db = metrics
-	c.metricsDB.Store(metrics)
+	c.functionConns.metrics.Store(metrics)
 
 	conn, sharedMetricsConn, err := functionDeps{collector: c}.Conn(ctx)
 	require.NoError(t, err)
@@ -194,7 +191,7 @@ func TestPostgresFunctions_UseMetricsPoolWhileItHasNoSession(t *testing.T) {
 	require.NoError(t, conn.Close())
 	assert.Zero(t, attempts.Load(), "a Function does not open a session of its own before the metrics one")
 	assert.EqualValues(t, 1, metricsSessions.Load(), "the Function opens the metrics session, which metrics reuse")
-	assert.Zero(t, c.functionsShareMetricsUntil.Load(), "no refusal is recorded")
+	assert.Zero(t, c.functionConns.sharedUntil.Load(), "no refusal is recorded")
 }
 
 func TestPostgresFunctions_ShareAfterMetricsRefused(t *testing.T) {
@@ -205,20 +202,19 @@ func TestPostgresFunctions_ShareAfterMetricsRefused(t *testing.T) {
 	defer c.Cleanup(ctx)
 
 	var functionAttempts, metricsAttempts, metricsSessions atomic.Int32
-	require.NoError(t, c.functionDB.Close())
-	c.functionDB = c.newDSNPool(refusedConnector{attempts: &functionAttempts})
-	c.functionDB.SetMaxIdleConns(0) // as Init configures the Function pool
+	require.NoError(t, c.functionConns.pool.Close())
+	c.functionConns.setPool(c.newDSNPool(refusedConnector{attempts: &functionAttempts}))
 
 	// The server refuses metrics a connection, as when a Function holds the only slot while metrics reconnect.
 	refused := c.newDSNPool(refusedConnector{attempts: &metricsAttempts})
 	defer func() { _ = refused.Close() }()
 	assert.True(t, connectionLimitReached(refused.PingContext(ctx)))
-	assert.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano(), "a metrics refusal starts sharing")
+	assert.Greater(t, c.functionConns.sharedUntil.Load(), time.Now().UnixNano(), "a metrics refusal starts sharing")
 
 	// Metrics reconnect; the next Function request shares their session instead of taking the slot again.
 	metrics := c.newDSNPool(acceptingConnector{sessions: &metricsSessions})
 	c.db = metrics
-	c.metricsDB.Store(metrics)
+	c.functionConns.metrics.Store(metrics)
 	require.NoError(t, metrics.PingContext(ctx))
 
 	conn, sharedMetricsConn, err := functionDeps{collector: c}.Conn(ctx)
@@ -237,12 +233,11 @@ func TestPostgresFunctions_QueuedRequestSharesAfterRefusal(t *testing.T) {
 	defer c.Cleanup(ctx)
 
 	var functionSessions, metricsSessions atomic.Int32
-	require.NoError(t, c.functionDB.Close())
-	c.functionDB = c.newDSNPool(acceptingConnector{sessions: &functionSessions})
-	c.functionDB.SetMaxIdleConns(0) // as Init configures the Function pool
+	require.NoError(t, c.functionConns.pool.Close())
+	c.functionConns.setPool(c.newDSNPool(acceptingConnector{sessions: &functionSessions}))
 	metrics := c.newDSNPool(acceptingConnector{sessions: &metricsSessions})
 	c.db = metrics
-	c.metricsDB.Store(metrics)
+	c.functionConns.metrics.Store(metrics)
 	require.NoError(t, metrics.PingContext(ctx)) // metrics hold their session
 
 	// One request holds the Function session; the next one waits for it.
@@ -256,7 +251,7 @@ func TestPostgresFunctions_QueuedRequestSharesAfterRefusal(t *testing.T) {
 		assert.True(t, sharedMetricsConn)
 		queued <- conn
 	}()
-	require.Eventually(t, func() bool { return c.functionDB.Stats().WaitCount > 0 },
+	require.Eventually(t, func() bool { return c.functionConns.pool.Stats().WaitCount > 0 },
 		5*time.Second, time.Millisecond, "the second request waits for the Function session")
 
 	// Meanwhile the server refuses metrics a connection, and the first request ends.
@@ -266,7 +261,7 @@ func TestPostgresFunctions_QueuedRequestSharesAfterRefusal(t *testing.T) {
 	conn := <-queued
 	require.NotNil(t, conn)
 	defer func() { _ = conn.Close() }()
-	assert.Zero(t, c.functionDB.Stats().OpenConnections, "the queued request frees the Function session for metrics")
+	assert.Zero(t, c.functionConns.pool.Stats().OpenConnections, "the queued request frees the Function session for metrics")
 	assert.Equal(t, 1, metrics.Stats().InUse, "the queued request uses the metrics session")
 	assert.EqualValues(t, 1, functionSessions.Load())
 	assert.EqualValues(t, 1, metricsSessions.Load())
@@ -314,6 +309,6 @@ func TestPostgresFunctions_BeforeInit(t *testing.T) {
 		assert.Equal(t, 503, response.Status, "%s: %s", method, response.Message)
 	}
 	assert.Nil(t, c.db)
-	assert.Nil(t, c.functionDB)
+	assert.Nil(t, c.functionConns.pool)
 	c.Cleanup(context.Background())
 }

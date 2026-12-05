@@ -33,13 +33,13 @@ func TestSecondaryDatabaseRemoval(t *testing.T) {
 			secondary, secondaryMock, err := sqlmock.New()
 			require.NoError(t, err)
 			t.Cleanup(func() { _ = secondary.Close() })
-			c.dbConns["shop"] = &dbConn{db: secondary}
-			c.dbConns["waiting"] = &dbConn{}
+			c.secondaryDBs["shop"] = &secondaryDB{db: secondary}
+			c.secondaryDBs["waiting"] = &secondaryDB{}
 			c.relationsFor(secondary)
 			secondaryMock.ExpectClose()
 
 			remove(t, c, primaryMock)
-			assert.Empty(t, c.dbConns)
+			assert.Empty(t, c.secondaryDBs)
 			assert.NotContains(t, c.relations, secondary)
 			assert.ErrorContains(t, secondary.PingContext(t.Context()), "database is closed")
 			assert.NoError(t, primaryMock.ExpectationsWereMet())

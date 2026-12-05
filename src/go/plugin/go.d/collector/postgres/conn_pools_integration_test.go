@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"net/url"
-	"os"
 	"testing"
 	"time"
 
@@ -43,7 +42,7 @@ func TestMetricsDoNotWaitForFunctionsPostgreSQL(t *testing.T) {
 	c := newPoolTestCollector(t)
 
 	// Hold the only Function connection, as a slow Function query would.
-	held, err := c.functionDB.Conn(context.Background())
+	held, err := c.functionConns.pool.Conn(context.Background())
 	require.NoError(t, err)
 	defer func() { _ = held.Close() }()
 
@@ -59,12 +58,12 @@ func TestFunctionsShareTheOnlyConnectionPostgreSQL(t *testing.T) {
 		}
 		assert.NoError(t, collectCycle(t, c), "metrics keep working")
 	}
-	assert.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano(), "Functions share after a refusal")
+	assert.Greater(t, c.functionConns.sharedUntil.Load(), time.Now().UnixNano(), "Functions share after a refusal")
 }
 
 func TestMetricsKeepTheOnlyConnectionPostgreSQL(t *testing.T) {
 	c := newOneConnectionCollector(t, "")
-	admin := openTestDB(t, os.Getenv("NETDATA_POSTGRES_TEST_DSN"), "")
+	admin := openTestDB(t, testDSN(t, testDSNEnv), "")
 
 	// The metrics session closes, as when its lifetime ends.
 	c.db.SetMaxIdleConns(0)
@@ -74,13 +73,13 @@ func TestMetricsKeepTheOnlyConnectionPostgreSQL(t *testing.T) {
 	status, err := overlapTopQueriesAndCollection(t, c, admin)
 	assert.Equal(t, 200, status)
 	assert.NoError(t, err, "metrics wait for the Function and collect")
-	assert.Zero(t, c.functionDB.Stats().OpenConnections, "Functions keep no idle session")
+	assert.Zero(t, c.functionConns.pool.Stats().OpenConnections, "Functions keep no idle session")
 }
 
 func TestMetricsRefusedAtMostOncePerIntervalPostgreSQL(t *testing.T) {
 	c := newOneConnectionCollector(t, "")
 	ctx := context.Background()
-	admin := openTestDB(t, os.Getenv("NETDATA_POSTGRES_TEST_DSN"), "")
+	admin := openTestDB(t, testDSN(t, testDSNEnv), "")
 
 	// Each round kills the metrics session, as a server restart or an idle session timeout does. The pool still
 	// counts it, so a Function can open its own session and take the only slot while metrics reconnect.
@@ -104,10 +103,7 @@ func TestMetricsRefusedAtMostOncePerIntervalPostgreSQL(t *testing.T) {
 }
 
 func TestRefusedDatabaseIsCollectedLaterPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	admin := openTestDB(t, dsn, "")
 	for _, stmt := range []string{
@@ -119,15 +115,15 @@ func TestRefusedDatabaseIsCollectedLaterPostgreSQL(t *testing.T) {
 	}
 	// The metrics session uses the only slot, so the server refuses the database's own pool.
 	c := newOneConnectionCollector(t, "pgplans_one_conn_db")
-	require.Contains(t, c.dbConns, "pgplans_one_conn_db")
-	conn := c.dbConns["pgplans_one_conn_db"]
+	require.Contains(t, c.secondaryDBs, "pgplans_one_conn_db")
+	conn := c.secondaryDBs["pgplans_one_conn_db"]
 	retryAt := conn.retryAt
 	require.True(t, retryAt.After(time.Now()), "a refused database is tried again later")
 	for range 3 {
 		require.NoError(t, collectCycle(t, c))
 	}
 	assert.Equal(t, retryAt, conn.retryAt, "not before the retry interval")
-	assert.Zero(t, c.functionsShareMetricsUntil.Load(), "a per-database refusal does not make Functions share")
+	assert.Zero(t, c.functionConns.sharedUntil.Load(), "a per-database refusal does not make Functions share")
 
 	_, err := admin.ExecContext(ctx, `ALTER ROLE pgplans_one_conn CONNECTION LIMIT 2`)
 	require.NoError(t, err)
@@ -137,10 +133,7 @@ func TestRefusedDatabaseIsCollectedLaterPostgreSQL(t *testing.T) {
 }
 
 func TestDatabaseLimitKeepsFunctionsOnTheirOwnConnectionPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	admin := openTestDB(t, dsn, "")
 	dropTestDatabase(ctx, t, admin, "pgplans_closed_db")
@@ -153,13 +146,13 @@ func TestDatabaseLimitKeepsFunctionsOnTheirOwnConnectionPostgreSQL(t *testing.T)
 	}
 	// A role without a connection limit: only the database refuses it.
 	c := newRoleCollector(t, "pgplans_db_limit", -1, "pgplans_closed_db")
-	require.Contains(t, c.dbConns, "pgplans_closed_db")
-	assert.Nil(t, c.dbConns["pgplans_closed_db"].db)
+	require.Contains(t, c.secondaryDBs, "pgplans_closed_db")
+	assert.Nil(t, c.secondaryDBs["pgplans_closed_db"].db)
 
 	for _, method := range functionMethods {
 		assert.Equal(t, 200, callFunction(t, c, method), method)
 	}
-	assert.Zero(t, c.functionsShareMetricsUntil.Load(), "another database's limit does not make Functions share")
+	assert.Zero(t, c.functionConns.sharedUntil.Load(), "another database's limit does not make Functions share")
 }
 
 // overlapTopQueriesAndCollection starts Top Queries, blocks it on a lock held on the statistics view, starts a metrics
@@ -238,10 +231,7 @@ func newOneConnectionCollector(t *testing.T, dbSelector string) *Collector {
 // limit (-1 for none), with dbSelector as collect_databases_matching.
 func newRoleCollector(t *testing.T, role string, connLimit int, dbSelector string) *Collector {
 	t.Helper()
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	secret := make([]byte, 16)
 	_, err := rand.Read(secret)
@@ -294,18 +284,4 @@ func methodRequiredParams(method string) []funcapi.ParamConfig {
 		}
 	}
 	return nil
-}
-
-func newPoolTestCollector(t *testing.T) *Collector {
-	t.Helper()
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name a test cluster")
-	}
-	c := New()
-	c.DSN = dsn
-	require.NoError(t, c.Init(context.Background()))
-	t.Cleanup(func() { c.Cleanup(context.Background()) })
-	require.NoError(t, collectCycle(t, c))
-	return c
 }

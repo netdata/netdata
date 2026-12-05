@@ -35,12 +35,12 @@ func parseInt(s string) int64 {
 	return v
 }
 
-func parseFloat(s string) int64 {
+func parseFloatTruncated(s string) int64 {
 	v, _ := strconv.ParseFloat(s, 64)
 	return int64(v)
 }
 
-func removeSpaces(s string) string {
+func chartSafeName(s string) string {
 	return reSpace.ReplaceAllString(s, "_")
 }
 

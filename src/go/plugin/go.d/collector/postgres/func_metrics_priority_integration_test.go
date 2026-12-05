@@ -18,7 +18,7 @@ import (
 )
 
 func TestQueryPlanMetricsPriorityPostgreSQL(t *testing.T) {
-	cluster := openQueryPlanTestCluster(t, queryPlanTestDSNEnv)
+	cluster := openQueryPlanTestCluster(t, testDSNEnv)
 	ctx := t.Context()
 	dsn, admin := cluster.dsn, cluster.admin
 
@@ -45,16 +45,13 @@ func TestQueryPlanMetricsPriorityPostgreSQL(t *testing.T) {
 	exec(t, targetDB, "CREATE TABLE public.plan_priority_fixture (value integer)")
 	exec(t, targetDB, "GRANT SELECT ON public.plan_priority_fixture TO "+roleIdent)
 	require.NoError(t, targetDB.Close())
-	roleDSN := queryPlanTestRoleDSN(t, dsn, listing, role, password)
+	roleDSN := testRoleDSN(t, dsn, listing, role, password)
 	workload := openTestDB(t, roleDSN, target)
 	const statement = "SELECT value FROM public.plan_priority_fixture"
 	exec(t, workload, statement)
 	require.NoError(t, workload.Close())
 
-	c := New()
-	c.DSN = roleDSN
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	c := newTestCollector(t, roleDSN)
 
 	deps := &planPriorityDeps{functionDeps: functionDeps{collector: c}}
 	handler := pgfunc.NewRouter(deps, pgfunc.Config{Timeout: c.Timeout.Duration()})
@@ -102,20 +99,20 @@ func TestQueryPlanMetricsPriorityPostgreSQL(t *testing.T) {
 		check()
 	}
 	t.Run("listing database alone is full", func(t *testing.T) {
-		previousSharing := c.functionsShareMetricsUntil.Load()
+		previousSharing := c.functionConns.sharedUntil.Load()
 		t.Cleanup(func() {
-			c.functionsShareMetricsUntil.Store(previousSharing)
+			c.functionConns.sharedUntil.Store(previousSharing)
 			deps.afterListingConn = nil
 		})
 		withDatabaseLimit(t, listingIdent, "1", func() {
 			require.Equal(t, id, info(t))
-			require.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano())
+			require.Greater(t, c.functionConns.sharedUntil.Load(), time.Now().UnixNano())
 			opens := deps.targetOpens
 			plan(t, http.StatusServiceUnavailable)
 			assert.Equal(t, opens, deps.targetOpens, "target still has a free slot")
 
 			// Expire the sharing window after acquiring the borrowed lease but before reading its statistics.
-			deps.afterListingConn = func() { c.functionsShareMetricsUntil.Store(time.Now().Add(-time.Second).UnixNano()) }
+			deps.afterListingConn = func() { c.functionConns.sharedUntil.Store(time.Now().Add(-time.Second).UnixNano()) }
 			plan(t, http.StatusServiceUnavailable)
 			deps.afterListingConn = nil
 			assert.Equal(t, opens, deps.targetOpens, "the current request still borrowed its listing connection")
@@ -125,14 +122,14 @@ func TestQueryPlanMetricsPriorityPostgreSQL(t *testing.T) {
 	})
 
 	t.Run("target database alone refuses", func(t *testing.T) {
-		previousSharing := c.functionsShareMetricsUntil.Swap(0)
-		t.Cleanup(func() { c.functionsShareMetricsUntil.Store(previousSharing) })
+		previousSharing := c.functionConns.sharedUntil.Swap(0)
+		t.Cleanup(func() { c.functionConns.sharedUntil.Store(previousSharing) })
 		withDatabaseLimit(t, targetIdent, "0", func() {
 			opens := deps.targetOpens
 			r := plan(t, http.StatusServiceUnavailable)
 			assert.Contains(t, r.Message, "the server refused a connection")
 			assert.Equal(t, opens+1, deps.targetOpens)
-			assert.Zero(t, c.functionsShareMetricsUntil.Load())
+			assert.Zero(t, c.functionConns.sharedUntil.Load())
 			require.NoError(t, collectCycle(t, c))
 		})
 		require.NotEmpty(t, functionRows(t, plan(t, http.StatusOK)))
@@ -140,16 +137,16 @@ func TestQueryPlanMetricsPriorityPostgreSQL(t *testing.T) {
 
 	t.Run("borrowed lease retires", func(t *testing.T) {
 		exec(t, admin, "ALTER ROLE "+roleIdent+" CONNECTION LIMIT 1")
-		previousSharing := c.functionsShareMetricsUntil.Load()
+		previousSharing := c.functionConns.sharedUntil.Load()
 		t.Cleanup(func() {
 			_, err := admin.ExecContext(ctx, "ALTER ROLE "+roleIdent+" CONNECTION LIMIT 2")
 			assert.NoError(t, err)
-			c.functionsShareMetricsUntil.Store(previousSharing)
+			c.functionConns.sharedUntil.Store(previousSharing)
 			deps.afterListingConn = nil
 			c.db.SetConnMaxLifetime(connMaxLifetime)
 		})
 		require.Equal(t, id, info(t)) // A refused Function connection starts the ordinary sharing window.
-		require.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano())
+		require.Greater(t, c.functionConns.sharedUntil.Load(), time.Now().UnixNano())
 		deps.afterListingConn = func() { c.db.SetConnMaxLifetime(time.Nanosecond) }
 		opens := deps.targetOpens
 		plan(t, http.StatusServiceUnavailable)

@@ -26,16 +26,11 @@ func (c *Collector) collectTablesIn(db *sql.DB) error {
 }
 
 func (c *Collector) collectTableStatsIn(db *sql.DB) error {
-	filtered := c.MaxDBTables > 0
-	var args []any
-	if filtered {
-		ids := c.relationsFor(db).tables.oids()
-		if len(ids) == 0 {
-			return nil
-		}
-		args = []any{ids}
+	args, skip := c.selectionArgs(db, false)
+	if skip {
+		return nil
 	}
-	q := queryStatUserTables(filtered)
+	q := queryStatUserTables(args != nil)
 
 	var dbname, schema, name string
 	var oid uint32
@@ -82,13 +77,13 @@ func (c *Collector) collectTableStatsIn(db *sql.DB) error {
 		case "n_dead_tup":
 			m.nDeadTup = parseInt(value)
 		case "last_vacuum":
-			m.lastVacuumAgo = parseFloat(value)
+			m.lastVacuumAgo = parseFloatTruncated(value)
 		case "last_autovacuum":
-			m.lastAutoVacuumAgo = parseFloat(value)
+			m.lastAutoVacuumAgo = parseFloatTruncated(value)
 		case "last_analyze":
-			m.lastAnalyzeAgo = parseFloat(value)
+			m.lastAnalyzeAgo = parseFloatTruncated(value)
 		case "last_autoanalyze":
-			m.lastAutoAnalyzeAgo = parseFloat(value)
+			m.lastAutoAnalyzeAgo = parseFloatTruncated(value)
 		case "vacuum_count":
 			m.vacuumCount = parseInt(value)
 		case "autovacuum_count":
@@ -127,16 +122,11 @@ func (c *Collector) collectTableStatsIn(db *sql.DB) error {
 }
 
 func (c *Collector) collectTableIOIn(db *sql.DB, statsComplete bool) error {
-	filtered := c.MaxDBTables > 0
-	var args []any
-	if filtered {
-		ids := c.relationsFor(db).tables.oids()
-		if len(ids) == 0 {
-			return nil
-		}
-		args = []any{ids}
+	args, skip := c.selectionArgs(db, false)
+	if skip {
+		return nil
 	}
-	q := queryStatIOUserTables(filtered)
+	q := queryStatIOUserTables(args != nil)
 
 	var dbname, schema, name string
 	var m *tableMetrics

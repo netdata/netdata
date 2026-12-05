@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 )
 
@@ -136,7 +137,7 @@ func (c *Collector) collectUptime() error {
 		return err
 	}
 
-	c.mx.uptime = parseFloat(s)
+	c.mx.uptime = parseFloatTruncated(s)
 
 	return nil
 }
@@ -212,38 +213,8 @@ func (c *Collector) collectCatalogRelations() error {
 		if !rowEnd {
 			return
 		}
-		// https://www.postgresql.org/docs/current/catalog-pg-class.html
-		switch kind {
-		case "r":
-			c.mx.relkindOrdinaryTable = count
-			c.mx.relkindOrdinaryTableSize = size
-		case "i":
-			c.mx.relkindIndex = count
-			c.mx.relkindIndexSize = size
-		case "S":
-			c.mx.relkindSequence = count
-			c.mx.relkindSequenceSize = size
-		case "t":
-			c.mx.relkindTOASTTable = count
-			c.mx.relkindTOASTTableSize = size
-		case "v":
-			c.mx.relkindView = count
-			c.mx.relkindViewSize = size
-		case "m":
-			c.mx.relkindMatView = count
-			c.mx.relkindMatViewSize = size
-		case "c":
-			c.mx.relkindCompositeType = count
-			c.mx.relkindCompositeTypeSize = size
-		case "f":
-			c.mx.relkindForeignTable = count
-			c.mx.relkindForeignTableSize = size
-		case "p":
-			c.mx.relkindPartitionedTable = count
-			c.mx.relkindPartitionedTableSize = size
-		case "I":
-			c.mx.relkindPartitionedIndex = count
-			c.mx.relkindPartitionedIndexSize = size
+		if i := slices.Index(catalogRelkinds[:], kind); i >= 0 {
+			c.mx.relkindCount[i], c.mx.relkindSize[i] = count, size
 		}
 	})
 }
@@ -533,7 +504,6 @@ func queryWALArchiveFiles(version int) string {
 func queryCatalogRelations() string {
 	// kind of same as
 	// https://github.com/netdata/netdata/blob/750810e1798e09cc6210e83594eb9ed4905f8f12/collectors/python.d.plugin/postgres/postgres.chart.py#L336-L354
-	// TODO: do we need that? It is optional and disabled by default in py version.
 	return `
 SELECT relkind,
        COUNT(1),

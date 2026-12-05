@@ -6,10 +6,7 @@ import (
 	"time"
 )
 
-const (
-	recheckSettingsInterval = 30 * time.Minute
-	slowQueriesInterval     = 5 * time.Minute
-)
+const slowQueriesInterval = 5 * time.Minute
 
 const (
 	pgVersion94 = 9_04_00
@@ -28,7 +25,7 @@ func (c *Collector) collect() error {
 			return err
 		}
 		c.db = db
-		c.metricsDB.Store(db)
+		c.functionConns.metrics.Store(db)
 	}
 
 	if err := c.readServerFacts(); err != nil {

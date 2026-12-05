@@ -12,16 +12,11 @@ func (c *Collector) collectNullColumns() {
 }
 
 func (c *Collector) collectNullColumnsIn(db *sql.DB) error {
-	filtered := c.MaxDBTables > 0
-	var args []any
-	if filtered {
-		ids := c.relationsFor(db).tables.oids()
-		if len(ids) == 0 {
-			return nil
-		}
-		args = []any{ids}
+	args, skip := c.selectionArgs(db, false)
+	if skip {
+		return nil
 	}
-	q := queryColumnNullStats(filtered)
+	q := queryColumnNullStats(args != nil)
 	counts := make(map[tableKey]int64)
 
 	var dbname, schema, table string
