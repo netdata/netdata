@@ -4,6 +4,11 @@ Use this check on a quiet amd64 or arm64 development VM with `collect_pids: true
 and an active dcstat ring in `ebpf-dev.plugin`. It reports how many PID records
 the kernel failed to reserve since the job attached. The result covers the whole job.
 
+A poll that reports no stable sample gives no loss estimate. Keep the last
+successful baseline and retry on the same maps. See the
+[continuous-load experiment](validation-findings.md#detecting-dcstat-loss-during-continuous-load)
+for measurements during collector throttling and recovery.
+
 1. Run `sudo bpftool prog show` and `sudo bpftool map show`. Find the
    `dcstat_global` per-CPU array and `dc_events` ring buffer in the map IDs
    of the same probe owned by the `ebpf-dev.plugin` process. Set `global_id` and
