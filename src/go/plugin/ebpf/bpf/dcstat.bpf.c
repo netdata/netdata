@@ -3,13 +3,7 @@
 
 #include "probe.h"
 
-// dcstat_global keys in reader_libbpf.h and PID actions in reader.go.
-enum dcstat_counter {
-    DCSTAT_REFERENCE,
-    DCSTAT_SLOW,
-    DCSTAT_MISS,
-    DCSTAT_COUNTERS,
-};
+#include "../internal/dcstat/counters.h"
 
 enum dcstat_action {
     DCSTAT_EVENT_REFERENCE,
@@ -24,7 +18,7 @@ struct {
 
 struct {
     __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, DCSTAT_COUNTERS);
+    __uint(max_entries, ND_DCSTAT_COUNTERS);
     __type(key, __u32);
     __type(value, __u64);
 } dcstat_global SEC(".maps");
@@ -48,17 +42,23 @@ static __always_inline int count_slow_lookup(const struct pt_regs *ctx)
 {
     // A non-null dentry can have a zero low word on a 64-bit kernel.
     int miss = probe_return_value(ctx) == 0;
-    count_event(&dcstat_global, DCSTAT_SLOW);
+    count_event(&dcstat_global, ND_DCSTAT_SLOW);
     if (miss)
-        count_event(&dcstat_global, DCSTAT_MISS);
+        count_event(&dcstat_global, ND_DCSTAT_MISS);
     return miss;
+}
+
+static __always_inline void emit_lookup(enum dcstat_action action)
+{
+    if (!emit_pid_event(&dc_events, action, 0))
+        count_event(&dcstat_global, ND_DCSTAT_RING_DROPS);
 }
 
 // The host-only programs reference only dcstat_global.
 SEC("kprobe")
 int dc_host_fast(struct pt_regs *ctx)
 {
-    count_event(&dcstat_global, DCSTAT_REFERENCE);
+    count_event(&dcstat_global, ND_DCSTAT_REFERENCE);
     return 0;
 }
 
@@ -72,8 +72,8 @@ int dc_host_slow(struct pt_regs *ctx)
 SEC("kprobe/lookup_fast")
 int netdata_lookup_fast(struct pt_regs *ctx)
 {
-    count_event(&dcstat_global, DCSTAT_REFERENCE);
-    emit_pid_event(&dc_events, DCSTAT_EVENT_REFERENCE, 0);
+    count_event(&dcstat_global, ND_DCSTAT_REFERENCE);
+    emit_lookup(DCSTAT_EVENT_REFERENCE);
     return 0;
 }
 
@@ -81,14 +81,14 @@ SEC("kretprobe/d_lookup")
 int netdata_d_lookup(struct pt_regs *ctx)
 {
     int miss = count_slow_lookup(ctx);
-    emit_pid_event(&dc_events, miss ? DCSTAT_EVENT_SLOW_MISS : DCSTAT_EVENT_SLOW, 0);
+    emit_lookup(miss ? DCSTAT_EVENT_SLOW_MISS : DCSTAT_EVENT_SLOW);
     return 0;
 }
 
 SEC("kprobe")
 int dc_map_fast(struct pt_regs *ctx)
 {
-    count_event(&dcstat_global, DCSTAT_REFERENCE);
+    count_event(&dcstat_global, ND_DCSTAT_REFERENCE);
     count_pid_lookup(ND_DCSTAT_PID_REFERENCE);
     return 0;
 }

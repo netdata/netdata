@@ -12,8 +12,8 @@ func newPIDMapTracker(reader native.PIDMapReader, output pidOutput, sources pidt
 	return pidtracker.NewMap(reader, output, sources, dcstatMapRow, pidtracker.ChangedMapRows)
 }
 
-func dcstatMapRow(row pidtracker.Row[native.Snapshot], origin native.Snapshot) pidshm.DCStatRow {
-	relative := func(c native.Snapshot) pidshm.DCStatCounters {
+func dcstatMapRow(row pidtracker.Row[native.LookupCounters], origin native.LookupCounters) pidshm.DCStatRow {
+	relative := func(c native.LookupCounters) pidshm.DCStatCounters {
 		return pidshm.DCStatCounters{
 			Reference: c.Reference - origin.Reference,
 			Slow:      c.Slow - origin.Slow,
