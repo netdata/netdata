@@ -63,8 +63,8 @@ flowchart LR
 2. The consumer sends the new unit at once and renews every unit every renew interval.
 3. Each answer is applied by the rules in [Answers And Consumer Actions](#answers-and-consumer-actions). When a job's
    decision may have changed, `OnChange(key)` tells the plugin. It carries no decision, because a `Set` or `Remove`
-   can race with it: the job reads `Consumer.Decision(key)` from the goroutine that calls `Set`, then starts or stops
-   its collection.
+   can race with it. The `Consumer.Decision(key)` read that starts or stops the job MUST be serialized with the job's
+   `Set` and `Remove` calls (in the go.d job manager, the job's lane); a read from any other goroutine is only a hint.
 4. The plugin reports what it actually collects with `SetCollecting`. The provider gets it as the `collecting` bit at
    the next renewal; a restarted provider can use it to keep ownership where it is. A job moved to another unit starts
    as not collecting.

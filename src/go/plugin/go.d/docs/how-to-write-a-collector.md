@@ -238,8 +238,9 @@ its own retry policy. Failure never permits a lower source tier to bypass an own
 collects for the public job name, and its successful selection stays sticky on identical source snapshots.
 
 DynCfg `update` rejects every failed preflight regardless of `autodetection_retry`, preserving the incumbent:
-`422` for a permanent or unclassified collector failure, `503` for a temporary one. Successful replacement preflight
-returns `202` before runtime startup completes. Enabling a passive or disabled job accepts intent with `202` before
+`422` for a permanent or unclassified collector failure, `503` for a temporary one. A shared job that another Agent
+collects is not a failure: the edit is adopted with `202` and the job waits in `standby`. Successful replacement
+preflight returns `202` before runtime startup completes. Enabling a passive or disabled job accepts intent with `202` before
 probing; later failures are reported through job status and use the retry policy above. Repeated `enable` on an
 already-enabled job preserves its work and retry deadlines regardless of health. It returns `202` while health is
 Accepted and `200` otherwise, including Failed. `add` is passive until enabled. RESTART probes only the currently

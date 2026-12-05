@@ -224,6 +224,18 @@ CONFIG go.d:nginx:local_server status running
 This is useful when a configuration transitions from "accepted" to "running" or "failed" after being tested, or
 between "running" and "standby" when another Agent takes over or hands back its collection.
 
+The Go plugins (go.d, wmi.plugin and the others built on the same job manager) answer the commands on a collector
+job in `standby` like this; each status change is sent after the reply:
+
+| Command | Reply | Status after |
+|---|---|---|
+| `enable` (already enabled) | `202` | `standby` |
+| `update` | `202`, also when the change moves the job to another unit | `standby`, or `running` when this Agent collects it |
+| `restart` | `405`: restarting is not allowed in `standby` | `standby` |
+| `restart` of a running job whose rebuilt job waits for another Agent | `503` | `standby` |
+| `test` | its usual codes; nothing changes | `standby` |
+| `disable`, `remove` | `200` | `disabled`, removed |
+
 ### 5. Delete a Configuration
 
 When a configuration is no longer available (e.g., the monitored service is removed):

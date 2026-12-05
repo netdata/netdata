@@ -45,9 +45,11 @@ type ConsumerConfig struct {
 	Name string
 	// OnChange, when set, is called from Run's goroutine, outside the
 	// consumer's lock, after the decision of job key may have changed. It
-	// carries no decision: a Set or Remove can race with the call, so the
-	// job reads its current decision with Decision, from the goroutine that
-	// calls Set. Set returns the decision a job starts with.
+	// carries no decision: a Set or Remove can race with the call. The read
+	// of Decision that starts or stops the job MUST be serialized with the
+	// job's Set and Remove calls (in the go.d job manager, the job's lane);
+	// a read from any other goroutine is only a hint. Set returns the
+	// decision a job starts with.
 	OnChange func(key string)
 	Log      *logger.Logger
 
