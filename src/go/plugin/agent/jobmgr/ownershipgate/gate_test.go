@@ -484,14 +484,16 @@ func TestGateRecheckChecksQueuedJobs(t *testing.T) {
 	wait(run, "lost", unit("a"))
 	consumer.set("manual:a", false)
 
+	// Both notifications are queued before the worker starts, so one drain
+	// sees the job both queued and dirty.
+	retired.Recheck("retired-run")
+	run.Recheck("unregistered", "lost")
+	gate.OnChange("lost")
+
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); gate.Run(ctx) }()
 	defer func() { cancel(); <-done }()
-
-	retired.Recheck("retired-run")
-	run.Recheck("unregistered", "lost")
-	gate.OnChange("lost")
 
 	require.Eventually(
 		t,
