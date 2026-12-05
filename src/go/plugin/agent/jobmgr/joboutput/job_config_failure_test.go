@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
@@ -161,4 +162,22 @@ func TestPreparationFailureSurvivesSecretRedactionWithoutRetainingError(t *testi
 	require.Equal(t, "secret_resolution", f.Stage)
 	require.Equal(t, "provider", f.Reason)
 	require.True(t, f.Valid())
+}
+
+func TestJobConfigFailureStalePreparation(t *testing.T) {
+	tests := map[string]struct {
+		err    error
+		reason string
+	}{
+		"stale Store": {err: ErrStaleStoreGeneration, reason: "stale_secret_generation"},
+		"stale vnode": {err: staleVnodeError(), reason: "stale_vnode"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			f := jobConfigFailure(fmt.Errorf("candidate: %w", tc.err), "activation")
+			require.Equal(t, "activation", f.Stage)
+			require.Equal(t, tc.reason, f.Reason)
+			require.True(t, f.Valid())
+		})
+	}
 }
