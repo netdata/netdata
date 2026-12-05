@@ -37,7 +37,7 @@ const (
 type planRecorder struct {
 	kind         recordedPlanKind
 	note         string   // why a statement can lack recorded plans, for the help text
-	keys         []string // keys used to group statements from this source
+	keys         []string // keys used to group statements from this recorder
 	topLevelOnly bool     // charted statements on PostgreSQL 14+
 	view         string   // the qualified pg_stat_monitor view
 }
@@ -318,12 +318,12 @@ func parsePlanChoice(params funcapi.RawParams) (string, error) {
 func (s *statsViewReader) choosePlan(
 	ctx context.Context,
 	timeout functionTimeout,
-	sel *queryPlanRequest,
+	request *queryPlanRequest,
 	choice string,
 	limit int,
 ) *funcapi.FunctionResponse {
-	stmt := sel.statement
-	sel.choice = choice
+	stmt := request.statement
+	request.choice = choice
 	if stmt.recordedPlans > 0 {
 		requested := ""
 		if choice != planChoiceAuto && choice != planChoiceGeneric {
@@ -333,7 +333,7 @@ func (s *statsViewReader) choosePlan(
 		if err != nil {
 			return s.readError(ctx, timeout, err, "failed to read recorded plans")
 		}
-		sel.plans = plans
+		request.plans = plans
 	}
 
 	switch choice {
@@ -346,8 +346,8 @@ func (s *statsViewReader) choosePlan(
 			)
 		}
 	case planChoiceAuto:
-		if len(sel.plans) > 0 {
-			sel.recorded = &sel.plans[0]
+		if len(request.plans) > 0 {
+			request.recorded = &request.plans[0]
 			return nil
 		}
 		// The statement was chosen for recorded plans that are gone. Explaining it needs its checked complete text.
@@ -372,13 +372,13 @@ func (s *statsViewReader) choosePlan(
 				"Request info again to refresh the statement choices.", s.recorded.name())
 		}
 	default:
-		i := slices.IndexFunc(sel.plans, func(p recordedPlanSummary) bool { return p.id == choice })
+		i := slices.IndexFunc(request.plans, func(p recordedPlanSummary) bool { return p.id == choice })
 		if i < 0 {
 			return funcapi.ErrorResponse(404, "plan %s is not among the recorded plans of this statement in %s: "+
 				"it may belong to another statement or have left the view. Choose auto, or request info again to "+
 				"refresh the plan choices.", choice, s.recorded.name())
 		}
-		sel.recorded = &sel.plans[i]
+		request.recorded = &request.plans[i]
 	}
 	return nil
 }
@@ -429,7 +429,7 @@ func (s queryPlanRequest) planOptions() []funcapi.ParamOption {
 	for _, plan := range s.plans {
 		options = append(options, funcapi.ParamOption{
 			ID:   plan.id,
-			Name: plan.label(s.recordedSource.kind),
+			Name: plan.label(s.recorder.kind),
 		})
 	}
 	for i := range options {
@@ -491,10 +491,10 @@ func formatMillis(ms float64) string {
 }
 
 // recordedPlanResponse shows the selected recorded plan. No planner runs and no target connection opens.
-func recordedPlanResponse(sel *queryPlanRequest) *funcapi.FunctionResponse {
-	plan := sel.recorded
+func recordedPlanResponse(request *queryPlanRequest) *funcapi.FunctionResponse {
+	plan := request.recorded
 	rows := explain.ParseText(plan.text)
-	truncated := sel.recordedSource.kind == pgStatMonitorRecorder && plan.textBytes >= explain.PgsmPlanTextLimit
+	truncated := request.recorder.kind == pgStatMonitorRecorder && plan.textBytes >= explain.PgsmPlanTextLimit
 	if truncated {
 		rows = append(rows, explain.Row{
 			ID:      len(rows) + 1,
@@ -505,7 +505,7 @@ func recordedPlanResponse(sel *queryPlanRequest) *funcapi.FunctionResponse {
 	cs := planColumnSet()
 	return &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              recordedPlanHelp(sel, rows, truncated),
+		Help:              recordedPlanHelp(request, rows, truncated),
 		Columns:           cs.BuildColumns(),
 		Data:              planData(rows),
 		DefaultSortColumn: "rowId",
@@ -513,8 +513,8 @@ func recordedPlanResponse(sel *queryPlanRequest) *funcapi.FunctionResponse {
 }
 
 // recordedPlanHelp describes the recorded plan: where it comes from, its statistics, its limits and the statement.
-func recordedPlanHelp(sel *queryPlanRequest, rows []explain.Row, truncated bool) string {
-	plan, stmt, src := sel.recorded, sel.statement, sel.recordedSource
+func recordedPlanHelp(request *queryPlanRequest, rows []explain.Row, truncated bool) string {
+	plan, stmt, src := request.recorded, request.statement, request.recorder
 	var b strings.Builder
 	fmt.Fprintf(
 		&b,
@@ -579,13 +579,13 @@ func auroraCaptureContent(rows []explain.Row) string {
 
 // noRecordedPlanNote explains, after an automatic choice fell back to the estimated plan, why no recorded plan showed.
 func (s queryPlanRequest) noRecordedPlanNote() string {
-	if s.choice != planChoiceAuto || s.recordedSource.note == "" {
+	if s.choice != planChoiceAuto || s.recorder.note == "" {
 		return ""
 	}
-	if s.recordedSource.kind == noRecorder {
-		return "\n\nNo recorded plan: " + s.recordedSource.note
+	if s.recorder.kind == noRecorder {
+		return "\n\nNo recorded plan: " + s.recorder.note
 	}
-	return "\n\nNo recorded plan for this statement: " + s.recordedSource.note
+	return "\n\nNo recorded plan for this statement: " + s.recorder.note
 }
 
 // planSource names the plan history source of recorded plans.

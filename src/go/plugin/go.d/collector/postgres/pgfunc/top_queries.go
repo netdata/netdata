@@ -21,10 +21,10 @@ const (
 )
 
 // detectStatsView detects the best installed query statistics extension in the DSN database, preferring
-// pg_stat_monitor. A detected source is cached; a missing one is checked again on the next call.
+// pg_stat_monitor. A detected view is cached; a missing one is checked again on the next call.
 func (r *Router) detectStatsView(ctx context.Context, db queryer) (statsView, error) {
 	r.mu.RLock()
-	cached := r.statsSource
+	cached := r.detectedView
 	r.mu.RUnlock()
 	if cached.found() {
 		return cached, nil
@@ -41,7 +41,7 @@ func (r *Router) detectStatsView(ctx context.Context, db queryer) (statsView, er
 	}
 
 	r.mu.Lock()
-	r.statsSource = found
+	r.detectedView = found
 	r.mu.Unlock()
 	return found, nil
 }
@@ -53,14 +53,14 @@ func statsViewGone(err error) bool {
 	return errors.As(err, &pgErr) && (pgErr.Code == sqlStateUndefinedTable || pgErr.Code == sqlStateUndefinedColumn)
 }
 
-// cachedStatsView returns the source and the view columns that an earlier request detected, without querying.
+// cachedStatsView returns the view and its columns that an earlier request detected, without querying.
 func (r *Router) cachedStatsView() (statsView, map[string]bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	return r.statsSource, r.statsColumns[r.statsSource.name]
+	return r.detectedView, r.statsColumns[r.detectedView.name]
 }
 
-// visibleViewColumns returns the column names of the source view, querying them on first use.
+// visibleViewColumns returns the column names of the statistics view, querying them on first use.
 func (r *Router) visibleViewColumns(ctx context.Context, db queryer, src statsView) (map[string]bool, error) {
 	r.mu.RLock()
 	cols := r.statsColumns[src.name]
@@ -357,11 +357,10 @@ func (f *funcTopQueries) topQueriesSortParam(queryCols []statementColumn) (funca
 // Cleanup implements funcapi.MethodHandler.
 func (f *funcTopQueries) Cleanup(ctx context.Context) {}
 
-// forgetStatsView drops the detected query statistics source and its view columns, so the next call detects them
-// again.
+// forgetStatsView drops the detected statistics view and its columns, so the next call detects them again.
 func (r *Router) forgetStatsView() {
 	r.mu.Lock()
-	r.statsSource = statsView{}
+	r.detectedView = statsView{}
 	clear(r.statsColumns)
 	r.mu.Unlock()
 }

@@ -207,7 +207,7 @@ func (s CaptureStatement) identity() statementIdentity {
 type captureCandidate struct {
 	id       statementIdentity
 	stmt     viewStatement
-	source   planRecorder
+	recorder planRecorder
 	recorded []recordedPlanSnapshot // read for statements with recorded plans
 	readErr  error                  // reading the recorded plans failed
 }
@@ -231,11 +231,11 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 		return nil, "", fmt.Errorf("opening the statistics view: %s", resp.Message)
 	}
 	defer read.close()
-	source, resp := p.router.openListingSource(ctx, read.tx, timeout, groupByChartIdentity)
+	reader, resp := p.router.openListingReader(ctx, read.tx, timeout, groupByChartIdentity)
 	if resp != nil {
 		return nil, "", fmt.Errorf("opening the statistics view: %s", resp.Message)
 	}
-	found, err := source.statementsByIdentity(ctx, due)
+	found, err := reader.statementsByIdentity(ctx, due)
 	if err != nil {
 		return nil, "", fmt.Errorf("reading the charted statements: %w", err)
 	}
@@ -247,9 +247,9 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 			continue // not in the view now: no event
 		}
 		item := captureCandidate{
-			id:     id,
-			stmt:   stmt,
-			source: source.recorded,
+			id:       id,
+			stmt:     stmt,
+			recorder: reader.recorded,
 		}
 		if stmt.recordedPlans > 0 {
 			// A canceled query or server error can end this transaction. Unread statements are due
@@ -259,10 +259,10 @@ func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([
 			}
 			st := p.states[id]
 			var known []string
-			if st != nil && st.source == source.recorded.planSource() {
+			if st != nil && st.source == reader.recorded.planSource() {
 				known = slices.Sorted(maps.Keys(st.plans))
 			}
-			item.recorded, item.readErr = source.readIdentityPlans(ctx, id, known)
+			item.recorded, item.readErr = reader.readIdentityPlans(ctx, id, known)
 			readFailed = item.readErr != nil
 		}
 		work = append(work, item)
@@ -281,7 +281,7 @@ func (p *PlanCapture) capture(
 ) (status int, reserved bool) {
 	source := PlanSourceGeneric
 	if item.stmt.recordedPlans > 0 {
-		source = item.source.planSource()
+		source = item.recorder.planSource()
 	}
 	st := p.states[item.id]
 	if st == nil {
@@ -387,8 +387,8 @@ func (p *PlanCapture) recordedEvents(
 		var read *fingerprintText
 		if !known || plan.hasText {
 			text := plan.text
-			truncated := item.source.kind == pgStatMonitorRecorder && plan.textBytes >= explain.PgsmPlanTextLimit
-			if item.source.kind == pgStatMonitorRecorder {
+			truncated := item.recorder.kind == pgStatMonitorRecorder && plan.textBytes >= explain.PgsmPlanTextLimit
+			if item.recorder.kind == pgStatMonitorRecorder {
 				text = explain.PgsmFingerprintText(text, truncated)
 			}
 			fingerprint := explain.Fingerprint(explain.ParseText(text))
@@ -407,7 +407,7 @@ func (p *PlanCapture) recordedEvents(
 		}
 		used := false
 		switch {
-		case first && item.source.kind == auroraRecorder:
+		case first && item.recorder.kind == auroraRecorder:
 			// Aurora keeps plans and their statistics until a reset, so the plan with the most time may be one no
 			// longer in use: the first read is the baseline.
 		case first:

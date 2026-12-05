@@ -119,7 +119,7 @@ SELECT current_setting('max_locks_per_transaction')::INT *
 `
 }
 
-// readServerFacts reads the server facts that do not change while the job runs, once each.
+// readServerFacts reads each server fact once per job.
 func (c *Collector) readServerFacts() error {
 	if c.server.version == 0 {
 		ver, err := c.readServerVersion()
@@ -160,7 +160,7 @@ func (c *Collector) readServerFacts() error {
 	return nil
 }
 
-// recheckSettings rereads max_connections and max_locks_per_transaction every recheckSettingsInterval.
+// recheckSettings rereads the connection limit and the lock table capacity every recheckSettingsInterval.
 func (c *Collector) recheckSettings(now time.Time) error {
 	if now.Sub(c.server.settingsCheckedAt) > recheckSettingsInterval {
 		c.server.settingsCheckedAt = now

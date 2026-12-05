@@ -61,7 +61,7 @@ const (
 type statsViewReader struct {
 	tx         *sql.Tx
 	view       statsViewIdentity
-	statements string // provider rows grouped for the requested scope
+	statements string // provider rows grouped by the requested statement grouping
 	// maxTextLen is pg_stat_monitor's text limit in bytes, 0 for pg_stat_statements, which keeps the whole text.
 	maxTextLen int
 	version    int
@@ -72,13 +72,13 @@ type statsViewReader struct {
 // These public columns share their SQL definitions with Top Queries.
 var sharedStatementColumns = []string{"rowId", "query", "database", "user", "totalTime"}
 
-// openStatementSource detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
-func (r *Router) openStatementSource(
+// openStatsViewReader detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
+func (r *Router) openStatsViewReader(
 	ctx context.Context,
 	tx *sql.Tx,
 	timeout functionTimeout,
 	version int,
-	scope statementGrouping,
+	grouping statementGrouping,
 ) (*statsViewReader, *funcapi.FunctionResponse) {
 	locked, resp := lockStatsView(ctx, tx, timeout)
 	if resp != nil {
@@ -148,7 +148,7 @@ func (r *Router) openStatementSource(
 	}
 	keys := identityKeys(view)
 	var fromSuffix string
-	if scope == groupByChartIdentity {
+	if grouping == groupByChartIdentity {
 		keys = []string{"dbid", "userid", "queryid"}
 		fromSuffix = captureIdentityJoin
 		// PG12/13 chart the whole triple. Since PG14 only top-level statements can be ranked.
@@ -197,7 +197,7 @@ func (s *statsViewReader) rankedStatements(ctx context.Context, limit int) ([]vi
 	return s.readStatements(ctx, query+` ORDER BY s."totalTime" DESC NULLS LAST`)
 }
 
-// statementsByID returns the current full rows from the same verified source as the ranking.
+// statementsByID returns the current full rows from the same verified view read as the ranking.
 func (s *statsViewReader) statementsByID(ctx context.Context, ids []string) (map[string]viewStatement, error) {
 	inner := `SELECT * FROM (` + s.statements + `) s WHERE s."rowId" = ANY($3::pg_catalog.text[])`
 	rows, err := s.readStatements(ctx, s.verifiedStatementsSQL(inner, `s."query"`, "false"), ids)

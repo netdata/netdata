@@ -39,10 +39,10 @@ type queryPlanRequest struct {
 	statement         *viewStatement
 	sharedMetricsConn bool
 
-	recordedSource planRecorder
-	choice         string                // the plan selector value
-	plans          []recordedPlanSummary // the statement's recorded plans
-	recorded       *recordedPlanSummary  // the recorded plan to show; nil to explain the statement
+	recorder planRecorder
+	choice   string                // the plan selector value
+	plans    []recordedPlanSummary // the statement's recorded plans
+	recorded *recordedPlanSummary  // the recorded plan to show; nil to explain the statement
 }
 
 // The dashboard replaces its options on every successful response and needs the displayed ID for its next refresh.
@@ -154,7 +154,9 @@ func (f selectionRule) excludes(s *viewStatement) bool {
 	return s.refusalReason() != "" && !f.recorded(s)
 }
 
-func (f selectionRule) hasUsableText(s *viewStatement) bool { return !s.previewOnly || f.recorded(s) }
+func (f selectionRule) eligibleWithoutFullText(s *viewStatement) bool {
+	return !s.previewOnly || f.recorded(s)
+}
 
 // firstEligibleStatement updates the ranked options as it checks their complete text.
 func (s *statsViewReader) firstEligibleStatement(
@@ -171,7 +173,7 @@ func (s *statsViewReader) firstEligibleStatement(
 			i++
 			continue
 		}
-		if filter.hasUsableText(&listed[i]) {
+		if filter.eligibleWithoutFullText(&listed[i]) {
 			return &listed[i], nil
 		}
 		ids, end := fullReadBatch(listed, i, budget, filter)
@@ -219,7 +221,7 @@ func fullReadBatch(listed []viewStatement, start int, budget int64, filter selec
 		if filter.excludes(row) {
 			continue
 		}
-		if filter.hasUsableText(row) || row.sourceBytes > remaining {
+		if filter.eligibleWithoutFullText(row) || row.sourceBytes > remaining {
 			break
 		}
 		ids = append(ids, row.rowID)

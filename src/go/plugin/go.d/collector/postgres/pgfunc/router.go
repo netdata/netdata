@@ -22,8 +22,8 @@ type Router struct {
 	// waiting for the pool keeps honoring its own deadline; concurrent first calls may probe twice.
 	mu            sync.RWMutex
 	serverVersion int                                // 0 until detected
-	statsSource   statsView                          // positive results only
-	statsColumns  map[statsExtension]map[string]bool // view columns per detected source
+	detectedView  statsView                          // positive results only
+	statsColumns  map[statsExtension]map[string]bool // view columns per detected extension
 
 	handlers map[string]funcapi.MethodHandler
 }
