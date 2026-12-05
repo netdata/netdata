@@ -150,10 +150,24 @@ func (p *PlanCapture) Round(
 			}
 		}
 	}
-	var round CaptureRound
+	failed, err := p.captureDue(ctx, now, stmts, write)
+	round := CaptureRound{Failed: failed}
+	if errors.Is(err, ErrMetricsReserved) {
+		round.Skipped, err = ErrMetricsReserved.Error(), nil
+	}
+	return round, err
+}
+
+// captureDue captures the statements that are not waiting to retry and counts the failed ones by response status. It
+// returns ErrMetricsReserved when the metrics connection is or becomes reserved: the rest of the round is skipped.
+func (p *PlanCapture) captureDue(
+	ctx context.Context,
+	now time.Time,
+	stmts []CaptureStatement,
+	write func(PlanEvent) error,
+) (failed map[int]int, err error) {
 	if !p.router.deps.PlanConnAllowed() {
-		round.Skipped = ErrMetricsReserved.Error()
-		return round, nil
+		return nil, ErrMetricsReserved
 	}
 
 	var due []CaptureStatement
@@ -165,35 +179,32 @@ func (p *PlanCapture) Round(
 		due = append(due, stmt)
 	}
 	if len(due) == 0 {
-		return round, nil
+		return nil, nil
 	}
 
-	work, skipped, err := p.readRound(ctx, due)
-	if err != nil || skipped != "" {
-		round.Skipped = skipped
-		return round, err
+	work, err := p.readRound(ctx, due)
+	if err != nil {
+		return nil, err
 	}
 	for _, item := range work {
 		if ctx.Err() != nil {
 			break
 		}
 		if !p.router.deps.PlanConnAllowed() {
-			round.Skipped = ErrMetricsReserved.Error()
-			break
+			return failed, ErrMetricsReserved
 		}
 		status, reserved := p.capture(ctx, now, item, write)
 		if reserved {
-			round.Skipped = ErrMetricsReserved.Error()
-			break
+			return failed, ErrMetricsReserved
 		}
 		if status != 0 {
-			if round.Failed == nil {
-				round.Failed = make(map[int]int)
+			if failed == nil {
+				failed = make(map[int]int)
 			}
-			round.Failed[status]++
+			failed[status]++
 		}
 	}
-	return round, ctx.Err()
+	return failed, ctx.Err()
 }
 
 // captureCandidate is a statement found in the statistics view, with its recorded plans when the provider records them.
@@ -205,27 +216,28 @@ type captureCandidate struct {
 }
 
 // readRound reads the due statements, and the recorded plans of those that have them, in one statistics read that
-// it releases before any planning connection opens.
-func (p *PlanCapture) readRound(ctx context.Context, due []CaptureStatement) ([]captureCandidate, string, error) {
+// it releases before any planning connection opens. It returns ErrMetricsReserved when the metrics connection is
+// reserved.
+func (p *PlanCapture) readRound(ctx context.Context, due []CaptureStatement) ([]captureCandidate, error) {
 	timeout := p.router.cfg.queryPlanTimeout()
 	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
 	defer cancel()
 
 	conn, err := p.router.deps.PrivateConn(ctx)
 	if errors.Is(err, ErrMetricsReserved) {
-		return nil, ErrMetricsReserved.Error(), nil
+		return nil, ErrMetricsReserved
 	}
 	if err != nil {
-		return nil, "", fmt.Errorf("opening the statistics view: %w", err)
+		return nil, fmt.Errorf("opening the statistics view: %w", err)
 	}
 	reader, resp := p.router.openStatsViewReader(ctx, conn, false, timeout, groupByChartIdentity)
 	if resp != nil {
-		return nil, "", fmt.Errorf("opening the statistics view: %s", resp.Message)
+		return nil, fmt.Errorf("opening the statistics view: %s", resp.Message)
 	}
 	defer reader.close()
 	found, err := reader.statementsByIdentity(ctx, due)
 	if err != nil {
-		return nil, "", fmt.Errorf("reading the charted statements: %w", err)
+		return nil, fmt.Errorf("reading the charted statements: %w", err)
 	}
 	var work []captureCandidate
 	var readFailed bool
@@ -254,7 +266,7 @@ func (p *PlanCapture) readRound(ctx context.Context, due []CaptureStatement) ([]
 		}
 		work = append(work, item)
 	}
-	return work, "", nil
+	return work, nil
 }
 
 // capture records the plan a statement uses now and returns the status of a failure, 0 on success. It reports
