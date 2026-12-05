@@ -283,8 +283,12 @@ func (dcjc *DynCfgJobController) CheckOwnership(ctx context.Context, id string) 
 // planOwnershipCheck stops an installed shared job whose member no longer
 // collects its unit, or an installed job whose vnode changed how it is
 // shared since the job was built, keeps it enabled, and re-arms accepted
-// activation in the same transaction. The re-armed activation reaches the gate and commits the
-// standby wait or installs again. Every other job is left alone.
+// activation in the same transaction. The re-armed activation reaches the
+// gate and commits the standby wait or installs again.
+//
+// A job that is not installed and holds a node whose vnode was reshared
+// since its build is re-armed on its record (prepareOwnershipRearm). Every
+// other job is left alone.
 func (dcjc *DynCfgJobController) planOwnershipCheck(id string) jobmgr.WorkPlan {
 	return jobmgr.WorkPlan{
 		Claims:     []string{DynCfgJobGraphClaim},
@@ -300,8 +304,14 @@ func (dcjc *DynCfgJobController) planOwnershipCheck(id string) jobmgr.WorkPlan {
 					return nil, err
 				}
 				gate := dcjc.ownershipGate()
-				if gate == nil || current == nil || !exists {
+				if gate == nil || !exists {
 					return dcjc.noop(scope, current, permit, noResponseResult())
+				}
+				if current == nil {
+					if !dcjc.vnodeResharedSinceBuild(id) {
+						return dcjc.noop(scope, current, permit, noResponseResult())
+					}
+					return dcjc.prepareOwnershipRearm(ctx, scope, permit, id)
 				}
 				if dcjc.vnodeResharedSinceBuild(id) {
 					return dcjc.prepareDependentStop(ctx, record, current, scope, permit, false, nil)
@@ -313,4 +323,20 @@ func (dcjc *DynCfgJobController) planOwnershipCheck(id string) jobmgr.WorkPlan {
 			},
 		},
 	}
+}
+
+// prepareOwnershipRearm re-arms a job that is not installed and holds a node
+// whose vnode was reshared since its build. The record decides how
+// (prepareRearm): a job in automatic retry backoff builds at once, a blocked
+// or dormant job commits its record as it is, which turns the stale claim
+// dormant, and a build in flight or a waiting activation is left to the
+// build it runs or the vnode notification wakes. Every path is the record's
+// ordinary transition, so quarantine, the containment fuse, framework blocks
+// and the provider's minimum retry delay still decide when the job builds.
+func (dcjc *DynCfgJobController) prepareOwnershipRearm(ctx context.Context, scope lifecycle.ResourceTransactionScope, permit lifecycle.LongLivedPermit, id string) (lifecycle.PreparedResourceTransaction, error) {
+	delta, err := dcjc.candidates.prepareRearm(id, dcjc.scheduler.retries.now())
+	if err != nil {
+		return nil, err
+	}
+	return dcjc.prepareCandidateDecision(ctx, scope, nil, permit, delta)
 }

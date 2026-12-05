@@ -161,7 +161,10 @@ type nodeIndex struct {
 	jobs    map[string]*nodeHolding        // job ID → holding
 	byNode  map[string]map[string]struct{} // declared node → job IDs
 	byVnode map[string]map[string]struct{} // vnode name → job IDs
-	waiting map[string]struct{}            // jobs waiting because of a conflict
+	// waiting holds the jobs whose committed claim is a node refusal. The
+	// claim's commit hook adds and removes them; a change that can resolve a
+	// conflict wakes them all, and a woken job stays until it commits again.
+	waiting map[string]struct{}
 
 	vnodes       map[string]vnodeOwnership      // vnode with jobs → its current ownership
 	vnodesByNode map[string]map[string]struct{} // current node → vnodes with jobs
@@ -219,7 +222,7 @@ func (ni *nodeIndex) set(id string, h *nodeHolding, now vnodeOwnership) (wake []
 	if old == nil || (h != nil && *old == *h) {
 		return nil
 	}
-	return ni.takeWaitingLocked()
+	return ni.waitersLocked("")
 }
 
 // dropLocked removes the job's holding, and the vnode it reports into when
@@ -257,9 +260,9 @@ func (ni *nodeIndex) rekey(name string, now vnodeOwnership) {
 	addIndexed(ni.vnodesByNode, now.node, name)
 }
 
-// refuse drops the holding of a job that now waits on a conflict, and records
-// it as waiting. It returns the other waiting jobs when a holding was dropped;
-// the caller wakes them.
+// refuse drops the holding of a job whose claim is now a node refusal, and
+// records it as waiting. It returns the other waiting jobs when a holding was
+// dropped; the caller wakes them.
 func (ni *nodeIndex) refuse(id string) (wake []string) {
 	ni.mu.Lock()
 	defer ni.mu.Unlock()
@@ -269,33 +272,40 @@ func (ni *nodeIndex) refuse(id string) (wake []string) {
 	}
 	ni.epoch.Add(1)
 	ni.dropLocked(id)
-	wake = ni.takeWaitingLocked()
-	wake = slices.DeleteFunc(wake, func(other string) bool { return other == id })
-	ni.waiting[id] = struct{}{}
-	return wake
+	return ni.waitersLocked(id)
 }
 
-// wait records a job that waits because of a conflict.
-func (ni *nodeIndex) wait(id string) {
+// unwait forgets a job whose claim is no longer a node refusal.
+func (ni *nodeIndex) unwait(id string) {
 	ni.mu.Lock()
-	ni.waiting[id] = struct{}{}
+	delete(ni.waiting, id)
 	ni.mu.Unlock()
 }
 
-// takeWaiting returns and forgets the jobs waiting on a conflict.
-func (ni *nodeIndex) takeWaiting() []string {
+// waiters returns the jobs waiting on a conflict.
+func (ni *nodeIndex) waiters() []string {
 	ni.mu.Lock()
 	defer ni.mu.Unlock()
-	return ni.takeWaitingLocked()
+	return ni.waitersLocked("")
 }
 
-func (ni *nodeIndex) takeWaitingLocked() []string {
-	if len(ni.waiting) == 0 {
-		return nil
+func (ni *nodeIndex) waitersLocked(except string) []string {
+	var ids []string
+	for id := range ni.waiting {
+		if id != except {
+			ids = append(ids, id)
+		}
 	}
-	ids := slices.Collect(maps.Keys(ni.waiting))
-	clear(ni.waiting)
+	slices.Sort(ids)
 	return ids
+}
+
+// isWaiting reports whether the job waits on a conflict.
+func (ni *nodeIndex) isWaiting(id string) bool {
+	ni.mu.Lock()
+	defer ni.mu.Unlock()
+	_, ok := ni.waiting[id]
+	return ok
 }
 
 // holding returns the job's holding.

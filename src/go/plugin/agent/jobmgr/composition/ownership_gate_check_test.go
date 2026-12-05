@@ -111,7 +111,8 @@ func (c *checkingGate) mismatch(id string) string {
 }
 
 // nodeMismatch describes how the node index differs from the job's claim,
-// or "" when it holds a node exactly while the claim does.
+// or "" when it holds a node exactly while the claim does and holds the job
+// as waiting exactly while its claim is a node refusal.
 func (c *checkingGate) nodeMismatch(id string) string {
 	records := c.records.Load()
 	if records == nil {
@@ -123,6 +124,9 @@ func (c *checkingGate) nodeMismatch(id string) string {
 		return "the record's claim holds a node the index does not"
 	case !claim.HoldsNode() && held:
 		return "the index holds a node the record's claim does not"
+	}
+	if waiting, refused := records.NodeWaiting(id); waiting != refused {
+		return "the index's waiting set and the record's node refusal disagree"
 	}
 	return ""
 }

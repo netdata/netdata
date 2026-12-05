@@ -74,7 +74,7 @@ func BenchmarkNodeRuleUnsharedVnodeJobs(b *testing.B) {
 					if err := dcjc.checkNodeRule(ids[i], h); err != nil {
 						b.Fatal(err)
 					}
-					claim := nextClaim(nil, deltas[i])
+					claim := nextClaim(nil, deltas[i], false)
 					dcjc.holdNode(ids[i], claim.node)
 				}
 			}

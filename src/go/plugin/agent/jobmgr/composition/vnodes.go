@@ -526,9 +526,6 @@ func (vb *vnodeBinding) configCreateCleanup(vnode *vnodes.Config) lifecycle.Task
 		if vb.dependencyChanged != nil {
 			vb.dependencyChanged(vnode.Name)
 		}
-		if vb.ownership != nil {
-			vb.ownership.VnodeChanged(vnode.Name)
-		}
 		return err
 	}
 }
@@ -656,7 +653,8 @@ type preparedVNodeTransaction struct {
 // newPreparedVNodeTransaction builds every transaction that commits a vnode
 // change: add, update, removal and acquired metadata. Its apply records the
 // change's ownership for the node rule right after the commit, from the
-// prepared change itself.
+// prepared change itself, and its cleanup then reconciles the jobs whose
+// claims the change affects.
 func (vb *vnodeBinding) newPreparedVNodeTransaction(
 	scope lifecycle.ResourceTransactionScope,
 	prepared agentdiscovery.PreparedVNode,
@@ -684,6 +682,11 @@ func (vb *vnodeBinding) newPreparedVNodeTransaction(
 	if vb.ownership != nil {
 		name, before, after := prepared.Change()
 		transaction.committed = func() { vb.ownership.VnodeCommitted(name, before, after) }
+		transaction.cleanup = func() error {
+			err := cleanup()
+			vb.ownership.VnodeChanged(name)
+			return err
+		}
 	}
 	return transaction, nil
 }

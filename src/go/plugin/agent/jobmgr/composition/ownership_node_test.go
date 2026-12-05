@@ -3,6 +3,7 @@
 package composition
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -12,6 +13,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -62,10 +64,15 @@ func (h *gateHarness) waitGraphOf(id string, want dyncfg.Status) {
 
 func (h *gateHarness) waitRegisteredNode(id, unitID, guid string) {
 	h.t.Helper()
-	require.Eventually(h.t, func() bool {
+	var last string
+	if !assert.Eventually(h.t, func() bool {
 		unit, ok := h.consumer.registered(id)
+		last = fmt.Sprintf("%v %s %s", ok, unit.ID, uuid.UUID(unit.NodeID))
 		return ok && unit.ID == unitID && uuid.UUID(unit.NodeID).String() == guid
-	}, 5*time.Second, time.Millisecond, "registration of %s", id)
+	}, 5*time.Second, time.Millisecond, "registration of %s", id) {
+		claim, _ := h.generation.dyncfg.OwnershipClaim(id)
+		h.t.Fatalf("registration of %s: %s; claim %+v; graph %s", id, last, claim, h.graphStatusOf(id))
+	}
 }
 
 func TestOwnershipNodeVnodeEditRebuildsInstalledJob(t *testing.T) {

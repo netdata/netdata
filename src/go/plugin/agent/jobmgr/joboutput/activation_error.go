@@ -33,6 +33,17 @@ type activationFailure struct {
 	kind activationFailureKind
 }
 
+// rebuilds reports whether the activation builds again once its wait ends:
+// it was busy, stale or superseded, and nothing it pursues failed.
+func (f activationFailure) rebuilds() bool {
+	switch f.kind {
+	case activationFailureBusy, activationFailureStale, activationFailureSuperseded:
+		return true
+	default:
+		return false
+	}
+}
+
 func classifyActivationError(err error) activationFailure {
 	if err == nil {
 		return activationFailure{}

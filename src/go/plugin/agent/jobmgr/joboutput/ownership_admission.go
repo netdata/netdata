@@ -27,32 +27,6 @@ type ownershipEpoch struct {
 // it is now.
 var errStaleOwnership = errors.New("job output: high availability ownership changed during preparation")
 
-// readOwnershipEpoch returns the epoch an ownership read sees. Without a gate
-// nothing is shared and nothing is read.
-func (dcjc *DynCfgJobController) readOwnershipEpoch() ownershipEpoch {
-	if dcjc.ownershipGate() == nil {
-		return ownershipEpoch{}
-	}
-	return ownershipEpoch{
-		value: dcjc.nodes.epoch.Load(),
-		read:  true,
-	}
-}
-
-// verifyOwnership is the commit's check that the ownership the delta applies
-// still rests on what it read. It runs after the transaction's last yield of
-// the job graph claim, so nothing can change the index between it and the
-// apply.
-func (dcjc *DynCfgJobController) verifyOwnership(delta *candidateDelta) error {
-	if delta == nil || !delta.resolution.epoch.read {
-		return nil
-	}
-	if dcjc.nodes.epoch.Load() == delta.resolution.epoch.value {
-		return nil
-	}
-	return &candidatePreflightError{cause: errStaleOwnership}
-}
-
 // builtOutcome is a build's result as ownership admission reads it: a
 // constructed job, a shared job whose member does not collect its unit
 // (waitUnit), or a failure.

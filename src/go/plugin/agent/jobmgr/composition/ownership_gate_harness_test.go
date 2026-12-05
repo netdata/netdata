@@ -239,9 +239,12 @@ type gateProbe struct {
 	// activationDependencies makes the module validate a changed binding
 	// before activation (admission), which yields the job graph claim.
 	activationDependencies bool
-	admissionHold          chan struct{} // the next admission waits on it when set
-	admissionEntered       chan struct{}
-	lifecycle              []byte // 'B' for every build, 'A' for every admission, in order
+	// dependencyMissing makes the module's named activation dependency
+	// (browser "b") unready; it is declared with activationDependencies.
+	dependencyMissing atomic.Bool
+	admissionHold     chan struct{} // the next admission waits on it when set
+	admissionEntered  chan struct{}
+	lifecycle         []byte // 'B' for every build, 'A' for every admission, in order
 }
 
 // unreachableOption is the option_str of a job whose Check always fails.
@@ -361,7 +364,18 @@ func (p *gateProbe) observeLifecycle() {
 func (p *gateProbe) creator() collectorapi.Creator {
 	creator := p.collectorCreator()
 	if p.activationDependencies {
-		creator.ActivationDependencies = func(map[string]any) ([]collectorapi.ActivationDependency, error) { return nil, nil }
+		creator.ActivationDependencies = func(map[string]any) ([]collectorapi.ActivationDependency, error) {
+			return []collectorapi.ActivationDependency{{
+				Kind: "browser",
+				Name: "b",
+				Ready: func() error {
+					if p.dependencyMissing.Load() {
+						return errors.New("browser b is not ready")
+					}
+					return nil
+				},
+			}}, nil
+		}
 	}
 	return creator
 }

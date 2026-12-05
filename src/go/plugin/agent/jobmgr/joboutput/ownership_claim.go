@@ -27,6 +27,10 @@ type ownershipResolution struct {
 	nodeRefused bool
 	// epoch is the node index epoch the decision read; the commit verifies it.
 	epoch ownershipEpoch
+	// rebuilding marks the wait of a busy, stale or superseded activation,
+	// which builds again when the wait ends: that build resolves the claim,
+	// so a stale one is kept until then.
+	rebuilding bool
 }
 
 // sharedResolution is the resolution of a shared job that waits for
@@ -105,14 +109,18 @@ func claimant(r *candidateRecord) (confgroup.Config, bool) {
 }
 
 // nextClaim derives a record's claim from the claim before the change, the
-// record after it and what the change's build resolved.
+// record after it and what the change's build resolved. stale reports that
+// the vnode the prior claim was resolved from has been reshared since.
 // prepareOwnershipClaim stores the result in candidateRecord.claim; nothing
 // else writes it.
 //
 // A claimant that needs no operator action to collect keeps its unit: a
 // failed job does not fail over. A claim no known claimant collects is
-// dormant, holds no node, and a node-only claim ends there instead.
-func nextClaim(prior *OwnershipClaim, d *candidateDelta) *OwnershipClaim {
+// dormant, holds no node, and a node-only claim ends there instead. A commit
+// that resolves nothing and leaves no build to resolve it keeps a held claim
+// only while its vnode is shared as it was built: a stale claim is dormant
+// until a build resolves the new one.
+func nextClaim(prior *OwnershipClaim, d *candidateDelta, stale bool) *OwnershipClaim {
 	res := d.resolution
 	if prior == nil && (!res.known || !res.shared && res.node == nil) {
 		return nil // the common unshared case: no claim before or after
@@ -133,17 +141,23 @@ func nextClaim(prior *OwnershipClaim, d *candidateDelta) *OwnershipClaim {
 	}
 	uid := config.UID()
 	if res.known && res.config.UID() == uid {
-		return resolvedClaim(prior, res, uid)
+		return resolvedClaim(prior, res, uid, stale)
 	}
 	if prior == nil {
 		return nil
 	}
+	inFlight := r.Active != nil && (r.Phase == candidatePreparing || r.Phase == candidateStarting)
 	switch {
 	case r.Enablement == candidatePassive:
 		return dormantClaim(prior)
 	case uid == prior.Claimant:
+		// A stale claim waits for a build to resolve the new one: a build in
+		// flight, one the commit starts, or one that follows its wait.
+		if stale && !inFlight && d.Decision.Work == nil && !res.rebuilding {
+			return dormantClaim(prior)
+		}
 		return withoutRefusedNode(heldClaim(prior), res)
-	case r.Active != nil && (r.Phase == candidatePreparing || r.Phase == candidateStarting):
+	case inFlight:
 		// A changed claimant's build is in flight; it resolves the unit. Until
 		// then the claim stays as it was: held, or dormant with its deadline,
 		// so a build that never resolves cannot restart the bound.
@@ -156,14 +170,19 @@ func nextClaim(prior *OwnershipClaim, d *candidateDelta) *OwnershipClaim {
 // resolvedClaim is the claim of a claimant whose build resolved its sharing.
 // A build that passed the node rule sets the node. A failed build never
 // does: it keeps the node it held when it resolved the same node, and
-// otherwise holds none.
-func resolvedClaim(prior *OwnershipClaim, res ownershipResolution, uid string) *OwnershipClaim {
+// otherwise holds none. A kept node whose vnode was reshared since its build
+// takes the failed build's, so the index holds the sharing the job was last
+// built with.
+func resolvedClaim(prior *OwnershipClaim, res ownershipResolution, uid string, stale bool) *OwnershipClaim {
 	var node *nodeHolding
 	switch {
 	case res.ruled:
 		node = res.node
 	case prior.HoldsNode() && !prior.Dormant && res.node != nil && prior.node.sameSource(*res.node):
 		node = prior.node
+		if stale {
+			node = res.node
+		}
 	}
 	if !res.shared {
 		if node == nil {
@@ -246,10 +265,27 @@ func (dcjc *DynCfgJobController) NodeHeld(id string) bool {
 	return ok
 }
 
+// NodeWaiting reports whether the node index holds the job as waiting on a
+// node conflict, and whether its record's committed claim is a node refusal.
+// Tests compare the two.
+func (dcjc *DynCfgJobController) NodeWaiting(id string) (waiting, refused bool) {
+	if dcjc == nil || dcjc.nodes == nil || dcjc.candidates == nil {
+		return false, false
+	}
+	c := dcjc.candidates
+	c.mu.Lock()
+	if r := c.records[id]; r != nil {
+		refused = r.nodeRefused
+	}
+	c.mu.Unlock()
+	return dcjc.nodes.isWaiting(id), refused
+}
+
 // prepareOwnershipClaim derives the claim of a delta about to commit and
-// returns the hook for its apply, nil when the job has no claim before or
-// after. The hook makes the gate's registration equal the unit claim and the
-// node index equal the held claim's node.
+// returns the hook for its apply, nil when the job has no claim and no node
+// refusal before or after. The hook makes the gate's registration equal the
+// unit claim, the node index equal the held claim's node, and the index's
+// waiting set hold the job exactly while its claim is a node refusal.
 //
 // The prior unit claim is the gate's registration: a dormant claim the gate
 // released at its deadline is no claim, and the commit clears it from the
@@ -260,8 +296,10 @@ func (dcjc *DynCfgJobController) prepareOwnershipClaim(delta *candidateDelta) fu
 		return nil
 	}
 	var recorded *OwnershipClaim
+	wasRefused := false
 	if delta.before != nil {
 		recorded = delta.before.claim
+		wasRefused = delta.before.nodeRefused
 	}
 	var prior *OwnershipClaim
 	switch {
@@ -281,8 +319,10 @@ func (dcjc *DynCfgJobController) prepareOwnershipClaim(delta *candidateDelta) fu
 			}
 		}
 	}
-	next := nextClaim(prior, delta)
+	next := nextClaim(prior, delta, dcjc.staleClaim(delta, prior))
 	delta.after.claim = next // a claim the gate released ends here too
+	refused := delta.resolution.nodeRefused
+	delta.after.nodeRefused = refused
 
 	var priorNode, nextNode *nodeHolding
 	if recorded != nil {
@@ -292,9 +332,8 @@ func (dcjc *DynCfgJobController) prepareOwnershipClaim(delta *candidateDelta) fu
 		nextNode = next.node
 	}
 	priorUnit, nextUnit := prior.HoldsUnit(), next.HoldsUnit()
-	refused := delta.resolution.nodeRefused
-	if !priorUnit && !nextUnit && priorNode == nil && nextNode == nil && !refused {
-		return nil // nothing registered or held before or after
+	if !priorUnit && !nextUnit && priorNode == nil && nextNode == nil && !refused && !wasRefused {
+		return nil // nothing registered, held or refused before or after
 	}
 	id := delta.name
 	return func() {
@@ -304,6 +343,9 @@ func (dcjc *DynCfgJobController) prepareOwnershipClaim(delta *candidateDelta) fu
 		case priorUnit:
 			gate.Release(id)
 		}
+		if wasRefused && !refused {
+			dcjc.nodes.unwait(id)
+		}
 		switch {
 		case refused:
 			dcjc.wakeNodeConflicts(dcjc.nodes.refuse(id))
@@ -311,4 +353,75 @@ func (dcjc *DynCfgJobController) prepareOwnershipClaim(delta *candidateDelta) fu
 			dcjc.holdNode(id, nextNode)
 		}
 	}
+}
+
+// staleClaim reports whether the prior claim was resolved from a vnode that
+// has been reshared since: the pin of the node it holds, or, once it holds
+// none, its unit against what the claimant's vnode decides now. nextClaim
+// consults the second only for the same claimant, so it does not compare
+// claimants. It is the claim derivation's ownership read: a delta whose
+// admission did not already read the node index records the epoch here, and
+// the commit verifies it.
+func (dcjc *DynCfgJobController) staleClaim(delta *candidateDelta, prior *OwnershipClaim) bool {
+	if prior == nil {
+		return false
+	}
+	built := prior.node
+	if built == nil {
+		config, ok := claimant(delta.after)
+		if !ok || config.Vnode() == "" {
+			return false
+		}
+		built = &nodeHolding{
+			vnode: config.Vnode(),
+			pin:   unitOwnership(prior.Unit),
+		}
+	}
+	if built.vnode == "" {
+		return false
+	}
+	if !delta.resolution.epoch.read {
+		delta.resolution.epoch = dcjc.readOwnershipEpoch()
+	}
+	return dcjc.resharedSinceBuild(built)
+}
+
+// unitOwnership is the vnode ownership a shared vnode job's unit was resolved
+// from.
+func unitOwnership(unit ownershipunit.Unit) vnodeOwnership {
+	return vnodeOwnership{
+		nodeSharing: nodeSharing{
+			shared: true,
+			unit:   unit.ID,
+			group:  unit.Group,
+		},
+		node: unit.Node,
+	}
+}
+
+// readOwnershipEpoch returns the epoch an ownership read sees. Without a gate
+// nothing is shared and nothing is read.
+func (dcjc *DynCfgJobController) readOwnershipEpoch() ownershipEpoch {
+	if dcjc.ownershipGate() == nil {
+		return ownershipEpoch{}
+	}
+	return ownershipEpoch{
+		value: dcjc.nodes.epoch.Load(),
+		read:  true,
+	}
+}
+
+// verifyOwnership is the commit's check that the ownership the delta applies
+// still rests on what it read: by its admission (admitOwnership) or, failing
+// that, by its claim derivation (staleClaim). It runs after the
+// transaction's last yield of the job graph claim, so nothing can change the
+// index between it and the apply.
+func (dcjc *DynCfgJobController) verifyOwnership(delta *candidateDelta) error {
+	if delta == nil || !delta.resolution.epoch.read {
+		return nil
+	}
+	if dcjc.nodes.epoch.Load() == delta.resolution.epoch.value {
+		return nil
+	}
+	return &candidatePreflightError{cause: errStaleOwnership}
 }

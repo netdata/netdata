@@ -332,11 +332,9 @@ func TestNodeIndexSetWakesWaitingJobs(t *testing.T) {
 			if test.before != nil {
 				index.set("m_x", test.before, vnodeOwnership{})
 			}
-			index.wait("m_w")
+			index.refuse("m_w")
 			assert.Equal(t, test.want, index.set("m_x", test.after, vnodeOwnership{}))
-			if test.want != nil {
-				assert.Empty(t, index.takeWaiting(), "woken jobs are forgotten")
-			}
+			assert.Equal(t, []string{"m_w"}, index.waiters(), "a woken job waits until it commits again")
 			got, ok := index.holding("m_x")
 			assert.Equal(t, test.after != nil, ok)
 			if test.after != nil {
@@ -376,13 +374,15 @@ func TestNodeIndexRefuse(t *testing.T) {
 			if test.held {
 				index.set("m_x", holding, vnodeOwnership{})
 			}
-			index.wait("m_w")
-			index.wait("m_x")
+			index.refuse("m_w")
 			assert.Equal(t, test.want, index.refuse("m_x"))
 			_, held := index.holding("m_x")
 			assert.False(t, held)
 			assert.Empty(t, index.byNode)
-			assert.Contains(t, index.waiting, "m_x", "the refused job stays waiting")
+			assert.Equal(t, []string{"m_w", "m_x"}, index.waiters())
+
+			index.unwait("m_x")
+			assert.Equal(t, []string{"m_w"}, index.waiters(), "a job leaves with its refusal")
 		})
 	}
 }

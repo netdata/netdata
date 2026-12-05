@@ -56,6 +56,9 @@ func (dcjc *DynCfgJobController) prepareCandidateDecision(ctx context.Context, s
 		if err != nil {
 			return nil, err
 		}
+		if err := dcjc.verifyOwnership(delta); err != nil {
+			return nil, err
+		}
 		return dcjc.noopWithAfterApply(scope, current, permit, noResponseResult(), composeAfterApply(commit, resume))
 	}
 	postimage, err := candidateGraphBinding(scope.ID, delta.Decision.Binding)
@@ -390,9 +393,10 @@ func (dcjc *DynCfgJobController) prepareControllerActivationError(ctx context.Co
 	if dcjc.configModules.activationWaitsForDependency(attempt.spec.config, err) {
 		return dcjc.prepareControllerWait(ctx, attempt, current, scope, permit, err, nil)
 	}
-	switch activation.kind {
-	case activationFailureBusy, activationFailureStale, activationFailureSuperseded:
+	if activation.rebuilds() {
 		return dcjc.prepareControllerWait(ctx, attempt, current, scope, permit, err, dcjc.activationRelease(scope.ID, jobmgr.ProcessAttemptJob))
+	}
+	switch activation.kind {
 	case activationFailureProposal:
 		settlement := restartObservationTransition{
 			settlement: &activationRestartSettlement{
@@ -491,11 +495,13 @@ type dependencyWait struct {
 // prepareDependencyWait commits a job whose activation waits on a dependency.
 func (dcjc *DynCfgJobController) prepareDependencyWait(ctx context.Context, attempt acceptedActivationAttempt, current lifecycle.ReadyResource, scope lifecycle.ResourceTransactionScope, permit lifecycle.LongLivedPermit, wait dependencyWait) (lifecycle.PreparedResourceTransaction, error) {
 	admit := dcjc.configModules.activationWaitsForDependency(attempt.spec.config, wait.cause)
+	resolution := wait.resolution
+	resolution.rebuilding = classifyActivationError(wait.cause).rebuilds()
 	delta, err := dcjc.candidates.prepareOutcome(scope.ID, attempt.spec.work.Token, candidateOutcome{
 		Kind:         candidateWaiting,
 		Listed:       true,
 		AdmitWaiting: admit,
-		Ownership:    wait.resolution,
+		Ownership:    resolution,
 	}, dcjc.scheduler.retries.now())
 	if err != nil {
 		return nil, err

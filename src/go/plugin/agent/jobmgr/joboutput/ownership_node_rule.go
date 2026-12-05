@@ -67,9 +67,10 @@ func (dcjc *DynCfgJobController) wakeNodeConflicts(ids []string) {
 }
 
 // prepareNodeConflictWait commits a job that breaks the node rule as
-// accepted, its activation waiting on its ownership dependency. A change of
-// any node holding, or of a vnode, wakes it to check again. A restart waiting
-// for this activation is answered with the conflict, as its preflight would.
+// accepted, its activation waiting on its ownership dependency. The commit
+// records the job as waiting (prepareOwnershipClaim); a change of any node
+// holding, or of a vnode, wakes it to check again. A restart waiting for this
+// activation is answered with the conflict, as its preflight would.
 func (dcjc *DynCfgJobController) prepareNodeConflictWait(
 	ctx context.Context,
 	attempt acceptedActivationAttempt,
@@ -87,7 +88,6 @@ func (dcjc *DynCfgJobController) prepareNodeConflictWait(
 		Generation: dcjc.generation,
 		Err:        conflict,
 	})
-	dcjc.nodes.wait(scope.ID)
 	cause := &collectorapi.ActivationDependencyUnavailableError{
 		Kind:  OwnershipDependencyKind,
 		Name:  scope.ID,
@@ -168,11 +168,12 @@ func (dcjc *DynCfgJobController) VnodeCommitted(name string, before, after *vnod
 	}
 }
 
-// VnodeChanged follows a committed vnode change: it queues the ownership
-// check of the vnode's jobs whose sharing, unit or node changed, which
-// rebuilds the installed ones, and wakes jobs waiting on a node conflict.
-// Jobs waiting on the vnode are woken by its dependency notification. It
-// never blocks.
+// VnodeChanged follows every committed vnode change, added, updated, removed
+// or acquired: it queues the ownership check of each job holding the vnode
+// whose sharing, unit or node changed since the job was built, and wakes the
+// jobs waiting on a node conflict. The check rebuilds the job in any state
+// but a build in flight (planOwnershipCheck). Jobs waiting on the vnode are
+// woken by its dependency notification. It never blocks.
 func (dcjc *DynCfgJobController) VnodeChanged(name string) {
 	gate := dcjc.ownershipGate()
 	if gate == nil {
@@ -186,11 +187,11 @@ func (dcjc *DynCfgJobController) VnodeChanged(name string) {
 	if len(holders) != 0 {
 		gate.Recheck(holders...)
 	}
-	dcjc.wakeNodeConflicts(dcjc.nodes.takeWaiting())
+	dcjc.wakeNodeConflicts(dcjc.nodes.waiters())
 }
 
-// vnodeResharedSinceBuild reports whether the vnode an installed job reports
-// into changed how its jobs are shared since the job was built.
+// vnodeResharedSinceBuild reports whether the vnode the node a job holds was
+// built with changed how its jobs are shared since.
 func (dcjc *DynCfgJobController) vnodeResharedSinceBuild(id string) bool {
 	h, ok := dcjc.nodes.holding(id)
 	if !ok || h.vnode == "" {

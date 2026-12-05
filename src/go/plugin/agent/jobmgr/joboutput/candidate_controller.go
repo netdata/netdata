@@ -246,6 +246,10 @@ type candidateRecord struct {
 	// claim is the record's claim on its ownership unit, written only by
 	// prepareOwnershipClaim. The gate registration follows it.
 	claim *OwnershipClaim
+	// nodeRefused marks a record whose committed claim is a node refusal,
+	// written only by prepareOwnershipClaim. The node index holds the job as
+	// waiting exactly while it is set.
+	nodeRefused bool
 }
 
 type candidateDecision struct {
@@ -1361,6 +1365,43 @@ func (c *candidateController) prepareWake(name string, token candidateWakeToken,
 		return d, c.resumeCandidate(d, r.Active, now)
 	}
 	return d, c.progress(d, now)
+}
+
+// prepareRearm prepares the record of a job whose held node was built with a
+// vnode reshared since. A build in flight or an installed job decides its
+// own claim, and a waiting activation declares its vnode as a dependency, so
+// the vnode's notification wakes it to build again: nothing changes. A job
+// in automatic retry backoff builds now: its retries are due, and progress
+// starts the work as a due wake would, still gated by the provider's minimum
+// delay. Any other record, blocked or dormant, commits as it is, so its
+// claim derivation turns the stale claim dormant; its block and wake stay.
+func (c *candidateController) prepareRearm(name string, now int64) (delta *candidateDelta, err error) {
+	defer c.finalizeRetryDelta(&delta, &err, now)
+	d, err := c.prepare(name)
+	if err != nil {
+		return nil, err
+	}
+	r := d.after
+	switch r.Phase {
+	case candidatePreparing, candidateStarting, candidateRunning, candidateWaitingPhase:
+		d.Decision.Ignored = true
+		return d, nil
+	case candidateRetryWait:
+		var due []candidateKey
+		for key, e := range r.entries() {
+			if e.HasDue && e.Due > now {
+				due = append(due, key)
+			}
+		}
+		for _, key := range due {
+			r.editEntry(key).Due = now
+		}
+		c.reconcileWork(d)
+		r.Wake = nil
+		d.Decision.Wake = nil
+		return d, c.progress(d, now)
+	}
+	return d, nil
 }
 
 // prepareResume is an acknowledged recovery after execution was physically cut.
