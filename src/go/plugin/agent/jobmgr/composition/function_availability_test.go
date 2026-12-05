@@ -102,6 +102,53 @@ func TestRunFunctionAvailabilityDiagnosticsAreSafeAndBounded(t *testing.T) {
 	}
 }
 
+func TestAgentFunctionsFirstPublishWithoutScheduledJobs(t *testing.T) {
+	var ready, polls atomic.Int32
+	method := func(id string, threshold int32) funcapi.FunctionConfig {
+		return funcapi.FunctionConfig{ID: id, Available: func() bool {
+			polls.Add(1)
+			return ready.Load() >= threshold
+		}}
+	}
+	registry := collectorapi.Registry{"module": {
+		AgentFunctions: func() []funcapi.FunctionConfig {
+			return []funcapi.FunctionConfig{method("first", 1), method("second", 2)}
+		},
+		MethodHandler: func(collectorapi.RuntimeJob) funcapi.MethodHandler { return &assemblyTestHandler{} },
+	}}
+	output := newProcessSynchronizedBuffer()
+	frames, err := lifecycle.NewFrameOwner(output)
+	require.NoError(t, err)
+	uids := lifecycle.NewUIDLedger()
+	generation, err := newTestRunGeneration(t, runGenerationConfig{
+		Secrets: testRunSecrets(t), Generation: 7, ShutdownTimeout: time.Second, Frames: frames, UIDs: uids,
+		Modules: registry, Jobs: testRunJobServices(t), Discovery: testRunDiscoveryServices(t),
+	})
+	require.NoError(t, err)
+	require.NoError(t, generation.start(context.Background()))
+	t.Cleanup(func() {
+		generation.Stop()
+		require.NoError(t, generation.Wait(context.Background()))
+		closeRunTestUIDs(t, uids)
+	})
+
+	for i, name := range []string{"first", "second"} {
+		announcement := `FUNCTION GLOBAL "module:` + name + `"`
+		require.NotContains(t, output.String(), announcement)
+		ready.Store(int32(i + 1))
+		require.NoError(t, generation.tick(t.Context(), i+1))
+		require.Eventually(t, func() bool { return strings.Contains(output.String(), announcement) }, time.Second, time.Millisecond)
+	}
+
+	// Once both routes are published, this idle module needs no more availability checks.
+	require.Empty(t, generation.functions.controller.ModulesAwaitingPublication())
+	count := polls.Load()
+	for i := 3; i <= 5; i++ {
+		require.NoError(t, generation.tick(t.Context(), i))
+	}
+	require.Equal(t, count, polls.Load())
+}
+
 func TestFunctionAvailabilityReconciliationCollisionIsDiagnosed(t *testing.T) {
 	output := newProcessSynchronizedBuffer()
 	logs := newProcessSynchronizedBuffer()

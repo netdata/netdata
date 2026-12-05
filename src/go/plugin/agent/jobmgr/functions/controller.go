@@ -34,6 +34,7 @@ type Controller struct {
 
 	processNames       map[string]functionOwner                // reserved public provider names
 	processOwners      []functionOwner                         // immutable provider census
+	gatedAgentModules  []string                                // selected modules declaring Agent Function availability callbacks
 	availability       map[functionOwner]*ownerAvailability    // allocated for owners with polled capabilities
 	plans              map[functionOwner]controllerModulePlan  // per-owner route plans
 	jobs               map[string]map[string]controllerJob     // live jobs by module then job name
@@ -380,7 +381,11 @@ func newControllerWithPlans(
 	}
 	slices.Sort(names)
 	for _, module := range names {
-		group, err := controller.buildAgentGroup(functionOwner{name: module})
+		owner := functionOwner{name: module}
+		if plans[owner].agentBundle.pollable {
+			controller.gatedAgentModules = append(controller.gatedAgentModules, module)
+		}
+		group, err := controller.buildAgentGroup(owner)
 		if err != nil {
 			return nil, nil, cleanupConstruction(err)
 		}

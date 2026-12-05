@@ -95,7 +95,8 @@ An enabled plugin with providers remains running with zero enabled collectors an
 collector discovery. Plugin `enabled: false` still disables everything. Omitting providers
 preserves the existing empty-module shutdown and collector selection behavior.
 `Creator.AgentFunctions` remains appropriate for intentionally module-bound APIs: it
-requires its collector module to be selected, but does not require a running job.
+requires its collector module to be selected. While a selected module has Agent Functions
+awaiting first publication, the process tick checks their availability even with no running job.
 `SharedFunctions` and `InstanceFunctions` remain job-backed.
 
 ## Input and response ownership

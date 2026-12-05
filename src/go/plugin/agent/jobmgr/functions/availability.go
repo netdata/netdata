@@ -34,6 +34,25 @@ func (c *Controller) ownerAvailabilityLocked(owner functionOwner) *ownerAvailabi
 	return state
 }
 
+// ModulesAwaitingPublication returns selected modules with Agent Functions that can become
+// available even without a job. Publication is sticky for the lifetime of this controller.
+func (c *Controller) ModulesAwaitingPublication() []string {
+	if len(c.gatedAgentModules) == 0 {
+		return nil
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var pending []string
+	for _, module := range c.gatedAgentModules {
+		owner := functionOwner{name: module}
+		group := c.groups[controllerGroupKey{owner: owner, scope: "agent"}]
+		if group == nil || len(group.generation.methods) < len(c.plans[owner].agent) {
+			pending = append(pending, module)
+		}
+	}
+	return pending
+}
+
 func (c *Controller) reconcileOwner(ctx context.Context, owner functionOwner) error {
 	if c == nil || ctx == nil || owner.name == "" {
 		return errors.New("jobmgr Function controller: invalid module reconcile")

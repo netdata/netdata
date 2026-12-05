@@ -33,14 +33,14 @@ func TestSchedulerTicksEachJobAndModuleOnce(t *testing.T) {
 		}, job))
 	}
 
-	require.NoError(t, scheduler.Tick(context.Background(), 7))
+	require.NoError(t, scheduler.Tick(context.Background(), 7, "module-b", "idle"))
 
 	for _, name := range order {
 		job := jobs[name]
 		require.False(t, job.ticks != 1 || job.clock != 7)
 	}
 
-	require.ElementsMatch(t, []string{"module-a", "module-b"}, reconciler.snapshot())
+	require.ElementsMatch(t, []string{"module-a", "module-b", "idle"}, reconciler.snapshot())
 
 	for name, job := range jobs {
 		require.NoError(t, scheduler.Unregister(lifecycle.ResourceIdentity{
