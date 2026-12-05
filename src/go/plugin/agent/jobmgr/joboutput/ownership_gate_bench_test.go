@@ -18,9 +18,11 @@ import (
 
 // BenchmarkFactoryCandidateUnshared measures the staged construction of a job
 // that is not shared for high availability: a successful build, probe and
-// release, with a high availability gate configured. The gate is never consulted. Compare
-// allocations against the base commit with benchstat; ns/op is a
-// development-machine trend only.
+// release, with a high availability gate configured. The gate is never
+// consulted. Compare allocations against the base commit with benchstat:
+// build the base test binary with go test -c -overlay, keeping this file and
+// mapping ownership_gate_bench_hook_test.go to a stub without a gate, so both
+// sides run this same workload. ns/op is a development-machine trend only.
 func BenchmarkFactoryCandidateUnshared(b *testing.B) {
 	creator := collectorapi.Creator{
 		CreateV2: func() collectorapi.CollectorV2 {

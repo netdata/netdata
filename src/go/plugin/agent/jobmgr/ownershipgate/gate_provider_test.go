@@ -48,8 +48,9 @@ func TestGateFollowsProvider(t *testing.T) {
 	run := gate.NewRun()
 	checker := &recordingChecker{}
 	run.Bind(checker)
-	// Each notification carries the job's decision when it was sent; the
-	// consumer notifies after it applied the change.
+	// OnChange carries no decision: the callback reads the job's current one.
+	// The decision stays standby until the grant, so a notification read as
+	// collect was delivered after the grant.
 	granted := make(chan bool, 16)
 	defer gate.SubscribeDependencies(func(_, name string) {
 		if name == "job" {

@@ -957,8 +957,9 @@ collects.
   installation and stop only look up a registration.
 - **Reload reconciliation.** The gate outlives run generations. A new run clears every `collecting` report; jobs the
   new run has not shown within `ReloadReconcileGrace` (30 s, equal to the default lease and below the consumer's
-  no-answer grace) are released. A job change, a waiting commit and the deciding read show a job. The Agent replays saved configurations without an end marker, so a fixed bound
-  decides.
+  no-answer grace) are released. A change that keeps a job shared, its waiting commit and its deciding read show it;
+  a change that disables, removes or unshares it releases it at once. The Agent replays saved configurations without
+  an end marker, so a fixed bound decides.
 - **Uncoordinated decisions collect.** With no provider, a unit past the no-answer grace, an invalid unit or an
   unknown group collects; the gate warns about the last two each time a job's answer changes to one of them.
 
