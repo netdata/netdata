@@ -212,6 +212,8 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 		if conn == nil {
 			conn = &tcpConnection{key: key}
 			streams.indexConnection(conn)
+		} else {
+			conn.resumeAligned(packet)
 		}
 		conn.refs++
 		s = &tcpStream{connection: conn, key: key, next: seq, sawSYN: syn, initialSeq: packet.sequence, progress: now,
@@ -331,11 +333,35 @@ func (t *tracker) consumeSegment(s *tcpStream, packet *transport, seq uint32, da
 // The first packet-aligned query supplies the handshake evidence for this connection.
 // A pure SYN or an unmatched reply takes no slot.
 type tcpQueryHandshake struct {
-	recent                 *list.Element
-	lastReply              uint64
-	clientSeq, synBytes    uint32
-	serverSeq, serverAck   uint32
-	clientSYN, serverKnown bool
+	recent              *list.Element
+	lastReply           uint64
+	clientSeq, synBytes uint32
+	server, provisional tcpServerHandshake
+	clientSYN           bool
+}
+
+type tcpServerHandshake struct {
+	seq, ack uint32
+	known    bool
+}
+
+func (h tcpServerHandshake) matches(packet *transport) bool {
+	return h.known && h.seq == packet.sequence && h.ack == packet.ack
+}
+
+// Only the recent-reply cache still owns this connection. The first client
+// data may belong to a reconnect whose opening packets were missed. Preserve
+// the earlier handshake until an observed SYN-ACK confirms the new one.
+func (c *tcpConnection) resumeAligned(packet *transport) {
+	h := c.aligned
+	if h == nil || h.recent == nil || c.refs != 1 {
+		return
+	}
+	c.positions = [2]tcpResetPosition{}
+	h.provisional = tcpServerHandshake{}
+	if packet.destPort == dnsPort && packet.flags&(tcpSYN|tcpACK) == tcpACK {
+		h.provisional = tcpServerHandshake{seq: packet.ack - 1, ack: packet.sequence, known: true}
+	}
 }
 
 // A matched reply can release the last pending question between two exchanges.
@@ -373,13 +399,22 @@ func (streams *tcpStreams) matchesAlignedHandshake(packet *transport) bool {
 	if client {
 		return h.clientSYN && h.clientSeq == packet.sequence
 	}
-	if h.serverKnown {
-		return h.serverSeq == packet.sequence && h.serverAck == packet.ack
+	if h.server.matches(packet) {
+		return true
+	}
+	if h.provisional.matches(packet) {
+		h.server = h.provisional
+		h.provisional = tcpServerHandshake{}
+		h.clientSYN = false
+		return true
+	}
+	if h.server.known {
+		return false
 	}
 	if !h.clientSYN || packet.ack-(h.clientSeq+1) > h.synBytes {
 		return false
 	}
-	h.serverSeq, h.serverAck, h.serverKnown = packet.sequence, packet.ack, true
+	h.server = tcpServerHandshake{seq: packet.sequence, ack: packet.ack, known: true}
 	return true
 }
 
@@ -387,6 +422,9 @@ func (streams *tcpStreams) matchesAlignedHandshake(packet *transport) bool {
 // connection when its packets have no reassembly slot.
 func (streams *tcpStreams) alignedConnection(packet *transport, admit bool) *tcpConnection {
 	if c := streams.lookupConnection(packet.endpoints); c != nil {
+		if admit {
+			c.resumeAligned(packet)
+		}
 		return c
 	}
 	if !admit {
@@ -398,7 +436,7 @@ func (streams *tcpStreams) alignedConnection(packet *transport, admit bool) *tcp
 	} else if packet.flags&tcpACK != 0 {
 		// If this is the first ordinary query, its sequence and ACK identify
 		// both halves of a retransmitted SYN-ACK.
-		h.serverSeq, h.serverAck, h.serverKnown = packet.ack-1, packet.sequence, true
+		h.server = tcpServerHandshake{seq: packet.ack - 1, ack: packet.sequence, known: true}
 	}
 	c := &tcpConnection{key: packet.endpoints, aligned: h}
 	streams.indexConnection(c)
