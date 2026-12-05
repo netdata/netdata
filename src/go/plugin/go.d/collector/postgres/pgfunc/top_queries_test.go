@@ -37,7 +37,7 @@ func TestResolveSortColumn(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, resolveSortColumn(tc.requested, tc.cols))
+			assert.Equal(t, tc.want, resolveSortColumn(tc.requested, tc.cols).Name)
 		})
 	}
 }

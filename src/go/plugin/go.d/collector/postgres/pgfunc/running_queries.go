@@ -138,13 +138,8 @@ func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcap
 	}
 
 	cols := runningQueriesColumnsForVersion(version)
-	sortColumn := f.resolveSortColumn(params.Column("__sort"), cols)
-	if sortColumn == "" {
-		return funcapi.InternalErrorResponse("no sortable columns available")
-	}
-
-	// Build the query
-	query := f.buildQuery(cols, sortColumn)
+	sortCol := resolveSortColumn(params.Column("__sort"), cols)
+	query := f.buildQuery(cols, sortCol)
 
 	rows, err := conn.QueryContext(ctx, query)
 	if err != nil {
@@ -165,7 +160,7 @@ func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcap
 			Help:              "Currently executing queries from pg_stat_activity",
 			Columns:           cs.BuildColumns(),
 			Data:              [][]any{},
-			DefaultSortColumn: sortColumn,
+			DefaultSortColumn: sortCol.Name,
 			RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(cols)},
 		}
 	}
@@ -175,7 +170,7 @@ func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcap
 		Help:              "Currently executing queries from pg_stat_activity. WARNING: Query text may contain unmasked literals (potential PII).",
 		Columns:           cs.BuildColumns(),
 		Data:              data,
-		DefaultSortColumn: sortColumn,
+		DefaultSortColumn: sortCol.Name,
 		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(cols)},
 	}
 }
@@ -222,27 +217,6 @@ func (f *funcRunningQueries) columnSet(cols []runningQueriesColumn) funcapi.Colu
 	return funcapi.Columns(cols, func(c runningQueriesColumn) funcapi.ColumnMeta { return c.ColumnMeta })
 }
 
-func (f *funcRunningQueries) resolveSortColumn(requested string, cols []runningQueriesColumn) string {
-	for _, col := range cols {
-		if col.IsSortOption() && col.Name == requested {
-			return col.Name
-		}
-	}
-	// Return default sort column
-	for _, col := range cols {
-		if col.IsDefaultSort() {
-			return col.Name
-		}
-	}
-	// Fallback to first sortable column
-	for _, col := range cols {
-		if col.IsSortOption() {
-			return col.Name
-		}
-	}
-	return ""
-}
-
 func (f *funcRunningQueries) buildSelectClause(cols []runningQueriesColumn) string {
 	var parts []string
 	for _, col := range cols {
@@ -251,16 +225,7 @@ func (f *funcRunningQueries) buildSelectClause(cols []runningQueriesColumn) stri
 	return strings.Join(parts, ", ")
 }
 
-func (f *funcRunningQueries) buildQuery(cols []runningQueriesColumn, sortColumn string) string {
-	// Find the actual DB column for sorting
-	sortExpr := "query_start"
-	for _, col := range cols {
-		if col.Name == sortColumn {
-			sortExpr = col.sqlExpr
-			break
-		}
-	}
-
+func (f *funcRunningQueries) buildQuery(cols []runningQueriesColumn, sortCol runningQueriesColumn) string {
 	return fmt.Sprintf(`
 SELECT %s
 FROM pg_stat_activity
@@ -269,7 +234,7 @@ WHERE state = 'active'
   AND query NOT LIKE '%%pg_stat_activity%%'
 ORDER BY %s DESC NULLS LAST
 LIMIT 500
-`, f.buildSelectClause(cols), sortExpr)
+`, f.buildSelectClause(cols), sortCol.sqlExpr)
 }
 
 func (f *funcRunningQueries) scanRows(rows *sql.Rows, cols []runningQueriesColumn) ([][]any, error) {

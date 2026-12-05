@@ -106,8 +106,7 @@ func TestRunningQueriesColumnsForVersion(t *testing.T) {
 	}
 }
 
-func TestFuncRunningQueries_resolveSortColumn(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestResolveSortColumn_RunningQueries(t *testing.T) {
 	cols := runningQueriesColumnsForVersion(pgVersion14)
 
 	tests := map[string]struct {
@@ -142,7 +141,7 @@ func TestFuncRunningQueries_resolveSortColumn(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			result := f.resolveSortColumn(tc.input, cols)
+			result := resolveSortColumn(tc.input, cols).Name
 			assert.Equal(t, tc.expected, result)
 		})
 	}
@@ -152,7 +151,7 @@ func TestFuncRunningQueries_buildQuery(t *testing.T) {
 	f := &funcRunningQueries{}
 	cols := runningQueriesColumnsForVersion(pgVersion14)
 
-	query := f.buildQuery(cols, "durationMs")
+	query := f.buildQuery(cols, resolveSortColumn("durationMs", cols))
 
 	assert.Contains(t, query, "pg_stat_activity")
 	assert.Contains(t, query, "WHERE state = 'active'")
@@ -168,7 +167,7 @@ func TestFuncRunningQueries_buildQuery_SortByQueryStart(t *testing.T) {
 	f := &funcRunningQueries{}
 	cols := runningQueriesColumnsForVersion(pgVersion14)
 
-	query := f.buildQuery(cols, "queryStart")
+	query := f.buildQuery(cols, resolveSortColumn("queryStart", cols))
 
 	// Should use query_start for ORDER BY
 	assert.True(t, strings.Contains(query, "ORDER BY query_start DESC"),

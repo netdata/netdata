@@ -223,7 +223,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 		return resp
 	}
 
-	sortCol := resolveSortColumn(sortColumn, cols)
+	sortCol := resolveSortColumn(sortColumn, cols).Name
 	if sortColumn != "" && sortCol != sortColumn {
 		// The request was validated against the declared options because MethodParams could not detect the view.
 		return funcapi.ErrorResponse(400, "parameter %q option %q is not supported by %s", paramSort, sortColumn, src.name)
@@ -258,27 +258,10 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 		Help:              helpMsg,
 		Columns:           cs.BuildColumns(),
 		Data:              data,
-		DefaultSortColumn: resolveSortColumn("", cols),
+		DefaultSortColumn: resolveSortColumn("", cols).Name,
 		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(cols)},
 		ChartingConfig:    cs.BuildCharting(),
 	}
-}
-
-// resolveSortColumn returns the requested sort option when available, else the default one.
-func resolveSortColumn(requested string, cols []statementColumn) string {
-	var fallback string
-	for _, col := range cols {
-		if !col.sortOpt {
-			continue
-		}
-		if col.Name == requested {
-			return col.Name
-		}
-		if fallback == "" || col.defaultSort {
-			fallback = col.Name
-		}
-	}
-	return fallback
 }
 
 // scanTopQueriesRows scans rows into the data array based on column types.

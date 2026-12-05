@@ -86,6 +86,24 @@ func Methods() []funcapi.FunctionConfig {
 	}
 }
 
+// resolveSortColumn returns the requested sort option when the columns offer it, else the default one.
+func resolveSortColumn[T funcapi.SortableColumn](requested string, cols []T) T {
+	var fallback T
+	var found bool
+	for _, col := range cols {
+		if !col.IsSortOption() {
+			continue
+		}
+		if col.ColumnName() == requested {
+			return col
+		}
+		if !found || col.IsDefaultSort() {
+			fallback, found = col, true
+		}
+	}
+	return fallback
+}
+
 // conn returns a connection for one request, or the response that reports why there is none.
 func (r *Router) conn(ctx context.Context, timeout functionTimeout) (*sql.Conn, bool, *funcapi.FunctionResponse) {
 	conn, sharedMetricsConn, err := r.deps.Conn(ctx)

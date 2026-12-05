@@ -216,7 +216,7 @@ func availableColumns(src statsView, view map[string]bool) ([]statementColumn, e
 		}
 		cols = append(cols, col)
 	}
-	if resolveSortColumn("", cols) == "" {
+	if resolveSortColumn("", cols).Name == "" {
 		return nil, unreadable()
 	}
 	return cols, nil
