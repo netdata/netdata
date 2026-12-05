@@ -93,7 +93,7 @@ func TestCollector_ActiveSessions(t *testing.T) {
 			c := New()
 			require.NoError(t, c.Init(context.Background()))
 			defer c.Cleanup(context.Background())
-			db, mock := newRelationsMock(t)
+			db, mock := newMock(t)
 			c.db, c.server.version, c.server.superUser = db, test.pgVersion, new(false)
 
 			renderer := newChartRenderer()
@@ -181,8 +181,7 @@ func TestCollector_DurationHeatmaps(t *testing.T) {
 			c := New()
 			require.NoError(t, yaml.Unmarshal(data, &c.Config))
 			require.NoError(t, c.Init(context.Background()))
-			db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-			require.NoError(t, err)
+			db, mock := newMock(t)
 			c.db, c.server.version = db, pgVersion10
 			t.Cleanup(func() {
 				mock.ExpectClose()

@@ -5,7 +5,6 @@ package postgres
 import (
 	"context"
 	"database/sql"
-	"database/sql/driver"
 	"errors"
 	"fmt"
 	"slices"
@@ -126,23 +125,6 @@ func TestIndexSelectionBySize(t *testing.T) {
 	assert.Equal(t, []uint32{1, 2}, s.oids())
 }
 
-// pgx accepts oid arrays; sqlmock's default database/sql converter does not.
-type oidArrayConverter struct{}
-
-func (oidArrayConverter) ConvertValue(v any) (driver.Value, error) {
-	if _, ok := v.([]uint32); ok {
-		return v, nil
-	}
-	return driver.DefaultParameterConverter.ConvertValue(v)
-}
-
-func newRelationsMock(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual), sqlmock.ValueConverterOption(oidArrayConverter{}))
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = db.Close() })
-	return db, mock
-}
-
 func tableInventory(counters ...int64) *sqlmock.Rows {
 	r := sqlmock.NewRows([]string{"datname", "stats_reset", "relid", "schemaname", "relname", "seq_tup_read", "idx_tup_fetch", "n_tup_ins", "n_tup_upd", "n_tup_del"})
 	for i, n := range counters {
@@ -157,8 +139,8 @@ func indexInventory() *sqlmock.Rows {
 
 func TestRefreshRelationsPrimaryAndSecondary(t *testing.T) {
 	c := New()
-	primary, pm := newRelationsMock(t)
-	secondary, sm := newRelationsMock(t)
+	primary, pm := newMock(t)
+	secondary, sm := newMock(t)
 	c.db = primary
 	c.dbConns["secondary"] = &dbConn{db: secondary}
 	c.MaxDBTables, c.MaxDBIndexes = 1, 1
@@ -193,7 +175,7 @@ func TestRefreshRelationsPrimaryAndSecondary(t *testing.T) {
 
 func TestRefreshRelationsRetryAfterFailure(t *testing.T) {
 	c := New()
-	db, mock := newRelationsMock(t)
+	db, mock := newMock(t)
 	c.db = db
 	c.MaxDBTables, c.MaxDBIndexes = 1, 0
 	now := time.Unix(1000, 0)
@@ -214,7 +196,7 @@ func tableDetails(oid uint32, name string, updates, hot int64) *sqlmock.Rows {
 func TestRelationDetailsFailureRotationAndReturn(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
-	db, mock := newRelationsMock(t)
+	db, mock := newMock(t)
 	c.db = db
 	c.MaxDBTables = 1
 	s := &c.relationsFor(db).tables
@@ -275,7 +257,7 @@ func TestLateBloatSeries(t *testing.T) {
 func TestRelationDetailsCommitOnlyCompleteQueries(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
-	db, mock := newRelationsMock(t)
+	db, mock := newMock(t)
 	c.db = db
 	c.MaxDBTables, c.MaxDBIndexes = 0, 0
 	mock.ExpectQuery(queryStatUserTables(false)).WillReturnRows(tableDetails(1, "t1", 100, 20))
@@ -356,7 +338,7 @@ func TestIndexIdentityAmbiguousNames(t *testing.T) {
 			}
 			c := New()
 			require.NoError(t, c.Init(context.Background()))
-			db, mock := newRelationsMock(t)
+			db, mock := newMock(t)
 			c.db, c.MaxDBIndexes = db, 0
 			r := newChartRenderer()
 			for cycle := range 3 {
@@ -390,8 +372,8 @@ func TestTableIdentityAcrossDatabases(t *testing.T) {
 	t.Skip(joinedChartIDLimitation)
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
-	primary, pm := newRelationsMock(t)
-	secondary, sm := newRelationsMock(t)
+	primary, pm := newMock(t)
+	secondary, sm := newMock(t)
 	c.db = primary
 	c.dbConns["app_x"] = &dbConn{db: secondary}
 	c.MaxDBTables = 0
@@ -444,7 +426,7 @@ func TestBloatChartsAcrossSchemas(t *testing.T) {
 		c.MaxDBTables, c.MaxDBIndexes = 0, 0
 		require.NoError(t, c.Init(context.Background()))
 		t.Cleanup(func() { c.Cleanup(context.Background()) })
-		db, mock := newRelationsMock(t)
+		db, mock := newMock(t)
 
 		tables := sqlmock.NewRows([]string{"relid", "datname", "schemaname", "relname", "total_relation_size"})
 		indexes := sqlmock.NewRows([]string{"indexrelid", "datname", "schemaname", "relname", "indexrelname", "size"})
@@ -478,8 +460,8 @@ func TestBloatChartsAcrossSchemas(t *testing.T) {
 func TestSlowRelationMetricsDatabaseOwnership(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
-	one, mock := newRelationsMock(t)
-	two, _ := newRelationsMock(t)
+	one, mock := newMock(t)
+	two, _ := newMock(t)
 	c.MaxDBTables, c.MaxDBIndexes = 0, 0
 	m := c.getTableMetrics("t", "one", "public")
 	m.owner = one
@@ -507,7 +489,7 @@ func TestSlowRelationMetricsDatabaseOwnership(t *testing.T) {
 func TestIndexBloatMatchesIndexName(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
-	db, mock := newRelationsMock(t)
+	db, mock := newMock(t)
 	c.db, c.MaxDBTables, c.MaxDBIndexes = db, 0, 0
 	// "a b" and "a_b" share one chart identity; the lowest OID ("a b") holds it.
 	mock.ExpectQuery(queryStatUserIndexes(false)).WillReturnRows(sqlmock.NewRows([]string{"datname", "indexrelid", "schemaname", "relname", "indexrelname", "size"}).
@@ -529,7 +511,7 @@ func TestIndexBloatMatchesIndexName(t *testing.T) {
 func TestSlowRelationMetricsDetailGap(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
-	db, mock := newRelationsMock(t)
+	db, mock := newMock(t)
 	c.db = db
 	c.MaxDBTables, c.MaxDBIndexes = 0, 0
 	stats := func() {
@@ -589,7 +571,7 @@ func TestRelationLimitsAndResetAllocations(t *testing.T) {
 	c.MaxDBTables, c.MaxDBIndexes = 0, -1
 	require.Error(t, c.validateConfig())
 	c.MaxDBIndexes = 0
-	db, mock := newRelationsMock(t)
+	db, mock := newMock(t)
 	c.db = db
 	c.refreshRelations(time.Now()) // Unlimited collection needs no ranking snapshots.
 	assert.NoError(t, mock.ExpectationsWereMet())
@@ -602,7 +584,7 @@ func TestRelationLimitsAndResetAllocations(t *testing.T) {
 func TestRelationIOUnavailablePairSeedsBaseline(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
-	db, mock := newRelationsMock(t)
+	db, mock := newMock(t)
 	c.db = db
 	c.MaxDBTables = 0
 	stats := func() {

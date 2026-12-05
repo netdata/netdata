@@ -22,7 +22,7 @@ func TestTableSourcesIndependent(t *testing.T) {
 		t.Run(fmt.Sprint(limit), func(t *testing.T) {
 			c := New()
 			require.NoError(t, c.Init(context.Background()))
-			db, mock := newRelationsMock(t)
+			db, mock := newMock(t)
 			c.db, c.MaxDBTables = db, limit
 			c.relationsFor(db).tables.selected = activityRows(activity(1, "t1", 0))
 			collect := func(stats, io *sqlmock.Rows) map[string]float64 {
@@ -78,7 +78,7 @@ func TestTableSourcesIndependent(t *testing.T) {
 func TestTableIOInitialObservationAndIdentity(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
-	db, mock := newRelationsMock(t)
+	db, mock := newMock(t)
 	c.db, c.MaxDBTables = db, 0
 	collect := func(stats *sqlmock.Rows, oid uint32, name string) map[string]float64 {
 		c.resetMetrics()
@@ -126,8 +126,8 @@ func TestTableIOInitialObservationAndIdentity(t *testing.T) {
 func TestTableSourcesDatabaseIsolation(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
-	primary, pm := newRelationsMock(t)
-	secondary, sm := newRelationsMock(t)
+	primary, pm := newMock(t)
+	secondary, sm := newMock(t)
 	c.db, c.MaxDBTables = primary, 0
 	c.dbConns["secondary"] = &dbConn{db: secondary}
 	pm.ExpectQuery(queryStatUserTables(false)).WillReturnError(errors.New("primary stats timeout"))

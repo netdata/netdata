@@ -5,6 +5,7 @@ package postgres
 import (
 	"bufio"
 	"bytes"
+	"database/sql"
 	"database/sql/driver"
 	"errors"
 	"fmt"
@@ -14,6 +15,15 @@ import (
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/stretchr/testify/require"
 )
+
+// newMock returns a mock database that matches queries by exact text and accepts oid arrays; it closes with the test.
+func newMock(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
+	t.Helper()
+	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual), sqlmock.ValueConverterOption(oidArrayConverter{}))
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	return db, mock
+}
 
 func mockExpect(t *testing.T, mock sqlmock.Sqlmock, query string, rows []byte) {
 	mock.ExpectQuery(query).WillReturnRows(mustMockRows(t, rows)).RowsWillBeClosed()
@@ -79,4 +89,14 @@ func parseMockTable(data []byte) ([]string, [][]string, error) {
 	}
 
 	return cols, rows, nil
+}
+
+// pgx accepts oid arrays; sqlmock's default database/sql converter does not.
+type oidArrayConverter struct{}
+
+func (oidArrayConverter) ConvertValue(v any) (driver.Value, error) {
+	if _, ok := v.([]uint32); ok {
+		return v, nil
+	}
+	return driver.DefaultParameterConverter.ConvertValue(v)
 }
