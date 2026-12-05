@@ -63,11 +63,6 @@ func main() {
 	isInsideK8s := hostinfo.IsInsideK8sCluster()
 	baseRegistry, shared := collector.NewRegistry(pluginconfig.StateDir())
 	moduleRegistry := moduleRegistryWithSystemdPolicy(baseRegistry, hostinfo.SystemdVersion)
-	// Plan history runs in every mode, so the journal it may have opened closes at shutdown.
-	services := []composition.ProcessService{shared.PlanHistory}
-	if !isTerminal {
-		services = append(services, shared.SNMPPublisher)
-	}
 
 	runModePolicy := policy.Agent(isTerminal)
 
@@ -86,7 +81,7 @@ func main() {
 		CollectorsConfigWatchPath: pluginconfig.CollectorsConfigWatchPaths(),
 		VarLibDir:                 pluginconfig.VarLibDir(),
 		ModuleRegistry:            moduleRegistry,
-		Services:                  services,
+		Services:                  processServices(shared, opts.Module, isTerminal),
 		IsInsideK8s:               isInsideK8s,
 		RunModePolicy:             runModePolicy,
 		DiscoveryProviders: []discovery.ProviderFactory{
@@ -118,6 +113,19 @@ func main() {
 	if result.ExitRequired {
 		os.Exit(0)
 	}
+}
+
+func processServices(shared collector.Services, module string, isTerminal bool) []composition.ProcessService {
+	var services []composition.ProcessService
+	switch module {
+	case "", "all", "postgres":
+		// The PostgreSQL journal needs a finalizer in terminal mode too.
+		services = append(services, shared.PlanHistory)
+	}
+	if !isTerminal {
+		services = append(services, shared.SNMPPublisher)
+	}
+	return services
 }
 
 func parseCLI() *cli.Option {
