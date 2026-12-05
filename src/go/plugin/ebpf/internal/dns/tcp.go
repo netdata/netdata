@@ -24,7 +24,15 @@ const (
 	tcpSegmentLimit = 64
 )
 
+// Directions and unanswered questions retain the same connection. Removing
+// its tuple from the index leaves the old questions on their timeout schedule.
+type tcpConnection struct {
+	key  endpoints
+	refs int
+}
+
 type tcpStreams struct {
+	connections map[endpoints]*tcpConnection
 	byDirection map[endpoints]*tcpStream
 	byProgress  list.List // Active directions, oldest forward progress first.
 	closed      list.List // FIN-closed directions, oldest close first.
@@ -32,10 +40,11 @@ type tcpStreams struct {
 }
 
 type tcpStream struct {
-	key      endpoints
-	position *list.Element
-	progress uint64
-	next     uint32
+	connection *tcpConnection
+	key        endpoints
+	position   *list.Element
+	progress   uint64
+	next       uint32
 
 	sawSYN, sawFIN, closed     bool
 	initialSeq, synAck, finSeq uint32
@@ -51,6 +60,34 @@ type tcpStream struct {
 type tcpSegment struct {
 	seq  uint32
 	data []byte
+}
+
+func (streams *tcpStreams) lookupConnection(key endpoints) *tcpConnection {
+	if c := streams.connections[key]; c != nil {
+		return c
+	}
+	return streams.connections[key.reverse()]
+}
+
+func (streams *tcpStreams) newConnection(key endpoints) *tcpConnection {
+	if streams.connections == nil {
+		streams.connections = make(map[endpoints]*tcpConnection)
+	}
+	c := &tcpConnection{key: key}
+	streams.connections[key] = c
+	return c
+}
+
+func (streams *tcpStreams) releaseConnection(c *tcpConnection) {
+	c.refs--
+	if c.refs == 0 && streams.connections[c.key] == c {
+		delete(streams.connections, c.key)
+	}
+}
+
+func (streams *tcpStreams) forgetConnection(key endpoints) {
+	delete(streams.connections, key)
+	delete(streams.connections, key.reverse())
 }
 
 func (streams *tcpStreams) expire(now uint64) {
@@ -73,6 +110,7 @@ func (streams *tcpStreams) remove(s *tcpStream) {
 		return
 	}
 	streams.clearBuffers(s)
+	streams.releaseConnection(s.connection)
 	delete(streams.byDirection, s.key)
 	if s.closed {
 		streams.closed.Remove(s.position)
@@ -118,6 +156,7 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 	key := packet.endpoints
 	s := streams.byDirection[key]
 	if packet.flags&tcpRST != 0 {
+		streams.forgetConnection(key)
 		streams.remove(s)
 		streams.remove(streams.byDirection[key.reverse()])
 		return
@@ -132,6 +171,7 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 			// A captured opening SYN already removed the previous server direction.
 			// Preserve client data only for its own handshake.
 			if !synACK || (s != nil && s.sawSYN) || !peer.matchesOpeningACK(packet.ack) {
+				streams.forgetConnection(key)
 				streams.remove(peer)
 			}
 			streams.remove(s)
@@ -147,7 +187,7 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 			oldest := streams.closed.Front()
 			if oldest == nil {
 				// Packet-aligned DNS remains observable even when all slots are active.
-				t.completeTCPMessages(packet, payload, now)
+				t.completeTCPMessages(packet, payload, now, nil)
 				return
 			}
 			streams.remove(oldest.Value.(*tcpStream))
@@ -155,7 +195,12 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 		if streams.byDirection == nil {
 			streams.byDirection = make(map[endpoints]*tcpStream)
 		}
-		s = &tcpStream{key: key, next: seq, sawSYN: syn, initialSeq: packet.sequence, progress: now}
+		conn := streams.lookupConnection(key)
+		if conn == nil {
+			conn = streams.newConnection(key)
+		}
+		conn.refs++
+		s = &tcpStream{connection: conn, key: key, next: seq, sawSYN: syn, initialSeq: packet.sequence, progress: now}
 		if syn {
 			s.synAck = packet.ack
 			s.synDataLen = uint32(len(payload))
@@ -246,7 +291,7 @@ func (t *tracker) consumeSegment(s *tcpStream, packet *transport, seq uint32, da
 			s.message = append(s.message, data[:n]...)
 			data = data[n:]
 			if len(s.message) == cap(s.message) {
-				t.observeMessage(packet, s.message, now)
+				t.observeMessage(packet, s.message, now, s.connection)
 				t.tcp.buffered -= cap(s.message)
 				s.message = nil
 			}
@@ -259,7 +304,7 @@ func (t *tracker) consumeSegment(s *tcpStream, packet *transport, seq uint32, da
 			s.halfPrefix = false
 			data = data[1:]
 		} else {
-			data = t.completeTCPMessages(packet, data, now)
+			data = t.completeTCPMessages(packet, data, now, s.connection)
 			switch len(data) {
 			case 0:
 				return
@@ -272,7 +317,7 @@ func (t *tracker) consumeSegment(s *tcpStream, packet *transport, seq uint32, da
 		}
 		switch {
 		case length <= len(data):
-			t.observeMessage(packet, data[:length], now)
+			t.observeMessage(packet, data[:length], now, s.connection)
 			data = data[length:]
 		case length > tcpBufferBudget-t.tcp.buffered:
 			// Its length still gives us the boundary of the next message.
@@ -288,13 +333,13 @@ func (t *tracker) consumeSegment(s *tcpStream, packet *transport, seq uint32, da
 }
 
 // Complete messages already in the capture buffer need no reassembly allocation.
-func (t *tracker) completeTCPMessages(packet *transport, data []byte, now uint64) []byte {
+func (t *tracker) completeTCPMessages(packet *transport, data []byte, now uint64, conn *tcpConnection) []byte {
 	for len(data) >= 2 {
 		length := int(binary.BigEndian.Uint16(data))
 		if length > len(data)-2 {
 			break
 		}
-		t.observeMessage(packet, data[2:2+length], now)
+		t.observeMessage(packet, data[2:2+length], now, conn)
 		data = data[2+length:]
 	}
 	return data

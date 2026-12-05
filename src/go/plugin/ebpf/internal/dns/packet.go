@@ -138,14 +138,14 @@ func (t *tracker) observeFrame(frame []byte, now uint64) {
 		return
 	}
 	if packet.protocol == protocolUDP {
-		t.observeMessage(&packet, payload, now)
+		t.observeMessage(&packet, payload, now, nil)
 		return
 	}
 
 	t.observeTCP(&packet, payload, now)
 }
 
-func (t *tracker) observeMessage(packet *transport, message []byte, now uint64) {
+func (t *tracker) observeMessage(packet *transport, message []byte, now uint64, conn *tcpConnection) {
 	if len(message) < dnsHeaderSize || binary.BigEndian.Uint16(message[4:6]) != 1 {
 		return
 	}
@@ -179,6 +179,18 @@ func (t *tracker) observeMessage(packet *transport, message []byte, now uint64) 
 		protocol:   packet.protocol,
 		ipVersion:  packet.ipVersion,
 	}
+	if packet.protocol == protocolTCP && conn == nil {
+		// At the direction limit, a packet-aligned query can still own a
+		// connection until its reply or timeout.
+		conn = t.tcp.lookupConnection(packet.endpoints)
+		if conn == nil {
+			if isResponse || len(t.pending) == pendingLimit {
+				return
+			}
+			conn = t.tcp.newConnection(packet.endpoints)
+		}
+	}
+	key.connection = conn
 	if isResponse {
 		t.respond(key, now, flags&dnsRCodeMask)
 		return
