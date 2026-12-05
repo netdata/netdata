@@ -9,6 +9,7 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
     fn walk(
         self,
         bounds: TimeBounds,
+        seek: Option<i64>,
         control: &Control,
         _: &QueryAccounting,
         visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
@@ -16,11 +17,11 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
         if self.bounds.start_ms != bounds.start_ms || self.bounds.end_ms != bounds.end_ms {
             return Err(StorageError::Invalid("selector reader bounds changed").into());
         }
-        if self.scanned_to.is_some() {
+        if self.scanned_to.is_some() || seek.is_some() {
             return Err(StorageError::Invalid("schedule requires a fresh series reader").into());
         }
         let mut reader = self;
-        reader.consume_schedule(bounds, false, control, visit)
+        reader.consume_schedule(bounds, None, false, control, visit)
     }
 }
 
@@ -30,6 +31,7 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
     fn walk(
         self,
         bounds: TimeBounds,
+        seek: Option<i64>,
         control: &Control,
         _account: &QueryAccounting,
         visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
@@ -66,7 +68,7 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
             self.release_through(bounds.end_ms, control)?;
             return Ok(ControlFlow::Continue(()));
         }
-        self.consume_schedule(bounds, true, control, visit)
+        self.consume_schedule(bounds, seek, true, control, visit)
     }
 }
 
@@ -74,6 +76,7 @@ impl<S: SeriesSource> SeriesReader<'_, S> {
     fn consume_schedule(
         &mut self,
         bounds: TimeBounds,
+        initial_seek: Option<i64>,
         resumable: bool,
         control: &Control,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<CursorAction, ExecutionError>,
@@ -93,6 +96,20 @@ impl<S: SeriesSource> SeriesReader<'_, S> {
             end_ms: self.bounds.end_ms,
         };
         let mut walk = PageWalk::new(walk_bounds);
+        if let Some(target) = initial_seek {
+            if target < start || target > bounds.end_ms {
+                return Err(StorageError::Invalid("invalid scheduled resume seek").into());
+            }
+            let through = target.saturating_sub(1);
+            self.scanned_to = Some(through);
+            self.release_through(through, control)?;
+            let source = self.source.as_mut().expect("checked stream");
+            let result = source.value.seek_consuming(target, control);
+            source.lease.update(source.value.resources());
+            self.finish(result, control)?;
+            walk.after_seek(target);
+            start = target;
+        }
         loop {
             let source = self.source.as_mut().expect("checked stream");
             let maximum = source.value.max_page_samples();

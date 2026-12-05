@@ -113,16 +113,24 @@ impl<T> SelectedPoint<T> {
 pub(crate) struct ProjectedSeed<T> {
     lookup_ms: i64,
     point: Option<SelectedPoint<T>>,
+    last_time_ms: i64,
+    seek_on_resume: bool,
 }
 impl<T> ProjectedSeed<T> {
-    pub(crate) fn new(lookup_ms: i64, point: Option<SelectedPoint<T>>) -> Self {
-        Self { lookup_ms, point }
+    pub(crate) fn selected(&self) -> Option<&SelectedPoint<T>> {
+        self.point.as_ref()
     }
+}
+
+struct ScheduledOutcome<T> {
+    selected: Option<SelectedPoint<T>>,
+    last_time_ms: i64,
+    seek_on_resume: bool,
 }
 
 enum SeedValue<T> {
     Float(Option<(i64, i64, f64)>),
-    Projected(Option<SelectedPoint<T>>),
+    Projected(ProjectedSeed<T>),
 }
 struct Seed<T> {
     lookup_ms: i64,
@@ -136,6 +144,7 @@ pub(crate) trait ScheduledInput<E> {
     fn walk(
         self,
         bounds: TimeBounds,
+        seek: Option<i64>,
         control: &Control,
         account: &QueryAccounting,
         visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
@@ -153,6 +162,7 @@ impl<S: Series, E: From<StorageError> + From<Interrupted>> ScheduledInput<E>
     fn walk(
         self,
         bounds: TimeBounds,
+        seek: Option<i64>,
         control: &Control,
         account: &QueryAccounting,
         visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
@@ -160,7 +170,7 @@ impl<S: Series, E: From<StorageError> + From<Interrupted>> ScheduledInput<E>
         walk_scheduled_pages(
             self.series,
             bounds,
-            WalkStart::Next,
+            seek.map_or(WalkStart::Next, WalkStart::Seek),
             control,
             account,
             visit,
@@ -173,6 +183,7 @@ impl<S: Series, E: From<StorageError> + From<Interrupted>> ScheduledInput<E> for
     fn walk(
         self,
         bounds: TimeBounds,
+        seek: Option<i64>,
         control: &Control,
         account: &QueryAccounting,
         visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, E>,
@@ -181,7 +192,7 @@ impl<S: Series, E: From<StorageError> + From<Interrupted>> ScheduledInput<E> for
             series: self,
             observer: None,
         }
-        .walk(bounds, control, account, visit)
+        .walk(bounds, seek, control, account, visit)
     }
 }
 
@@ -527,7 +538,7 @@ fn scheduled_values<P: Projector>(
             value: SeedValue::Float(seed.point),
         }),
     )
-    .map(|selected| selected.map(|point| point.0.tuple()))
+    .map(|outcome| outcome.selected.map(|point| point.0.tuple()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -538,7 +549,8 @@ pub(crate) fn visit_once<P: Projector>(
     account: &QueryAccounting,
     projector: P,
     seed: Option<ProjectedSeed<P::Value>>,
-) -> Result<Option<SelectedPoint<P::Value>>, P::Error> {
+) -> Result<ProjectedSeed<P::Value>, P::Error> {
+    let lookup_ms = window.lookup_ms;
     scheduled(
         series,
         window,
@@ -549,9 +561,15 @@ pub(crate) fn visit_once<P: Projector>(
         |_, _| Ok(false),
         seed.map(|seed| Seed {
             lookup_ms: seed.lookup_ms,
-            value: SeedValue::Projected(seed.point),
+            value: SeedValue::Projected(seed),
         }),
     )
+    .map(|outcome| ProjectedSeed {
+        lookup_ms,
+        point: outcome.selected,
+        last_time_ms: outcome.last_time_ms,
+        seek_on_resume: outcome.seek_on_resume,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -564,12 +582,13 @@ fn scheduled<P: Projector>(
     mut next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
     mut visit: impl FnMut(i64, Option<(i64, i64, &P::Value)>) -> Result<bool, P::Error>,
     seed: Option<Seed<P::Value>>,
-) -> Result<Option<SelectedPoint<P::Value>>, P::Error> {
+) -> Result<ScheduledOutcome<P::Value>, P::Error> {
     let mut lookup_ms = window.first_lookup_ms;
     let mut last_time = i64::MIN;
     let mut previous = None::<Point<P::Value>>;
     let mut selected = None;
     let mut initial = true;
+    let mut initial_seek = None;
     let bounds = if let Some(seed) = seed {
         control.check()?;
         let bounds = match &seed.value {
@@ -589,8 +608,21 @@ fn scheduled<P: Projector>(
             }
         }
         .ok_or(StorageError::Invalid("invalid instant continuation bounds"))?;
-        // The completed prior lookup owns the predecessor; the new cursor starts after it.
-        last_time = seed.lookup_ms;
+        // The completed prior lookup owns the predecessor and its physical pause position.
+        match &seed.value {
+            SeedValue::Float(_) => last_time = seed.lookup_ms,
+            SeedValue::Projected(state) => {
+                last_time = state.last_time_ms;
+                if state.seek_on_resume {
+                    let lower = lookup_ms.wrapping_sub(window.delta_ms);
+                    if lower > last_time {
+                        control.check()?;
+                        account.work(1);
+                        initial_seek = Some(lower);
+                    }
+                }
+            }
+        }
         initial = false;
         previous = match seed.value {
             SeedValue::Float(point) => point
@@ -610,103 +642,113 @@ fn scheduled<P: Projector>(
                     )
                 })
                 .transpose()?,
-            SeedValue::Projected(point) => point.map(|point| point.0),
+            SeedValue::Projected(state) => state.point.map(|point| point.0),
         };
+        if initial_seek.is_some() {
+            previous = None;
+            projector.clear();
+        }
         bounds
     } else {
         window.data_bounds
     };
-    let outcome = series.walk(bounds, control, account, |sample, interval_ms| {
-        let mut admitted = false;
-        projector.moved();
-        if !initial {
-            last_time = sample.time_ms;
-        }
-        initial = false;
-        let mut stepped = false;
-        loop {
-            // Later iterations advance output steps without new samples and own the deadline.
-            if stepped {
-                control.check()?;
-            } else {
-                control.check_cancelled()?;
-            }
-            account.work(1);
-            let lower = lookup_ms.wrapping_sub(window.delta_ms);
-            if lower > last_time {
-                previous = None;
-                if lower > sample.time_ms {
-                    projector.clear();
-                    return Ok(CursorAction::Seek(lower));
-                }
+    let outcome = series.walk(
+        bounds,
+        initial_seek,
+        control,
+        account,
+        |sample, interval_ms| {
+            let mut admitted = false;
+            projector.moved();
+            if !initial {
                 last_time = sample.time_ms;
             }
-            if last_time < lookup_ms {
-                // Release the old buffer before projecting its replacement.
-                previous = None;
-                previous = Some(access(
-                    &mut projector,
-                    sample,
-                    interval_ms,
-                    control,
-                    account,
-                    window.unit_weight,
-                    admitted,
-                )?);
-                return Ok(CursorAction::Next);
-            }
-            let future = sample.time_ms > lookup_ms;
-            let current = if future && !P::ACCESS_UNSELECTED {
-                None
-            } else {
-                if !future && !P::ACCESS_UNSELECTED {
-                    // This point supersedes the predecessor at every remaining lookup.
-                    drop(previous.take());
-                }
-                Some(access(
-                    &mut projector,
-                    sample,
-                    interval_ms,
-                    control,
-                    account,
-                    window.unit_weight,
-                    admitted,
-                )?)
-            };
-            let offered = if future {
-                previous
-                    .as_ref()
-                    .and_then(|point| point.valid_ref(lookup_ms, window))
-            } else {
-                current.as_ref().filter(|point| !point.stale)
-            };
-            if let Some(point) = offered {
-                point.admit(account);
-            }
-            if visit(
-                lookup_ms,
-                offered.map(|point| (point.time_ms, point.start_time_ms, &point.value)),
-            )? {
-                return Ok(CursorAction::Stop);
-            }
-            let Some(next) = next_lookup()? else {
-                selected = if future {
-                    previous
-                        .take()
-                        .and_then(|point| point.valid(lookup_ms, window))
+            initial = false;
+            let mut stepped = false;
+            loop {
+                // Later iterations advance output steps without new samples and own the deadline.
+                if stepped {
+                    control.check()?;
                 } else {
-                    current.filter(|point| !point.stale)
+                    control.check_cancelled()?;
+                }
+                account.work(1);
+                let lower = lookup_ms.wrapping_sub(window.delta_ms);
+                if lower > last_time {
+                    previous = None;
+                    if lower > sample.time_ms {
+                        projector.clear();
+                        return Ok(CursorAction::Seek(lower));
+                    }
+                    last_time = sample.time_ms;
+                }
+                if last_time < lookup_ms {
+                    // Release the old buffer before projecting its replacement.
+                    previous = None;
+                    previous = Some(access(
+                        &mut projector,
+                        sample,
+                        interval_ms,
+                        control,
+                        account,
+                        window.unit_weight,
+                        admitted,
+                    )?);
+                    return Ok(CursorAction::Next);
+                }
+                let future = sample.time_ms > lookup_ms;
+                let current = if future && !P::ACCESS_UNSELECTED {
+                    None
+                } else {
+                    if !future && !P::ACCESS_UNSELECTED {
+                        // This point supersedes the predecessor at every remaining lookup.
+                        drop(previous.take());
+                    }
+                    Some(access(
+                        &mut projector,
+                        sample,
+                        interval_ms,
+                        control,
+                        account,
+                        window.unit_weight,
+                        admitted,
+                    )?)
                 };
-                return Ok(CursorAction::Stop);
-            };
-            if let Some(point) = &current {
-                admitted = point.admitted.get();
+                let offered = if future {
+                    previous
+                        .as_ref()
+                        .and_then(|point| point.valid_ref(lookup_ms, window))
+                } else {
+                    current.as_ref().filter(|point| !point.stale)
+                };
+                if let Some(point) = offered {
+                    point.admit(account);
+                }
+                if visit(
+                    lookup_ms,
+                    offered.map(|point| (point.time_ms, point.start_time_ms, &point.value)),
+                )? {
+                    return Ok(CursorAction::Stop);
+                }
+                let Some(next) = next_lookup()? else {
+                    selected = if future {
+                        previous
+                            .take()
+                            .and_then(|point| point.valid(lookup_ms, window))
+                    } else {
+                        current.filter(|point| !point.stale)
+                    };
+                    return Ok(CursorAction::Stop);
+                };
+                if let Some(point) = &current {
+                    admitted = point.admitted.get();
+                }
+                drop(current);
+                lookup_ms = next;
+                stepped = true;
             }
-            drop(current);
-            lookup_ms = next;
-            stepped = true;
-        }
-    })?;
+        },
+    )?;
     if outcome.is_continue() {
         // Successful EOF preserves the memoized predecessor; errors never reach fallback.
         loop {
@@ -733,7 +775,11 @@ fn scheduled<P: Projector>(
             lookup_ms = next;
         }
     }
-    Ok(selected.map(SelectedPoint))
+    Ok(ScheduledOutcome {
+        selected: selected.map(SelectedPoint),
+        last_time_ms: last_time,
+        seek_on_resume: outcome.is_break(),
+    })
 }
 
 #[cfg(test)]

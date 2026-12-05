@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     aggregation::Group,
     evaluator_roster::{GroupDescriptor, group_hash_refs},
-    instant_select::{ProjectedSeed, SelectedPoint},
+    instant_select::ProjectedSeed,
     result::{OwnedLabels, OwnedValue},
     statistics::ValueParts,
     storage::{LabelRef, ResourceOwner, SelectorSpan},
@@ -29,12 +29,12 @@ enum Pending {
         values: AccountedVec<(i64, f64)>,
         samples: OwnedSamples,
     },
-    Typed(AccountedVec<(i64, SelectedPoint<ValueParts>)>),
+    Typed(AccountedVec<(i64, ProjectedSeed<ValueParts>)>),
 }
 
 enum MemberValue {
     Float(f64),
-    Typed(SelectedPoint<ValueParts>),
+    Typed(ProjectedSeed<ValueParts>),
 }
 
 struct Member<'a> {
@@ -150,24 +150,24 @@ impl Member<'_> {
             unreachable!("raw selector pending typed values")
         };
         assert_eq!(values.len(), 1, "one unconsumed raw tick");
-        let (pending_time, point) = values.pop().expect("checked pending raw tick");
+        let (pending_time, state) = values.pop().expect("checked pending raw tick");
         assert_eq!(pending_time, time);
-        raw.seed = Some(ProjectedSeed::new(time, Some(point)));
+        raw.seed = Some(state);
     }
 
-    fn push_raw(&mut self, time: i64, point: SelectedPoint<ValueParts>) {
+    fn push_raw(&mut self, time: i64, state: ProjectedSeed<ValueParts>) {
         let Pending::Typed(values) = &mut self.pending else {
             unreachable!("raw selector pending typed values")
         };
-        values.push((time, point));
+        values.push((time, state));
     }
 
-    fn restore_raw(&mut self, time: i64, point: Option<SelectedPoint<ValueParts>>) {
+    fn restore_raw(&mut self, state: ProjectedSeed<ValueParts>) {
         let MemberInput::Raw(raw) = &mut self.input else {
             unreachable!("moving-window member has no selector seed")
         };
         debug_assert!(raw.seed.is_none());
-        raw.seed = Some(ProjectedSeed::new(time, point));
+        raw.seed = Some(state);
     }
 
     fn take(&mut self, time: i64) -> Option<MemberValue> {
@@ -238,7 +238,8 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
                         run.control,
                         run.account,
                     )?,
-                    MemberValue::Typed(point) => {
+                    MemberValue::Typed(state) => {
+                        let point = state.selected().expect("pending raw value");
                         let (_, _, value) = point.parts();
                         let annotation = self.groups[member.group].add(
                             self.operator,
@@ -247,7 +248,7 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
                             run.control,
                             run.account,
                         )?;
-                        member.restore_raw(time, Some(point));
+                        member.restore_raw(state);
                         annotation
                     }
                 };
@@ -364,7 +365,7 @@ impl Plan {
                 },
                 false,
             );
-            let selected = crate::instant_select::visit_once(
+            let state = crate::instant_select::visit_once(
                 &mut *reader,
                 window,
                 run.control,
@@ -373,7 +374,7 @@ impl Plan {
                 seed,
             )?;
             let before = run.progress.units();
-            if let Some(point) = &selected {
+            if let Some(point) = state.selected() {
                 let (_, _, value) = point.parts();
                 run.value(
                     ordinal,
@@ -400,10 +401,10 @@ impl Plan {
                 run.progress.units().saturating_sub(before),
                 run.account,
             );
-            match selected {
-                Some(point) if discard_pending => member.restore_raw(tick, Some(point)),
-                Some(point) => member.push_raw(tick, point),
-                None => member.restore_raw(tick, None),
+            if state.selected().is_some() && !discard_pending {
+                member.push_raw(tick, state);
+            } else {
+                member.restore_raw(state);
             }
             member.examined(ordinal, tick, discard_pending, run)?;
         }
