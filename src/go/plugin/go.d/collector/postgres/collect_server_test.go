@@ -112,9 +112,9 @@ func TestCollector_ActiveSessions(t *testing.T) {
 					mockExpect(t, mock, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
 					mockExpect(t, mock, queryActiveSessions(), []byte(header+rows))
 				}
-				require.NoError(t, c.doQueryGlobalMetrics())
+				require.NoError(t, c.collectServerMetrics())
 				mockExpect(t, mock, queryDatabaseStats(), dataVer140004DatabaseStats)
-				require.NoError(t, c.doQueryDatabaseStats())
+				require.NoError(t, c.collectDatabaseStats())
 
 				publishCycle(t, c)
 				got := make(map[dimension]float64)
@@ -195,7 +195,7 @@ func TestCollector_DurationHeatmaps(t *testing.T) {
 			interrupted := errors.New("interrupted scan")
 			partial := sqlmock.NewRows(columns).AddRow("active", "1", "1").AddRow("active", "2", "2").RowError(1, interrupted)
 			mock.ExpectQuery(queryXactQueryRunningTime()).WillReturnRows(partial)
-			require.ErrorIs(t, c.doQueryXactQueryRunningTime(), interrupted)
+			require.ErrorIs(t, c.collectXactQueryRunningTime(), interrupted)
 
 			for cycle, samples := range []float64{1, 1, 2} {
 				rows := sqlmock.NewRows(columns)
@@ -206,7 +206,7 @@ func TestCollector_DurationHeatmaps(t *testing.T) {
 				}
 				mock.ExpectQuery(queryXactQueryRunningTime()).WillReturnRows(rows)
 				c.resetMetrics()
-				require.NoError(t, c.doQueryXactQueryRunningTime())
+				require.NoError(t, c.collectXactQueryRunningTime())
 				publishCycle(t, c)
 				charts := normalizeManifestCycle(renderer.plan(t, c))
 				for ctx, want := range map[string]map[string]float64{

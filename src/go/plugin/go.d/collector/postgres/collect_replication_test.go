@@ -11,7 +11,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func TestCollector_doQueryReplicationMetrics_replSlotFilesGate(t *testing.T) {
+func TestCollector_collectReplication_replSlotFilesGate(t *testing.T) {
 	boolPtr := func(v bool) *bool { return &v }
 
 	tests := map[string]struct {
@@ -57,7 +57,7 @@ func TestCollector_doQueryReplicationMetrics_replSlotFilesGate(t *testing.T) {
 				mockExpect(t, mock, queryReplicationSlotFiles(collr.pgVersion), dataVer140004ReplSlotFiles)
 			}
 
-			assert.NoError(t, collr.doQueryReplicationMetrics())
+			assert.NoError(t, collr.collectReplication())
 			assert.NoError(t, mock.ExpectationsWereMet())
 		})
 	}

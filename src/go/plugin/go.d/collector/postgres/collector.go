@@ -48,7 +48,7 @@ func Creator(history *PlanHistory) collectorapi.Creator {
 			if job == nil { // Agent Functions run without a job.
 				return pgfunc.NewPlanHistoryHandler(history.root)
 			}
-			return pgFunctionHandler(job)
+			return functionHandler(job)
 		},
 	}
 }
@@ -75,13 +75,13 @@ func New() *Collector {
 		},
 		store:            store,
 		meter:            meter,
-		srvInst:          newServerInstruments(meter),
+		serverInst:       newServerInstruments(meter),
 		stmtInst:         newStatementInstruments(meter),
 		stmts:            newStatementStats(),
 		now:              time.Now,
 		functionConnTurn: make(chan struct{}, 1),
 		dbConns:          make(map[string]*dbConn),
-		mx: &pgMetrics{
+		mx: &collectedMetrics{
 			dbs:       make(map[string]*dbMetrics),
 			indexes:   make(map[indexKey]*indexMetrics),
 			tables:    make(map[tableKey]*tableMetrics),
@@ -89,7 +89,7 @@ func New() *Collector {
 			replSlots: make(map[string]*replSlotMetrics),
 		},
 		recheckSettingsEvery: time.Minute * 30,
-		doSlowEvery:          time.Minute * 5,
+		slowQueriesEvery:     time.Minute * 5,
 	}
 }
 
@@ -98,10 +98,10 @@ type (
 		collectorapi.Base
 		Config `yaml:",inline" json:""`
 
-		store    metrix.CollectorStore
-		meter    metrix.SnapshotMeter
-		srvInst  *serverInstruments
-		stmtInst *statementInstruments
+		store      metrix.CollectorStore
+		meter      metrix.SnapshotMeter
+		serverInst *serverInstruments
+		stmtInst   *statementInstruments
 
 		// db serves metrics and is reopened by collect after a failure. functionDB serves Functions: it is
 		// created in Init, never replaced by a request, keeps no idle connection, and is closed (handle kept)
@@ -119,17 +119,17 @@ type (
 
 		superUser            *bool
 		canExecutePgLsDir    *bool
-		pgIsInRecovery       *bool
+		inRecovery           *bool
 		pgVersion            int
-		dbSr                 matcher.Matcher
+		dbSelector           matcher.Matcher
 		recheckSettingsTime  time.Time
 		recheckSettingsEvery time.Duration
-		doSlowTime           time.Time
-		doSlowEvery          time.Duration
+		slowQueriesTime      time.Time
+		slowQueriesEvery     time.Duration
 
 		azureTokenProvider *cloudauth.TokenProvider
 
-		mx    *pgMetrics
+		mx    *collectedMetrics
 		stmts statementStats
 		now   func() time.Time
 
@@ -182,7 +182,7 @@ func (c *Collector) Init(context.Context) error {
 	if err != nil {
 		return fmt.Errorf("config validation: %v", err)
 	}
-	c.dbSr = sr
+	c.dbSelector = sr
 
 	c.mx.xactTimeHist = newRunningTimeHistogram(c.XactTimeHistogram)
 	c.mx.queryTimeHist = newRunningTimeHistogram(c.QueryTimeHistogram)

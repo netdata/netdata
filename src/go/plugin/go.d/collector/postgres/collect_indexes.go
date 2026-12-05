@@ -8,19 +8,19 @@ import (
 	"strings"
 )
 
-func (c *Collector) doQueryIndexesMetrics() error {
-	if err := c.doQueryStatUserIndexes(); err != nil {
+func (c *Collector) collectIndexes() error {
+	if err := c.collectIndexStats(); err != nil {
 		return err
 	}
 
 	return nil
 }
 
-func (c *Collector) doQueryStatUserIndexes() error {
-	return c.queryEachDatabase("index statistics", c.doDBQueryStatUserIndexes)
+func (c *Collector) collectIndexStats() error {
+	return c.queryEachDatabase("index statistics", c.collectIndexStatsIn)
 }
 
-func (c *Collector) doDBQueryStatUserIndexes(db *sql.DB) error {
+func (c *Collector) collectIndexStatsIn(db *sql.DB) error {
 	filtered := c.MaxDBIndexes > 0
 	var args []any
 	if filtered {
@@ -36,7 +36,7 @@ func (c *Collector) doDBQueryStatUserIndexes(db *sql.DB) error {
 	var oid uint32
 	var m *indexMetrics
 	var staged []*indexMetrics
-	err := c.doDBQuery(db, q, func(column, value string, rowEnd bool) {
+	err := c.queryRowsIn(db, q, func(column, value string, rowEnd bool) {
 		switch column {
 		case "indexrelid":
 			oid = uint32(parseInt(value))

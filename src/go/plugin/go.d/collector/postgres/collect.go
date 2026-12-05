@@ -29,7 +29,7 @@ func (c *Collector) collect() error {
 	}
 
 	if c.pgVersion == 0 {
-		ver, err := c.doQueryServerVersion()
+		ver, err := c.readServerVersion()
 		if err != nil {
 			return fmt.Errorf("querying server version error: %v", err)
 		}
@@ -38,7 +38,7 @@ func (c *Collector) collect() error {
 	}
 
 	if c.superUser == nil {
-		v, err := c.doQueryIsSuperUser()
+		v, err := c.readIsSuperUser()
 		if err != nil {
 			return fmt.Errorf("querying is super user error: %v", err)
 		}
@@ -47,7 +47,7 @@ func (c *Collector) collect() error {
 	}
 
 	if c.canExecutePgLsDir == nil && c.pgVersion >= pgVersion10 {
-		v, err := c.doQueryCanExecutePgLsDir()
+		v, err := c.readCanExecutePgLsDir()
 		if err != nil {
 			return fmt.Errorf("querying can execute pg_ls_dir() error: %v", err)
 		}
@@ -55,26 +55,26 @@ func (c *Collector) collect() error {
 		c.Debugf("can execute pg_ls_dir(): %v", *c.canExecutePgLsDir)
 	}
 
-	if c.pgIsInRecovery == nil {
-		v, err := c.doQueryPGIsInRecovery()
+	if c.inRecovery == nil {
+		v, err := c.readIsInRecovery()
 		if err != nil {
 			return fmt.Errorf("querying recovery status error: %v", err)
 		}
-		c.pgIsInRecovery = &v
-		c.Debugf("the instance is in recovery mode: %v", *c.pgIsInRecovery)
+		c.inRecovery = &v
+		c.Debugf("the instance is in recovery mode: %v", *c.inRecovery)
 	}
 
 	now := time.Now()
 
 	if now.Sub(c.recheckSettingsTime) > c.recheckSettingsEvery {
 		c.recheckSettingsTime = now
-		maxConn, err := c.doQuerySettingsMaxConnections()
+		maxConn, err := c.readMaxConnections()
 		if err != nil {
 			return fmt.Errorf("querying settings max connections error: %v", err)
 		}
 		c.mx.maxConnections = maxConn
 
-		maxLocks, err := c.doQuerySettingsMaxLocksHeld()
+		maxLocks, err := c.readMaxLocksHeld()
 		if err != nil {
 			return fmt.Errorf("querying settings max locks held error: %v", err)
 		}
@@ -83,34 +83,34 @@ func (c *Collector) collect() error {
 
 	c.resetMetrics()
 
-	if err := c.doQueryGlobalMetrics(); err != nil {
+	if err := c.collectServerMetrics(); err != nil {
 		return err
 	}
-	if err := c.doQueryReplicationMetrics(); err != nil {
+	if err := c.collectReplication(); err != nil {
 		return err
 	}
-	if err := c.doQueryDatabasesMetrics(); err != nil {
+	if err := c.collectDatabases(); err != nil {
 		return err
 	}
-	if c.dbSr != nil {
-		if err := c.doQueryQueryableDatabases(); err != nil {
+	if c.dbSelector != nil {
+		if err := c.refreshSecondaryDatabases(); err != nil {
 			return err
 		}
 	}
 	c.refreshRelations(now)
-	if err := c.doQueryTablesMetrics(); err != nil {
+	if err := c.collectTables(); err != nil {
 		return err
 	}
-	if err := c.doQueryIndexesMetrics(); err != nil {
+	if err := c.collectIndexes(); err != nil {
 		return err
 	}
 
-	if now.Sub(c.doSlowTime) > c.doSlowEvery {
-		c.doSlowTime = now
-		if err := c.doQueryBloat(); err != nil {
+	if now.Sub(c.slowQueriesTime) > c.slowQueriesEvery {
+		c.slowQueriesTime = now
+		if err := c.collectBloat(); err != nil {
 			return err
 		}
-		if err := c.doQueryColumns(); err != nil {
+		if err := c.collectNullColumns(); err != nil {
 			return err
 		}
 	}

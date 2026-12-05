@@ -72,7 +72,7 @@ func (c *Collector) refreshRelations(now time.Time) {
 			if now.Before(s.retryAt) || s.warmed && now.Sub(s.observed) < relationRefreshEvery {
 				continue
 			}
-			rows, reset, err := c.queryRelationActivity(db, surface.indexes)
+			rows, reset, err := c.readRelationActivity(db, surface.indexes)
 			if err != nil {
 				s.retryAt = now.Add(relationRetryEvery)
 				c.warnDatabaseQuery(surface.operation, name, err)
@@ -181,11 +181,11 @@ func (s *relationSelection) oids() []uint32 {
 	return ids
 }
 
-func (c *Collector) queryRelationActivity(db *sql.DB, indexes bool) (map[uint32]relationActivity, string, error) {
+func (c *Collector) readRelationActivity(db *sql.DB, indexes bool) (map[uint32]relationActivity, string, error) {
 	rows := make(map[uint32]relationActivity)
 	var row relationActivity
 	var reset string
-	err := c.doDBQuery(db, queryRelationActivity(indexes), func(column, value string, end bool) {
+	err := c.queryRowsIn(db, queryRelationActivity(indexes), func(column, value string, end bool) {
 		switch column {
 		case "datname":
 			row.database = value

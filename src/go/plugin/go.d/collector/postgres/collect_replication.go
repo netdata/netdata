@@ -6,19 +6,19 @@ import (
 	"fmt"
 )
 
-func (c *Collector) doQueryReplicationMetrics() error {
-	if err := c.doQueryReplStandbyAppWALDelta(); err != nil {
+func (c *Collector) collectReplication() error {
+	if err := c.collectStandbyAppWALDelta(); err != nil {
 		return fmt.Errorf("querying replication standby app wal delta error: %v", err)
 	}
 
 	if c.pgVersion >= pgVersion10 {
-		if err := c.doQueryReplStandbyAppWALLag(); err != nil {
+		if err := c.collectStandbyAppWALLag(); err != nil {
 			return fmt.Errorf("querying replication standby app wal lag error: %v", err)
 		}
 	}
 
 	if c.pgVersion >= pgVersion10 && c.canQueryReplicationSlotFiles() {
-		if err := c.doQueryReplSlotFiles(); err != nil {
+		if err := c.collectReplicationSlotFiles(); err != nil {
 			return fmt.Errorf("querying replication slot files error: %v", err)
 		}
 	}
@@ -26,11 +26,11 @@ func (c *Collector) doQueryReplicationMetrics() error {
 	return nil
 }
 
-func (c *Collector) doQueryReplStandbyAppWALDelta() error {
+func (c *Collector) collectStandbyAppWALDelta() error {
 	q := queryReplicationStandbyAppDelta(c.pgVersion)
 
 	var app string
-	return c.doQuery(q, func(column, value string, _ bool) {
+	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "application_name":
 			app = value
@@ -54,11 +54,11 @@ func (c *Collector) doQueryReplStandbyAppWALDelta() error {
 	})
 }
 
-func (c *Collector) doQueryReplStandbyAppWALLag() error {
+func (c *Collector) collectStandbyAppWALLag() error {
 	q := queryReplicationStandbyAppLag()
 
 	var app string
-	return c.doQuery(q, func(column, value string, _ bool) {
+	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "application_name":
 			app = value
@@ -73,11 +73,11 @@ func (c *Collector) doQueryReplStandbyAppWALLag() error {
 	})
 }
 
-func (c *Collector) doQueryReplSlotFiles() error {
+func (c *Collector) collectReplicationSlotFiles() error {
 	q := queryReplicationSlotFiles(c.pgVersion)
 
 	var slot string
-	return c.doQuery(q, func(column, value string, _ bool) {
+	return c.queryRows(q, func(column, value string, _ bool) {
 		switch column {
 		case "slot_name":
 			slot = value

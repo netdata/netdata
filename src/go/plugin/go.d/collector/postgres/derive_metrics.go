@@ -3,7 +3,7 @@
 package postgres
 
 func (c *Collector) resetMetrics() {
-	c.mx.srvMetrics = srvMetrics{
+	c.mx.serverMetrics = serverMetrics{
 		xactTimeHist:   c.mx.xactTimeHist,
 		queryTimeHist:  c.mx.queryTimeHist,
 		maxConnections: c.mx.maxConnections,

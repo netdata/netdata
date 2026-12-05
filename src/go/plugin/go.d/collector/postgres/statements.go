@@ -56,8 +56,8 @@ var statementFieldNames = [statementFieldCount]string{
 	"shared_hit", "shared_read", "temp_read", "temp_written",
 }
 
-// statementStats is the pg_stat_statements state of one job. It is separate from pgMetrics, which is reset every
-// cycle: snapshots, scores and the values of the last window live across cycles.
+// statementStats is the pg_stat_statements state of one job. It is separate from collectedMetrics, which is reset
+// every cycle: snapshots, scores and the values of the last window live across cycles.
 type statementStats struct {
 	source   *statementSource // nil until detected
 	detectAt time.Time        // next detection attempt while source is nil
@@ -157,10 +157,10 @@ func (c *Collector) forgetStatements(now time.Time) {
 
 var errStatementSnapshotChanged = errors.New("pg_stat_statements source, settings or visibility changed during the snapshot")
 
-// statementReadFacts pairs the installed column set with facts read using that set.
-func (c *Collector) statementReadFacts() (*statementSource, statementFacts, error) {
+// currentStatementSource pairs the installed column set with facts read using that set.
+func (c *Collector) currentStatementSource() (*statementSource, statementFacts, error) {
 	src := c.stmts.source
-	facts, err := c.doQueryStatementFacts(src)
+	facts, err := c.readStatementFacts(src)
 	if err != nil {
 		return nil, facts, err
 	}
@@ -171,7 +171,7 @@ func (c *Collector) statementReadFacts() (*statementSource, statementFacts, erro
 	if err != nil || src == nil {
 		return nil, facts, err
 	}
-	facts, err = c.doQueryStatementFacts(src)
+	facts, err = c.readStatementFacts(src)
 	if err == nil && src.statementSourceID != facts.statementSourceID {
 		err = errStatementSnapshotChanged
 	}
@@ -190,11 +190,11 @@ func (f statementFacts) sameScan(other statementFacts) bool {
 
 // readStatementSnapshot fills scratch storage. Only a complete, comparable scan may advance the baseline or scores.
 func (c *Collector) readStatementSnapshot(src *statementSource, facts statementFacts) (int64, error) {
-	entries, err := c.doQueryStatements(src, facts, c.stmts.cur)
+	entries, err := c.readStatementEntries(src, facts, c.stmts.cur)
 	if err != nil {
 		return 0, err
 	}
-	after, err := c.doQueryStatementFacts(src)
+	after, err := c.readStatementFacts(src)
 	if err != nil {
 		return 0, err
 	}
@@ -206,7 +206,7 @@ func (c *Collector) readStatementSnapshot(src *statementSource, facts statementF
 
 func (c *Collector) readStatements(now time.Time, interval time.Duration) error {
 	s := &c.stmts
-	src, facts, err := c.statementReadFacts()
+	src, facts, err := c.currentStatementSource()
 	if err != nil {
 		return err
 	}
@@ -434,7 +434,7 @@ func (c *Collector) rankStatements(now time.Time) {
 	var dbs, users map[uint32]string
 	if len(keys) > 0 {
 		var err error
-		if dbs, users, err = c.doQueryStatementNames(keys); err != nil {
+		if dbs, users, err = c.resolveStatementNames(keys); err != nil {
 			c.warnStatements("resolving statement database and user names", err)
 		}
 	}

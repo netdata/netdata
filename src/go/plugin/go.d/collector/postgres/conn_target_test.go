@@ -52,7 +52,7 @@ func TestPlanConnConfig(t *testing.T) {
 			if tt.dsn == "service=netdata" {
 				t.Setenv("PGPASSFILE", filepath.Join(dir, "absent"))
 			}
-			cfg, err := planConnConfig(tt.dsn, database)
+			cfg, err := targetDatabaseConfig(tt.dsn, database)
 			require.NoError(t, err)
 			require.Equal(t, database, cfg.Database)
 			require.Equal(t, tt.password, cfg.Password)

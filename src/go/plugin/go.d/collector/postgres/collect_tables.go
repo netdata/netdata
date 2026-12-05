@@ -9,13 +9,13 @@ import (
 	"strings"
 )
 
-func (c *Collector) doQueryTablesMetrics() error {
-	return c.queryEachDatabase("table metrics", c.doDBQueryTablesMetrics)
+func (c *Collector) collectTables() error {
+	return c.queryEachDatabase("table metrics", c.collectTablesIn)
 }
 
-func (c *Collector) doDBQueryTablesMetrics(db *sql.DB) error {
-	statsErr := c.doDBQueryStatUserTables(db)
-	ioErr := c.doDBQueryStatIOUserTables(db, statsErr == nil)
+func (c *Collector) collectTablesIn(db *sql.DB) error {
+	statsErr := c.collectTableStatsIn(db)
+	ioErr := c.collectTableIOIn(db, statsErr == nil)
 	if statsErr != nil {
 		statsErr = fmt.Errorf("statistics: %w", statsErr)
 	}
@@ -25,7 +25,7 @@ func (c *Collector) doDBQueryTablesMetrics(db *sql.DB) error {
 	return errors.Join(statsErr, ioErr)
 }
 
-func (c *Collector) doDBQueryStatUserTables(db *sql.DB) error {
+func (c *Collector) collectTableStatsIn(db *sql.DB) error {
 	filtered := c.MaxDBTables > 0
 	var args []any
 	if filtered {
@@ -41,7 +41,7 @@ func (c *Collector) doDBQueryStatUserTables(db *sql.DB) error {
 	var oid uint32
 	var m *tableMetrics
 	var staged []*tableMetrics
-	err := c.doDBQuery(db, q, func(column, value string, rowEnd bool) {
+	err := c.queryRowsIn(db, q, func(column, value string, rowEnd bool) {
 		if value == "" && strings.HasPrefix(column, "last_") {
 			value = "-1"
 		}
@@ -126,7 +126,7 @@ func (c *Collector) doDBQueryStatUserTables(db *sql.DB) error {
 	return nil
 }
 
-func (c *Collector) doDBQueryStatIOUserTables(db *sql.DB, statsComplete bool) error {
+func (c *Collector) collectTableIOIn(db *sql.DB, statsComplete bool) error {
 	filtered := c.MaxDBTables > 0
 	var args []any
 	if filtered {
@@ -143,7 +143,7 @@ func (c *Collector) doDBQueryStatIOUserTables(db *sql.DB, statsComplete bool) er
 	var oid uint32
 	staged := make(map[uint32]*tableMetrics)
 	var accepted bool
-	err := c.doDBQuery(db, q, func(column, value string, rowEnd bool) {
+	err := c.queryRowsIn(db, q, func(column, value string, rowEnd bool) {
 		if value == "" && column != "parent_relname" {
 			value = "-1"
 		}

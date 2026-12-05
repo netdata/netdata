@@ -6,66 +6,66 @@ import (
 	"strconv"
 )
 
-func (c *Collector) doQueryServerVersion() (int, error) {
+func (c *Collector) readServerVersion() (int, error) {
 	q := queryServerVersion()
 
 	var s string
-	if err := c.doQueryRow(q, &s); err != nil {
+	if err := c.queryRow(q, &s); err != nil {
 		return 0, err
 	}
 
 	return strconv.Atoi(s)
 }
 
-func (c *Collector) doQueryIsSuperUser() (bool, error) {
+func (c *Collector) readIsSuperUser() (bool, error) {
 	q := queryIsSuperUser()
 
 	var v bool
-	if err := c.doQueryRow(q, &v); err != nil {
+	if err := c.queryRow(q, &v); err != nil {
 		return false, err
 	}
 
 	return v, nil
 }
 
-func (c *Collector) doQueryCanExecutePgLsDir() (bool, error) {
+func (c *Collector) readCanExecutePgLsDir() (bool, error) {
 	q := queryCanExecutePgLsDir()
 
 	var v bool
-	if err := c.doQueryRow(q, &v); err != nil {
+	if err := c.queryRow(q, &v); err != nil {
 		return false, err
 	}
 
 	return v, nil
 }
 
-func (c *Collector) doQueryPGIsInRecovery() (bool, error) {
-	q := queryPGIsInRecovery()
+func (c *Collector) readIsInRecovery() (bool, error) {
+	q := queryIsInRecovery()
 
 	var v bool
-	if err := c.doQueryRow(q, &v); err != nil {
+	if err := c.queryRow(q, &v); err != nil {
 		return false, err
 	}
 
 	return v, nil
 }
 
-func (c *Collector) doQuerySettingsMaxConnections() (int64, error) {
+func (c *Collector) readMaxConnections() (int64, error) {
 	q := querySettingsMaxConnections()
 
 	var s string
-	if err := c.doQueryRow(q, &s); err != nil {
+	if err := c.queryRow(q, &s); err != nil {
 		return 0, err
 	}
 
 	return strconv.ParseInt(s, 10, 64)
 }
 
-func (c *Collector) doQuerySettingsMaxLocksHeld() (int64, error) {
+func (c *Collector) readMaxLocksHeld() (int64, error) {
 	q := querySettingsMaxLocksHeld()
 
 	var s string
-	if err := c.doQueryRow(q, &s); err != nil {
+	if err := c.queryRow(q, &s); err != nil {
 		return 0, err
 	}
 
@@ -78,7 +78,7 @@ func (c *Collector) canQueryReplicationSlotFiles() bool {
 	return c.isSuperUser() || (c.canExecutePgLsDir != nil && *c.canExecutePgLsDir)
 }
 
-func (c *Collector) isPGInRecovery() bool { return c.pgIsInRecovery != nil && *c.pgIsInRecovery }
+func (c *Collector) isInRecovery() bool { return c.inRecovery != nil && *c.inRecovery }
 
 func queryServerVersion() string {
 	return "SHOW server_version_num;"
@@ -92,7 +92,7 @@ func queryCanExecutePgLsDir() string {
 	return "SELECT has_function_privilege(current_user, 'pg_catalog.pg_ls_dir(text)', 'EXECUTE');"
 }
 
-func queryPGIsInRecovery() string {
+func queryIsInRecovery() string {
 	return "SELECT pg_is_in_recovery();"
 }
 

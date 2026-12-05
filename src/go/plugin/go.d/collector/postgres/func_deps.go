@@ -72,7 +72,7 @@ func (d functionDeps) PrivateConn(ctx context.Context) (*sql.Conn, error) {
 	return conn, err
 }
 
-func pgFunctionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+func functionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
 	c, ok := job.Collector().(*Collector)
 	if !ok {
 		return nil
@@ -84,7 +84,7 @@ func pgFunctionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
 // and authentication. It never shares a connection with metric collection.
 func (d functionDeps) ConnectDatabase(ctx context.Context, database string) (pgfunc.PlanConn, error) {
 	c := d.collector
-	cfg, err := planConnConfig(c.DSN, database)
+	cfg, err := targetDatabaseConfig(c.DSN, database)
 	if err != nil {
 		return nil, err
 	}
