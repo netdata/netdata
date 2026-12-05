@@ -150,6 +150,16 @@ func waitingHolding(config confgroup.Config, unit ownershipunit.Unit) *nodeHoldi
 // holds the job graph claim, and every check runs under that claim, so
 // checks never see the vnode authority and the index disagree.
 //
+// A vnode job keeps writing the vnode it last followed until its rebuild
+// commits when an edit reshares the vnode (pinVnodeLookup). The index keeps
+// such a job under that ownership as well (stale), from the commit that
+// reshared the vnode until the claim's commit hook sets or drops its holding,
+// or a vnode commit makes it current again. So a node's entries are its
+// declared holdings, the jobs of the vnodes currently on it, and the jobs
+// that still write it from an old vnode ownership. A job of an unshared
+// vnode applies an edit at its next collection, which the index does not
+// wait for.
+//
 // epoch counts the writes that change what an ownership decision reads: a
 // holding set, changed or dropped, and a vnode whose ownership changed. A decision records it when it
 // reads, and its commit is refused when it moved since (ownershipEpoch).
@@ -167,6 +177,10 @@ type nodeIndex struct {
 
 	vnodes       map[string]vnodeOwnership      // vnode with jobs → its current ownership
 	vnodesByNode map[string]map[string]struct{} // current node → vnodes with jobs
+
+	// Made by the first reshare: a run without one, or without a gate, has none.
+	stale       map[string]vnodeOwnership      // reshared vnode job → the ownership it still writes
+	staleByNode map[string]map[string]struct{} // node a reshared job still writes → job IDs
 }
 
 func newNodeIndex() *nodeIndex {
@@ -229,8 +243,8 @@ func (ni *nodeIndex) set(id string, h *nodeHolding, now vnodeOwnership) (wake []
 	return ni.waitersLocked("")
 }
 
-// dropLocked removes the job's holding, and the vnode it reports into when
-// it was the vnode's last job.
+// dropLocked removes the job's holding, with the old ownership it still
+// writes, and the vnode it reports into when it was the vnode's last job.
 func (ni *nodeIndex) dropLocked(id string) {
 	old := ni.jobs[id]
 	if old == nil {
@@ -241,6 +255,7 @@ func (ni *nodeIndex) dropLocked(id string) {
 	if old.vnode == "" {
 		return
 	}
+	ni.unstaleLocked(id)
 	removeIndexed(ni.byVnode, old.vnode, id)
 	if _, used := ni.byVnode[old.vnode]; !used {
 		removeIndexed(ni.vnodesByNode, ni.vnodes[old.vnode].node, old.vnode)
@@ -251,6 +266,14 @@ func (ni *nodeIndex) dropLocked(id string) {
 // rekey records that a vnode's ownership changed to now, and keeps it when
 // the index tracks the vnode. An untracked vnode counts too: a job about to
 // become its first holder read it from the vnode authority.
+//
+// A job of the vnode that now is reshared and followed the vnode until now
+// keeps writing the old ownership until its rebuild: the index keeps it
+// there (stale). A job that is no longer reshared follows the vnode again.
+// A tracked vnode is never removed: a vnode that a job's claim was resolved
+// from is named by the job's committed configuration, so the vnode route
+// refuses its removal (409), file-configured vnodes are not removable, and
+// an acquisition only updates its vnode.
 func (ni *nodeIndex) rekey(name string, now vnodeOwnership) {
 	ni.mu.Lock()
 	defer ni.mu.Unlock()
@@ -262,6 +285,29 @@ func (ni *nodeIndex) rekey(name string, now vnodeOwnership) {
 	removeIndexed(ni.vnodesByNode, old.node, name)
 	ni.vnodes[name] = now
 	addIndexed(ni.vnodesByNode, now.node, name)
+	for id := range ni.byVnode[name] {
+		_, wasStale := ni.stale[id]
+		switch reshared := ni.jobs[id].pin.rebuilds(now); {
+		case !reshared && wasStale:
+			ni.unstaleLocked(id)
+		case reshared && !wasStale:
+			if ni.stale == nil {
+				ni.stale = make(map[string]vnodeOwnership)
+				ni.staleByNode = make(map[string]map[string]struct{})
+			}
+			ni.stale[id] = old
+			addIndexed(ni.staleByNode, old.node, id)
+		}
+	}
+}
+
+func (ni *nodeIndex) unstaleLocked(id string) {
+	o, ok := ni.stale[id]
+	if !ok {
+		return
+	}
+	delete(ni.stale, id)
+	removeIndexed(ni.staleByNode, o.node, id)
 }
 
 // refuse drops the holding of a job whose claim is now a node refusal, and
@@ -325,8 +371,9 @@ func (ni *nodeIndex) holding(id string) (nodeHolding, bool) {
 
 // conflict returns the smallest label of another job that writes node with
 // a different sharing than sharing, or "" when there is none. Jobs of the
-// vnode named skip are not compared: they share it by definition. The cost
-// is the number of jobs that write node.
+// vnode named skip are not compared, also those that still write an old
+// ownership of it: they share it by definition. The cost is the number of
+// jobs that write node.
 func (ni *nodeIndex) conflict(id, node string, sharing nodeSharing, skip string) string {
 	if node == "" {
 		return ""
@@ -355,7 +402,47 @@ func (ni *nodeIndex) conflict(id, node string, sharing nodeSharing, skip string)
 			consider(other)
 		}
 	}
+	for other := range ni.staleByNode[node] {
+		if ni.jobs[other].vnode != skip && ni.stale[other].nodeSharing != sharing {
+			consider(other)
+		}
+	}
 	return found
+}
+
+// mismatch describes how the old ownerships the index keeps disagree with
+// its holdings and vnodes, or returns "" when every job reshared against its
+// vnode is kept at one old ownership and no other job is.
+func (ni *nodeIndex) mismatch() string {
+	ni.mu.Lock()
+	defer ni.mu.Unlock()
+	for id, h := range ni.jobs {
+		if h.vnode == "" {
+			continue
+		}
+		now, tracked := ni.vnodes[h.vnode]
+		_, stale := ni.stale[id]
+		if tracked && h.pin.rebuilds(now) != stale {
+			return fmt.Sprintf("job %s: reshared against vnode %s is %v, kept at an old ownership is %v",
+				id, h.vnode, h.pin.rebuilds(now), stale)
+		}
+	}
+	for id, o := range ni.stale {
+		if h := ni.jobs[id]; h == nil || h.vnode == "" {
+			return fmt.Sprintf("job %s is kept at an old vnode ownership without a vnode holding", id)
+		}
+		if _, ok := ni.staleByNode[o.node][id]; o.node != "" && !ok {
+			return fmt.Sprintf("job %s is kept at node %s, which does not list it", id, o.node)
+		}
+	}
+	for node, ids := range ni.staleByNode {
+		for id := range ids {
+			if o, ok := ni.stale[id]; !ok || o.node != node {
+				return fmt.Sprintf("node %s lists job %s, which is not kept there", node, id)
+			}
+		}
+	}
+	return ""
 }
 
 func addIndexed(index map[string]map[string]struct{}, key, id string) {

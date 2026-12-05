@@ -3,17 +3,20 @@
 package joboutput
 
 import (
+	"maps"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 const (
 	testNodeA = "22222222-2222-2222-2222-222222222222"
 	testNodeB = "33333333-3333-3333-3333-333333333333"
+	testNodeC = "44444444-4444-4444-4444-444444444444"
 )
 
 func TestVnodeOwnershipOf(t *testing.T) {
@@ -471,4 +474,139 @@ func TestNodeIndexEpochCountsChanges(t *testing.T) {
 			assert.Equal(t, tc.moves, index.epoch.Load() != before)
 		})
 	}
+}
+
+// A vnode job reshared by a vnode commit still writes the ownership it last
+// followed until its rebuild commits; the index keeps it there, and a commit
+// that makes it current again forgets it.
+func TestNodeIndexKeepsReshareJobAtOldOwnership(t *testing.T) {
+	shared := func(unit, node string) vnodeOwnership {
+		return vnodeOwnership{
+			nodeSharing: nodeSharing{
+				shared: true,
+				unit:   unit,
+			},
+			node: node,
+		}
+	}
+	unshared := func(node string) vnodeOwnership {
+		return vnodeOwnership{
+			node: node,
+		}
+	}
+	tests := map[string]struct {
+		pin   vnodeOwnership
+		edits []vnodeOwnership
+		want  map[string]vnodeOwnership // job ID → the old ownership it is kept at
+	}{
+		"moved to another node": {
+			pin:   shared("manual:old", testNodeA),
+			edits: []vnodeOwnership{shared("manual:old", testNodeB)},
+			want:  map[string]vnodeOwnership{"m_x": shared("manual:old", testNodeA)},
+		},
+		"sharing changed on the same node": {
+			pin:   shared("manual:old", testNodeA),
+			edits: []vnodeOwnership{shared("manual:new", testNodeA)},
+			want:  map[string]vnodeOwnership{"m_x": shared("manual:old", testNodeA)},
+		},
+		"edited back": {
+			pin:   shared("manual:old", testNodeA),
+			edits: []vnodeOwnership{shared("manual:old", testNodeB), shared("manual:old", testNodeA)},
+			want:  map[string]vnodeOwnership{},
+		},
+		"a second edit keeps the first old ownership": {
+			pin:   shared("manual:old", testNodeA),
+			edits: []vnodeOwnership{shared("manual:old", testNodeB), shared("manual:new", testNodeC)},
+			want:  map[string]vnodeOwnership{"m_x": shared("manual:old", testNodeA)},
+		},
+		"unshared job keeps the node it followed live": {
+			pin:   unshared(testNodeA),
+			edits: []vnodeOwnership{unshared(testNodeB), shared("manual:new", testNodeC)},
+			want:  map[string]vnodeOwnership{"m_x": unshared(testNodeB)},
+		},
+		"unshared on both sides follows every edit": {
+			pin:   unshared(testNodeA),
+			edits: []vnodeOwnership{unshared(testNodeB), unshared(testNodeC)},
+			want:  map[string]vnodeOwnership{},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			index := newNodeIndex()
+			index.set("m_x", &nodeHolding{
+				label: "m:x",
+				vnode: "db",
+				pin:   tc.pin,
+			}, tc.pin)
+			for _, edit := range tc.edits {
+				index.rekey("db", edit)
+			}
+			stale := map[string]vnodeOwnership{}
+			maps.Copy(stale, index.stale)
+			assert.Equal(t, tc.want, stale)
+			assert.Empty(t, index.mismatch())
+			other := nodeSharing{
+				shared: true,
+				unit:   "manual:other",
+			}
+			for _, old := range tc.want {
+				assert.Equal(t, "m:x", index.conflict("m_z", old.node, other, ""))
+			}
+		})
+	}
+}
+
+// Jobs of one vnode rebuild at different times: a rebuilt job is not
+// refused for its siblings that still write the old ownership, and a job's
+// old ownership goes with its holding.
+func TestNodeIndexReshareSiblings(t *testing.T) {
+	old := vnodeOwnership{
+		nodeSharing: nodeSharing{
+			shared: true,
+			unit:   "manual:old",
+		},
+		node: testNodeA,
+	}
+	next := vnodeOwnership{
+		nodeSharing: nodeSharing{
+			shared: true,
+			unit:   "manual:new",
+		},
+		node: testNodeA,
+	}
+	holding := func(id string, pin vnodeOwnership) *nodeHolding {
+		return &nodeHolding{
+			label: "m:" + id,
+			vnode: "db",
+			pin:   pin,
+		}
+	}
+	index := newNodeIndex()
+	index.set("m_x", holding("x", old), old)
+	index.set("m_y", holding("y", old), old)
+	index.rekey("db", next)
+	require.Len(t, index.stale, 2)
+
+	// y rebuilds first: its siblings do not refuse it, other jobs of either
+	// sharing are refused.
+	assert.Empty(t, index.conflict("m_y", next.node, next.nodeSharing, "db"))
+	index.set("m_y", holding("y", next), next)
+	assert.Equal(t, map[string]vnodeOwnership{"m_x": old}, index.stale)
+	assert.Equal(t, "m:x", index.conflict("m_z", testNodeA, next.nodeSharing, ""))
+	assert.Equal(t, "m:x", index.conflict("m_z", testNodeA, old.nodeSharing, ""))
+	assert.Empty(t, index.mismatch())
+
+	// x's claim turns dormant: the old ownership is gone with its holding.
+	index.set("m_x", nil, vnodeOwnership{})
+	assert.Empty(t, index.stale)
+	assert.Empty(t, index.staleByNode)
+	assert.Empty(t, index.conflict("m_z", testNodeA, next.nodeSharing, ""))
+	assert.Empty(t, index.mismatch())
+
+	// A refusal drops it too.
+	index.rekey("db", old)
+	require.Len(t, index.stale, 1)
+	index.refuse("m_y")
+	assert.Empty(t, index.stale)
+	assert.Empty(t, index.staleByNode)
 }

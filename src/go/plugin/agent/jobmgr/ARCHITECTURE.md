@@ -1038,10 +1038,21 @@ or declared against declared.
   The first job of a vnode seeds the entry from the vnode's configuration; the vnode route's apply re-keys it when an
   edit commits, under `dyncfg:jobs`, because a GUID edit of a vnode without `ha` moves its jobs without a rebuild. The
   entry goes when the vnode's last job leaves.
-- **Cost.** A check reads the holdings that write the job's node: declared jobs on it and jobs of vnodes cached on
-  it. It copies no vnode snapshot; only the first job of a vnode reads the vnode's GUID and `ha` from configuration. A
-  vnode job costs one holding, and each held vnode one cache entry. Admitting jobs that each have their own vnode is
-  linear in the number of jobs (`BenchmarkNodeRuleUnsharedVnodeJobs`).
+- **Reshared jobs.** A job of a vnode that an edit reshared keeps writing the vnode it last followed until its rebuild
+  commits (see Vnode edits below), so the index keeps it under that old node and sharing as well, besides the
+  vnode's entry under its new ownership. The old entry goes with the job's holding (the rebuild commits, the claim
+  turns dormant, the job is refused, disabled or removed), or when a later edit makes the job current again. A job
+  refused on the old node is woken by the edit, refused again, and admitted when that holding goes. Jobs of the
+  edited vnode are never compared with each other, so a sibling that rebuilds first is not refused for one that
+  still writes the old ownership. A tracked vnode is never removed: the job's committed configuration names it, so
+  the removal answers `409`.
+- **Limit: unshared GUID edits.** A job of a vnode without `ha` applies a GUID edit at its next collection, but the
+  edit moves its index entry at the commit. A shared job refused on the old GUID can therefore be admitted up to one
+  collection of that job before it stops writing the old GUID.
+- **Cost.** A check reads the holdings that write the job's node: declared jobs on it, jobs of vnodes cached on it,
+  and reshared jobs that still write it. It copies no vnode snapshot; only the first job of a vnode reads the
+  vnode's GUID and `ha` from configuration. A vnode job costs one holding, and each held vnode one cache entry.
+  Admitting jobs that each have their own vnode is linear in the number of jobs (`BenchmarkNodeRuleUnsharedVnodeJobs`).
 - **First claim wins, per member.** Activations run concurrently, and the first build to commit holds the node.
   Equal conflicting configuration can therefore pick different winners on different members; nothing arbitrates
   across members. Conflicting configuration is an operator error, surfaced by the refusal warning naming the other
@@ -1067,8 +1078,10 @@ or declared against declared.
   - an installed job: the gate queues its ownership check, which stops it and re-arms activation;
   - a job waiting in standby or on another dependency wakes on its `vnode` dependency; a wait that resolves nothing
     turns the stale claim dormant;
-  - a job in automatic retry is re-armed at once through the normal activation path: quarantine, the containment
-    fuse, a framework block and the provider's retry floor still decide, and only the retry deadline moves;
+  - a job in automatic retry whose claim was resolved from the vnode is re-armed at once through the normal
+    activation path: quarantine, the containment fuse, a framework block and the provider's retry floor still decide,
+    and only the retry deadline moves. A failing job that holds nothing from the vnode (no claim, or a build that
+    failed before it constructed its job) reads the vnode again at its next retry;
   - a build that started before the edit, also one kept for activation while the old runtime stops, is neither
     installed, parked in standby nor committed as a failure: the job builds again at once, so it never registers the
     old unit or GUID (`stale_vnode`).
@@ -1085,7 +1098,8 @@ or declared against declared.
 - **Across plugins.** The rule is per plugin. Jobs of one node in two plugins of one member get the same answer from
   the provider; a node shared in one plugin and unshared in another is not detected.
 
-`composition/ownership_node_test.go` drives these rules through the real kernel.
+`composition/ownership_node_test.go` and `composition/ownership_node_reshare_test.go` drive these rules through the
+real kernel.
 
 ### V1 vs V2
 

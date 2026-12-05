@@ -149,6 +149,7 @@ func (h *gateHarness) claimsAgree() {
 	if last != "" {
 		h.t.Log(last)
 	}
+	h.nodeIndexAgrees()
 }
 
 // advance moves the gate's clock and wakes its worker to apply deadlines.

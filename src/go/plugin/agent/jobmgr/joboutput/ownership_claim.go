@@ -265,6 +265,16 @@ func (dcjc *DynCfgJobController) NodeHeld(id string) bool {
 	return ok
 }
 
+// NodeIndexMismatch describes how the node index's old vnode ownerships
+// disagree with its holdings and vnodes, or returns "" when they agree. Without
+// a gate the vnode route does not keep the index current, and nothing reads it.
+func (dcjc *DynCfgJobController) NodeIndexMismatch() string {
+	if dcjc == nil || dcjc.nodes == nil || dcjc.ownershipGate() == nil {
+		return ""
+	}
+	return dcjc.nodes.mismatch()
+}
+
 // NodeWaiting reports whether the node index holds the job as waiting on a
 // node conflict, and whether its record's committed claim is a node refusal.
 // Tests compare the two.
