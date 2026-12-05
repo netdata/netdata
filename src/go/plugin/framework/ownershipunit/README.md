@@ -56,6 +56,9 @@ creator, which holds only the collector's defaults, and passes a decoder (`Confi
 - Secret references are not resolved: a reference is hashed as written. Agents that share a job MUST share its
   configuration text, not only what it resolves to. A typed identifying value, such as a port, SHOULD decode into a
   string so that a reference decodes too.
+- Nothing is derived from a value that is not literal: a collector that normalizes a host, or derives a node GUID from
+  it, does so only when `LiteralHost` says the host is an IP address or a host name as written; anything else, such as
+  a secret reference, is kept as written. A reference does not fail the job, so the shape check is not a validation.
 - The configuration goes through YAML text once. A job file and the same job submitted as JSON through DynCfg decode
   alike, and a number is compared by value: a port written `161`, `0xA1`, `161.0` or JSON `161` is `161`. A quoted
   `'161'` is `161` too, although the collector itself rejects a quoted port.
@@ -79,6 +82,6 @@ from the hostname.
 
 | Collector | Declares |
 |---|---|
-| go.d `snmp` | the node it creates (`create_vnode` without a `vnode` name; a legacy inline `vnode` object counts as `local_vnode`): `local_vnode.guid`, else the hostname-derived GUID; otherwise, or when that GUID is not a UUID as written (a reference), `address` (hostname, trimmed) and `port` as written. A job with a referenced GUID names its node only once it starts. |
-| wmi `windows` | `endpoint`: an IP address or host name, normalized like the generated node's fallback identity; anything else, such as a secret reference, as written |
+| go.d `snmp` | the node it creates (`create_vnode` without a `vnode` name; a legacy inline `vnode` object counts as `local_vnode`): `local_vnode.guid`, else the hostname-derived GUID when the hostname is literal (`LiteralHost`); otherwise, or when that GUID is not a UUID as written (a reference), `address` (hostname, trimmed) and `port` as written. A job with a referenced GUID or hostname names its node only once it starts. |
+| wmi `windows` | `endpoint`: an IP address or host name (`LiteralHost`), normalized like the generated node's fallback identity; anything else, such as a secret reference, as written |
 | go.d `mysql` | `network` and `address` of the DSN; nothing for `my.cnf`, an empty DSN or a DSN that does not parse |

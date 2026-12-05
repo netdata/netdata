@@ -39,8 +39,9 @@ func (c *targetIdentityConfig) UnmarshalYAML(unmarshal func(any) error) error {
 // TargetIdentity names the device for high availability. A job that creates
 // its own vnode identifies the node it creates, with the same GUID derivation
 // as the device refresh, when that node is known from the configuration as
-// written; otherwise, and for a job that does not create a vnode, the device
-// address and port. Credentials, profiles and protocol options are not part
+// written (a UUID, or a hostname that is an address or a host name);
+// otherwise, and for a job that does not create a vnode, the device address
+// and port. Credentials, profiles and protocol options are not part
 // of the identity.
 func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
 	cfg := targetIdentityConfig{Hostname: c.Hostname, CreateVnode: c.CreateVnode, Vnode: c.Vnode}
@@ -57,7 +58,10 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 	}
 	if createsVnode, _ := cfg.CreateVnode.(bool); createsVnode && cfg.Vnode == "" {
 		guid := cfg.LocalVnode.GUID
-		if guid == "" {
+		// A hostname that is not an address or a host name as written, such
+		// as a secret reference, names the node only once resolved, after
+		// the job starts: no GUID is derived from it.
+		if guid == "" && ownershipunit.LiteralHost(address) {
 			guid = uuid.NewSHA1(uuid.NameSpaceDNS, []byte(cfg.Hostname)).String()
 		}
 		// A GUID that is not a UUID as written, such as a secret reference,
