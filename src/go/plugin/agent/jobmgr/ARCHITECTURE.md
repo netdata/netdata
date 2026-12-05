@@ -940,8 +940,8 @@ collects the unit. The gate (`ownershipgate`) owns the plugin's `pkg/ownership` 
 `joboutput.OwnershipGate` through `FactoryConfig.Ownership`. A plugin built without modules has no gate and every job
 collects.
 
-- **Ownership is only an activation dependency.** Every shared job (one with `ha` or a configured vnode) has the
-  reserved activation dependency kind `ownership`, named by its job ID. Collectors cannot declare that kind. A job
+- **Ownership is only an activation dependency.** Every shared job (one with an ownership unit) has the reserved
+  activation dependency kind `ownership`, named by its job ID. Collectors cannot declare that kind. A job
   that does not collect parks its accepted activation on it; every way back to collecting is the activation wake
   from the gate's `OnChange`.
 - **Standby is published, never stored.** The graph keeps `accepted`; status publication shows `standby` while the
@@ -957,10 +957,10 @@ collects.
   installation and stop only look up a registration.
 - **Reload reconciliation.** The gate outlives run generations. A new run clears every `collecting` report; jobs the
   new run has not shown within `ReloadReconcileGrace` (30 s, equal to the default lease and below the consumer's
-  no-answer grace) are released. The Agent replays saved configurations without an end marker, so a fixed bound
+  no-answer grace) are released. A job change, a waiting commit and the deciding read show a job. The Agent replays saved configurations without an end marker, so a fixed bound
   decides.
 - **Uncoordinated decisions collect.** With no provider, a unit past the no-answer grace, an invalid unit or an
-  unknown group collects; the gate warns once per job for the last two.
+  unknown group collects; the gate warns about the last two each time a job's answer changes to one of them.
 
 `composition/ownership_gate_test.go` drives these rules through the real kernel; `ownershipgate/gate_provider_test.go`
 runs the gate's consumer against a provider over the platform transport.

@@ -225,7 +225,8 @@ This is useful when a configuration transitions from "accepted" to "running" or 
 between "running" and "standby" when another Agent takes over or hands back its collection.
 
 The Go plugins (go.d, wmi.plugin and the others built on the same job manager) answer the commands on a collector
-job in `standby` like this; each status change is sent after the reply:
+job in `standby` like this. Each status change is sent after the reply, except for `restart` of a running job: its
+status changes (`accepted`, then `standby`) can be sent before the `503` reply.
 
 | Command | Reply | Status after |
 |---|---|---|
