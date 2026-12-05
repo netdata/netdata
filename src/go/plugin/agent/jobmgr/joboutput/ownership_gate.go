@@ -72,10 +72,11 @@ func newOwnershipWait(id string, unit ownershipunit.Unit) error {
 	}
 }
 
-// ownershipWaitUnit returns the unit of an ownership wait.
+// ownershipWaitUnit returns the unit of an ownership wait. A wait whose
+// cleanup failed retains ownership and is not a wait.
 func ownershipWaitUnit(err error) (ownershipunit.Unit, bool) {
 	var wait *ownershipWaitError
-	if !errors.As(err, &wait) {
+	if lifecycle.OwnershipRetained(err) || !errors.As(err, &wait) {
 		return ownershipunit.Unit{}, false
 	}
 	return wait.unit, true
