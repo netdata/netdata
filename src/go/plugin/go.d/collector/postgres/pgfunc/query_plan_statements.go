@@ -177,18 +177,11 @@ func (s *statsViewReader) readStatements(ctx context.Context, query string, look
 			previewOnly: partial.Bool,
 			sourceBytes: sourceBytes.Int64,
 		}
-		// Recorded plans are shown only with the statement text they belong to.
-		if stmt.databaseOID != 0 && !unsupportedEncoding.Valid && stmt.text != insufficientPrivilegeText {
+		if reason := unusableTextReason(&stmt, unsupportedEncoding); reason != "" {
+			stmt.refusal = reason
+		} else {
+			// Recorded plans are shown only with the statement text they belong to.
 			stmt.recordedPlans = recordedPlans.Int64
-		}
-		switch {
-		case stmt.databaseOID == 0:
-			stmt.refusal = reasonNoDatabase
-		case unsupportedEncoding.String == "SQL_ASCII":
-			stmt.refusal = reasonSQLASCII
-		case unsupportedEncoding.Valid:
-			stmt.refusal = fmt.Sprintf(reasonEncodingFormat, unsupportedEncoding.String)
-		default:
 			if err := s.classifyText(ctx, &stmt); err != nil {
 				return nil, err
 			}
@@ -198,12 +191,26 @@ func (s *statsViewReader) readStatements(ctx context.Context, query string, look
 	return found, rows.Err()
 }
 
+// unusableTextReason returns why the provider's text of the statement cannot be used, or "" when it can.
+func unusableTextReason(stmt *viewStatement, unsupportedEncoding sql.NullString) string {
+	switch {
+	case stmt.databaseOID == 0:
+		return reasonNoDatabase
+	case unsupportedEncoding.String == "SQL_ASCII":
+		return reasonSQLASCII
+	case unsupportedEncoding.Valid:
+		return fmt.Sprintf(reasonEncodingFormat, unsupportedEncoding.String)
+	case stmt.text == insufficientPrivilegeText:
+		return reasonHiddenText
+	default:
+		return ""
+	}
+}
+
+// classifyText checks usable provider text: whether it is complete and Netdata can explain it.
 func (s *statsViewReader) classifyText(ctx context.Context, stmt *viewStatement) error {
 	var err error
 	switch {
-	case stmt.text == insufficientPrivilegeText:
-		stmt.refusal = reasonHiddenText
-		return nil
 	case s.maxTextLen > 0 && stmt.sourceBytes > int64(s.maxTextLen-utf8.UTFMax):
 		// pg_stat_monitor cuts text on a character boundary.
 		stmt.refusal = reasonTruncated
