@@ -15,7 +15,6 @@ static bool cgroup_ebpfgo_fd_errors_current = false;
 
 typedef struct {
     pid_t pid;
-    const struct cgroup *cg;
     uint64_t ct;
     uint64_t last_seen;
     uint32_t fd_update_every_s;
@@ -31,30 +30,29 @@ static size_t cgroup_ebpfgo_fd_pid_tokens_count;
 static size_t cgroup_ebpfgo_fd_pid_tokens_capacity;
 static uint64_t cgroup_ebpfgo_fd_generation;
 
-static size_t cgroup_ebpfgo_fd_token_index(pid_t pid, const struct cgroup *cg, bool *found)
+static size_t cgroup_ebpfgo_fd_token_index(pid_t pid, bool *found)
 {
     size_t left = 0;
     size_t right = cgroup_ebpfgo_fd_pid_tokens_count;
     while (left < right) {
         size_t mid = left + (right - left) / 2;
-        if (cgroup_ebpfgo_fd_pid_tokens[mid].pid < pid ||
-            (cgroup_ebpfgo_fd_pid_tokens[mid].pid == pid &&
-             (uintptr_t)cgroup_ebpfgo_fd_pid_tokens[mid].cg < (uintptr_t)cg))
+        if (cgroup_ebpfgo_fd_pid_tokens[mid].pid < pid)
             left = mid + 1;
         else
             right = mid;
     }
-    *found = left < cgroup_ebpfgo_fd_pid_tokens_count &&
-             cgroup_ebpfgo_fd_pid_tokens[left].pid == pid &&
-             cgroup_ebpfgo_fd_pid_tokens[left].cg == cg;
+    *found = left < cgroup_ebpfgo_fd_pid_tokens_count && cgroup_ebpfgo_fd_pid_tokens[left].pid == pid;
     return left;
 }
 
-static cgroup_ebpfgo_fd_pid_token_t *cgroup_ebpfgo_fd_consumed_token(
-    pid_t pid, const struct cgroup *cg, uint32_t fd_update_every_s, bool has_sample)
+static cgroup_ebpfgo_fd_pid_token_t *cgroup_ebpfgo_fd_claim_pid(pid_t pid, uint32_t fd_update_every_s, bool has_sample)
 {
     bool found;
-    size_t index = cgroup_ebpfgo_fd_token_index(pid, cg, &found);
+    size_t index = cgroup_ebpfgo_fd_token_index(pid, &found);
+    // Sequential cgroup.procs reads can see a moving PID in both groups on the same poll.
+    if (found && cgroup_ebpfgo_fd_pid_tokens[index].last_seen == cgroup_ebpfgo_fd_generation)
+        return NULL;
+
     if (!found) {
         if (!has_sample)
             return NULL;
@@ -67,7 +65,7 @@ static cgroup_ebpfgo_fd_pid_token_t *cgroup_ebpfgo_fd_consumed_token(
         }
         memmove(&cgroup_ebpfgo_fd_pid_tokens[index + 1], &cgroup_ebpfgo_fd_pid_tokens[index],
                 (cgroup_ebpfgo_fd_pid_tokens_count - index) * sizeof(*cgroup_ebpfgo_fd_pid_tokens));
-        cgroup_ebpfgo_fd_pid_tokens[index] = (cgroup_ebpfgo_fd_pid_token_t){.pid = pid, .cg = cg};
+        cgroup_ebpfgo_fd_pid_tokens[index] = (cgroup_ebpfgo_fd_pid_token_t){.pid = pid};
         cgroup_ebpfgo_fd_pid_tokens_count++;
     }
     cgroup_ebpfgo_fd_pid_tokens[index].last_seen = cgroup_ebpfgo_fd_generation;
@@ -80,13 +78,16 @@ static void cgroup_ebpfgo_fd_prune_tokens(void)
 {
     size_t write = 0;
     for (size_t read = 0; read < cgroup_ebpfgo_fd_pid_tokens_count; read++) {
+        const cgroup_ebpfgo_fd_pid_token_t *token = &cgroup_ebpfgo_fd_pid_tokens[read];
         if (cgroup_ebpfgo_fd_token_expired(
-                cgroup_ebpfgo_fd_pid_tokens[read].last_seen,
-                cgroup_ebpfgo_fd_generation,
-                cgroup_ebpfgo_fd_pid_tokens[read].fd_update_every_s,
-                cgroup_update_every > 0 ? (uint32_t)cgroup_update_every : 1))
-            continue;
-        cgroup_ebpfgo_fd_pid_tokens[write++] = cgroup_ebpfgo_fd_pid_tokens[read];
+                token->last_seen, cgroup_ebpfgo_fd_generation, token->fd_update_every_s,
+                cgroup_update_every > 0 ? (uint32_t)cgroup_update_every : 1)) {
+            // A PID can return to monitored membership while its old interval is still published.
+            const struct ebpf_pid_stat *item = cgroup_ebpfgo_shared_memory_lookup(token->pid);
+            if (!item || item->fd.ct != token->ct)
+                continue;
+        }
+        cgroup_ebpfgo_fd_pid_tokens[write++] = *token;
     }
     cgroup_ebpfgo_fd_pid_tokens_count = write;
 }
@@ -107,14 +108,8 @@ void cgroup_ebpfgo_fd_set_snapshot_ready(bool ready, bool errors)
     }
 }
 
-/* Sums this interval's file-descriptor activity for one cgroup.
- *
- * The SHM row already carries per-interval deltas — struct ebpf_publish_fd_stat
- * has a single counter set with no curr/prev pair — so unlike the cachestat and
- * dcstat consumers there is nothing to diff here.  cgroups.plugin ticks faster
- * than the Go publisher, so a PID only contributes when its ct is newer than the
- * token this cgroup consumed for that PID; without that gate the same delta would
- * be counted once per tick until the next publish. */
+// A new per-PID interval starts one rate window. Its remaining polls follow
+// the PID to its current cgroup and expire even when the publication is delayed.
 static void cgroup_ebpfgo_fd_sum_pids(struct cgroup *cg)
 {
     cg->fd.open_call = 0;
@@ -122,9 +117,6 @@ static void cgroup_ebpfgo_fd_sum_pids(struct cgroup *cg)
     cg->fd.open_err = 0;
     cg->fd.close_err = 0;
 
-    /* Keep the consumed ct when the cgroup momentarily has no PIDs (an empty or
-     * unreadable cgroup.procs).  Resetting it would make the next tick treat
-     * every row as unconsumed and replay the last interval, spiking the charts. */
     if (!cg->ebpf_pids_count)
         return;
 
@@ -146,8 +138,8 @@ static void cgroup_ebpfgo_fd_sum_pids(struct cgroup *cg)
 
         // Keep a consumed token while the PID is still a member, even if the
         // FD row is temporarily missing from a shared-memory snapshot.
-        cgroup_ebpfgo_fd_pid_token_t *token = cgroup_ebpfgo_fd_consumed_token(pid, cg, update_every_s, has_sample);
-        if (!has_sample)
+        cgroup_ebpfgo_fd_pid_token_t *token = cgroup_ebpfgo_fd_claim_pid(pid, update_every_s, has_sample);
+        if (!has_sample || !token)
             continue;
 
         if (fd->ct > token->ct) {
