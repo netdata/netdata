@@ -95,6 +95,7 @@ func TestTopQueriesColumns_Derivation(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{"rowId"}, uniqueKeys, "exactly one unique key column")
+	assert.Len(t, names, len(topQueriesColumns), "column names are unique")
 
 	for _, col := range topQueriesColumns {
 		switch col.agg {
