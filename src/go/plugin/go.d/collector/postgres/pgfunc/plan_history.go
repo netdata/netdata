@@ -19,8 +19,9 @@ const (
 )
 
 const planHistoryHelp = "Plans that postgres jobs with functions.query_plan.history captured for their charted " +
-	"statements. A change is reported when two successive intervals with activity from the same source each show " +
-	"a single plan and that plan changes. Each plan of a statement gets at most one event per source in 24 hours. " +
+	"statements. A change is reported when two successive nonempty captures from the same source each find one plan " +
+	"and the plan changes. Generic plans are estimates and can change between executions. Restarting the job or " +
+	"the Agent resets the 24-hour limit on repeat events for each plan and source. " +
 	"Plan and statement text can hold literal values."
 
 // Journal fields of a plan history event.
