@@ -436,3 +436,39 @@ func TestNodeIndexTracksVnodes(t *testing.T) {
 	assert.Empty(t, index.vnodesByNode)
 	assert.Empty(t, index.byVnode)
 }
+
+// The epoch counts the writes that change what an ownership decision reads:
+// a write that leaves the index as it was does not refuse the commits that
+// read it.
+func TestNodeIndexEpochCountsChanges(t *testing.T) {
+	held := func(vnode string) *nodeHolding {
+		return &nodeHolding{
+			label: "m:a",
+			vnode: vnode,
+		}
+	}
+	tests := map[string]struct {
+		prior *nodeHolding
+		write func(*nodeIndex)
+		moves bool
+	}{
+		"first holding":   {write: func(ni *nodeIndex) { ni.set("m_a", held("db"), vnodeOwnership{}) }, moves: true},
+		"equal holding":   {prior: held("db"), write: func(ni *nodeIndex) { ni.set("m_a", held("db"), vnodeOwnership{}) }},
+		"other holding":   {prior: held("db"), write: func(ni *nodeIndex) { ni.set("m_a", held("other"), vnodeOwnership{}) }, moves: true},
+		"dropped":         {prior: held("db"), write: func(ni *nodeIndex) { ni.set("m_a", nil, vnodeOwnership{}) }, moves: true},
+		"nothing dropped": {write: func(ni *nodeIndex) { ni.set("m_a", nil, vnodeOwnership{}) }},
+		"refused holder":  {prior: held("db"), write: func(ni *nodeIndex) { ni.refuse("m_a") }, moves: true},
+		"refused, none":   {write: func(ni *nodeIndex) { ni.refuse("m_a") }},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			index := newNodeIndex()
+			if tc.prior != nil {
+				index.set("m_a", tc.prior, vnodeOwnership{})
+			}
+			before := index.epoch.Load()
+			tc.write(index)
+			assert.Equal(t, tc.moves, index.epoch.Load() != before)
+		})
+	}
+}

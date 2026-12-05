@@ -150,8 +150,8 @@ func waitingHolding(config confgroup.Config, unit ownershipunit.Unit) *nodeHoldi
 // holds the job graph claim, and every check runs under that claim, so
 // checks never see the vnode authority and the index disagree.
 //
-// epoch counts the writes an ownership decision depends on: a holding set or
-// dropped, and a vnode whose ownership changed. A decision records it when it
+// epoch counts the writes that change what an ownership decision reads: a
+// holding set, changed or dropped, and a vnode whose ownership changed. A decision records it when it
 // reads, and its commit is refused when it moved since (ownershipEpoch).
 type nodeIndex struct {
 	epoch atomic.Uint64 // written under mu
@@ -197,7 +197,12 @@ func (ni *nodeIndex) set(id string, h *nodeHolding, now vnodeOwnership) (wake []
 	ni.mu.Lock()
 	defer ni.mu.Unlock()
 	old := ni.jobs[id]
-	if old == nil && h == nil {
+	switch {
+	case old == nil && h == nil:
+		return nil
+	case old != nil && h != nil && *old == *h:
+		// An equal holding changes nothing a decision reads.
+		ni.jobs[id] = h
 		return nil
 	}
 	if h != nil && h.vnode != "" {
@@ -218,7 +223,7 @@ func (ni *nodeIndex) set(id string, h *nodeHolding, now vnodeOwnership) (wake []
 			addIndexed(ni.byVnode, h.vnode, id)
 		}
 	}
-	if old == nil || (h != nil && *old == *h) {
+	if old == nil {
 		return nil
 	}
 	return ni.waitersLocked("")
