@@ -92,7 +92,6 @@ type acceptedActivationEntry struct {
 	waiting          bool
 	release          <-chan struct{}
 	controllerResume bool
-	ownership        bool // the wait is for the ownership dependency
 }
 
 type acceptedActivationIndex struct {
@@ -312,19 +311,20 @@ func (aai *acceptedActivationIndex) waitForOwnership(id string, token acceptedAc
 	if entry == nil || entry.token != token {
 		return false
 	}
-	entry.waiting, entry.release, entry.controllerResume, entry.ownership = true, nil, true, true
+	entry.waiting, entry.release, entry.controllerResume = true, nil, true
 	return true
 }
 
-// ownershipWaiting reports whether the job's activation waits for ownership.
-func (aai *acceptedActivationIndex) ownershipWaiting(id string) bool {
+// parked reports whether the job has an activation and whether it is parked
+// on a wait rather than running an attempt.
+func (aai *acceptedActivationIndex) parked(id string) (present, waiting bool) {
 	if aai == nil {
-		return false
+		return false, false
 	}
 	aai.mu.Lock()
 	defer aai.mu.Unlock()
 	entry := aai.entries[id]
-	return entry != nil && entry.waiting && entry.ownership
+	return entry != nil, entry != nil && entry.waiting
 }
 
 // NotifyDependencyChanged wakes enabled jobs waiting for a named dependency.

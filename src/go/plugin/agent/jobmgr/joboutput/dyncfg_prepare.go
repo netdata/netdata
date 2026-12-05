@@ -243,7 +243,7 @@ func (dcjc *DynCfgJobController) prepareRestart(
 	if status != dyncfg.StatusRunning && status != dyncfg.StatusFailed {
 		return dcjc.rejectKeeping(scope, current, permit, jobFailure{
 			class:   failureNotAllowed,
-			message: fmt.Sprintf("restarting is not allowed in '%s' state.", dcjc.publishedStatus(scope.ID, status)),
+			message: fmt.Sprintf("restarting is not allowed in '%s' state.", dcjc.restatedStatus(scope.ID, status)),
 		}, status)
 	}
 	return dcjc.prepareStoredRestart(ctx, target, record, current, scope, permit)

@@ -415,6 +415,7 @@ func (dcjc *DynCfgJobController) prepareProbeFailure(
 		if err != nil {
 			return nil, err
 		}
+		delta.resolution = failure.ownership(config)
 		reply.candidate = delta
 	}
 	var afterApply func()

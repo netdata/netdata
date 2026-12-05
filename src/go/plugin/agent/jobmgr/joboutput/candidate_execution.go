@@ -101,6 +101,7 @@ func (dcjc *DynCfgJobController) prepareCandidateCommit(delta *candidateDelta, h
 		transition = transitions[0]
 	}
 	observe := dcjc.prepareRestartObservationCommit(delta, transition)
+	reconcile := dcjc.prepareOwnershipClaim(delta)
 	var spec acceptedActivationSpec
 	if work := delta.Decision.Work; work != nil && !handoff {
 		var err error
@@ -127,6 +128,9 @@ func (dcjc *DynCfgJobController) prepareCandidateCommit(delta *candidateDelta, h
 			return
 		}
 		observe()
+		if reconcile != nil {
+			reconcile()
+		}
 		id := delta.name
 		if delta.Decision.Revoke {
 			dcjc.scheduler.accepted.cancelUnless(id, "")
@@ -213,7 +217,11 @@ func (dcjc *DynCfgJobController) prepareControllerActivation(ctx context.Context
 		}
 		return dcjc.prepareOwnershipWait(ctx, attempt, current, scope, permit, unit)
 	}
-	delta, err := dcjc.candidates.prepareOutcome(scope.ID, work.Token, candidateOutcome{Kind: candidateAdmitted, Listed: true}, dcjc.scheduler.retries.now())
+	delta, err := dcjc.candidates.prepareOutcome(scope.ID, work.Token, candidateOutcome{
+		Kind:      candidateAdmitted,
+		Listed:    true,
+		Ownership: builtResolution(work.Config, successor.state.constructed),
+	}, dcjc.scheduler.retries.now())
 	if err != nil {
 		return nil, rollbackSuccessorMutation(successor, err)
 	}
@@ -289,7 +297,12 @@ func (dcjc *DynCfgJobController) prepareControllerProbeFailure(ctx context.Conte
 	}
 	retry := failure.retryPolicy()
 	listed := config.SourceType() != confgroup.TypeStock || failure.keepsFailedStockListed()
-	delta, err := dcjc.candidates.prepareOutcome(scope.ID, attempt.spec.work.Token, candidateOutcome{Kind: candidateFailed, Retry: retry, Listed: listed}, dcjc.scheduler.retries.now())
+	delta, err := dcjc.candidates.prepareOutcome(scope.ID, attempt.spec.work.Token, candidateOutcome{
+		Kind:      candidateFailed,
+		Retry:     retry,
+		Listed:    listed,
+		Ownership: failure.ownership(attempt.spec.work.Config),
+	}, dcjc.scheduler.retries.now())
 	if err != nil {
 		return nil, err
 	}

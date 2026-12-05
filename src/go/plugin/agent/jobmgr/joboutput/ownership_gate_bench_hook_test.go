@@ -23,7 +23,12 @@ func (g countingOwnershipGate) Wait(string, ownershipunit.Unit) bool { g.calls.A
 func (g countingOwnershipGate) Granted(string) (bool, bool)          { g.calls.Add(1); return false, true }
 func (g countingOwnershipGate) Installed(string)                     { g.calls.Add(1) }
 func (g countingOwnershipGate) Stopped(string)                       { g.calls.Add(1) }
-func (g countingOwnershipGate) Remove(string)                        { g.calls.Add(1) }
+func (g countingOwnershipGate) Claim(string) (ownershipunit.Unit, string, bool, bool) {
+	g.calls.Add(1)
+	return ownershipunit.Unit{}, "", false, false
+}
+func (g countingOwnershipGate) Reconcile(string, ownershipunit.Unit, string, bool) { g.calls.Add(1) }
+func (g countingOwnershipGate) Release(string)                                     { g.calls.Add(1) }
 
 // benchOwnershipGate configures a counting gate and returns its call count.
 func benchOwnershipGate(config *FactoryConfig) func() int64 {

@@ -5,26 +5,29 @@ package ownershipgate
 import (
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
-	"gopkg.in/yaml.v2"
 )
 
 // Run is the gate as one run generation of the job manager sees it. Every
 // mutation from a run that is no longer current is ignored, so a retiring
 // run cannot change what its successor registered.
 //
-// Wait, Installed, Stopped, Remove and the commit returned by
-// PrepareJobChange run on the run's kernel, in the apply of the transaction
-// that commits the outcome.
+// Reconcile, Wait, Installed and Stopped run on the run's kernel, in the
+// apply of the transaction that commits the outcome.
 type Run struct {
 	gate    *Gate
 	checker Checker // guarded by gate.mu
+}
 
-	// Guarded by gate.mu.
-	started    time.Time
-	seen       map[string]struct{} // shared jobs the run's job graph holds
-	reconciled bool
+// Claim is a job's registration as the gate holds it.
+type Claim struct {
+	Unit ownershipunit.Unit
+	// Claimant identifies the configuration whose build resolved the unit.
+	Claimant string
+	// Deadline is zero for a held claim. A dormant claim, one that no known
+	// claimant collects, ends at its deadline.
+	Deadline time.Time
 }
 
 // Bind sets the run's ownership checker.
@@ -36,6 +39,74 @@ func (r *Run) Bind(checker Checker) {
 
 // currentLocked reports whether r is the gate's current run.
 func (r *Run) currentLocked() bool { return r.gate.run == r }
+
+// Claim returns the job's registration: its unit, its claimant and whether
+// it is dormant.
+func (r *Run) Claim(id string) (unit ownershipunit.Unit, claimant string, dormant, ok bool) {
+	g := r.gate
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	reg := g.jobs[id]
+	if reg == nil {
+		return ownershipunit.Unit{}, "", false, false
+	}
+	return reg.unit, reg.claimant, !reg.deadline.IsZero(), true
+}
+
+// Reconcile makes the job's registration hold unit for claimant. A held
+// claim registers or moves the unit and clears any deadline. A dormant claim
+// only keeps an existing registration of the unit, with the deadline it has
+// or one from now; it never registers a unit again, so a commit prepared
+// before the deadline cannot extend it. Applying the same claim again
+// changes nothing.
+func (r *Run) Reconcile(id string, unit ownershipunit.Unit, claimant string, dormant bool) {
+	g := r.gate
+	g.mu.Lock()
+	if !r.currentLocked() {
+		g.mu.Unlock()
+		return
+	}
+	reg := g.jobs[id]
+	if dormant {
+		if reg == nil || !sameUnit(reg.unit, unit) {
+			g.removeLocked(id)
+			g.mu.Unlock()
+			return
+		}
+		rearm := reg.deadline.IsZero()
+		if rearm {
+			reg.deadline = g.now().Add(DormantClaimGrace)
+		}
+		reg.claimant = claimant
+		g.mu.Unlock()
+		if rearm {
+			g.signal()
+		}
+		return
+	}
+	if reg == nil || !sameUnit(reg.unit, unit) {
+		if reg == nil {
+			reg = &registration{}
+			g.jobs[id] = reg
+		}
+		reg.unit, reg.installed = unit, false
+		g.consumer.Set(id, g.wire(unit))
+		g.consumer.SetCollecting(id, false)
+	}
+	reg.claimant, reg.deadline = claimant, time.Time{}
+	g.mu.Unlock()
+}
+
+// Release drops the job's registration; the unit is released when no other
+// job holds it.
+func (r *Run) Release(id string) {
+	g := r.gate
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if r.currentLocked() {
+		g.removeLocked(id)
+	}
+}
 
 // Collects reports whether the job holds unit and its member collects it.
 func (r *Run) Collects(id string, unit ownershipunit.Unit) bool {
@@ -50,25 +121,12 @@ func (r *Run) Collects(id string, unit ownershipunit.Unit) bool {
 	return ok && decision.Collect
 }
 
-// Decide is Collects for the deciding read of an installing transaction. It
-// also marks the job as shown in the current run, so reload reconciliation
-// cannot drop the registration between this read and the Installed apply.
-func (r *Run) Decide(id string, unit ownershipunit.Unit) bool {
-	g := r.gate
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	reg := g.jobs[id]
-	if reg == nil || !sameUnit(reg.unit, unit) {
-		return false
-	}
-	if r.currentLocked() && r.seen != nil {
-		r.seen[id] = struct{}{}
-	}
-	decision, ok := g.consumer.Decision(id)
-	return ok && decision.Collect
-}
+// Decide is Collects for the deciding read of an installing transaction.
+func (r *Run) Decide(id string, unit ownershipunit.Unit) bool { return r.Collects(id, unit) }
 
-// Wait registers unit for the job and reports whether it collects now.
+// Wait reports whether a job whose standby wait committed collects now. The
+// commit registered unit; Wait warns when the unit collects without
+// coordination.
 func (r *Run) Wait(id string, unit ownershipunit.Unit) bool {
 	collect, warning := r.wait(id, unit)
 	if warning != "" {
@@ -81,22 +139,19 @@ func (r *Run) wait(id string, unit ownershipunit.Unit) (collect bool, warning st
 	g := r.gate
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	if !r.currentLocked() {
+	reg := g.jobs[id]
+	if !r.currentLocked() || reg == nil || !sameUnit(reg.unit, unit) {
 		return false, ""
 	}
-	reg := g.jobs[id]
-	if reg == nil {
-		reg = &registration{}
-		g.jobs[id] = reg
+	if reg.installed {
+		reg.installed = false
+		g.consumer.SetCollecting(id, false)
 	}
-	reg.unit, reg.installed = unit, false
-	decision := g.consumer.Set(id, g.wire(unit))
-	g.consumer.SetCollecting(id, false)
-	warning = g.warningLocked(reg, decision)
-	if r.seen != nil {
-		r.seen[id] = struct{}{}
+	decision, ok := g.consumer.Decision(id)
+	if !ok {
+		return false, ""
 	}
-	return decision.Collect, warning
+	return decision.Collect, g.warningLocked(reg, decision)
 }
 
 // Granted reports the decision of the job's registered unit.
@@ -111,32 +166,36 @@ func (r *Run) Granted(id string) (collect, registered bool) {
 	return ok && decision.Collect, true
 }
 
-// Installed records that a runtime of the registered job is installed.
-func (r *Run) Installed(id string) { r.setInstalled(id, true) }
+// Installed records that a runtime of the registered job is installed. A
+// unit whose answer does not grant collection gets the job checked: a
+// registration made by the installing commit after its claim expired can
+// join a unit another job holds, whose answer reached only that job.
+func (r *Run) Installed(id string) {
+	if r.setInstalled(id, true) {
+		r.gate.queueCheck(id)
+	}
+}
 
 // Stopped records that the job's runtime is no longer installed.
 func (r *Run) Stopped(id string) { r.setInstalled(id, false) }
 
-func (r *Run) setInstalled(id string, installed bool) {
+// setInstalled reports whether the job is installed on a unit that has an
+// answer and does not collect.
+func (r *Run) setInstalled(id string, installed bool) (check bool) {
 	g := r.gate
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	reg := g.jobs[id]
 	if !r.currentLocked() || reg == nil || reg.installed == installed {
-		return
+		return false
 	}
 	reg.installed = installed
 	g.consumer.SetCollecting(id, installed)
-}
-
-// Remove drops the job's registration.
-func (r *Run) Remove(id string) {
-	g := r.gate
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	if r.currentLocked() {
-		g.removeLocked(id)
+	if !installed {
+		return false
 	}
+	decision, ok := g.consumer.Decision(id)
+	return ok && !decision.Collect && decision.Answer != ownership.StatusNone
 }
 
 func (g *Gate) removeLocked(id string) {
@@ -145,54 +204,4 @@ func (g *Gate) removeLocked(id string) {
 	}
 	delete(g.jobs, id)
 	g.consumer.Remove(id)
-}
-
-// PrepareJobChange follows the run's job graph. A job that is removed,
-// disabled, or whose configuration can no longer be shared releases its
-// registration; a live job that can be shared is kept by reload
-// reconciliation. A job with no registration has nothing to follow: only
-// Wait registers, on the job's lane after its change commits.
-func (r *Run) PrepareJobChange(id string, postimage *dyncfg.GraphConfig) (func(), error) {
-	g := r.gate
-	g.mu.Lock()
-	_, registered := g.jobs[id]
-	g.mu.Unlock()
-	if !registered {
-		return noJobChange, nil
-	}
-	keep := postimage != nil && postimage.Status != dyncfg.StatusDisabled.String() && shareable(postimage.Payload)
-	return func() {
-		g := r.gate
-		g.mu.Lock()
-		defer g.mu.Unlock()
-		if !r.currentLocked() {
-			return
-		}
-		if !keep {
-			g.removeLocked(id)
-			if r.seen != nil {
-				delete(r.seen, id)
-			}
-			return
-		}
-		if r.seen != nil {
-			r.seen[id] = struct{}{}
-		}
-	}, nil
-}
-
-func noJobChange() {}
-
-// shareable reports whether a job configuration can be shared: it sets the
-// high availability option or reports into a vnode. Such a job has an
-// ownership dependency; whether it is shared is known at construction.
-func shareable(payload []byte) bool {
-	var config struct {
-		HA    any    `yaml:"ha"`
-		Vnode string `yaml:"vnode"`
-	}
-	if err := yaml.Unmarshal(payload, &config); err != nil {
-		return true // keep the registration; the job's next build decides
-	}
-	return config.HA != nil || config.Vnode != ""
 }
