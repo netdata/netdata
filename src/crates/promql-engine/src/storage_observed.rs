@@ -65,10 +65,6 @@ impl<Q: QueryProvider> ObservedQuery<Q> {
 trait SelectionObservation {
     fn snapshot(&self) -> (&RefCell<ResourceLease>, ProviderResources);
 }
-trait SeriesObservation {
-    fn account(&self) -> &QueryAccounting;
-    fn reconcile(&self, cursor: &RefCell<ResourceLease>, resources: ProviderResources);
-}
 struct SelectionOwner<S> {
     value: RefCell<Option<S>>,
     lease: RefCell<ResourceLease>,
@@ -94,10 +90,15 @@ pub(crate) struct ObservedSeries<'a, Q: QueryProvider, S, P: SeriesSelection> {
     query: &'a ObservedQuery<Q>,
     parent: Strong<SelectionOwner<P>>,
 }
-pub(crate) struct ObservedCursor<'a, C> {
+pub(crate) struct ObservedCursor<'a, 'q, Q, S, P, C>
+where
+    Q: QueryProvider,
+    S: Series,
+    P: SeriesSelection,
+{
     value: Option<C>,
     lease: RefCell<ResourceLease>,
-    parent: &'a dyn SeriesObservation,
+    parent: &'a ObservedSeries<'q, Q, S, P>,
 }
 impl<Q: QueryProvider> QueryProvider for ObservedQuery<Q> {
     fn requests_tier_plan(&self) -> bool {
@@ -461,10 +462,6 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection> ObservedSeries<'_, Q, S, P
             self.value.as_ref().expect("live series").resources(),
         );
     }
-}
-impl<Q: QueryProvider, S: Series, P: SeriesSelection> SeriesObservation
-    for ObservedSeries<'_, Q, S, P>
-{
     fn account(&self) -> &QueryAccounting {
         &self.query.account
     }
@@ -480,7 +477,7 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection> SeriesObservation
         );
     }
 }
-impl<Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSeries<'_, Q, S, P> {
+impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSeries<'q, Q, S, P> {
     type Owner = SelfAccounting;
 
     fn native_selector_span(&self) -> SelectorSpan {
@@ -498,7 +495,7 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSeries<
     }
 
     type Cursor<'a>
-        = ObservedCursor<'a, S::Cursor<'a>>
+        = ObservedCursor<'a, 'q, Q, S, P, S::Cursor<'a>>
     where
         Self: 'a;
     fn resources(&self) -> ProviderResources {
@@ -546,7 +543,9 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSeries<
         }
     }
 }
-impl<C: SampleCursor> ObservedCursor<'_, C> {
+impl<Q: QueryProvider, S: Series, P: SeriesSelection, C: SampleCursor>
+    ObservedCursor<'_, '_, Q, S, P, C>
+{
     fn observe(&self) {
         self.parent.reconcile(
             &self.lease,
@@ -554,7 +553,9 @@ impl<C: SampleCursor> ObservedCursor<'_, C> {
         );
     }
 }
-impl<C: SampleCursor> SampleCursor for ObservedCursor<'_, C> {
+impl<Q: QueryProvider, S: Series, P: SeriesSelection, C: SampleCursor> SampleCursor
+    for ObservedCursor<'_, '_, Q, S, P, C>
+{
     type Owner = SelfAccounting;
 
     fn resources(&self) -> ProviderResources {
@@ -627,7 +628,9 @@ impl<Q: QueryProvider, S, P: SeriesSelection> Drop for ObservedSeries<'_, Q, S, 
         }
     }
 }
-impl<C> Drop for ObservedCursor<'_, C> {
+impl<Q: QueryProvider, S: Series, P: SeriesSelection, C> Drop
+    for ObservedCursor<'_, '_, Q, S, P, C>
+{
     fn drop(&mut self) {
         drop(self.value.take());
         if !std::thread::panicking() {
@@ -875,13 +878,20 @@ mod tests {
         self_series::<
             ObservedSeries<'static, ObservedQuery<Source>, Handle<'static>, Selection<'static>>,
         >();
-        self_cursor::<ObservedCursor<'static, Cursor<'static>>>();
+        type TestCursor<'a> = ObservedCursor<
+            'a,
+            'static,
+            ObservedQuery<Source>,
+            Handle<'static>,
+            Selection<'static>,
+            Cursor<'a>,
+        >;
+        self_cursor::<TestCursor<'static>>();
         assert_eq!(std::mem::size_of::<SelfAccounting>(), 0);
         assert_eq!(
             std::mem::size_of::<TrackResources>(),
             std::mem::size_of::<ResourceLease>()
         );
-        type TestCursor<'a> = ObservedCursor<'a, Cursor<'a>>;
         assert_eq!(
             std::mem::size_of::<ResourceOwner<TestCursor<'static>, TrackResources>>()
                 - std::mem::size_of::<ResourceOwner<TestCursor<'static>, SelfAccounting>>(),

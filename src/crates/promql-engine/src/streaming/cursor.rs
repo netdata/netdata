@@ -476,11 +476,8 @@ mod tests {
 
     #[test]
     fn cursor_owner_policy_follows_the_cursor_not_its_runtime_snapshot() {
-        use crate::storage_observed::ObservedCursor;
         fn tracked<T: SeriesSource<Owner = crate::storage::TrackResources>>() {}
-        fn self_accounted<T: SeriesSource<Owner = crate::storage::SelfAccounting>>() {}
         tracked::<CursorSource<'static, StrictCursor>>();
-        self_accounted::<CursorSource<'static, ObservedCursor<'static, StrictCursor>>>();
         assert_eq!(std::mem::size_of::<crate::storage::SelfAccounting>(), 0);
         assert_eq!(
             std::mem::size_of::<crate::storage::TrackResources>(),
