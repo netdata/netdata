@@ -161,7 +161,8 @@ type fingerprintText struct {
 // leaves its plan without one: the next round that finds the plan in use decides its event again, from the plans in
 // use by then, so a recorded plan that does not run again gets none. An event that write accepted but the journal
 // then failed to store is lost: the plan gets its next event at the daily confirmation. Round returns an error when
-// the statistics view cannot be read.
+// the statistics view cannot be read or ctx ends during the round. When the metrics connection is or becomes
+// reserved, Round skips the rest of the round and returns no error, even when ctx ends at the same time.
 func (p *PlanCapture) Round(
 	ctx context.Context,
 	now time.Time,
