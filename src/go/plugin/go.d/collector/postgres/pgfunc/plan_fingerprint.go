@@ -49,7 +49,7 @@ func planFingerprint(rows []planRow) string {
 	}
 	children := make(map[int][]int, len(rows))
 	members := make(map[int]bool)
-	bindings := make(map[string]string)
+	bindings := make(scanBindings)
 	for i, row := range rows {
 		children[row.parent] = append(children[row.parent], i)
 		if alias := row.label.alias; !members[row.parent] && alias != "" && bindings[alias] == "" {
@@ -59,32 +59,19 @@ func planFingerprint(rows []planRow) string {
 		}
 		members[row.id] = members[row.parent] || isAppendNode(row.label.name)
 	}
-	unbound := make(map[string]string)
-	qualifier := func(name string) string {
-		if binding, ok := bindings[name]; ok {
-			return binding
-		}
-		// In a recorded prefix a condition can precede scans that never fit. Keep distinct references
-		// distinct in the visible expression, without depending on the spelling of an unseen alias.
-		if unbound[name] == "" {
-			unbound[name] = fmt.Sprintf("@u%d", len(unbound)+1)
-		}
-		return unbound[name]
-	}
 	var encode func(i int) json.RawMessage
 	encode = func(i int) json.RawMessage {
 		row := rows[i]
-		resolve := qualifier
 		node := fingerprintNode{
 			Name:         row.label.name,
 			Relationship: normalizePlanExpr(row.relationship, nil),
 		}
 		if members[row.parent] {
-			resolve = omitQualifier
+			node.Conditions = normalizePlanExpr(row.conditions, omitQualifier)
 		} else {
 			node.Object, node.Index = row.label.object, row.label.index
+			node.Conditions = normalizePredicates(row.conditions, bindings.normalizePredicate)
 		}
-		node.Conditions = normalizePlanExpr(row.conditions, resolve)
 		isAppend := isAppendNode(row.label.name)
 		for _, c := range children[row.id] {
 			node.Children = append(node.Children, encode(c))
@@ -104,6 +91,27 @@ func planFingerprint(rows []planRow) string {
 	}
 	sum := sha256.Sum256(encode(0))
 	return hex.EncodeToString(sum[:])[:fingerprintHexLength]
+}
+
+// scanBindings assigns identities to scans in plan order. Unknown inputs can be
+// compared only within one predicate, independently of the order of AND terms.
+type scanBindings map[string]string
+
+func (bindings scanBindings) normalizePredicate(s string) string {
+	var unknown map[string]string
+	resolve := func(name string) string {
+		if binding := bindings[name]; binding != "" {
+			return binding
+		}
+		if unknown == nil {
+			unknown = make(map[string]string)
+		}
+		if unknown[name] == "" {
+			unknown[name] = fmt.Sprintf("@u%d", len(unknown)+1)
+		}
+		return unknown[name]
+	}
+	return collapseConstants(replaceConstants(s, resolve))
 }
 
 // A qualifierResolver returns the canonical name of a column's source. An empty name removes the qualifier.
@@ -127,15 +135,40 @@ func omitQualifier(string) string { return "" }
 // The expression may hold several "Key: expression" conditions joined by "; ". The resolver handles column qualifiers
 // independently from function and type qualifications. A nil resolver preserves the printed names.
 func normalizePlanExpr(s string, resolve qualifierResolver) string {
-	parts := strings.Split(collapseConstants(replaceConstants(s, resolve)), "; ")
+	return normalizePredicates(s, func(predicate string) string {
+		return collapseConstants(replaceConstants(predicate, resolve))
+	})
+}
+
+func normalizePredicates(s string, normalize func(string) string) string {
+	if s == "" {
+		return ""
+	}
+	parts := splitPlanExpr(s, "; ")
+	if parts == nil {
+		return normalizePlanCondition(s, normalize)
+	}
 	for i, part := range parts {
-		if key, expr, ok := strings.Cut(part, ": "); ok {
-			parts[i] = key + ": " + sortConjuncts(expr)
-		} else {
-			parts[i] = sortConjuncts(part)
-		}
+		parts[i] = normalizePlanCondition(part, normalize)
 	}
 	return strings.Join(parts, "; ")
+}
+
+func normalizePlanCondition(s string, normalize func(string) string) string {
+	var prefix string
+	if key, expr, ok := strings.Cut(s, ": "); ok && isTextPlanKey(key) {
+		prefix, s = key+": ", expr
+	}
+	if len(s) >= 2 && s[0] == '(' && s[len(s)-1] == ')' {
+		if terms := splitPlanExpr(s[1:len(s)-1], " AND "); terms != nil {
+			for i, term := range terms {
+				terms[i] = normalize(term)
+			}
+			slices.Sort(terms)
+			return prefix + "(" + strings.Join(terms, " AND ") + ")"
+		}
+	}
+	return prefix + normalize(s)
 }
 
 // replaceConstants replaces quoted strings, numbers, booleans, NULL values and $n parameters with "?". Casts stay
@@ -346,38 +379,37 @@ func skipPlanIdent(s string, i int) int {
 	return i
 }
 
-// sortConjuncts sorts the conjuncts of a condition "(a AND b AND c)".
-func sortConjuncts(expr string) string {
-	if len(expr) < 2 || expr[0] != '(' || expr[len(expr)-1] != ')' {
-		return expr
+// splitPlanExpr splits only between top-level expressions. A quoted separator or
+// one inside a function argument belongs to the predicate. A cut group stays whole.
+func splitPlanExpr(s, separator string) []string {
+	if !strings.Contains(s, separator) {
+		return nil
 	}
-	inner := expr[1 : len(expr)-1]
-	var conjuncts []string
+	var parts []string
 	depth, start := 0, 0
-	for i := 0; i < len(inner); i++ {
-		switch inner[i] {
-		case '"':
-			i = planQuoteEnd(inner, i) - 1
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '"', '\'':
+			i = planQuoteEnd(s, i) - 1
 		case '(', '[':
 			depth++
 		case ')', ']':
-			if depth--; depth < 0 {
-				return expr // the parentheses do not enclose the whole condition
+			depth--
+			if depth < 0 {
+				return nil
 			}
-		case ' ':
-			if depth == 0 && strings.HasPrefix(inner[i:], " AND ") {
-				conjuncts = append(conjuncts, inner[start:i])
-				start = i + len(" AND ")
+		default:
+			if depth == 0 && strings.HasPrefix(s[i:], separator) {
+				parts = append(parts, s[start:i])
+				start = i + len(separator)
 				i = start - 1
 			}
 		}
 	}
-	if depth != 0 || conjuncts == nil {
-		return expr
+	if depth != 0 || parts == nil {
+		return nil
 	}
-	conjuncts = append(conjuncts, inner[start:])
-	slices.Sort(conjuncts)
-	return "(" + strings.Join(conjuncts, " AND ") + ")"
+	return append(parts, s[start:])
 }
 
 func skipNumber(s string, i int) int {

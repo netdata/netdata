@@ -1172,7 +1172,7 @@ modules:
 
             Each plan has a fingerprint: its operations, tables, indexes and conditions, without values and estimates. Plans of one statement for different values share a fingerprint, while another scan, index, join method or join order changes it. A partition scanned like the others leaves it unchanged. Values still change the fingerprint when PostgreSQL plans with them: when they select a single partition (or none), or when it simplifies a condition with them. Compare fingerprints only between events from the same source.
 
-            With `pg_stat_monitor`, which keeps at most 1023 bytes of a plan, the fingerprint covers the first nodes of the plan, up to 512 bytes of it without values, where partitions scanned alike count once. A change further down a long plan does not count, and values or partitions that push those nodes out of the 1023 bytes give the plan another fingerprint.
+            With `pg_stat_monitor`, which keeps at most 1023 bytes of a plan, the fingerprint covers the first nodes of the plan, up to 512 bytes of it without values, where partitions scanned alike count once. When a scan falls outside this prefix, the fingerprint compares references to its input separately in each predicate. A change further down a long plan does not count, and values or partitions that push those nodes out of the 1023 bytes give the plan another fingerprint.
 
             Events of all postgres jobs of the Agent go to one journal in the Agent's log directory, under `postgres/plan-history`, kept for up to 90 days and 1 GiB. The Function appears once the first event is written.
           parameters: []

@@ -151,6 +151,44 @@ func TestPlanFingerprint_TextPlans(t *testing.T) {
 	}
 }
 
+func TestPlanFingerprint_UnseenScanBindings(t *testing.T) {
+	// pg_stat_monitor's cost-only reorder on a self-join. The normalized root fills the
+	// fingerprint budget, so neither of the scans supplying the column qualifiers fits.
+	const first = "fn_a_where_prices_and_product_identity_concur_as_expected"
+	const second = "fn_b_where_prices_and_product_identity_concur_as_expected"
+	var left, right []string
+	for _, col := range []string{"a", "b", "c", "d"} {
+		left = append(left, fmt.Sprintf("%s(x.%s, y.%s)", first, col, col))
+	}
+	for _, col := range []string{"e", "f", "g", "h"} {
+		right = append(right, fmt.Sprintf("%s(y.%s, x.%s)", second, col, col))
+	}
+	plan := func(terms []string) string {
+		return "Nested Loop\n  Join Filter: (" + strings.Join(terms, " AND ") + ")\n" +
+			"  ->  Seq Scan on plan_gate_join x\n  ->  Materialize\n        ->  Seq Scan on plan_gate_join y"
+	}
+	fp := func(text string, cut bool) string {
+		rows := parseTextPlan(pgsmFingerprintText(text, cut))
+		require.Len(t, rows, 1)
+		return planFingerprint(rows)
+	}
+	base := plan(slices.Concat(left, right))
+	reordered := plan(slices.Concat(right, left))
+	require.Len(t, base, 694)
+	want := fp(base, false)
+	assert.Equal(t, want, fp(reordered, false))
+	renamed := strings.NewReplacer("x.", "outer_row.", "y.", "inner_row.", "join x", "join outer_row", "join y", "join inner_row")
+	assert.Equal(t, want, fp(renamed.Replace(reordered), false))
+	cut := base + "\n        Filter: (x.a = '" + strings.Repeat("a", pgsmPlanTextLimit)
+	assert.Equal(t, want, fp(cut[:pgsmPlanTextLimit], true))
+
+	fingerprint := func(filter string) string {
+		return planFingerprint(parseTextPlan("Nested Loop\n  Join Filter: (" + filter + ")"))
+	}
+	assert.NotEqual(t, fingerprint("f(x.a, x.b)"), fingerprint("f(x.a, y.b)"))
+	assert.Equal(t, fingerprint("f(x.a) AND g(x.b)"), fingerprint("f(x.a) AND g(y.b)"))
+}
+
 // pg_stat_monitor records a plan for each alias spelling even when the query ID and the scan inputs agree.
 func TestPlanFingerprint_SelfJoinBindings(t *testing.T) {
 	plan := func(left, right, condition string) string {
@@ -592,6 +630,10 @@ func TestNormalizePlanExpr(t *testing.T) {
 		"identifier with digits": {expr: "(col2 = c3.col4)", want: "(col2 = c3.col4)"},
 		"quoted identifier":      {expr: `("Weird (1)" = 'x')`, want: `("Weird (1)" = ?)`},
 		"initplan reference":     {expr: "(c.region = (InitPlan 2).col1)", want: "(c.region = (InitPlan ?).col1)"},
+		"separators inside literals and identifiers": {
+			expr: `Filter: (z = 'a; b AND c' AND "a; b: c AND d" = 2); Index Cond: (a = 3)`,
+			want: `Filter: ("a; b: c AND d" = ? AND z = ?); Index Cond: (a = ?)`,
+		},
 		"conjuncts sorted": {
 			expr: "((n = ANY ('{1,2}'::numeric[])) AND (lower(s) = 'x'::text) AND (b > 10))",
 			want: "((b > ?) AND (lower(s) = ?) AND (n = ANY ?))",
