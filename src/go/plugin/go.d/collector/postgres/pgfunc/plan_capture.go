@@ -91,6 +91,12 @@ func (st *statementCapture) observe(single string) (event, previous string) {
 	return PlanEventObserved, ""
 }
 
+// wrote reports whether the fingerprint has an event within the confirmation interval.
+func (st *statementCapture) wrote(fingerprint string) bool {
+	_, ok := st.written[planEventKey{st.source, fingerprint}]
+	return ok
+}
+
 // resetReads discards retry and provider state when the source changes or a statement leaves the charts.
 func (st *statementCapture) resetReads() {
 	st.retry = retry{}
@@ -209,9 +215,16 @@ func (p *PlanCapture) captureDue(
 		return nil, nil
 	}
 
-	work, err := p.readRound(ctx, due)
+	work, recorder, err := p.readRound(ctx, due)
 	if err != nil {
 		return nil, err
+	}
+	run := captureRun{
+		router:   p.router,
+		states:   p.states,
+		now:      now,
+		write:    write,
+		recorder: recorder,
 	}
 	for _, item := range work {
 		if ctx.Err() != nil {
@@ -220,7 +233,7 @@ func (p *PlanCapture) captureDue(
 		if !p.router.deps.PlanConnAllowed() {
 			return failed, ErrMetricsReserved
 		}
-		status, reserved := p.capture(ctx, now, item, write)
+		status, reserved := run.capture(ctx, item)
 		if reserved {
 			return failed, ErrMetricsReserved
 		}
@@ -237,34 +250,36 @@ func (p *PlanCapture) captureDue(
 // captureCandidate is a statement found in the statistics view, with its recorded plans when the provider records them.
 type captureCandidate struct {
 	stmt     viewStatement
-	recorder planRecorder
 	recorded []recordedPlanSnapshot // read for statements with recorded plans
 	readErr  error                  // reading the recorded plans failed
 }
 
 // readRound reads the due statements, and the recorded plans of those that have them, in one statistics read that
-// it releases before any planning connection opens. It returns ErrMetricsReserved when the metrics connection is
-// reserved.
-func (p *PlanCapture) readRound(ctx context.Context, due []CaptureStatement) ([]captureCandidate, error) {
+// it releases before any planning connection opens, and the plan recorder of the view. It returns ErrMetricsReserved
+// when the metrics connection is reserved.
+func (p *PlanCapture) readRound(
+	ctx context.Context,
+	due []CaptureStatement,
+) ([]captureCandidate, planRecorder, error) {
 	timeout := p.router.cfg.queryPlanTimeout()
 	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
 	defer cancel()
 
 	conn, err := p.router.deps.PrivateConn(ctx)
 	if errors.Is(err, ErrMetricsReserved) {
-		return nil, ErrMetricsReserved
+		return nil, planRecorder{}, ErrMetricsReserved
 	}
 	if err != nil {
-		return nil, fmt.Errorf("opening the statistics view: %w", err)
+		return nil, planRecorder{}, fmt.Errorf("opening the statistics view: %w", err)
 	}
 	reader, resp := p.router.openStatsViewReader(ctx, conn, false, timeout, groupByChartIdentity)
 	if resp != nil {
-		return nil, fmt.Errorf("opening the statistics view: %s", resp.Message)
+		return nil, planRecorder{}, fmt.Errorf("opening the statistics view: %s", resp.Message)
 	}
 	defer reader.close()
 	found, err := reader.statementsByIdentity(ctx, due)
 	if err != nil {
-		return nil, fmt.Errorf("reading the charted statements: %w", err)
+		return nil, planRecorder{}, fmt.Errorf("reading the charted statements: %w", err)
 	}
 	var work []captureCandidate
 	var readFailed bool
@@ -273,10 +288,7 @@ func (p *PlanCapture) readRound(ctx context.Context, due []CaptureStatement) ([]
 		if !ok {
 			continue // not in the view now: no event
 		}
-		item := captureCandidate{
-			stmt:     stmt,
-			recorder: reader.recorded,
-		}
+		item := captureCandidate{stmt: stmt}
 		if stmt.recordedPlans > 0 {
 			// A canceled query or server error can end this transaction. Unread statements are due
 			// again at the next ranking. Generic plans use their own connections and deadlines.
@@ -293,26 +305,31 @@ func (p *PlanCapture) readRound(ctx context.Context, due []CaptureStatement) ([]
 		}
 		work = append(work, item)
 	}
-	return work, nil
+	return work, reader.recorded, nil
+}
+
+// captureRun captures the statements one round read: the round's time, its event writer and the plan recorder of the
+// statistics view it read.
+type captureRun struct {
+	router   *Router
+	states   map[CaptureStatement]*statementCapture
+	now      time.Time
+	write    func(PlanEvent) error
+	recorder planRecorder
 }
 
 // capture records the plan a statement uses now and returns the status of a failure, 0 on success. It reports
 // reserved when planning stopped because the metrics connection became reserved: the round ends there, and the
 // statement does not wait.
-func (p *PlanCapture) capture(
-	ctx context.Context,
-	now time.Time,
-	item captureCandidate,
-	write func(PlanEvent) error,
-) (status int, reserved bool) {
+func (r *captureRun) capture(ctx context.Context, item captureCandidate) (status int, reserved bool) {
 	source := PlanSourceGeneric
 	if item.stmt.recordedPlans > 0 {
-		source = item.recorder.planSource()
+		source = r.recorder.planSource()
 	}
-	st := p.states[item.stmt.identity]
+	st := r.states[item.stmt.identity]
 	if st == nil {
 		st = &statementCapture{written: make(map[planEventKey]time.Time)}
-		p.states[item.stmt.identity] = st
+		r.states[item.stmt.identity] = st
 	}
 	if st.source != source {
 		st.resetReads()
@@ -323,14 +340,14 @@ func (p *PlanCapture) capture(
 	case source != PlanSourceGeneric && item.readErr != nil:
 		status = 503
 	case source != PlanSourceGeneric:
-		p.recordedEvents(now, st, item, write)
+		r.recordedEvents(st, item)
 	case item.stmt.refusalReason() != "":
 		// No planning connection was opened. The next ranking may have a server-recorded plan.
 		st.retry.record(0)
 		return 400, false
 	default:
-		status = p.genericEvent(ctx, now, st, item, write)
-		if status != 0 && !p.router.deps.PlanConnAllowed() {
+		status = r.genericEvent(ctx, st, item)
+		if status != 0 && !r.router.deps.PlanConnAllowed() {
 			return 0, true // planning met the reservation: not the statement's failure
 		}
 	}
@@ -342,26 +359,19 @@ func (p *PlanCapture) capture(
 }
 
 // genericEvent plans the statement and records its sole fingerprint for this interval.
-func (p *PlanCapture) genericEvent(
-	ctx context.Context,
-	now time.Time,
-	st *statementCapture,
-	item captureCandidate,
-	write func(PlanEvent) error,
-) int {
-	timeout := p.router.cfg.queryPlanTimeout()
+func (r *captureRun) genericEvent(ctx context.Context, st *statementCapture, item captureCandidate) int {
+	timeout := r.router.cfg.queryPlanTimeout()
 	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
 	defer cancel()
 
 	stmt := item.stmt
-	generic, resp := p.router.planGeneric(ctx, timeout, &stmt, false)
+	generic, resp := r.router.planGeneric(ctx, timeout, &stmt, false)
 	if resp != nil {
 		return resp.Status
 	}
 	fingerprint := explain.Fingerprint(generic.plan.Rows())
 	event, previous := st.observe(fingerprint)
-	key := planEventKey{st.source, fingerprint}
-	if _, written := st.written[key]; written {
+	if st.wrote(fingerprint) {
 		return 0
 	}
 	ev := PlanEvent{
@@ -371,19 +381,12 @@ func (p *PlanCapture) genericEvent(
 		PreviousFingerprint: previous,
 	}
 	ev.Plan, ev.PlanTruncated = capText(generic.plan.Text(), maxEventPlanBytes)
-	if write(newPlanEvent(&stmt, ev, generic.plan.RootLabel())) == nil {
-		st.written[key] = now
-	}
+	r.emit(st, &stmt, ev, generic.plan.RootLabel())
 	return 0
 }
 
 // recordedEvents groups the plans used since the previous round before classifying their events.
-func (p *PlanCapture) recordedEvents(
-	now time.Time,
-	st *statementCapture,
-	item captureCandidate,
-	write func(PlanEvent) error,
-) {
+func (r *captureRun) recordedEvents(st *statementCapture, item captureCandidate) {
 	first := st.plans == nil
 	// The texts of the fingerprints of the plans read now: a plan ID read again later brings its text again.
 	texts := make(map[string]fingerprintText)
@@ -405,8 +408,8 @@ func (p *PlanCapture) recordedEvents(
 		var read *fingerprintText
 		if !known || plan.hasText {
 			text := plan.text
-			truncated := item.recorder.kind == pgStatMonitorRecorder && plan.textBytes >= explain.PgsmPlanTextLimit
-			if item.recorder.kind == pgStatMonitorRecorder {
+			truncated := r.recorder.kind == pgStatMonitorRecorder && plan.textBytes >= explain.PgsmPlanTextLimit
+			if r.recorder.kind == pgStatMonitorRecorder {
 				text = explain.PgsmFingerprintText(text, truncated)
 			}
 			fingerprint := explain.Fingerprint(explain.ParseText(text))
@@ -425,7 +428,7 @@ func (p *PlanCapture) recordedEvents(
 		}
 		used := false
 		switch {
-		case first && item.recorder.kind == auroraRecorder:
+		case first && r.recorder.kind == auroraRecorder:
 			// Aurora keeps plans and their statistics until a reset, so the plan with the most time may be one no
 			// longer in use: the first read is the baseline.
 		case first:
@@ -467,8 +470,7 @@ func (p *PlanCapture) recordedEvents(
 	event, previous := st.observe(single)
 	for _, u := range order {
 		f := u.fingerprint
-		key := planEventKey{st.source, f}
-		if _, written := st.written[key]; written {
+		if st.wrote(f) {
 			continue
 		}
 		// The event shows the text of the plan in use when this read returned it, else the text kept for f, and the
@@ -489,10 +491,14 @@ func (p *PlanCapture) recordedEvents(
 		}
 		plan, cut := capText(text.text, maxEventPlanBytes)
 		ev.Plan, ev.PlanTruncated = plan, cut || text.truncated
-		root := explain.TextRootLabel(text.text)
-		if write(newPlanEvent(&item.stmt, ev, root)) == nil {
-			st.written[key] = now
-		}
+		r.emit(st, &item.stmt, ev, explain.TextRootLabel(text.text))
+	}
+}
+
+// emit writes the event and marks its fingerprint written when write accepts it.
+func (r *captureRun) emit(st *statementCapture, stmt *viewStatement, ev PlanEvent, root string) {
+	if r.write(newPlanEvent(stmt, ev, root)) == nil {
+		st.written[planEventKey{st.source, ev.Fingerprint}] = r.now
 	}
 }
 
