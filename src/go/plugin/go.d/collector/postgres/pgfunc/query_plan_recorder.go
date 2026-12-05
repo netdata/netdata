@@ -65,10 +65,10 @@ func detectRecordedPlans(
 	ctx context.Context,
 	tx *sql.Tx,
 	src statsView,
-	view map[string]bool,
+	viewCols map[string]bool,
 ) (planRecorder, error) {
 	if src.name == extPgStatMonitor {
-		if missing := missingColumns(view, pgsmPlanColumns); len(missing) > 0 {
+		if missing := missingColumns(viewCols, pgsmPlanColumns); len(missing) > 0 {
 			return planRecorder{
 				note: "The pg_stat_monitor view lacks the plan columns " + strings.Join(missing, ", ") + ".",
 			}, nil
@@ -116,7 +116,7 @@ func detectRecordedPlans(
 			note: auroraPlansNote + " It is off on this server.",
 		}, nil
 	}
-	if missing := missingColumns(columns, append(identityKeys(view), auroraPlanColumns...)); len(missing) > 0 {
+	if missing := missingColumns(columns, append(identityKeys(viewCols), auroraPlanColumns...)); len(missing) > 0 {
 		return planRecorder{
 			note: "pg_catalog.aurora_stat_plans lacks the columns " + strings.Join(missing, ", ") + ".",
 		}, nil

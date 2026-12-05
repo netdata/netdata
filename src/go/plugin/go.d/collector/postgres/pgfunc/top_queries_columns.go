@@ -166,22 +166,22 @@ func decorateTopQueriesColumns(cols []statementColumn) []statementColumn {
 }
 
 // availableColumns returns the columns the source view can provide, with their view columns resolved.
-func availableColumns(src statsView, view map[string]bool) ([]statementColumn, error) {
+func availableColumns(src statsView, viewCols map[string]bool) ([]statementColumn, error) {
 	// information_schema lists only the columns the user holds a privilege on, so a view without any column or
 	// without any statistics column is one the user cannot read.
 	unreadable := func() error {
 		return fmt.Errorf("the monitoring user cannot read %s: grant it SELECT on that view",
 			src.qualifiedView())
 	}
-	if len(view) == 0 {
+	if len(viewCols) == 0 {
 		return nil, unreadable()
 	}
-	if databaseKey(view) == "" || !view["userid"] {
+	if databaseKey(viewCols) == "" || !viewCols["userid"] {
 		return nil, fmt.Errorf("%s has no database and user columns", src.name)
 	}
 	firstAvailable := func(candidates []string) string {
 		for _, name := range candidates {
-			if view[name] {
+			if viewCols[name] {
 				return name
 			}
 		}
@@ -211,7 +211,7 @@ func availableColumns(src statsView, view map[string]bool) ([]statementColumn, e
 				continue
 			}
 		}
-		if (col.agg == aggErrorLevel || col.agg == aggLatestError) && !view["elevel"] {
+		if (col.agg == aggErrorLevel || col.agg == aggLatestError) && !viewCols["elevel"] {
 			continue
 		}
 		cols = append(cols, col)

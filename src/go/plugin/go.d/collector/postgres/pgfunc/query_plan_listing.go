@@ -200,12 +200,12 @@ func (r *Router) openStatsViewReader(
 	if resp != nil {
 		return nil, resp
 	}
-	view, err := viewAttributeNames(ctx, tx, locked.viewOID)
+	viewCols, err := viewAttributeNames(ctx, tx, locked.viewOID)
 	if err != nil {
 		return nil, timeout.queryError(ctx, err, "reading statistics view columns")
 	}
 	src := locked.statsView
-	available, err := availableColumns(src, view)
+	available, err := availableColumns(src, viewCols)
 	if err != nil {
 		return nil, funcapi.UnavailableResponse(err.Error())
 	}
@@ -239,7 +239,7 @@ func (r *Router) openStatsViewReader(
 	unsupportedEncoding := "d.encoding = pg_catalog.pg_char_to_encoding('SQL_ASCII')"
 	var filters []string
 	if src.name == extPgStatMonitor {
-		if !view["dbid"] || !view["queryid"] || !view["cmd_type"] {
+		if !viewCols["dbid"] || !viewCols["queryid"] || !viewCols["cmd_type"] {
 			return nil, funcapi.UnavailableResponse("Query Plan requires dbid, queryid and cmd_type in the pg_stat_monitor view")
 		}
 		// Diagnostic rows can contain the outer session's SQL. Exclude them before choosing a group's text.
@@ -256,20 +256,20 @@ func (r *Router) openStatsViewReader(
 		agg:        aggCatalog,
 		expr:       "CASE WHEN " + unsupportedEncoding + " THEN pg_catalog.pg_encoding_to_char(d.encoding) END",
 	})
-	if source.recorded, err = detectRecordedPlans(ctx, tx, src, view); err != nil {
+	if source.recorded, err = detectRecordedPlans(ctx, tx, src, viewCols); err != nil {
 		return nil, timeout.queryError(ctx, err, "failed to detect recorded plans")
 	}
 	if col, ok := source.recorded.planCountColumn(); ok {
 		cols = append(cols, col)
 	}
-	keys := identityKeys(view)
+	keys := identityKeys(viewCols)
 	var fromSuffix string
 	if grouping == groupByChartIdentity {
 		keys = []string{"dbid", "userid", "queryid"}
 		fromSuffix = captureIdentityJoin
 		// PG12/13 chart the whole triple. Since PG14 only top-level statements can be ranked.
 		if version >= pgVersion14 {
-			if !view["toplevel"] {
+			if !viewCols["toplevel"] {
 				return nil, funcapi.UnavailableResponse("plan history needs toplevel in the statistics view on PostgreSQL 14 or later")
 			}
 			filters = append(filters, "s.toplevel")
@@ -280,7 +280,7 @@ func (r *Router) openStatsViewReader(
 	if len(filters) > 0 {
 		fromSuffix += " WHERE " + strings.Join(filters, " AND ")
 	}
-	source.statements = statementsSQL(src, view, cols, keys, fromSuffix)
+	source.statements = statementsSQL(src, viewCols, cols, keys, fromSuffix)
 	return source, nil
 }
 

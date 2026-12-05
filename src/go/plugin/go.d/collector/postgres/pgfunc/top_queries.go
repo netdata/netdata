@@ -73,23 +73,23 @@ func (c *statsViewCache) detected() (statsView, map[string]bool) {
 // viewColumns returns the column names of the statistics view, querying them on first use.
 func (c *statsViewCache) viewColumns(ctx context.Context, db queryer, src statsView) (map[string]bool, error) {
 	c.mu.RLock()
-	cols := c.columns[src.name]
+	viewCols := c.columns[src.name]
 	c.mu.RUnlock()
-	if cols != nil {
-		return cols, nil
+	if viewCols != nil {
+		return viewCols, nil
 	}
 
 	const visibleColumns = `SELECT column_name FROM information_schema.columns
 WHERE table_schema OPERATOR(pg_catalog.=) $1::pg_catalog.name AND table_name OPERATOR(pg_catalog.=) $2::pg_catalog.name`
-	cols, err := readColumnNames(ctx, db, visibleColumns, src.schema, string(src.name))
+	viewCols, err := readColumnNames(ctx, db, visibleColumns, src.schema, string(src.name))
 	if err != nil {
 		return nil, fmt.Errorf("querying %s columns: %w", src.name, err)
 	}
 
 	c.mu.Lock()
-	c.columns[src.name] = cols
+	c.columns[src.name] = viewCols
 	c.mu.Unlock()
-	return cols, nil
+	return viewCols, nil
 }
 
 // forget drops the detected statistics view and its columns, so the next call detects them again.
@@ -184,18 +184,18 @@ func (f *funcTopQueries) resolveColumns(
 		return statsView{}, nil, nil, noQueryStatsResponse()
 	}
 
-	view, err := f.views.viewColumns(ctx, db, src)
+	viewCols, err := f.views.viewColumns(ctx, db, src)
 	if err != nil {
 		return statsView{}, nil, nil, timeout.queryError(ctx, err, "failed to detect available columns")
 	}
-	cols, err := availableColumns(src, view)
+	cols, err := availableColumns(src, viewCols)
 	if err != nil {
 		// The view is unreadable or gone. Detect it again on the next request, so that granting SELECT on it, or
 		// installing the other extension, takes effect without restarting the job.
 		f.views.forget()
 		return statsView{}, nil, nil, funcapi.InternalErrorResponse("%v", err)
 	}
-	return src, view, cols, nil
+	return src, viewCols, cols, nil
 }
 
 // Handle implements funcapi.MethodHandler.
@@ -214,7 +214,7 @@ func (f *funcTopQueries) Handle(ctx context.Context, method string, params funca
 
 // collectTopQueries returns one row per statement identity from pg_stat_monitor or pg_stat_statements.
 func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, timeout functionTimeout, sortColumn string) *funcapi.FunctionResponse {
-	src, view, cols, resp := f.resolveColumns(ctx, db, timeout)
+	src, viewCols, cols, resp := f.resolveColumns(ctx, db, timeout)
 	if resp != nil {
 		return resp
 	}
@@ -224,7 +224,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 		// The request was validated against the declared options because MethodParams could not detect the view.
 		return funcapi.ErrorResponse(400, "parameter %q option %q is not supported by %s", paramSort, sortColumn, src.name)
 	}
-	query := rankStatementsSQL(statementsSQL(src, view, cols, identityKeys(view), ""), sortCol, f.router.cfg.topQueriesLimit())
+	query := rankStatementsSQL(statementsSQL(src, viewCols, cols, identityKeys(viewCols), ""), sortCol, f.router.cfg.topQueriesLimit())
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		if statsViewGone(err) {
