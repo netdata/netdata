@@ -17,14 +17,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/sqlcheck"
 )
 
-// Provider refusals shown for statements whose complete text cannot be used.
-const (
-	reasonHiddenText = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
-	reasonTruncated  = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
-	reasonSQLASCII   = "SQL_ASCII has no declared character encoding for the statement"
-	reasonNoDatabase = "its database no longer exists"
-)
-
 // insufficientPrivilegeText is what the statistics views show instead of another role's statement text.
 const insufficientPrivilegeText = "<insufficient privilege>"
 
@@ -315,39 +307,6 @@ func (s *statementSource) readStatements(ctx context.Context, query string, look
 	return found, rows.Err()
 }
 
-// Reasons a statement is not explained. They are shown to the operator.
-const (
-	reasonUnreadable   = "Netdata could not read the statement text (an unterminated quote or comment, or junk after a number)"
-	reasonStructure    = "Netdata could not identify the query commands"
-	reasonMultiple     = "the text holds more than one statement"
-	reasonModifiesData = "it modifies data"
-	reasonLocksRows    = "it locks rows (FOR UPDATE or FOR SHARE)"
-	reasonCreatesTable = "it creates a table (SELECT INTO)"
-	reasonNotRead      = "only SELECT, VALUES, TABLE and WITH statements are explained"
-)
-
-// statementRefusalReason returns the operator text for a statement refusal, or "" when the statement may be explained.
-func statementRefusalReason(refusal sqlcheck.Refusal) string {
-	switch refusal {
-	case sqlcheck.RefusalUnreadable:
-		return reasonUnreadable
-	case sqlcheck.RefusalStructure:
-		return reasonStructure
-	case sqlcheck.RefusalMultiple:
-		return reasonMultiple
-	case sqlcheck.RefusalModifiesData:
-		return reasonModifiesData
-	case sqlcheck.RefusalLocksRows:
-		return reasonLocksRows
-	case sqlcheck.RefusalCreatesTable:
-		return reasonCreatesTable
-	case sqlcheck.RefusalNotRead:
-		return reasonNotRead
-	default:
-		return ""
-	}
-}
-
 func (s *statementSource) check(ctx context.Context, stmt *planStatement) error {
 	var err error
 	switch {
@@ -376,4 +335,33 @@ func (s *statementSource) check(ctx context.Context, stmt *planStatement) error 
 		stmt.refusal = reasonMissingPlanRole
 	}
 	return err
+}
+
+// ROWS FROM zips the chart identity arrays before aggregation. PostgreSQL's multi-array unnest is unqualified only.
+const captureIdentityJoin = `JOIN ROWS FROM (pg_catalog.unnest($3::pg_catalog.text[]), pg_catalog.unnest($4::pg_catalog.text[]),
+    pg_catalog.unnest($5::pg_catalog.text[])) AS k(dbid, userid, queryid)
+    ON s.dbid OPERATOR(pg_catalog.=) k.dbid::pg_catalog.oid
+    AND s.userid OPERATOR(pg_catalog.=) k.userid::pg_catalog.oid
+    AND s.queryid OPERATOR(pg_catalog.=) k.queryid::pg_catalog.int8`
+
+// statementsByIdentity reads one statement per chart across its eligible provider rows.
+func (s *statementSource) statementsByIdentity(
+	ctx context.Context,
+	ids []statementIdentity,
+) (map[statementIdentity]planStatement, error) {
+	dbids, roles, queryIDs := make([]string, len(ids)), make([]string, len(ids)), make([]string, len(ids))
+	for i, id := range ids {
+		dbids[i] = strconv.FormatUint(uint64(id.databaseOID), 10)
+		roles[i] = strconv.FormatUint(uint64(id.roleOID), 10)
+		queryIDs[i] = strconv.FormatInt(id.queryID, 10)
+	}
+	rows, err := s.readStatements(ctx, s.verifiedRowsSQL(s.statements, `s."query"`, "false"), dbids, roles, queryIDs)
+	if err != nil {
+		return nil, err
+	}
+	found := make(map[statementIdentity]planStatement, len(rows))
+	for _, row := range rows {
+		found[row.identity] = row
+	}
+	return found, nil
 }

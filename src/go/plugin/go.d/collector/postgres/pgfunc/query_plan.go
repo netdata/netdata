@@ -184,3 +184,24 @@ func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {
 	return funcapi.UnavailableResponse(fmt.Sprintf(
 		"query plans need PostgreSQL 12 or later; this server runs PostgreSQL %d", version/10000))
 }
+
+// explain shows the statement's estimated generic plan.
+func (f *funcQueryPlan) explain(
+	ctx context.Context,
+	timeout functionTimeout,
+	selection *planSelection,
+) *funcapi.FunctionResponse {
+	stmt := selection.statement
+	generic, resp := f.router.planGeneric(ctx, timeout, stmt, selection.usedMetricsConnection)
+	if resp != nil {
+		return resp
+	}
+	cs := planColumnSet()
+	return &funcapi.FunctionResponse{
+		Status:            200,
+		Help:              planHelp(generic.version, stmt, generic.planningRole, generic.path, generic.schemas, generic.plan),
+		Columns:           cs.BuildColumns(),
+		Data:              planData(generic.plan.Rows()),
+		DefaultSortColumn: "rowId",
+	}
+}

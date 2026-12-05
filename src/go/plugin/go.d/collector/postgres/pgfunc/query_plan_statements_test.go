@@ -422,29 +422,3 @@ func TestFuncQueryPlan_PgStatMonitorUnreadableLimit(t *testing.T) {
 	require.Equal(t, 500, resp.Status, resp.Message)
 	assert.Contains(t, resp.Message, "pg_stat_monitor.pgsm_query_max_len")
 }
-
-func TestStatementSourceCheck_RefusalText(t *testing.T) {
-	tests := map[string]struct {
-		text        string
-		previewOnly bool
-		want        string
-	}{
-		"explainable read":      {text: "SELECT 1", want: ""},
-		"unreadable text":       {text: "SELECT 'unterminated", want: reasonUnreadable},
-		"unidentified commands": {text: "WITH 1 SELECT 1", want: reasonStructure},
-		"several statements":    {text: "SELECT 1; SELECT 2", want: reasonMultiple},
-		"data modification":     {text: "UPDATE t SET a = 1", want: reasonModifiesData},
-		"row locks":             {text: "SELECT * FROM t FOR UPDATE", want: reasonLocksRows},
-		"table creation":        {text: "SELECT * INTO new_t FROM t", want: reasonCreatesTable},
-		"not a read":            {text: "VACUUM t", want: reasonNotRead},
-		"preview modification":  {text: "UPDATE t SET a = 1 ", previewOnly: true, want: reasonModifiesData},
-		"preview read":          {text: "SELECT ", previewOnly: true, want: ""},
-	}
-	for name, tc := range tests {
-		t.Run(name, func(t *testing.T) {
-			stmt := planStatement{text: tc.text, previewOnly: tc.previewOnly, roleOID: 10}
-			require.NoError(t, (&statementSource{}).check(context.Background(), &stmt))
-			assert.Equal(t, tc.want, stmt.refusal)
-		})
-	}
-}

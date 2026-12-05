@@ -586,3 +586,102 @@ func (s planSelection) noRecordedPlanNote() string {
 	}
 	return "\n\nNo recorded plan for this statement: " + s.recordedSource.note
 }
+
+// planSource names the plan history source of recorded plans.
+func (r recordedPlanSource) planSource() string {
+	if r.kind == recordedPlansAurora {
+		return PlanSourceAurora
+	}
+	return PlanSourcePgStatMonitor
+}
+
+// capturedPlan is a recorded plan of a statement identity with the statistics of its executions.
+type capturedPlan struct {
+	id        string
+	activity  planActivity
+	totalTime float64
+	text      string
+	hasText   bool
+	textBytes int64
+}
+
+// capturePlansSQL groups the recorded plans of one statement identity ($3 database OID, $4 role OID, $5 query ID) by
+// plan ID, over every view row of the identity. It reads the text of the plan IDs that are not in $6.
+func (r recordedPlanSource) capturePlansSQL() string {
+	var group string
+	switch r.kind {
+	case recordedPlansPgStatMonitor:
+		// Sum the newest bucket across all applications and clients of this statement.
+		group = `SELECT b.planid::pg_catalog.text AS planid, pg_catalog.sum(b.calls)::pg_catalog.int8 AS calls,
+    pg_catalog.sum(b.total_exec_time)::pg_catalog.float8 AS total_time, b.seen,
+    (pg_catalog.sum(b.calls) FILTER (WHERE b.bucket_start_time = b.seen))::pg_catalog.int8 AS latest_calls,
+    pg_catalog.max(b.query_plan) AS plan_text
+  FROM (
+    SELECT s.planid, s.calls, s.total_exec_time, s.query_plan, s.bucket_start_time,
+      pg_catalog.max(s.bucket_start_time) OVER (PARTITION BY s.planid) AS seen
+    FROM ` + r.view + ` s
+    WHERE s.cmd_type <> 0 AND s.planid IS NOT NULL AND s.dbid = $3 AND s.userid = $4 AND s.queryid = $5` + r.nestingFilter("s") + `
+  ) b GROUP BY b.planid, b.seen`
+	case recordedPlansAurora:
+		group = `SELECT a.planid::pg_catalog.text AS planid, pg_catalog.sum(a.calls)::pg_catalog.int8 AS calls,
+    pg_catalog.sum(a.total_exec_time)::pg_catalog.float8 AS total_time, pg_catalog.max(a.plan_captured_time) AS seen,
+    NULL::pg_catalog.int8 AS latest_calls,
+    pg_catalog.max(a.explain_plan) AS plan_text
+  FROM pg_catalog.aurora_stat_plans(true) a
+  WHERE a.plan_type::pg_catalog.text = ANY (ARRAY['estimate', 'actual']) AND a.dbid = $3 AND a.userid = $4
+    AND a.queryid = $5` + r.nestingFilter("a") + `
+  GROUP BY a.planid`
+	}
+	return verifiedStatsReadSQL + `SELECT p.planid, p.calls, p.total_time, p.seen, p.latest_calls,
+  CASE WHEN p.planid <> ALL ($6::pg_catalog.text[]) THEN p.plan_text END, pg_catalog.octet_length(p.plan_text), verified.ok
+FROM verified LEFT JOIN (
+  SELECT g.* FROM (` + group + `) g
+  WHERE g.plan_text IS NOT NULL AND g.plan_text <> '` + insufficientPrivilegeText + `'
+) p ON verified.ok
+ORDER BY p.total_time DESC NULLS LAST, p.planid`
+}
+
+// readCapturePlans returns the recorded plans of a statement identity ranked by total time, with the text of the
+// plans whose IDs are not known.
+func (s *statementSource) readCapturePlans(
+	ctx context.Context,
+	id statementIdentity,
+	known []string,
+) ([]capturedPlan, error) {
+	if known == nil {
+		known = []string{}
+	}
+	rows, err := s.tx.QueryContext(ctx, s.recorded.capturePlansSQL(), s.view.extensionOID, s.view.viewOID,
+		id.databaseOID, id.roleOID, id.queryID, known)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+
+	var plans []capturedPlan
+	for rows.Next() {
+		var planID, text sql.NullString
+		var calls, latestCalls, textBytes sql.NullInt64
+		var totalTime sql.NullFloat64
+		var seen sql.NullTime
+		var verified bool
+		if err := rows.Scan(&planID, &calls, &totalTime, &seen, &latestCalls, &text, &textBytes, &verified); err != nil {
+			return nil, err
+		}
+		if !verified {
+			return nil, errStatsViewChanged
+		}
+		if !planID.Valid {
+			continue
+		}
+		plans = append(plans, capturedPlan{
+			id:        planID.String,
+			activity:  planActivity{calls: calls.Int64, latestCalls: latestCalls.Int64, seen: seen.Time},
+			totalTime: totalTime.Float64,
+			text:      strings.ToValidUTF8(text.String, "�"),
+			hasText:   text.Valid,
+			textBytes: textBytes.Int64,
+		})
+	}
+	return plans, rows.Err()
+}

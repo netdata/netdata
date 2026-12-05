@@ -18,27 +18,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
-// explain shows the statement's estimated generic plan.
-func (f *funcQueryPlan) explain(
-	ctx context.Context,
-	timeout functionTimeout,
-	selection *planSelection,
-) *funcapi.FunctionResponse {
-	stmt := selection.statement
-	generic, resp := f.router.planGeneric(ctx, timeout, stmt, selection.usedMetricsConnection)
-	if resp != nil {
-		return resp
-	}
-	cs := planColumnSet()
-	return &funcapi.FunctionResponse{
-		Status:            200,
-		Help:              planHelp(generic.version, stmt, generic.planningRole, generic.path, generic.schemas, generic.plan),
-		Columns:           cs.BuildColumns(),
-		Data:              planData(generic.plan.Rows()),
-		DefaultSortColumn: "rowId",
-	}
-}
-
 // genericPlan is a statement's estimated generic plan and the session PostgreSQL planned it in.
 type genericPlan struct {
 	plan         *explain.Plan
@@ -220,20 +199,6 @@ func readExplainPlan(
 	return plan, nil
 }
 
-// planRefusal returns why a decoded generic plan is not shown, or "" when it may be shown.
-func planRefusal(in explain.Inspection, version int) string {
-	switch {
-	case in.ModifiesData:
-		return reasonModifiesData
-	case in.LocksRows:
-		return reasonLocksRows
-	case version < pgVersion16 && in.RemovedSubplans:
-		return "PostgreSQL omitted partition scans during initialization, so the complete generic plan is unavailable"
-	default:
-		return ""
-	}
-}
-
 func releasePlanTransaction(ctx context.Context, conn PlanConn, timeout functionTimeout, version int) *funcapi.FunctionResponse {
 	// A transaction pooler can release the backend as soon as ROLLBACK succeeds.
 	// Remove the named SQL statement while still pinned. Native EXPLAIN uses an unnamed protocol statement.
@@ -292,22 +257,6 @@ func explainPrepared(ctx context.Context, conn PlanConn, prepare string) ([]stri
 // Legacy EXPLAIN EXECUTE can fail a domain constraint when it supplies NULL for a parameter.
 var errLegacyPlanConstraint = errors.New("PostgreSQL reported a domain constraint while planning with NULL parameter values")
 
-// An unverifiable target is unavailable. Preserve the shared cancellation and timeout responses.
-func (t functionTimeout) verificationError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
-	resp := t.queryError(ctx, err, format, args...)
-	if resp.Status == 500 {
-		resp.Status = 503
-	}
-	return resp
-}
-
-// SQLSTATE codes a plan request maps to its own statuses.
-const (
-	sqlStateTooManyConnections = "53300"
-	sqlStateLockNotAvailable   = "55P03"
-	sqlStateUnknownDatabase    = "3D000"
-)
-
 // planError maps a failed PREPARE or EXPLAIN of the statement: statement and privilege errors are the statement's
 // (400), and a lock wait past lock_timeout is a busy table (503). Other errors follow queryError.
 func planError(
@@ -331,30 +280,6 @@ func planError(
 		return funcapi.ErrorResponse(400, "PostgreSQL cannot plan the statement from its text: %s", pgErr.Message)
 	}
 	return timeout.queryError(ctx, err, format, args...)
-}
-
-// A transaction pooler may acquire the real backend only when it receives BEGIN.
-func (t functionTimeout) targetAcquisitionError(ctx context.Context, err error, database, operation string) *funcapi.FunctionResponse {
-	cause := err
-	var connectErr *pgconn.ConnectError
-	if errors.As(err, &connectErr) {
-		// pgx joins failed endpoint attempts in order. Classify the last and keep the full diagnostic.
-		var attempts interface{ Unwrap() []error }
-		if errors.As(connectErr.Unwrap(), &attempts) {
-			if all := attempts.Unwrap(); len(all) > 0 {
-				cause = all[len(all)-1]
-			}
-		}
-	}
-	if resp := t.interruption(ctx, cause); resp != nil {
-		return resp
-	}
-	var pgErr *pgconn.PgError
-	if errors.As(cause, &pgErr) && pgErr.Code == sqlStateTooManyConnections {
-		return funcapi.ErrorResponse(503, "the server refused a connection to database %q because of a "+
-			"connection limit; a query plan needs one connection besides the metrics connection", database)
-	}
-	return funcapi.InternalErrorResponse("%s %q: %v", operation, database, err)
 }
 
 // planHelp describes the plan: what it is, the statement, and what it was planned with.
