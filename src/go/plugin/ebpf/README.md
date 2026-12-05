@@ -538,7 +538,7 @@ plugin uses maps and ring buffers, so these optional contexts are absent.
 
 The development plugin keeps continuously drained rings for fd and dcstat on
 kernels with ring-buffer support and keeps the native process maps for cachestat
-and socket. The [validation findings](validation-findings.md) record the
+and socket on amd64 and arm64. The [validation findings](validation-findings.md) record the
 workloads, delivery and CPU measurements, and the reasons for skipping the
 optional arena backends. They also cover writer recovery, DNS framing and
 earlier kernel checks.
