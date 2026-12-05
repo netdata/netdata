@@ -50,6 +50,7 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           # Only a successful, empty diff can skip the scan. Keep deletions and both sides of moves.
+          # The default Agent build traced below does not compile the opt-in Go eBPF plugin.
           run=true
           if [ "$ALWAYS" = false ] && [ -n "$BASE_SHA" ] && [ -n "$HEAD_SHA" ] && \
              git diff --quiet --no-renames --ignore-submodules=none "$BASE_SHA...$HEAD_SHA" -- \
@@ -59,7 +60,9 @@ jobs:
               src/aclk/aclk-schemas src/collectors/debugfs.plugin/libsensors/vendored \
               'src/exporting/prometheus/remote_write/*.proto' netdata-installer.sh \
               packaging/installer/install-required-packages.sh packaging/installer/functions.sh \
-              packaging/check-for-go-toolchain.sh packaging/installer/netdata-dem-pair.sh; then
+              packaging/check-for-go-toolchain.sh packaging/installer/netdata-dem-pair.sh \
+              ':(exclude,glob)src/go/plugin/ebpf/**/*.[ch]' \
+              ':(exclude,glob)src/go/plugin/ebpf/**/*.cc' ':(exclude,glob)src/go/plugin/ebpf/**/*.hh'; then
             run=false
           fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
