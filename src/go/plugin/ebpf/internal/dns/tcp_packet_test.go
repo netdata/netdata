@@ -200,6 +200,54 @@ func TestTCPConnectionReuseWithoutClientSYN(t *testing.T) {
 	}
 }
 
+func TestTCPPendingQuestionsAreIsolatedAcrossReconnect(t *testing.T) {
+	link := testLink{client: clientIPv4, server: serverIPv4, ipVersion: 4, protocol: protocolTCP}
+	query := tcpPayload(dnsMessage(t, 1, "reused.example.", dnsmessage.TypeA, false, 0))
+	reply := tcpPayload(dnsMessage(t, 1, "reused.example.", dnsmessage.TypeA, true, 0))
+
+	const firstQueryAt, secondQueryAt, replyAt = 100_000, 1_100_000, 1_200_000
+	const firstDeadline, secondDeadline = firstQueryAt + queryTimeoutUsec, secondQueryAt + queryTimeoutUsec
+	for _, tc := range []struct {
+		name         string
+		observeSYN   bool
+		observeQuery bool
+	}{
+		{name: "opening SYN captured", observeSYN: true, observeQuery: true},
+		{name: "opening SYN missed", observeQuery: true},
+		{name: "opening SYN and new question missed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var flows tracker
+			flows.observeFrame(link.frameWithTCPHeader(nil, false, 499, testTCPSYN), 50_000)
+			flows.observeFrame(link.tcpSYNACK(899, 500), 70_000)
+			flows.observeFrame(link.frameWithTCPHeaderAndAck(query, false, 500, testTCPACK, 900), firstQueryAt)
+
+			// Capture misses the old connection's close.
+			if tc.observeSYN {
+				flows.observeFrame(link.frameWithTCPHeader(nil, false, 199, testTCPSYN), 1_000_000)
+			}
+			flows.observeFrame(link.tcpSYNACK(399, 200), 1_020_000)
+			if tc.observeQuery {
+				flows.observeFrame(link.frameWithTCPHeaderAndAck(query, false, 200, testTCPACK, 400), secondQueryAt)
+			}
+			flows.observeFrame(link.frameWithTCPHeaderAndAck(reply, true, 400, testTCPACK, 200+uint32(len(query))), replyAt)
+
+			var want []Flow
+			if tc.observeQuery {
+				want = append(want, link.tcpFlow("reused.example", dnsmessage.TypeA, replyAt, 100_000))
+			}
+			require.Equal(t, want, flows.snapshot(replyAt))
+			require.Equal(t, want, flows.snapshot(firstDeadline-1))
+
+			timedOut := link.tcpFlow("reused.example", dnsmessage.TypeA, firstDeadline, 0)
+			timedOut.TimedOut = true
+			want = append(want, timedOut)
+			require.Equal(t, want, flows.snapshot(firstDeadline))
+			require.Equal(t, want, flows.snapshot(secondDeadline))
+		})
+	}
+}
+
 func TestTCPSYNACKPreservesAcknowledgedClientSYNData(t *testing.T) {
 	link := testLink{client: clientIPv4, server: serverIPv4, ipVersion: 4, protocol: protocolTCP}
 	query := tcpPayload(dnsMessage(t, 1, "early.example.", dnsmessage.TypeA, false, 0))
@@ -226,6 +274,8 @@ func TestTCPRepeatedSYNACKPreservesClientProgress(t *testing.T) {
 	flows.observeFrame(link.frameWithTCPHeader(query[:8], false, 500, testTCPACK), 100)
 	flows.observeFrame(synACK, 110)
 	flows.observeFrame(link.frameWithTCPHeader(query[8:], false, 508, testTCPACK), 120)
+	flows.observeFrame(synACK, 125)
+	flows.observeFrame(link.frameWithTCPHeader(query, false, 500+uint32(len(query)), testTCPACK), 130)
 	flows.observeFrame(link.frameWithTCPHeader(reply, true, 900, testTCPACK), 150)
 	require.Equal(t, []Flow{link.tcpFlow("retransmit.example", dnsmessage.TypeA, 150, 30)}, flows.snapshot(150))
 }

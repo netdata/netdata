@@ -16,6 +16,7 @@ const (
 )
 
 type questionKey struct {
+	connection *tcpConnection
 	server     [16]byte
 	client     [16]byte
 	domain     string
@@ -43,6 +44,9 @@ func (t *tracker) query(key questionKey, now uint64) {
 		t.pending = make(map[questionKey]uint64, pendingLimit)
 	}
 	t.pending[key] = now
+	if key.connection != nil {
+		key.connection.refs++
+	}
 	if t.nextExpiry == 0 {
 		t.nextExpiry = now + queryTimeoutUsec
 	}
@@ -53,8 +57,15 @@ func (t *tracker) respond(key questionKey, now uint64, rcode uint16) {
 	if !exists {
 		return
 	}
-	delete(t.pending, key)
+	t.removeQuestion(key)
 	t.record(key, now, now-start, rcode, false)
+}
+
+func (t *tracker) removeQuestion(key questionKey) {
+	delete(t.pending, key)
+	if key.connection != nil {
+		t.tcp.releaseConnection(key.connection)
+	}
 }
 
 func (t *tracker) expire(now uint64) {
@@ -72,7 +83,7 @@ func (t *tracker) expire(now uint64) {
 	for key, timestamp := range t.pending {
 		deadline := timestamp + queryTimeoutUsec
 		if now >= deadline {
-			delete(t.pending, key)
+			t.removeQuestion(key)
 			if now-deadline <= flowTTLUsec {
 				expired = append(expired, expiration{key: key, deadline: deadline})
 			}

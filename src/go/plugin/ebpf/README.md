@@ -486,8 +486,11 @@ reads each packet, so receive queue delays can affect it.
 The job tracks standard, single-question Internet-class DNS queries. On TCP it
 reassembles length-prefixed messages in each direction, including multiple messages
 in one segment and messages split across segments. It records a query or reply
-when the complete message is available. If capture starts midstream, decoding
-assumes the first observed payload begins at a DNS message boundary.
+when the complete message is available. When the job observes a reconnect, a
+repeated DNS ID and question are timed from the new request. An unanswered
+request on the previous connection keeps its original five-second deadline.
+If capture starts midstream, decoding assumes the first observed payload begins
+at a DNS message boundary.
 
 The collector tracks up to 1,024 TCP directions and shares 2 MiB of payload
 storage across partial messages and out-of-order segments. It can hold up to

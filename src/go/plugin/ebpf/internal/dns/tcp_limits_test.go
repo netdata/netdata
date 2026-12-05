@@ -72,6 +72,21 @@ func TestTCPDirectionLimitPreservesCompleteMessages(t *testing.T) {
 	flows.observeFrame(link.frameWithTCPHeader(r, true, 400, testTCPACK), 3)
 	require.Len(t, flows.tcp.byDirection, tcpDirectionLimit)
 	require.Equal(t, []Flow{link.tcpFlow("aligned.test", dnsmessage.TypeA, 3, 1)}, flows.snapshot(3))
+
+	// This tuple has no direction slot. Its unanswered request must still
+	// time out independently of a successful retry on a new connection.
+	flows.observeFrame(link.frameWithTCPHeader(q, false, 500, testTCPACK), 10)
+	flows.observeFrame(link.tcpSYNACK(799, 600), 20)
+	flows.observeFrame(link.frameWithTCPHeader(q, false, 600, testTCPACK), 30)
+	flows.observeFrame(link.frameWithTCPHeader(r, true, 800, testTCPACK), 35)
+	timedOut := link.tcpFlow("aligned.test", dnsmessage.TypeA, 10+queryTimeoutUsec, 0)
+	timedOut.TimedOut = true
+	require.Equal(t, []Flow{
+		link.tcpFlow("aligned.test", dnsmessage.TypeA, 3, 1),
+		link.tcpFlow("aligned.test", dnsmessage.TypeA, 35, 5),
+		timedOut,
+	}, flows.snapshot(10+queryTimeoutUsec))
+	require.Empty(t, flows.tcp.connections)
 }
 
 // Closed connections still reject retransmits, but must not exclude new
