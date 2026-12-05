@@ -89,6 +89,40 @@ func TestTCPDirectionLimitPreservesCompleteMessages(t *testing.T) {
 	require.Empty(t, flows.tcp.connections)
 }
 
+func TestTCPAlignedQueryKeepsItsHandshakeAtDirectionLimit(t *testing.T) {
+	var flows tracker
+	for i := range tcpDirectionLimit {
+		flows.observeFrame(tcpTestPeer(i).frameWithTCPHeader(nil, false, 99, testTCPSYN), 1)
+	}
+	link := tcpTestPeer(tcpDirectionLimit)
+	q := tcpPayload(dnsMessage(t, 4, "aligned.test.", dnsmessage.TypeA, false, 0))
+	r := tcpPayload(dnsMessage(t, 4, "aligned.test.", dnsmessage.TypeA, true, 0))
+
+	// A SYN can carry more than one query. The server acknowledges the whole segment.
+	q2 := tcpPayload(dnsMessage(t, 5, "early.test.", dnsmessage.TypeA, false, 0))
+	r2 := tcpPayload(dnsMessage(t, 5, "early.test.", dnsmessage.TypeA, true, 0))
+	early := append(append([]byte{}, q...), q2...)
+	flows.observeFrame(link.frameWithTCPHeader(early, false, 99, testTCPSYN), 10)
+	ack := link.tcpSYNACK(399, 100+uint32(len(early)))
+	flows.observeFrame(ack, 12)
+	flows.observeFrame(ack, 13)
+	flows.observeFrame(link.frameWithTCPHeader(append(r, r2...), true, 400, testTCPACK), 20)
+
+	// A repeated SYN-ACK after the first ordinary query belongs to the same handshake.
+	flows.observeFrame(link.frameWithTCPHeader(nil, false, 599, testTCPSYN), 30)
+	ack = link.tcpSYNACK(899, 600)
+	flows.observeFrame(ack, 31)
+	flows.observeFrame(link.frameWithTCPHeaderAndAck(q, false, 600, testTCPACK, 900), 35)
+	flows.observeFrame(ack, 36)
+	flows.observeFrame(link.frameWithTCPHeader(r, true, 900, testTCPACK), 40)
+	require.Equal(t, []Flow{
+		link.tcpFlow("aligned.test", dnsmessage.TypeA, 20, 10),
+		link.tcpFlow("early.test", dnsmessage.TypeA, 20, 10),
+		link.tcpFlow("aligned.test", dnsmessage.TypeA, 40, 5),
+	}, flows.snapshot(40+queryTimeoutUsec))
+	require.Empty(t, flows.tcp.connections)
+}
+
 // Closed connections still reject retransmits, but must not exclude new
 // segmented replies during a burst of short-lived TCP connections.
 func TestTCPAdmissionAfterGracefulCloses(t *testing.T) {
