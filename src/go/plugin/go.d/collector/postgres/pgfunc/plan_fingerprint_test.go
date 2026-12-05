@@ -269,9 +269,12 @@ func TestPlanFingerprint_FunctionScan(t *testing.T) {
 	require.True(t, strings.HasSuffix(pgsmFingerprintText(short, false), tail))
 	require.True(t, strings.HasSuffix(pgsmFingerprintText(long, false), tail))
 
-	const raw = `[{"Plan":{"Node Type":"Function Scan","Function Name":"series","Schema":"app","Alias":"f"}}]`
-	require.Equal(t, jsonPlanFingerprint(t, raw), jsonPlanFingerprint(t, strings.Replace(raw, `"f"`, `"g"`, 1)))
-	require.NotEqual(t, jsonPlanFingerprint(t, raw), jsonPlanFingerprint(t, strings.Replace(raw, `"series"`, `"other"`, 1)))
+	const scan = `{"Node Type":"Function Scan","Function Name":"series","Schema":"app","Alias":"f"}`
+	for _, root := range []string{scan, `{"Node Type":"Append","Plans":[` + scan + `,{"Node Type":"Result"}]}`} {
+		raw := `[{"Plan":` + root + `}]`
+		require.Equal(t, jsonPlanFingerprint(t, raw), jsonPlanFingerprint(t, strings.Replace(raw, `"f"`, `"g"`, 1)))
+		require.NotEqual(t, jsonPlanFingerprint(t, raw), jsonPlanFingerprint(t, strings.Replace(raw, `"series"`, `"other"`, 1)))
+	}
 }
 
 func TestPlanFingerprint_QuotedIdentifiersAndLiterals(t *testing.T) {
@@ -652,6 +655,42 @@ func TestPgsmFingerprintText_Partitions(t *testing.T) {
 		"Index Scan using events_2026_03_ts on events_2026_03 e_3\n              Index Cond", 1)
 	require.NotEqual(t, plan(6, seqDims), other)
 	assert.NotEqual(t, fingerprint(plan(6, seqDims)), fingerprint(other), "a partition scanned another way counts")
+}
+
+func TestPgsmFingerprintText_CorrelatedAppend(t *testing.T) {
+	const head = `Nested Loop
+  ->  Nested Loop
+        ->  Seq Scan on left_input a
+        ->  Materialize
+              ->  Seq Scan on right_input b
+  ->  Append
+        ->  Index Scan using c_key on items c
+              Index Cond: (k = a.k)
+        ->  Index Scan using d_key on items d
+              Index Cond: (k = `
+	tail := "\n        ->  Seq Scan on trailing e\n              Filter: (" + strings.Repeat("flag OR ", 28) + "last_flag)"
+	covered := func(outer string) string { return pgsmFingerprintText(head+outer+".k)"+tail, false) }
+	require.Contains(t, covered("a"), tail)
+	require.NotContains(t, covered("b"), "trailing")
+}
+
+func TestPgsmFingerprintText_NestedAppend(t *testing.T) {
+	plan := func(partitions int) string {
+		var b strings.Builder
+		b.WriteString("Append\n  ->  Limit\n        ->  Append\n")
+		for i := range partitions {
+			fmt.Fprintf(&b, "              ->  Seq Scan on events_%d e_%d\n                    Filter: (k > 5)\n", i, i)
+		}
+		b.WriteString("  ->  Seq Scan on other x\n        Filter: (x IS NOT NULL)")
+		return b.String()
+	}
+	fp := func(text string) string {
+		require.Less(t, len(text), pgsmPlanTextLimit)
+		covered := pgsmFingerprintText(text, false)
+		require.Contains(t, covered, "Seq Scan on other x")
+		return planFingerprint(parseTextPlan(covered))
+	}
+	require.Equal(t, fp(plan(2)), fp(plan(8)))
 }
 
 func TestPgsmFingerprintText_PrunedPartitions(t *testing.T) {

@@ -47,32 +47,28 @@ func planFingerprint(rows []planRow) string {
 	if len(rows) == 0 {
 		return ""
 	}
-	sum := sha256.Sum256(planShape(rows, false))
+	shape, _ := planShape(rows, &scanBindings{prefix: "@r"}, nil)
+	sum := sha256.Sum256(shape)
 	return hex.EncodeToString(sum[:])[:fingerprintHexLength]
 }
 
-// planShape encodes a plan or a detached Append member. Member shapes omit physical partition names.
-func planShape(rows []planRow, member bool) json.RawMessage {
+// planShape encodes a plan in its enclosing scan scope. When printed node sizes are supplied,
+// it also totals the bytes charged to this subtree, counting alike Append members once at every level.
+func planShape(rows []planRow, root *scanBindings, nodeSizes []int) (json.RawMessage, int) {
 	children := make(map[int][]int, len(rows))
-	root := &scanBindings{prefix: "@r"}
 	scopes := make([]*scanBindings, len(rows)+1)
 	scopes[0] = root
 	for i, row := range rows {
 		children[row.parent] = append(children[row.parent], i)
 		scope := scopes[row.parent]
 		if row.parent != 0 && isAppendNode(rows[row.parent-1].label.name) {
-			scope = &scanBindings{outer: scope, prefix: scope.prefix + "m"}
+			scope = scope.member()
 		}
-		if alias := row.label.alias; alias != "" && scope.names[alias] == "" {
-			if scope.names == nil {
-				scope.names = make(map[string]string)
-			}
-			scope.names[alias] = fmt.Sprintf("%s%d", scope.prefix, len(scope.names)+1)
-		}
+		scope.bind(row.label.alias)
 		scopes[row.id] = scope
 	}
-	var encode func(i int) json.RawMessage
-	encode = func(i int) json.RawMessage {
+	var encode func(i int) (json.RawMessage, int)
+	encode = func(i int) (json.RawMessage, int) {
 		row := rows[i]
 		node := fingerprintNode{
 			Name:         row.label.name,
@@ -80,12 +76,25 @@ func planShape(rows []planRow, member bool) json.RawMessage {
 		}
 		scope := scopes[row.id]
 		node.Conditions = normalizePredicates(row.conditions, scope.normalizePredicate)
-		if !member && scope == root {
+		if scope.outer == nil {
 			node.Object, node.Index = row.label.object, row.label.index
+		} else if row.label.baseName() == "Function Scan" {
+			// JSON identifies the function independently of aliases and physical partitions.
+			node.Object = row.label.object
 		}
 		isAppend := isAppendNode(row.label.name)
+		var size int
+		var charged pgsmMemberSet
+		if nodeSizes != nil {
+			size = nodeSizes[i]
+			if isAppend {
+				charged = make(pgsmMemberSet)
+			}
+		}
 		for _, c := range children[row.id] {
-			node.Children = append(node.Children, encode(c))
+			child, childSize := encode(c)
+			node.Children = append(node.Children, child)
+			size += charged.charge(child, childSize)
 		}
 		if isAppend {
 			slices.SortFunc(node.Children, func(a, b json.RawMessage) int { return bytes.Compare(a, b) })
@@ -98,7 +107,7 @@ func planShape(rows []planRow, member bool) json.RawMessage {
 		if err != nil {
 			panic(fmt.Sprintf("encoding a plan fingerprint node: %v", err)) // strings and raw JSON always encode
 		}
-		return data
+		return data, size
 	}
 	return encode(0)
 }
@@ -109,6 +118,20 @@ type scanBindings struct {
 	outer  *scanBindings
 	prefix string
 	names  map[string]string
+}
+
+func (bindings *scanBindings) member() *scanBindings {
+	return &scanBindings{outer: bindings, prefix: bindings.prefix + "m"}
+}
+
+func (bindings *scanBindings) bind(alias string) {
+	if alias == "" || bindings.names[alias] != "" {
+		return
+	}
+	if bindings.names == nil {
+		bindings.names = make(map[string]string)
+	}
+	bindings.names[alias] = fmt.Sprintf("%s%d", bindings.prefix, len(bindings.names)+1)
 }
 
 func (bindings *scanBindings) normalizePredicate(s string) string {
@@ -517,12 +540,13 @@ func pgsmFingerprintText(text string, truncated bool) string {
 	}
 
 	type openNode struct {
-		col     int                 // of the node line's arrow
-		members map[pgsmMember]bool // shapes charged to this Append or Merge Append
-		counted bool                // its lines count toward the budget
+		col     int           // of the node line's arrow
+		members pgsmMemberSet // shapes charged to this Append or Merge Append
+		counted bool          // its lines count toward the budget
 	}
 	var open []openNode
-	size, end := 0, 0 // end is the line after the last node that fits
+	outer := &scanBindings{prefix: "@r"} // scans already covered outside Append members
+	size, end := 0, 0                    // end is the line after the last node that fits
 	for start := 0; start < len(lines); {
 		next := start + 1
 		for next < len(lines) && !isTextPlanNodeLine(lines[next]) {
@@ -539,17 +563,13 @@ func pgsmFingerprintText(text string, truncated bool) string {
 			parent := open[len(open)-1]
 			node.counted = parent.counted
 			if node.counted && parent.members != nil {
-				member := pgsmMemberShape(lines[start:], node.col)
-				if !parent.members[member] {
-					size += member.size
-					parent.members[member] = true
-				}
+				size += parent.members.charge(pgsmMemberShape(lines[start:], node.col, outer))
 				node.counted = false // the shape counted the member's lines
 			}
 		}
 		label := parsePlanLabel(lines[start])
 		if node.counted && isAppendNode(label.name) {
-			node.members = make(map[pgsmMember]bool)
+			node.members = make(pgsmMemberSet)
 		}
 		open = append(open, node)
 
@@ -565,6 +585,9 @@ func pgsmFingerprintText(text string, truncated bool) string {
 		if size > pgsmFingerprintBudget && start > 0 {
 			break // this node does not fit
 		}
+		if node.counted {
+			outer.bind(label.alias)
+		}
 		end, start = next, next
 	}
 	return strings.Join(lines[:end], "\n")
@@ -577,10 +600,24 @@ type pgsmMember struct {
 	size  int
 }
 
+type pgsmMemberSet map[pgsmMember]bool
+
+func (members pgsmMemberSet) charge(shape json.RawMessage, size int) int {
+	if members != nil {
+		key := pgsmMember{shape: string(shape), size: size}
+		if members[key] {
+			return 0
+		}
+		members[key] = true
+	}
+	return size
+}
+
 // pgsmMemberShape uses the same structural identity as the final fingerprint to deduplicate members.
 // The budget counts printed bytes, excluding physical names and qualifiers as before.
-func pgsmMemberShape(lines []string, col int) pgsmMember {
-	end, size := 0, 0
+func pgsmMemberShape(lines []string, col int, outer *scanBindings) (json.RawMessage, int) {
+	var sizes []int
+	end := 0
 	for _, line := range lines {
 		content := strings.TrimLeft(line, " ")
 		indent := len(line) - len(content)
@@ -588,13 +625,13 @@ func pgsmMemberShape(lines []string, col int) pgsmMember {
 			break // a sibling, or a line of an ancestor
 		}
 		if end == 0 || isTextPlanNodeLine(line) {
-			size += indent + len(parsePlanLabel(line).name) + 1
+			sizes = append(sizes, indent+len(parsePlanLabel(line).name)+1)
 		} else {
-			size += len(normalizePlanExpr(line, omitQualifier)) + 1
+			sizes[len(sizes)-1] += len(normalizePlanExpr(line, omitQualifier)) + 1
 		}
 		end++
 	}
-	return pgsmMember{shape: string(planShape(parseTextPlanLines(lines[:end]), true)), size: size}
+	return planShape(parseTextPlanLines(lines[:end]), outer.member(), sizes)
 }
 
 // isTextPlanNodeLine reports whether a line of a text plan starts a node below the top one.
