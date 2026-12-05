@@ -247,6 +247,15 @@ func (pt *planTest) expectVerifiedProvider(src statsView, view map[string]bool) 
 	}
 }
 
+// expectPgsmProvider scripts the start of a pg_stat_monitor 2.4 read on PostgreSQL 17: the server version, the
+// verified view and pgsm_query_max_len.
+func (pt *planTest) expectPgsmProvider() {
+	pt.expectVersion("170002")
+	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
+	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).
+		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+}
+
 // expectVerifiedView scripts provider verification up to the view columns.
 func (pt *planTest) expectVerifiedView(src statsView, view map[string]bool) {
 	version := "1.11"

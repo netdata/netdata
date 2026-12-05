@@ -123,10 +123,7 @@ func (pt *planTest) expectCapturePlans(
 
 // expectPgsmCapture scripts the listing and any recorded plans for one pg_stat_monitor statement.
 func (pt *planTest) expectPgsmCapture(stmt providerStatement, known []string, plans ...capturePlan) {
-	pt.expectVersion("170002")
-	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
-	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).
-		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+	pt.expectPgsmProvider()
 	pt.expectCaptureStatements([]CaptureStatement{captureJoinID}, stmt)
 	if stmt.recordedPlans > 0 {
 		pt.expectCapturePlans(pgStatMonitorRecorder, captureJoinID, known, plans...)
@@ -895,10 +892,7 @@ func TestPlanCapture_DailyEventsAcrossSources(t *testing.T) {
 
 	fallback := stmt
 	fallback.recordedPlans = 0
-	pt.expectVersion("170002")
-	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
-	pt.mock.ExpectQuery("pg_stat_monitor.pgsm_query_max_len").
-		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+	pt.expectPgsmProvider()
 	pt.expectCaptureStatements([]CaptureStatement{captureJoinID}, fallback)
 	pt.mock.ExpectRollback()
 	_, events = log.run(t, capture, captureAt.Add(captureRound), captureJoinID)
@@ -963,10 +957,7 @@ func TestPlanCapture_SharedReadTimeout(t *testing.T) {
 	nextID := CaptureStatement{DatabaseOID: captureJoinID.DatabaseOID, RoleOID: captureJoinID.RoleOID, QueryID: -43}
 	next := charted(stmt, nextID)
 
-	pt.expectVersion("170002")
-	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
-	pt.mock.ExpectQuery("pg_stat_monitor.pgsm_query_max_len").
-		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+	pt.expectPgsmProvider()
 	pt.expectCaptureStatements([]CaptureStatement{captureJoinID, nextID}, stmt, next)
 	pt.mock.ExpectQuery(planStatementReadVerificationPattern+".*"+pgsmCapturePlansPattern).
 		WithArgs(planProviderExtensionOID, planProviderViewOID, captureJoinID.DatabaseOID, captureJoinID.RoleOID, captureJoinID.QueryID, []string{}).
@@ -977,10 +968,7 @@ func TestPlanCapture_SharedReadTimeout(t *testing.T) {
 	round, _ := log.run(t, capture, captureAt, captureJoinID, nextID)
 	assert.Equal(t, 1, round.Failed[503], "only the first recorded read was attempted")
 	// The failed statement waits a round. The unread statement is eligible immediately.
-	pt.expectVersion("170002")
-	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
-	pt.mock.ExpectQuery("pg_stat_monitor.pgsm_query_max_len").
-		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+	pt.expectPgsmProvider()
 	pt.expectCaptureStatements([]CaptureStatement{nextID}, next)
 	pt.expectCapturePlans(pgStatMonitorRecorder, nextID, []string{}, capturePlan{
 		id: "8", calls: 1, totalTime: 5, seen: seenAt, text: captureSeqScan, withText: true,

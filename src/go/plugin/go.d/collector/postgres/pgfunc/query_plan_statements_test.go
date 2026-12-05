@@ -44,9 +44,7 @@ func TestFuncQueryPlan_RefusesUnsupportedRecordedEncoding(t *testing.T) {
 	for _, encoding := range []string{"SQL_ASCII", "LATIN1"} {
 		t.Run(encoding, func(t *testing.T) {
 			pt := newPlanTest(t, Config{})
-			pt.expectVersion("170002")
-			pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
-			pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+			pt.expectPgsmProvider()
 			statement := shopStatement("[1]", "")
 			statement.text = nil
 			statement.sourceBytes = 50
@@ -350,9 +348,7 @@ func TestFuncQueryPlan_PgStatMonitorProvenance(t *testing.T) {
 	const id = `[5, 10, "7", true, "client", "127.0.0.1"]`
 	const classifiedRows = `FROM "public"\."pg_stat_monitor" s WHERE s\.cmd_type OPERATOR\(pg_catalog\.<>\) 0 GROUP BY`
 	pt := newPlanTest(t, Config{})
-	pt.expectVersion("170002")
-	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
-	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+	pt.expectPgsmProvider()
 	pt.expectStatementRead(classifiedRows + `.*ORDER BY q\."totalTime"`).WillReturnRows(emptyStatementRows(true))
 	pt.expectStatementRead(classifiedRows+`.*`+planStatementIDsFilter, []string{id}).WillReturnRows(emptyStatementRows(true))
 	pt.mock.ExpectRollback()

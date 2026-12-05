@@ -66,10 +66,7 @@ func (pt *planTest) expectRecordedPlans(sourcePattern, rowID, requested string) 
 }
 
 func (pt *planTest) expectPgsmListing(stmts ...providerStatement) {
-	pt.expectVersion("170002")
-	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
-	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).
-		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+	pt.expectPgsmProvider()
 	pt.expectRankedRead(500).WillReturnRows(statementRows(stmts...)).RowsWillBeClosed()
 }
 
