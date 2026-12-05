@@ -33,6 +33,9 @@ type runJobServices struct {
 	Runtime           runtimecomp.Service       // runtime service dependency
 	InitialVnodes     map[string]*vnodes.Config // file-configured vnodes
 	Ownership         *ownershipgate.Gate       // high availability gate (optional)
+	// wrapOwnership decorates the run's gate; tests use it to check the
+	// gate against the job records.
+	wrapOwnership func(joboutput.OwnershipGate) joboutput.OwnershipGate
 }
 
 type runGenerationConfig struct {
@@ -268,7 +271,9 @@ func newRunGeneration(
 	if config.Jobs.Ownership != nil {
 		ownershipRun = config.Jobs.Ownership.NewRun()
 		ownership = ownershipRun
-		dependencyIndex = joinJobDependencyIndexes(dependencyIndex, ownershipRun)
+		if config.Jobs.wrapOwnership != nil {
+			ownership = config.Jobs.wrapOwnership(ownership)
+		}
 	}
 	jobs, err := joboutput.NewFactory(joboutput.FactoryConfig{
 		Epoch:           config.Generation,
@@ -581,38 +586,4 @@ func (jrf joinedRunFinalizer) FinalizeRun(ctx context.Context, generation uint64
 // tick shares the process cadence with collector scheduling; providers need no job.
 func (rg *runGeneration) tick(ctx context.Context, clock int) error {
 	return errors.Join(rg.scheduler.Tick(ctx, clock), rg.functions.controller.ReconcileProcessProviders(ctx))
-}
-
-// jobDependencyIndexes fans a job graph change out to every index.
-type jobDependencyIndexes []joboutput.JobDependencyIndex
-
-func joinJobDependencyIndexes(indexes ...joboutput.JobDependencyIndex) joboutput.JobDependencyIndex {
-	var joined jobDependencyIndexes
-	for _, index := range indexes {
-		if index != nil {
-			joined = append(joined, index)
-		}
-	}
-	if len(joined) == 1 {
-		return joined[0]
-	}
-	return joined
-}
-
-func (indexes jobDependencyIndexes) PrepareJobChange(id string, postimage *dyncfg.GraphConfig) (func(), error) {
-	commits := make([]func(), 0, len(indexes))
-	for _, index := range indexes {
-		commit, err := index.PrepareJobChange(id, postimage)
-		if err != nil {
-			return nil, err
-		}
-		commits = append(commits, commit)
-	}
-	return func() {
-		for _, commit := range commits {
-			if commit != nil {
-				commit()
-			}
-		}
-	}, nil
 }

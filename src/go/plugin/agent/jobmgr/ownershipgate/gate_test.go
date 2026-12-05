@@ -13,7 +13,6 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/stretchr/testify/require"
 )
@@ -23,6 +22,7 @@ type fakeConsumer struct {
 	keys       map[string]ownership.Unit
 	decisions  map[string]ownership.Decision // by unit ID
 	collecting map[string]bool
+	sets       int
 }
 
 func newFakeConsumer() *fakeConsumer {
@@ -37,6 +37,7 @@ func (f *fakeConsumer) Set(key string, u ownership.Unit) ownership.Decision {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.keys[key] = u
+	f.sets++
 	return f.decisions[u.ID]
 }
 
@@ -125,18 +126,10 @@ func unit(name string) ownershipunit.Unit {
 	}
 }
 
-func sharedPostimage(status dyncfg.Status) *dyncfg.GraphConfig {
-	return &dyncfg.GraphConfig{
-		Status:  status.String(),
-		Payload: []byte("name: job\nmodule: test\nha:\n  name: a\n"),
-	}
-}
-
-func commitJobChange(t *testing.T, run *Run, id string, postimage *dyncfg.GraphConfig) {
-	t.Helper()
-	commit, err := run.PrepareJobChange(id, postimage)
-	require.NoError(t, err)
-	commit()
+// wait registers unit as the job's held claim and commits its standby wait.
+func wait(run *Run, id string, u ownershipunit.Unit) bool {
+	run.Reconcile(id, u, "config-"+id, false)
+	return run.Wait(id, u)
 }
 
 type testClock struct {
@@ -159,21 +152,24 @@ func (c *testClock) advance(d time.Duration) {
 func newTestGate(t *testing.T) (*Gate, *fakeConsumer, *testClock) {
 	t.Helper()
 	consumer := newFakeConsumer()
-	gate, err := NewWithConsumer("go.d", consumer, nil)
-	require.NoError(t, err)
 	clock := &testClock{
 		now: time.Unix(1000, 0),
 	}
-	gate.now = clock.Now
+	gate, err := NewWithConsumer(Config{
+		PluginName: "go.d",
+		Now:        clock.Now,
+	}, consumer)
+	require.NoError(t, err)
 	return gate, consumer, clock
 }
 
-func TestGateRegistrationFollowsJobLifecycle(t *testing.T) {
+func TestGateRegistrationFollowsClaim(t *testing.T) {
 	gate, consumer, _ := newTestGate(t)
 	run := gate.NewRun()
 
 	require.False(t, run.Collects("job", unit("a")), "an unregistered job does not collect")
-	require.False(t, run.Wait("job", unit("a")))
+	require.False(t, run.Wait("job", unit("a")), "a wait with no claim does not collect")
+	require.False(t, wait(run, "job", unit("a")))
 	consumer.set("manual:a", true)
 	require.True(t, run.Collects("job", unit("a")))
 	require.False(t, run.Collects("job", unit("b")), "a job registered with another unit does not collect")
@@ -188,45 +184,69 @@ func TestGateRegistrationFollowsJobLifecycle(t *testing.T) {
 	_, collecting = consumer.state()
 	require.Equal(t, map[string]bool{"job": false}, collecting)
 
-	tests := map[string]*dyncfg.GraphConfig{
-		"disabled":   sharedPostimage(dyncfg.StatusDisabled),
-		"removed":    nil,
-		"not shared": {Status: dyncfg.StatusAccepted.String(), Payload: []byte("name: job\nmodule: test\n")},
+	tests := map[string]func(){
+		"release":                       func() { run.Release("job") },
+		"dormant claim on another unit": func() { run.Reconcile("job", unit("b"), "config-job", true) },
 	}
-	for name, postimage := range tests {
+	for name, change := range tests {
 		t.Run(name, func(t *testing.T) {
-			run.Wait("job", unit("a"))
-			commitJobChange(t, run, "job", sharedPostimage(dyncfg.StatusRunning))
+			wait(run, "job", unit("a"))
+			change()
 			keys, _ := consumer.state()
-			require.Equal(t, []string{"job"}, keys)
-			commitJobChange(t, run, "job", postimage)
-			keys, _ = consumer.state()
 			require.Empty(t, keys)
 		})
 	}
 }
 
-func TestGateUnregisteredJobChangeIsFree(t *testing.T) {
-	gate, consumer, _ := newTestGate(t)
+func TestGateReconcileSetsState(t *testing.T) {
+	gate, consumer, clock := newTestGate(t)
 	run := gate.NewRun()
-	postimage := &dyncfg.GraphConfig{
-		Status:  dyncfg.StatusRunning.String(),
-		Payload: []byte("name: job\nmodule: test\n"),
-	}
-	allocs := testing.AllocsPerRun(100, func() {
-		commit, err := run.PrepareJobChange("job", postimage)
-		require.NoError(t, err)
-		commit()
-	})
-	require.Zero(t, allocs, "a job change of an unregistered job allocates nothing")
-	keys, _ := consumer.state()
-	require.Empty(t, keys)
+
+	run.Reconcile("job", unit("a"), "config-1", true)
+	require.Empty(t, gate.Claims(), "a dormant claim does not register a unit")
+
+	run.Reconcile("job", unit("a"), "config-1", false)
+	run.Installed("job")
+	sets := consumer.sets
+	run.Reconcile("job", unit("a"), "config-1", false)
+	run.Reconcile("job", unit("a"), "config-2", false)
+	require.Equal(t, sets, consumer.sets, "the same unit is not set again")
+	_, collecting := consumer.state()
+	require.Equal(t, map[string]bool{"job": true}, collecting, "the installed runtime keeps reporting")
+
+	run.Reconcile("job", unit("a"), "config-2", true)
+	deadline := clock.Now().Add(DormantClaimGrace)
+	clock.advance(time.Second)
+	run.Reconcile("job", unit("a"), "config-2", true)
+	want := map[string]Claim{"job": {
+		Unit:     unit("a"),
+		Claimant: "config-2",
+		Deadline: deadline,
+	}}
+	require.Equal(t, want, gate.Claims(), "a dormant claim keeps its first deadline")
+
+	run.Reconcile("job", unit("b"), "c3", false)
+	keys, collecting := consumer.state()
+	require.Equal(t, []string{"job"}, keys)
+	require.Equal(t, "manual:b", consumer.keys["job"].ID, "the claim moved to the other unit")
+	require.Equal(t, map[string]bool{"job": false}, collecting)
+
+	clock.advance(2 * DormantClaimGrace)
+	gate.expire()
+	require.Len(t, gate.Claims(), 1, "a held claim has no deadline")
+
+	run.Reconcile("job", unit("b"), "c3", true)
+	clock.advance(DormantClaimGrace)
+	gate.expire()
+	require.Empty(t, gate.Claims())
+	run.Reconcile("job", unit("b"), "c3", true)
+	require.Empty(t, gate.Claims(), "an expired dormant claim is not registered again")
 }
 
 func TestGateIgnoresRetiredRun(t *testing.T) {
 	gate, consumer, _ := newTestGate(t)
 	old := gate.NewRun()
-	old.Wait("job", unit("a"))
+	wait(old, "job", unit("a"))
 	consumer.set("manual:a", true)
 	old.Installed("job")
 
@@ -235,89 +255,63 @@ func TestGateIgnoresRetiredRun(t *testing.T) {
 	require.Equal(t, map[string]bool{"job": false}, collecting, "a new run has no installed runtime yet")
 
 	old.Installed("job")
-	old.Remove("job")
-	old.Wait("other", unit("b"))
-	commitJobChange(t, old, "job", nil)
+	old.Release("job")
+	wait(old, "other", unit("b"))
 	keys, collecting := consumer.state()
 	require.Equal(t, []string{"job"}, keys)
 	require.Equal(t, map[string]bool{"job": false}, collecting)
 
-	require.True(t, current.Collects("job", unit("a")), "the kept registration serves the new run")
+	require.True(t, current.Collects("job", unit("a")), "the carried registration serves the new run")
 }
 
-func TestGateReloadReconciliation(t *testing.T) {
-	tests := map[string]struct {
-		arrive  time.Duration // when the job reaches the new run; 0: never
-		wantKey bool
-	}{
-		"kept job arrives within the bound": {arrive: ReloadReconcileGrace / 2, wantKey: true},
-		"dropped job":                       {wantKey: false},
-		"late job loses its unit":           {arrive: ReloadReconcileGrace + time.Second, wantKey: true},
+// TestGateCarriedClaimDeadline covers registrations carried across reloads:
+// each has its own deadline from its first dormant moment, a run change does
+// not extend it, and the new run's claim clears it.
+func TestGateCarriedClaimDeadline(t *testing.T) {
+	held := func(run *Run, name string) { run.Reconcile(name, unit(name), "config-"+name, false) }
+	type step struct {
+		after   time.Duration // clock advance before the step
+		reload  bool
+		reclaim string // job whose claim the current run commits
+		want    []string
 	}
-	for name, test := range tests {
+	tests := map[string][]step{
+		"a reclaimed job keeps its unit": {
+			{reload: true, want: []string{"a", "b"}},
+			{after: DormantClaimGrace / 2, reclaim: "a", want: []string{"a", "b"}},
+			{after: DormantClaimGrace / 2, want: []string{"a"}},
+			{after: 2 * DormantClaimGrace, want: []string{"a"}},
+		},
+		"a second reload does not extend an absent job's bound": {
+			{reload: true, want: []string{"a", "b"}},
+			{after: DormantClaimGrace * 3 / 4, reload: true, reclaim: "a", want: []string{"a", "b"}},
+			{after: DormantClaimGrace / 4, want: []string{"a"}},
+		},
+		"a job dropped at the second reload gets its own bound": {
+			{reload: true, reclaim: "a", want: []string{"a", "b"}},
+			{after: DormantClaimGrace / 2, reload: true, want: []string{"a", "b"}},
+			{after: DormantClaimGrace / 2, want: []string{"a"}},
+			{after: DormantClaimGrace / 2, want: nil},
+		},
+	}
+	for name, steps := range tests {
 		t.Run(name, func(t *testing.T) {
 			gate, consumer, clock := newTestGate(t)
 			run := gate.NewRun()
-			run.Wait("job", unit("a"))
-			run.Wait("stays", unit("b"))
-			commitJobChange(t, run, "stays", sharedPostimage(dyncfg.StatusRunning))
-
-			next := gate.NewRun()
-			commitJobChange(t, next, "stays", sharedPostimage(dyncfg.StatusRunning))
-			arrive := func() {
-				if next.Collects("job", unit("a")) {
-					return
+			held(run, "a")
+			held(run, "b")
+			for i, s := range steps {
+				clock.advance(s.after)
+				if s.reload {
+					run = gate.NewRun()
 				}
-				next.Wait("job", unit("a"))
-				commitJobChange(t, next, "job", sharedPostimage(dyncfg.StatusAccepted))
+				if s.reclaim != "" {
+					held(run, s.reclaim)
+				}
+				gate.expire()
+				keys, _ := consumer.state()
+				require.Equal(t, s.want, keys, "step %d", i)
 			}
-			if test.arrive != 0 && test.arrive < ReloadReconcileGrace {
-				clock.advance(test.arrive)
-				arrive()
-			}
-			clock.advance(ReloadReconcileGrace)
-			gate.reconcile()
-			keys, _ := consumer.state()
-			require.Contains(t, keys, "stays")
-			if test.arrive > ReloadReconcileGrace {
-				require.NotContains(t, keys, "job", "the bound releases a job that has not arrived")
-				arrive()
-			}
-			keys, _ = consumer.state()
-			require.Equal(t, test.wantKey, slices.Contains(keys, "job"))
-		})
-	}
-}
-
-// TestGateDecidingReadKeepsRegistration covers a reload sweep that runs
-// between a job's deciding read and the apply of its installation.
-func TestGateDecidingReadKeepsRegistration(t *testing.T) {
-	tests := map[string]struct {
-		read    func(run *Run) bool
-		wantKey bool
-	}{
-		"deciding read": {read: func(run *Run) bool { return run.Decide("job", unit("a")) }, wantKey: true},
-		"advisory read": {read: func(run *Run) bool { return run.Collects("job", unit("a")) }},
-	}
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			gate, consumer, clock := newTestGate(t)
-			run := gate.NewRun()
-			run.Wait("job", unit("a"))
-			consumer.set("manual:a", true)
-
-			next := gate.NewRun()
-			require.True(t, test.read(next))
-			clock.advance(ReloadReconcileGrace)
-			gate.reconcile()
-			next.Installed("job")
-			keys, collecting := consumer.state()
-			if !test.wantKey {
-				require.Empty(t, keys, "an advisory read does not keep the registration")
-				return
-			}
-			require.Equal(t, []string{"job"}, keys)
-			require.Equal(t, map[string]bool{"job": true}, collecting)
 		})
 	}
 }
@@ -327,8 +321,8 @@ func TestGateChecksJobsThatStopCollecting(t *testing.T) {
 	run := gate.NewRun()
 	checker := &recordingChecker{}
 	run.Bind(checker)
-	run.Wait("lost", unit("a"))
-	run.Wait("granted", unit("b"))
+	wait(run, "lost", unit("a"))
+	wait(run, "granted", unit("b"))
 	consumer.set("manual:b", true)
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -379,7 +373,7 @@ func TestGateWireUnit(t *testing.T) {
 	run := gate.NewRun()
 	u := unit("a")
 	u.Group = "g"
-	run.Wait("job", u)
+	wait(run, "job", u)
 	consumer.mu.Lock()
 	defer consumer.mu.Unlock()
 	require.Equal(t, ownership.Unit{
@@ -447,14 +441,14 @@ func TestGateDiagnosticsDoNotBlockOwnershipChanges(t *testing.T) {
 		"job registers on an uncoordinated unit": {
 			uncoordinated: func(t *testing.T, gate *Gate, run *Run, consumer *fakeConsumer) {
 				consumer.answer("manual:warn", true, ownership.StatusNoGroup)
-				go run.Wait("warn", unit("warn"))
+				go wait(run, "warn", unit("warn"))
 			},
 			warns: true,
 		},
 		"registered unit becomes uncoordinated": {
 			uncoordinated: func(t *testing.T, gate *Gate, run *Run, consumer *fakeConsumer) {
 				consumer.set("manual:warn", true)
-				require.True(t, run.Wait("warn", unit("warn")))
+				require.True(t, wait(run, "warn", unit("warn")))
 				consumer.answer("manual:warn", true, ownership.StatusNoGroup)
 				gate.OnChange("warn")
 			},
@@ -467,7 +461,10 @@ func TestGateDiagnosticsDoNotBlockOwnershipChanges(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			consumer := newFakeConsumer()
 			writer := newHeldWriter()
-			gate, err := NewWithConsumer("go.d", consumer, logger.NewWithWriter(writer))
+			gate, err := NewWithConsumer(Config{
+				PluginName: "go.d",
+				Log:        logger.NewWithWriter(writer),
+			}, consumer)
 			require.NoError(t, err)
 			ctx, cancel := context.WithCancel(t.Context())
 			done := make(chan struct{})
@@ -477,7 +474,7 @@ func TestGateDiagnosticsDoNotBlockOwnershipChanges(t *testing.T) {
 			checker := &recordingChecker{}
 			run.Bind(checker)
 			consumer.set("manual:lost", true)
-			require.True(t, run.Wait("lost", unit("lost")))
+			require.True(t, wait(run, "lost", unit("lost")))
 			run.Installed("lost")
 
 			test.uncoordinated(t, gate, run, consumer)

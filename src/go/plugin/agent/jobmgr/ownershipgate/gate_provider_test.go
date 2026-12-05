@@ -72,7 +72,7 @@ func TestGateFollowsProvider(t *testing.T) {
 		}, 10*time.Second, 10*time.Millisecond, "decision answer %s", want)
 	}
 
-	require.False(t, run.Wait("job", unit("a")), "no answer yet")
+	require.False(t, wait(run, "job", unit("a")), "no answer yet")
 	waitDecision(ownership.StatusStandby)
 	require.False(t, run.Collects("job", unit("a")))
 
@@ -162,8 +162,8 @@ func TestGateProviderLossFlowsPastHeldWarnings(t *testing.T) {
 	run := gate.NewRun()
 	checker := &recordingChecker{}
 	run.Bind(checker)
-	run.Wait("warn", unit("warn"))
-	run.Wait("lost", unit("lost"))
+	wait(run, "warn", unit("warn"))
+	wait(run, "lost", unit("lost"))
 	require.Eventually(t, func() bool {
 		return run.Decide("warn", unit("warn")) && run.Decide("lost", unit("lost"))
 	}, 10*time.Second, 5*time.Millisecond)

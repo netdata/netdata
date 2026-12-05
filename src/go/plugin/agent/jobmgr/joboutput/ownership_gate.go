@@ -26,20 +26,21 @@ const OwnershipDependencyKind = "ownership"
 // runtime only after the installing transaction read a collect decision, and
 // every way back to collecting is the activation wake. Keys are job IDs.
 //
-// Wait, Installed, Stopped and Remove run on the kernel, in the apply of the
-// transaction that commits the outcome. Collects and Granted may run on any
-// goroutine. Only Decide, the read made while preparing the installing
-// transaction, decides; it runs on the job's lane, so a later change is
-// handled by a check queued behind it on the same lane. Every other read is
-// a hint.
+// The gate holds a job's registration exactly while the job's record has a
+// claim: the candidate commit hook reconciles it with the claim nextClaim
+// derived. Reconcile, Wait, Installed and Stopped run on the kernel, in the
+// apply of the transaction that commits the outcome. Collects and Granted may
+// run on any goroutine. Only Decide, the read made while preparing the
+// installing transaction, decides; it runs on the job's lane, so a later
+// change is handled by a check queued behind it on the same lane. Every other
+// read is a hint.
 type OwnershipGate interface {
 	// Collects reports whether the job holds unit and its member collects
 	// it now. A job not registered with unit does not collect.
 	Collects(id string, unit ownershipunit.Unit) bool
-	// Decide is Collects for the deciding read; it also keeps the job's
-	// registration through reload reconciliation until the outcome applies.
+	// Decide is Collects for the deciding read.
 	Decide(id string, unit ownershipunit.Unit) bool
-	// Wait registers unit for the job and reports whether it collects now.
+	// Wait reports whether a job whose standby wait committed collects now.
 	Wait(id string, unit ownershipunit.Unit) bool
 	// Granted reports the decision of the job's registered unit.
 	Granted(id string) (collect, registered bool)
@@ -47,9 +48,16 @@ type OwnershipGate interface {
 	Installed(id string)
 	// Stopped records that the job's runtime is no longer installed.
 	Stopped(id string)
-	// Remove drops the job's registration; the unit is released when no
+	// Claim returns the job's registration: its unit, its claimant and
+	// whether it is dormant.
+	Claim(id string) (unit ownershipunit.Unit, claimant string, dormant, ok bool)
+	// Reconcile makes the job's registration hold unit for claimant. A held
+	// claim registers or moves the unit; a dormant one only keeps an existing
+	// registration of the unit until the gate's deadline for it.
+	Reconcile(id string, unit ownershipunit.Unit, claimant string, dormant bool)
+	// Release drops the job's registration; the unit is released when no
 	// other job holds it.
-	Remove(id string)
+	Release(id string)
 }
 
 // ownershipWaitMessage answers a restart whose rebuilt job waits for
@@ -162,6 +170,7 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 			Listed:        true,
 			AdmitWaiting:  true,
 			OwnershipWait: true,
+			Ownership:     sharedResolution(attempt.spec.work.Config, unit),
 		},
 		dcjc.scheduler.retries.now(),
 	)
@@ -191,6 +200,7 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 		return nil, err
 	}
 	gate := dcjc.ownershipGate()
+	// The commit registered unit; the wait only reads the decision.
 	wait := func() {
 		if !dcjc.scheduler.accepted.waitForOwnership(scope.ID, attempt.token) || gate == nil {
 			return
@@ -207,21 +217,18 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 	}, nil
 }
 
-// ownershipInstalled records the installed successor with the gate. An
-// unshared successor drops a registration left by its shared predecessor.
+// ownershipInstalled records an installed shared successor with the gate.
+// The installing commit already reconciled the job's claim: an unshared
+// successor released the unit of its shared predecessor.
 func (dcjc *DynCfgJobController) ownershipInstalled(id string, successor PreparedJob) func() {
 	gate := dcjc.ownershipGate()
 	if gate == nil || successor.state == nil {
 		return nil
 	}
-	_, shared := successor.state.constructed.OwnershipUnit()
-	return func() {
-		if shared {
-			gate.Installed(id)
-		} else {
-			gate.Remove(id)
-		}
+	if _, shared := successor.state.constructed.OwnershipUnit(); !shared {
+		return nil
 	}
+	return func() { gate.Installed(id) }
 }
 
 func (dcjc *DynCfgJobController) ownershipStopped(id string) func() {

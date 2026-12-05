@@ -173,6 +173,8 @@ type candidateOutcome struct {
 	AfterReady bool
 	// Listed supplies source-specific failed-stock removal policy.
 	Listed bool
+	// Ownership is what the outcome's build resolved about sharing.
+	Ownership ownershipResolution
 }
 
 type candidateEntry struct {
@@ -241,6 +243,9 @@ type candidateRecord struct {
 	sourceAdmissions map[string]candidateSourceAdmission
 	sourceChanges    map[string]candidateSourceAdmission
 	sourcesOwned     bool
+	// claim is the record's claim on its ownership unit, written only by
+	// nextClaim. The gate registration follows it.
+	claim *OwnershipClaim
 }
 
 type candidateDecision struct {
@@ -267,6 +272,8 @@ type candidateDelta struct {
 	before   *candidateRecord
 	after    *candidateRecord
 	Decision candidateDecision
+	// resolution is what the outcome's build resolved about sharing.
+	resolution ownershipResolution
 }
 
 // Finalize the effect from the prepared state, so revocation cannot leave an old
@@ -1120,6 +1127,7 @@ func (c *candidateController) prepareOutcome(name string, token candidateWorkTok
 		d.Decision.Ignored = true
 		return d, nil
 	}
+	d.resolution = outcome.Ownership
 	tentative := r.Proposal != nil && r.Proposal.Token == token
 	previousBinding := r.Binding
 	work := r.Active

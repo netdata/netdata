@@ -12,6 +12,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	secretresolver "github.com/netdata/netdata/go/plugins/plugin/agent/secrets/resolver"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 )
@@ -33,6 +34,30 @@ type autoDetectionFailure struct {
 	runtime            bool                             // Run startup failed after the incumbent was stopped
 	afterReady         bool                             // readiness occurred even if Running was not yet published
 	jobConfigLifecycle collectorapi.JobConfigLifecycleSnapshot
+	// built records the sharing of the constructed job that failed, so the
+	// failure still resolves its ownership claim.
+	built  bool
+	shared bool
+	unit   ownershipunit.Unit
+}
+
+// resolveOwnership records the sharing of the constructed job that failed.
+func (f *autoDetectionFailure) resolveOwnership(job ConstructedJob) {
+	f.unit, f.shared = job.OwnershipUnit()
+	f.built = true
+}
+
+// ownership is what the failed build resolved about sharing.
+func (f *autoDetectionFailure) ownership(config confgroup.Config) ownershipResolution {
+	if !f.built {
+		return ownershipResolution{}
+	}
+	return ownershipResolution{
+		known:  true,
+		shared: f.shared,
+		unit:   f.unit,
+		config: config,
+	}
 }
 
 // keepsFailedStockListed reports whether a failed plain stock job stays listed

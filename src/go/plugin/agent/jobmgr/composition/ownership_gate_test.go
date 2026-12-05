@@ -46,6 +46,7 @@ func TestOwnershipGateUnsharedJobIsInert(t *testing.T) {
 	require.Equal(t, 202, h.command([]string{gateExternal, "enable"}, ""))
 	h.waitGraph(dyncfg.StatusRunning)
 	require.Zero(t, h.consumer.setCount(), "an unshared job registers nothing")
+	require.Zero(t, h.check.reconciles.Load(), "an unshared job has no claim to reconcile")
 	_, registered := h.consumer.registered(gateJobID)
 	require.False(t, registered)
 	require.NotContains(t, h.statusFrames(), dyncfg.StatusStandby.String())

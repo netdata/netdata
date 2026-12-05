@@ -22,12 +22,14 @@ import (
 // job manager reserves it for shared jobs, named by job ID.
 const dependencyKind = "ownership"
 
-// ReloadReconcileGrace is how long after a run starts the gate keeps the
-// registrations of jobs the run has not shown yet. The Agent replays saved
-// configurations with no end marker and discovery has no completion signal,
-// so a fixed bound decides: equal to ownership.DefaultLease, below
-// ownership.NoAnswerGrace.
-const ReloadReconcileGrace = 30 * time.Second
+// DormantClaimGrace is how long a dormant claim keeps its unit: a claim no
+// known claimant collects, such as one carried across a reload until the new
+// run shows the job. The Agent replays saved configurations with no end
+// marker and discovery has no completion signal, so a fixed bound decides:
+// equal to ownership.DefaultLease, below ownership.NoAnswerGrace. The bound
+// counts from the claim's first dormant moment, so consecutive reloads do not
+// extend it.
+const DormantClaimGrace = 30 * time.Second
 
 // Consumer is the part of *ownership.Consumer the gate uses.
 type Consumer interface {
@@ -54,6 +56,8 @@ type Config struct {
 	RunDir    string
 	AuthToken uint64
 	Log       *logger.Logger
+	// Now is the gate's clock for claim deadlines; nil means time.Now.
+	Now func() time.Time
 }
 
 // Gate is the process-owned ownership gate of one plugin.
@@ -61,7 +65,6 @@ type Gate struct {
 	plugin   string
 	consumer Consumer
 	log      *logger.Logger
-	grace    time.Duration
 	now      func() time.Time
 	wake     chan struct{}
 
@@ -82,6 +85,8 @@ type subscription struct {
 
 type registration struct {
 	unit      ownershipunit.Unit
+	claimant  string
+	deadline  time.Time // zero while held; a dormant registration ends at it
 	installed bool
 	warned    ownership.Status // last uncoordinated answer reported at registration
 }
@@ -92,7 +97,7 @@ func New(cfg Config) (*Gate, error) {
 	if cfg.PluginName == "" {
 		return nil, errors.New("ownership gate: plugin name is required")
 	}
-	g := newGate(cfg.PluginName, nil, cfg.Log)
+	g := newGate(cfg, nil)
 	consumer, err := ownership.NewConsumer(ownership.ConsumerConfig{
 		RunDir:    cfg.RunDir,
 		AuthToken: cfg.AuthToken,
@@ -107,25 +112,28 @@ func New(cfg Config) (*Gate, error) {
 	return g, nil
 }
 
-// NewWithConsumer returns a gate around consumer. The consumer's OnChange
-// MUST call the returned gate's OnChange.
-func NewWithConsumer(pluginName string, consumer Consumer, log *logger.Logger) (*Gate, error) {
-	if pluginName == "" || consumer == nil {
+// NewWithConsumer returns a gate around consumer; cfg's provider fields are
+// not used. The consumer's OnChange MUST call the returned gate's OnChange.
+func NewWithConsumer(cfg Config, consumer Consumer) (*Gate, error) {
+	if cfg.PluginName == "" || consumer == nil {
 		return nil, errors.New("ownership gate: plugin name and consumer are required")
 	}
-	return newGate(pluginName, consumer, log), nil
+	return newGate(cfg, consumer), nil
 }
 
-func newGate(pluginName string, consumer Consumer, log *logger.Logger) *Gate {
+func newGate(cfg Config, consumer Consumer) *Gate {
+	log, now := cfg.Log, cfg.Now
 	if log == nil {
 		log = logger.New()
 	}
+	if now == nil {
+		now = time.Now
+	}
 	return &Gate{
-		plugin:   pluginName,
+		plugin:   cfg.PluginName,
 		consumer: consumer,
 		log:      log,
-		grace:    ReloadReconcileGrace,
-		now:      time.Now,
+		now:      now,
 		wake:     make(chan struct{}, 1),
 		jobs:     make(map[string]*registration),
 		dirty:    make(map[string]struct{}),
@@ -182,32 +190,36 @@ func (g *Gate) Run(ctx context.Context) {
 	timer := time.NewTimer(time.Hour)
 	defer timer.Stop()
 	for {
-		g.armReconcile(timer)
+		g.armExpiry(timer)
 		select {
 		case <-ctx.Done():
 			return
 		case <-g.wake:
 			g.drain(ctx)
 		case <-timer.C:
-			g.reconcile()
+			g.expire()
 		}
 	}
 }
 
 // NewRun binds a new run generation and makes it current. Runtimes of the
-// previous run are gone, so no registration is installed any more.
+// previous run are gone, so no registration is installed any more, and every
+// registration is carried: dormant until the new run's first commit for its
+// job, with the deadline it already had or one from now.
 func (g *Gate) NewRun() *Run {
 	run := &Run{
 		gate: g,
-		seen: make(map[string]struct{}),
 	}
 	g.mu.Lock()
-	run.started = g.now()
 	g.run = run
+	deadline := g.now().Add(DormantClaimGrace)
 	for id, r := range g.jobs {
 		if r.installed {
 			r.installed = false
 			g.consumer.SetCollecting(id, false)
+		}
+		if r.deadline.IsZero() {
+			r.deadline = deadline
 		}
 	}
 	g.mu.Unlock()
@@ -215,9 +227,30 @@ func (g *Gate) NewRun() *Run {
 	return run
 }
 
-func (g *Gate) armReconcile(timer *time.Timer) {
+// Claims returns the claims the gate holds, by job ID.
+func (g *Gate) Claims() map[string]Claim {
 	g.mu.Lock()
-	run := g.run
+	defer g.mu.Unlock()
+	claims := make(map[string]Claim, len(g.jobs))
+	for id, r := range g.jobs {
+		claims[id] = Claim{
+			Unit:     r.unit,
+			Claimant: r.claimant,
+			Deadline: r.deadline,
+		}
+	}
+	return claims
+}
+
+func (g *Gate) armExpiry(timer *time.Timer) {
+	g.mu.Lock()
+	var next time.Time
+	for _, r := range g.jobs {
+		if !r.deadline.IsZero() && (next.IsZero() || r.deadline.Before(next)) {
+			next = r.deadline
+		}
+	}
+	now := g.now()
 	g.mu.Unlock()
 	if !timer.Stop() {
 		select {
@@ -225,30 +258,25 @@ func (g *Gate) armReconcile(timer *time.Timer) {
 		default:
 		}
 	}
-	if run == nil || run.reconciled {
+	if next.IsZero() {
 		timer.Reset(time.Hour)
 		return
 	}
-	timer.Reset(max(run.started.Add(g.grace).Sub(g.now()), 0))
+	timer.Reset(max(next.Sub(now), 0))
 }
 
-// reconcile drops, once per run, the registrations of jobs the current run
-// has not shown within the grace: jobs a reload removed or made unshared.
-func (g *Gate) reconcile() {
+// expire releases every dormant registration past its deadline. The job's
+// record keeps its dormant claim, which reads as no claim from then on.
+func (g *Gate) expire() {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	run := g.run
-	if run == nil || run.reconciled || g.now().Before(run.started.Add(g.grace)) {
-		return
-	}
-	run.reconciled = true
-	for id := range g.jobs {
-		if _, ok := run.seen[id]; !ok {
+	now := g.now()
+	for id, r := range g.jobs {
+		if !r.deadline.IsZero() && !now.Before(r.deadline) {
 			delete(g.jobs, id)
 			g.consumer.Remove(id)
 		}
 	}
-	run.seen = nil
 }
 
 // drain checks every job whose decision may have changed. A job that does

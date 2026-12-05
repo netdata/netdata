@@ -933,6 +933,7 @@ func (pjc *preparedJobCandidate) run(
 		var failure *autoDetectionFailure
 		if errors.As(probeErr, &failure) {
 			failure.jobConfigLifecycle = candidate.jobConfigSnapshot
+			failure.resolveOwnership(candidate)
 			workerResult <- stagedJobResult{failure: failure}
 			return nil
 		}
@@ -945,6 +946,7 @@ func (pjc *preparedJobCandidate) run(
 		failure := autoDetectionFailureFor(candidate, withJobConfigFailure(stageErr, "functions", ""))
 		captureJobConfigLifecycle(&candidate)
 		failure.jobConfigLifecycle = candidate.jobConfigSnapshot
+		failure.resolveOwnership(candidate)
 		cleanupErr := cleanupConstructed(context.Background(), candidate)
 		if lifecycle.OwnershipRetained(stageErr) || cleanupErr != nil {
 			return joinRetainedCleanup(stageErr, cleanupErr)

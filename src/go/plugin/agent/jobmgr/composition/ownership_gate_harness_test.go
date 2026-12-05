@@ -17,6 +17,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/joboutput"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/ownershipgate"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -37,6 +38,7 @@ type gateFakeConsumer struct {
 	collecting map[string]bool
 	reports    map[string][]bool // every SetCollecting of a held key, in order
 	sets       int
+	removes    map[string]int // releases of a held key
 	// onDecision, when set, sees every decision read, outside the lock.
 	onDecision func(key string, d ownership.Decision)
 }
@@ -47,6 +49,7 @@ func newGateFakeConsumer() *gateFakeConsumer {
 		decisions:  make(map[string]ownership.Decision),
 		collecting: make(map[string]bool),
 		reports:    make(map[string][]bool),
+		removes:    make(map[string]int),
 	}
 }
 
@@ -82,8 +85,18 @@ func (f *gateFakeConsumer) SetCollecting(key string, collecting bool) {
 func (f *gateFakeConsumer) Remove(key string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if _, ok := f.keys[key]; ok {
+		f.removes[key]++
+	}
 	delete(f.keys, key)
 	delete(f.collecting, key)
+}
+
+// released counts the releases of the key's registration.
+func (f *gateFakeConsumer) released(key string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.removes[key]
 }
 
 func (f *gateFakeConsumer) Decision(key string) (ownership.Decision, bool) {
@@ -294,6 +307,8 @@ type gateHarness struct {
 	uid        atomic.Int64
 	runs       uint64
 	clock      int
+	clockGate  *gateClock
+	check      *checkingGate // the current run's checking gate; nil with a real consumer
 
 	invariantStop chan struct{}
 	invariantDone chan struct{}
@@ -303,10 +318,19 @@ type gateHarness struct {
 func newGateHarness(t testing.TB, configs ...confgroup.Config) *gateHarness {
 	t.Helper()
 	consumer := newGateFakeConsumer()
-	gate, err := ownershipgate.NewWithConsumer("go.d", consumer, nil)
+	clock := &gateClock{
+		now: time.Unix(1000, 0),
+	}
+	gate, err := ownershipgate.NewWithConsumer(ownershipgate.Config{
+		PluginName: "go.d",
+		Now:        clock.Now,
+	}, consumer)
 	require.NoError(t, err)
 	consumer.gate = gate
-	return startGateHarness(t, gate, consumer, configs...)
+	h := &gateHarness{
+		clockGate: clock,
+	}
+	return startGateHarnessWith(t, h, gate, consumer, configs...)
 }
 
 // startGateHarness runs gate and its first run generation. consumer is nil
@@ -318,13 +342,19 @@ func startGateHarness(
 	configs ...confgroup.Config,
 ) *gateHarness {
 	t.Helper()
-	h := &gateHarness{
-		t:        t,
-		consumer: consumer,
-		gate:     gate,
-		probe:    &gateProbe{},
-		output:   newProcessSynchronizedBuffer(),
-	}
+	return startGateHarnessWith(t, &gateHarness{}, gate, consumer, configs...)
+}
+
+func startGateHarnessWith(
+	t testing.TB,
+	h *gateHarness,
+	gate *ownershipgate.Gate,
+	consumer *gateFakeConsumer,
+	configs ...confgroup.Config,
+) *gateHarness {
+	t.Helper()
+	h.t, h.consumer, h.gate = t, consumer, gate
+	h.probe, h.output = &gateProbe{}, newProcessSynchronizedBuffer()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); gate.Run(ctx) }()
@@ -345,6 +375,16 @@ func (h *gateHarness) startRun(configs ...confgroup.Config) {
 		"test": {UpdateEvery: 1},
 	}
 	jobs.Ownership = h.gate
+	var check *checkingGate
+	if h.consumer != nil {
+		check = &checkingGate{
+			t: t,
+		}
+		jobs.wrapOwnership = func(run joboutput.OwnershipGate) joboutput.OwnershipGate {
+			check.OwnershipGate = run
+			return check
+		}
+	}
 	h.runs++
 	discovery := testRunDiscoveryServices(t, configs...)
 	discovery.BuildContext.Registry = jobs.Defaults
@@ -362,6 +402,11 @@ func (h *gateHarness) startRun(configs ...confgroup.Config) {
 		DependencySources: []DependencySource{h.gate},
 	})
 	require.NoError(t, err)
+	if check != nil {
+		check.records.Store(generation.dyncfg)
+		check.active.Store(true)
+		h.check = check
+	}
 	require.NoError(t, generation.start(context.Background()))
 	h.generation = generation
 	t.Cleanup(func() { h.stopRunOf(generation) })
@@ -371,6 +416,9 @@ func (h *gateHarness) startRun(configs ...confgroup.Config) {
 func (h *gateHarness) stopRunOf(generation *runGeneration) {
 	if h.generation == generation {
 		h.stopInvariant()
+		if h.check != nil {
+			h.check.active.Store(false)
+		}
 	}
 	generation.Stop()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -510,6 +558,7 @@ func (h *gateHarness) waitGraph(want dyncfg.Status) {
 	h.t.Helper()
 	require.Eventually(h.t, func() bool { return h.graphStatus() == want.String() }, 5*time.Second, time.Millisecond,
 		"graph status %q, want %q; output=%q", h.graphStatus(), want, h.output.String())
+	h.claimsAgree()
 }
 
 // statusFrames returns the published statuses of the job, in order.
@@ -539,6 +588,7 @@ func (h *gateHarness) waitPublished(want dyncfg.Status) {
 	h.t.Helper()
 	require.Eventually(h.t, func() bool { return h.lastStatus() == want.String() }, 5*time.Second, time.Millisecond,
 		"published %v, want %q", h.statusFrames(), want)
+	h.claimsAgree()
 }
 
 // waitPublishedSince waits until the job publishes want after the output
