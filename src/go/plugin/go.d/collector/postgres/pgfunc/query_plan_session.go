@@ -15,16 +15,22 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 // genericPlan is a statement's estimated generic plan and the session PostgreSQL planned it in.
 type genericPlan struct {
-	plan         *explain.Plan
-	version      int
-	planningRole string
-	path         searchPathSetting
-	schemas      string
+	plan    *explain.Plan
+	startup targetStartup
+	path    searchPathSetting
+	schemas string
+}
+
+// planSession is a private connection to the statement's database, inside its read-only plan transaction, whose route
+// readTargetStartup verified and whose search path holds only the system catalog schemas.
+type planSession struct {
+	conn    PlanConn
+	timeout functionTimeout
+	startup targetStartup
 }
 
 // planGeneric plans the statement on a private connection to its database, inside a read-only transaction. It
@@ -70,47 +76,49 @@ func (r *Router) planGeneric(
 	if _, err := conn.SimpleQuery(ctx, catalogSearchPathSQL); err != nil {
 		return nil, timeout.queryError(ctx, err, "failed to set the plan connection's catalog search path")
 	}
-	roleName, resp := authorizePlanRole(
-		ctx, conn, timeout, startup.version, r.cfg.Functions.QueryPlan.PlanAllStatements, stmt.roleOID)
+	session := &planSession{conn: conn, timeout: timeout, startup: startup}
+	roleName, resp := session.authorizeRole(ctx, r.cfg.Functions.QueryPlan.PlanAllStatements, stmt.roleOID)
 	if resp != nil {
 		return nil, resp
 	}
 	// The recorded role may have been renamed since listing. Use the name resolved from its OID.
 	stmt.roleName = roleName
-	path, resp := resolveSearchPath(ctx, conn, timeout, stmt, startup.version, startup.searchPath, startup.planningRole)
+	path, resp := session.searchPath(ctx, stmt)
 	if resp != nil {
 		return nil, resp
 	}
-	budget := timeout.duration.Milliseconds()
-	_, err = conn.Query(ctx, planTransactionSettingsSQL,
+	schemas, resp := session.configure(ctx, path)
+	if resp != nil {
+		return nil, resp
+	}
+	plan, resp := session.readPlan(ctx, stmt.planSQL)
+	if resp != nil {
+		return nil, resp
+	}
+	if resp := session.end(ctx); resp != nil {
+		return nil, resp
+	}
+	return &genericPlan{plan: plan, startup: startup, path: path, schemas: schemas}, nil
+}
+
+// configure sets the plan transaction's timeouts and the statement's search_path, and returns the schemas the
+// statement's names resolve in.
+func (s *planSession) configure(ctx context.Context, path searchPathSetting) (string, *funcapi.FunctionResponse) {
+	budget := s.timeout.duration.Milliseconds()
+	_, err := s.conn.Query(ctx, planTransactionSettingsSQL,
 		strconv.FormatInt(max(budget, 1), 10), strconv.FormatInt(max(budget/2, 1), 10), path.value)
 	if err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to configure the plan session")
+		return "", s.timeout.queryError(ctx, err, "failed to configure the plan session")
 	}
 
-	schemas, err := conn.QueryRow(ctx, effectiveSchemasSQL)
+	schemas, err := s.conn.QueryRow(ctx, effectiveSchemasSQL)
 	if err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to read the plan session's effective schemas")
+		return "", s.timeout.queryError(ctx, err, "failed to read the plan session's effective schemas")
 	}
 	if len(schemas) != 1 || schemas[0] == "" {
-		return nil, funcapi.InternalErrorResponse("could not determine the plan session's effective schemas")
+		return "", funcapi.InternalErrorResponse("could not determine the plan session's effective schemas")
 	}
-
-	plan, resp := readExplainPlan(ctx, conn, timeout, startup.version, stmt.planSQL)
-	if resp != nil {
-		return nil, resp
-	}
-	if resp := endPlanTransaction(ctx, conn, timeout, startup.version); resp != nil {
-		return nil, resp
-	}
-	generic := &genericPlan{
-		plan:         plan,
-		version:      startup.version,
-		planningRole: startup.planningRole,
-		path:         path,
-		schemas:      schemas[0],
-	}
-	return generic, nil
+	return schemas[0], nil
 }
 
 type targetStartup struct {
@@ -166,25 +174,69 @@ func readTargetStartup(
 	return startup, nil
 }
 
-// readExplainPlan asks PostgreSQL for one generic plan and checks it before any rows are rendered.
+// An unverifiable target is unavailable. Preserve the shared cancellation and timeout responses.
+func (t functionTimeout) verificationError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
+	resp := t.queryError(ctx, err, format, args...)
+	if resp.Status == 500 {
+		resp.Status = 503
+	}
+	return resp
+}
+
+// A transaction pooler may acquire the real backend only when it receives BEGIN.
+func (t functionTimeout) targetAcquisitionError(ctx context.Context, err error, database, operation string) *funcapi.FunctionResponse {
+	cause := err
+	var connectErr *pgconn.ConnectError
+	if errors.As(err, &connectErr) {
+		// pgx joins failed endpoint attempts in order. Classify the last and keep the full diagnostic.
+		var attempts interface{ Unwrap() []error }
+		if errors.As(connectErr.Unwrap(), &attempts) {
+			if all := attempts.Unwrap(); len(all) > 0 {
+				cause = all[len(all)-1]
+			}
+		}
+	}
+	if resp := t.interruption(ctx, cause); resp != nil {
+		return resp
+	}
+	var pgErr *pgconn.PgError
+	if errors.As(cause, &pgErr) && pgErr.Code == sqlStateTooManyConnections {
+		return funcapi.ErrorResponse(503, "the server refused a connection to database %q because of a "+
+			"connection limit; a query plan needs one connection besides the metrics connection", database)
+	}
+	return funcapi.InternalErrorResponse("%s %q: %v", operation, database, err)
+}
+
+// SQLSTATE codes a plan request maps to its own statuses.
+const (
+	sqlStateTooManyConnections           = "53300"
+	sqlStateLockNotAvailable             = "55P03"
+	sqlStateUnknownDatabase              = "3D000"
+	sqlStateInsufficientPrivilege        = "42501"
+	sqlStateInvalidSchemaName            = "3F000"
+	sqlStateWrongObjectType              = "42809"
+	sqlStateCharacterNotInRepertoire     = "22021"
+	sqlStateUntranslatableCharacter      = "22P05"
+	sqlStateObjectNotInPrerequisiteState = "55000"
+)
+
+// readPlan asks PostgreSQL for one generic plan and checks it before any rows are rendered.
 // GENERIC_PLAN needs the simple protocol, which can run multiple statements. First use the extended
 // protocol to require a single statement: parse PREPARE on PostgreSQL 16+, or run PREPARE on 12–15.
-func readExplainPlan(
-	ctx context.Context, conn PlanConn, timeout functionTimeout, version int, statementSQL string,
-) (*explain.Plan, *funcapi.FunctionResponse) {
+func (s *planSession) readPlan(ctx context.Context, statementSQL string) (*explain.Plan, *funcapi.FunctionResponse) {
 	prepare := "PREPARE " + preparedPlanName + " AS " + statementSQL
 	var out []string
 	var err error
-	if version >= pgVersion16 {
-		if err := conn.Parse(ctx, prepare); err != nil {
-			return nil, planError(ctx, timeout, err, "failed to parse the statement")
+	if s.startup.version >= pgVersion16 {
+		if err := s.conn.Parse(ctx, prepare); err != nil {
+			return nil, planError(ctx, s.timeout, err, "failed to parse the statement")
 		}
-		out, err = conn.SimpleQuery(ctx, "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) "+statementSQL)
+		out, err = s.conn.SimpleQuery(ctx, "EXPLAIN (GENERIC_PLAN, FORMAT JSON, VERBOSE, SETTINGS) "+statementSQL)
 	} else {
-		out, err = explainPrepared(ctx, conn, prepare)
+		out, err = explainPrepared(ctx, s.conn, prepare)
 	}
 	if err != nil {
-		return nil, planError(ctx, timeout, err, "failed to plan the statement")
+		return nil, planError(ctx, s.timeout, err, "failed to plan the statement")
 	}
 	if len(out) != 1 {
 		return nil, funcapi.InternalErrorResponse("EXPLAIN returned %d rows, want 1", len(out))
@@ -193,22 +245,23 @@ func readExplainPlan(
 	if err != nil {
 		return nil, funcapi.InternalErrorResponse("%v", err)
 	}
-	if reason := planRefusal(plan.Inspect(), version); reason != "" {
-		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reason)
+	if reason := planRefusal(plan.Inspect(), s.startup.version); reason != "" {
+		return nil, notExplainedResponse(reason)
 	}
 	return plan, nil
 }
 
-func endPlanTransaction(ctx context.Context, conn PlanConn, timeout functionTimeout, version int) *funcapi.FunctionResponse {
+// end ends the plan transaction.
+func (s *planSession) end(ctx context.Context) *funcapi.FunctionResponse {
 	// A transaction pooler can release the backend as soon as ROLLBACK succeeds.
 	// Remove the named SQL statement while still pinned. Native EXPLAIN uses an unnamed protocol statement.
-	if version < pgVersion16 {
-		if _, err := conn.SimpleQuery(ctx, "DEALLOCATE "+preparedPlanName); err != nil {
-			return timeout.queryError(ctx, err, "deallocating the plan statement")
+	if s.startup.version < pgVersion16 {
+		if _, err := s.conn.SimpleQuery(ctx, "DEALLOCATE "+preparedPlanName); err != nil {
+			return s.timeout.queryError(ctx, err, "deallocating the plan statement")
 		}
 	}
-	if _, err := conn.SimpleQuery(ctx, "ROLLBACK"); err != nil {
-		return timeout.queryError(ctx, err, "ending the plan transaction")
+	if _, err := s.conn.SimpleQuery(ctx, "ROLLBACK"); err != nil {
+		return s.timeout.queryError(ctx, err, "ending the plan transaction")
 	}
 	return nil
 }
@@ -280,43 +333,6 @@ func planError(
 		return funcapi.ErrorResponse(400, "PostgreSQL cannot plan the statement from its text: %s", pgErr.Message)
 	}
 	return timeout.queryError(ctx, err, format, args...)
-}
-
-// planHelp describes the plan: what it is, the statement, and what it was planned with.
-func planHelp(version int, stmt *viewStatement, planningRole string, path searchPathSetting, schemas string, plan *explain.Plan) string {
-	route := "EXPLAIN (GENERIC_PLAN)"
-	if version < pgVersion16 {
-		route = "PREPARE with plan_cache_mode = force_generic_plan"
-	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "%s For placeholders such as $1, PostgreSQL infers the type from the recorded SQL. "+
-		"A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index. "+
-		"Planned with %s on PostgreSQL %d.\n\n", genericPlanHelp, route, version/10000)
-	value := path.value
-	if value == "" {
-		value = "(empty)"
-	}
-	fmt.Fprintf(&b, "Database: %s. Recorded role: %s. Planning role: %s. search_path: %s. Source: %s. Effective schemas: %s.\n",
-		orUnknown(stmt.database), orUnknown(stmt.roleName), planningRole, value, path.source, schemas)
-	b.WriteString("The search path uses current defaults. The statistics view omits application-session overrides. Row-level security and other planner settings follow the planning session.\n")
-
-	// The plan session sets plan_cache_mode and search_path itself; the route and the line above name them.
-	var settings []string
-	for key, value := range plan.Settings() {
-		if key != "plan_cache_mode" && key != "search_path" {
-			settings = append(settings, key+" = "+value)
-		}
-	}
-	if len(settings) > 0 {
-		slices.Sort(settings)
-		fmt.Fprintf(&b, "Planner settings that differ from their defaults: %s.\n", strings.Join(settings, ", "))
-	}
-	if stmt.squashedList {
-		b.WriteString("pg_stat_statements merged a list of constants into one placeholder, so this is the plan " +
-			"for a one-element list.\n")
-	}
-	fmt.Fprintf(&b, "\nStatement: %s", strmutil.TruncateText(stmt.text, maxQueryTextLength))
-	return b.String()
 }
 
 // StartupMessage uses the catalog bytes of datname, even when the client reads SQL results in UTF8.

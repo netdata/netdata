@@ -4,8 +4,6 @@ package explain
 
 import (
 	"encoding/json"
-	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 
@@ -13,17 +11,10 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func readPlanFixture(t *testing.T, name string) string {
-	t.Helper()
-	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "query_plan", name))
-	require.NoError(t, err)
-	return string(data)
-}
-
 // The recorded_pgsm24_* fixtures are pg_stat_monitor 2.4 query_plan values from Percona PostgreSQL 17. The
 // recorded_costs and recorded_analyze fixtures are PostgreSQL 17 text EXPLAIN output in the form Aurora captures with
 // aurora_stat_plans.with_costs (the default) and with_analyze.
-func TestParseTextPlan(t *testing.T) {
+func TestParseText(t *testing.T) {
 	tests := map[string]struct {
 		fixture string
 		want    []Row
@@ -103,11 +94,11 @@ func TestParseTextPlan(t *testing.T) {
 			fixture: "recorded_costs.txt",
 			want: []Row{
 				{ID: 1, Node: "Update on p3_orders  (cost=0.29..8.47 rows=0 width=0)", NodeType: "Update",
-					Relation: "p3_orders", StartupCost: 0.29, TotalCost: 8.47, Rows: "0", Estimated: true},
+					Relation: "p3_orders", StartupCost: 0.29, TotalCost: 8.47, PlanRows: "0", Estimated: true},
 				{ID: 2, Parent: 1, Depth: 1,
 					Node:     "  ->  Index Scan using p3_orders_customer on p3_orders  (cost=0.29..8.47 rows=2 width=38)",
 					NodeType: "Index Scan", Index: "p3_orders_customer", Relation: "p3_orders",
-					StartupCost: 0.29, TotalCost: 8.47, Rows: "2", Width: 38, Estimated: true,
+					StartupCost: 0.29, TotalCost: 8.47, PlanRows: "2", Width: 38, Estimated: true,
 					Conditions: "Index Cond: (customer = 76)"},
 			},
 		},
@@ -121,14 +112,14 @@ func TestParseTextPlan(t *testing.T) {
 					Relation:    "p3_orders",
 					StartupCost: 0.29,
 					TotalCost:   8.47,
-					Rows:        "0",
+					PlanRows:    "0",
 					Estimated:   true,
 					Details:     "Actual: time=0.031..0.031 rows=0 loops=1; Planning Time: 0.046 ms; Execution Time: 0.056 ms",
 				},
 				{ID: 2, Parent: 1, Depth: 1,
 					Node:     "  ->  Index Scan using p3_orders_customer on p3_orders  (cost=0.29..8.47 rows=2 width=38) (actual time=0.021..0.021 rows=0 loops=1)",
 					NodeType: "Index Scan", Index: "p3_orders_customer", Relation: "p3_orders",
-					StartupCost: 0.29, TotalCost: 8.47, Rows: "2", Width: 38, Estimated: true,
+					StartupCost: 0.29, TotalCost: 8.47, PlanRows: "2", Width: 38, Estimated: true,
 					Details: "Actual: time=0.021..0.021 rows=0 loops=1", Conditions: "Index Cond: (customer = 76)"},
 			},
 		},
@@ -140,7 +131,7 @@ func TestParseTextPlan(t *testing.T) {
 	}
 }
 
-func TestParseTextPlan_CutPlan(t *testing.T) {
+func TestParseText_CutPlan(t *testing.T) {
 	text := readPlanFixture(t, "recorded_pgsm24_cut.txt")
 	require.Len(t, text, PgsmPlanTextLimit)
 
@@ -159,7 +150,7 @@ func TestParseTextPlan_CutPlan(t *testing.T) {
 	}}, rows[len(rows)-1:])
 }
 
-func TestParseTextPlan_Robustness(t *testing.T) {
+func TestParseText_Robustness(t *testing.T) {
 	tests := map[string]struct {
 		text string
 		want []Row
@@ -182,14 +173,14 @@ func TestParseTextPlan_Robustness(t *testing.T) {
 		"verbose output and never executed": {
 			text: "Seq Scan on public.t  (cost=0.00..1.00 rows=10 width=4) (never executed)\n  Output: id\n",
 			want: []Row{{ID: 1, Node: "Seq Scan on public.t  (cost=0.00..1.00 rows=10 width=4) (never executed)",
-				NodeType: "Seq Scan", Relation: "public.t", StartupCost: 0, TotalCost: 1, Rows: json.Number("10"), Width: 4,
+				NodeType: "Seq Scan", Relation: "public.t", StartupCost: 0, TotalCost: 1, PlanRows: json.Number("10"), Width: 4,
 				Estimated: true, Details: "Actual: never executed", Output: "id"}},
 		},
 		"suffix markers inside a quoted name": {
 			text: "Seq Scan on \"t (actual rows=5 loops=1)\"  (cost=0.00..1.00 rows=10 width=4)\n",
 			want: []Row{{ID: 1, Node: `Seq Scan on "t (actual rows=5 loops=1)"  (cost=0.00..1.00 rows=10 width=4)`,
 				NodeType: "Seq Scan", Relation: "t (actual rows=5 loops=1)", StartupCost: 0, TotalCost: 1,
-				Rows: json.Number("10"), Width: 4, Estimated: true}},
+				PlanRows: json.Number("10"), Width: 4, Estimated: true}},
 		},
 		"measurements without costs": {
 			text: "Hash Join (actual time=0.020..0.031 rows=2 loops=1)\n" +
@@ -212,7 +203,7 @@ func TestParseTextPlan_Robustness(t *testing.T) {
 	}
 }
 
-func TestParseTextPlan_QuotedNewlines(t *testing.T) {
+func TestParseText_QuotedNewlines(t *testing.T) {
 	tests := map[string]string{
 		"literal with doubled quote":           "'it''s quoted\n  ->  Seq Scan on false_node\n  after list'",
 		"escaped quote in escape string":       "E'it\\'s quoted\n  ->  Seq Scan on false_node\n  after list'",
@@ -232,7 +223,7 @@ func TestParseTextPlan_QuotedNewlines(t *testing.T) {
 	}
 }
 
-func TestParseTextPlan_CutQuotedValue(t *testing.T) {
+func TestParseText_CutQuotedValue(t *testing.T) {
 	text := "Append\n  Filter: ('unfinished\n  ->  Seq Scan on false_node"
 	rows := ParseText(text)
 	require.Len(t, rows, 1)
@@ -242,10 +233,10 @@ func TestParseTextPlan_CutQuotedValue(t *testing.T) {
 	rows = ParseText(text)
 	require.Len(t, rows, 1)
 	assert.Equal(t, `first "`, rows[0].Relation)
-	assert.Equal(t, `"first """`, rows[0].label.object)
+	assert.Equal(t, `"first """`, rows[0].identity.object)
 }
 
-func TestParseTextPlan_QuotedProperties(t *testing.T) {
+func TestParseText_QuotedProperties(t *testing.T) {
 	column := "\"it\"\"s quoted\n  ->  Seq Scan on false_node\n  still quoted\""
 	text := "HashAggregate\n  Output: " + column + "\n  Group Key: " + column + "\n  ->  Seq Scan on real_node\n"
 	rows := ParseText(text)
@@ -262,7 +253,7 @@ func TestParseTextPlan_QuotedProperties(t *testing.T) {
 	assert.Equal(t, "Result", rows[1].NodeType)
 }
 
-func TestParseTextPlan_RawDetails(t *testing.T) {
+func TestParseText_RawDetails(t *testing.T) {
 	text := "Insert on supplier\n  Conflict Resolution: NOTHING\n" +
 		"  Conflict Arbiter Indexes: supplier's_pkey\n  ->  Result\n"
 
@@ -279,7 +270,7 @@ func TestParseTextPlan_RawDetails(t *testing.T) {
 	assert.Equal(t, "t", rows[1].Relation)
 }
 
-func TestParseTextPlan_CTERawName(t *testing.T) {
+func TestParseText_CTERawName(t *testing.T) {
 	text := "Result\n  CTE Sales Filter: sales' forecast\n    ->  Seq Scan on t"
 	rows := ParseText(text)
 	require.Len(t, rows, 2)
@@ -289,10 +280,10 @@ func TestParseTextPlan_CTERawName(t *testing.T) {
 	text = "\n  \nCTE Scan on \"" + name + "\"\n"
 	rows = ParseText(text)
 	require.Len(t, rows, 1)
-	assert.Equal(t, name, rows[0].label.alias)
+	assert.Equal(t, name, rows[0].identity.alias)
 }
 
-func TestParseTextPlan_MultilineCTEHeader(t *testing.T) {
+func TestParseText_MultilineCTEHeader(t *testing.T) {
 	// PostgreSQL prints the materialized CTE's name raw in the header and quoted in the scan.
 	for _, name := range []string{"sales\nforecast", "\nforecast"} {
 		text := "Seq Scan on fp_outer\n  Filter: (id > (InitPlan 2).col1)\n  InitPlan 2\n" +
@@ -305,7 +296,7 @@ func TestParseTextPlan_MultilineCTEHeader(t *testing.T) {
 			assert.Equal(t, "CTE "+name, rows[2].Relationship)
 			assert.Equal(t, rows[1].ID, rows[3].Parent)
 			assert.Empty(t, rows[3].Relationship)
-			assert.Equal(t, name, rows[3].label.alias)
+			assert.Equal(t, name, rows[3].identity.alias)
 		}
 	}
 
@@ -361,12 +352,4 @@ func TestTextPlanTarget(t *testing.T) {
 			assert.Equal(t, []string{tc.name, tc.index, tc.relationName}, []string{label.name, gotIndex, gotRelation})
 		})
 	}
-}
-
-func assertPlanTableRows(t *testing.T, want, got []Row) {
-	t.Helper()
-	for i := range got {
-		got[i].label = planLabel{}
-	}
-	assert.Equal(t, want, got)
 }

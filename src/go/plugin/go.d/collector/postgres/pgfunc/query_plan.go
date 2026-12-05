@@ -4,10 +4,12 @@ package pgfunc
 
 import (
 	"context"
-	"database/sql"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 const (
@@ -86,10 +88,8 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 		}
 	}
 
+	// The Functions controller runs the request under MethodTimeout; the timeout here names it in error messages.
 	timeout := f.router.cfg.queryPlanTimeout()
-	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
-	defer cancel()
-
 	request, resp := f.resolveRequest(ctx, timeout, req.Info, rowID, choice)
 	if resp != nil {
 		return resp
@@ -110,6 +110,18 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 	return resp
 }
 
+// queryPlanRequest holds the ranked previews and, for a data request, the statement and the plan to show.
+type queryPlanRequest struct {
+	options           []funcapi.ParamOption
+	statement         *viewStatement
+	sharedMetricsConn bool
+
+	recorder planRecorder
+	choice   string                // the plan selector value
+	plans    []recordedPlanSummary // the statement's recorded plans
+	recorded *recordedPlanSummary  // the recorded plan to show; nil to explain the statement
+}
+
 // resolveRequest reads the server version, the statement selector and, for a data request, the requested
 // statement and its recorded plans. It releases its connection before returning, so a plan request holds one
 // connection at a time.
@@ -120,23 +132,23 @@ func (f *funcQueryPlan) resolveRequest(
 	rowID string,
 	choice string,
 ) (*queryPlanRequest, *funcapi.FunctionResponse) {
-	read, resp := f.router.beginStatsRead(ctx, timeout)
+	conn, sharedMetricsConn, resp := f.router.conn(ctx, timeout)
 	if resp != nil {
 		return nil, resp
 	}
-	defer read.close()
-	reader, resp := f.router.openListingReader(ctx, read.tx, timeout, groupByRowID)
+	reader, resp := f.router.openStatsViewReader(ctx, conn, sharedMetricsConn, timeout, groupByRowID)
 	if resp != nil {
 		return nil, resp
 	}
+	defer reader.close()
 
 	listed, err := reader.rankedStatements(ctx, f.router.cfg.topQueriesLimit())
 	if err != nil {
-		return nil, reader.readError(ctx, timeout, err, "failed to list statements")
+		return nil, reader.readError(ctx, err, "failed to list statements")
 	}
 	request := &queryPlanRequest{
 		options:           make([]funcapi.ParamOption, len(listed)),
-		sharedMetricsConn: read.sharedMetricsConn,
+		sharedMetricsConn: reader.sharedMetricsConn,
 		recorder:          reader.recorded,
 	}
 	for i, stmt := range listed {
@@ -145,41 +157,19 @@ func (f *funcQueryPlan) resolveRequest(
 	if info {
 		return request, nil
 	}
-	filter := selectionRule{acceptRecorded: choice != planChoiceGeneric}
+	rule := selectionRule{acceptRecorded: choice != planChoiceGeneric}
 	if rowID != "" {
-		request.statement, resp = reader.requestedStatement(ctx, timeout, listed, rowID)
+		request.statement, resp = reader.requestedStatement(ctx, listed, rowID)
 	} else {
-		request.statement, resp = reader.firstEligibleStatement(ctx, timeout, listed, request.options, filter)
+		request.statement, resp = reader.firstEligibleStatement(ctx, listed, request.options, rule)
 	}
 	if resp != nil {
 		return nil, resp
 	}
-	if resp := reader.choosePlan(ctx, timeout, request, choice, f.router.cfg.topQueriesLimit()); resp != nil {
+	if resp := reader.choosePlan(ctx, request, choice, f.router.cfg.topQueriesLimit()); resp != nil {
 		return nil, resp
 	}
 	return request, nil
-}
-
-// openListingReader checks the listing server of a statistics read and opens a reader of its statistics view.
-func (r *Router) openListingReader(
-	ctx context.Context,
-	tx *sql.Tx,
-	timeout functionTimeout,
-	grouping statementGrouping,
-) (*statsViewReader, *funcapi.FunctionResponse) {
-	var version int
-	var encoding string
-	err := tx.QueryRowContext(ctx, `SELECT current_setting('server_version_num'), current_setting('server_encoding')`).Scan(&version, &encoding)
-	if err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to read the listing server version and encoding")
-	}
-	if resp := unsupportedPlanVersion(version); resp != nil {
-		return nil, resp
-	}
-	if encoding == "SQL_ASCII" {
-		return nil, funcapi.UnavailableResponse("Query Plan requires a listing database with a declared character encoding. The listing database uses SQL_ASCII.")
-	}
-	return r.openStatsViewReader(ctx, tx, timeout, version, grouping)
 }
 
 func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {
@@ -201,12 +191,43 @@ func (f *funcQueryPlan) genericPlanResponse(
 	if resp != nil {
 		return resp
 	}
-	cs := planColumnSet()
-	return &funcapi.FunctionResponse{
-		Status:            200,
-		Help:              planHelp(generic.version, stmt, generic.planningRole, generic.path, generic.schemas, generic.plan),
-		Columns:           cs.BuildColumns(),
-		Data:              planData(generic.plan.Rows()),
-		DefaultSortColumn: "rowId",
+	return planTableResponse(generic.help(stmt), generic.plan.Rows())
+}
+
+// help describes the plan: what it is, the statement, and what it was planned with.
+func (g *genericPlan) help(stmt *viewStatement) string {
+	version := g.startup.version
+	route := "EXPLAIN (GENERIC_PLAN)"
+	if version < pgVersion16 {
+		route = "PREPARE with plan_cache_mode = force_generic_plan"
 	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s For placeholders such as $1, PostgreSQL infers the type from the recorded SQL. "+
+		"A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index. "+
+		"Planned with %s on PostgreSQL %d.\n\n", genericPlanHelp, route, version/10000)
+	value := g.path.value
+	if value == "" {
+		value = "(empty)"
+	}
+	fmt.Fprintf(&b, "Database: %s. Recorded role: %s. Planning role: %s. search_path: %s. Source: %s. Effective schemas: %s.\n",
+		orUnknown(stmt.database), orUnknown(stmt.roleName), g.startup.planningRole, value, g.path.source, g.schemas)
+	b.WriteString("The search path uses current defaults. The statistics view omits application-session overrides. Row-level security and other planner settings follow the planning session.\n")
+
+	// The plan session sets plan_cache_mode and search_path itself; the route and the line above name them.
+	var settings []string
+	for key, value := range g.plan.Settings() {
+		if key != "plan_cache_mode" && key != "search_path" {
+			settings = append(settings, key+" = "+value)
+		}
+	}
+	if len(settings) > 0 {
+		slices.Sort(settings)
+		fmt.Fprintf(&b, "Planner settings that differ from their defaults: %s.\n", strings.Join(settings, ", "))
+	}
+	if stmt.squashedList {
+		b.WriteString("pg_stat_statements merged a list of constants into one placeholder, so this is the plan " +
+			"for a one-element list.\n")
+	}
+	fmt.Fprintf(&b, "\nStatement: %s", strmutil.TruncateText(stmt.text, maxQueryTextLength))
+	return b.String()
 }

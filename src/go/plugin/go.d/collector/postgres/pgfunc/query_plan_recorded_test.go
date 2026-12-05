@@ -66,20 +66,9 @@ func (pt *planTest) expectRecordedPlans(sourcePattern, rowID, requested string) 
 }
 
 func (pt *planTest) expectPgsmListing(stmts ...providerStatement) {
-	pt.expectVersion("170002")
-	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
-	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).
-		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+	pt.expectPgsmProvider()
 	pt.expectRankedRead(500).WillReturnRows(statementRows(stmts...)).RowsWillBeClosed()
 }
-
-func pgsmStatement(text string, recordedPlans int) providerStatement {
-	stmt := shopStatement(`[16384, 10, -42, true, "app", "10.0.0.1"]`, text)
-	stmt.recordedPlans = recordedPlans
-	return stmt
-}
-
-var seenAt = time.Date(2026, 12, 4, 10, 20, 0, 0, time.UTC)
 
 func planOptionIDs(t *testing.T, resp *funcapi.FunctionResponse) (ids []string, defaults []string) {
 	t.Helper()

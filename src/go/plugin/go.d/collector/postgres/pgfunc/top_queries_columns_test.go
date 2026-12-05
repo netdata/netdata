@@ -42,47 +42,10 @@ func TestTopQueriesColumns_HasValidMetadata(t *testing.T) {
 		}
 
 		// Sort options must have labels
-		if col.IsSortOption {
-			assert.NotEmpty(t, col.SortLabel, "sort option column %s must have SortLabel", col.Name)
+		if col.sortOpt {
+			assert.NotEmpty(t, col.sortLbl, "sort option column %s must have SortLabel", col.Name)
 		}
 	}
-}
-
-func TestTopQueriesColumnSet_BuildColumns(t *testing.T) {
-	cols := []statementColumn{
-		{ColumnMeta: funcapi.ColumnMeta{Name: "queryid", Tooltip: "Query ID", Type: funcapi.FieldTypeString, Visible: false, UniqueKey: true, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sortable: true}},
-		{ColumnMeta: funcapi.ColumnMeta{Name: "query", Tooltip: "Query", Type: funcapi.FieldTypeString, Visible: true, Sticky: true, FullWidth: true, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Summary: funcapi.FieldSummaryCount, Filter: funcapi.FieldFilterMultiselect, Sortable: true}},
-		{ColumnMeta: funcapi.ColumnMeta{Name: "totalTime", Tooltip: "Total Time", Type: funcapi.FieldTypeDuration, Units: "seconds", Visible: true, Transform: funcapi.FieldTransformDuration, DecimalPoints: 2, Sort: funcapi.FieldSortDescending, Summary: funcapi.FieldSummarySum, Filter: funcapi.FieldFilterRange, Sortable: true}},
-	}
-
-	cs := topQueriesColumnSet(cols)
-	columns := cs.BuildColumns()
-
-	// Verify column count
-	assert.Len(t, columns, 3)
-
-	// Verify queryid column
-	queryidCol := columns["queryid"].(map[string]any)
-	assert.Equal(t, "Query ID", queryidCol["name"])
-	assert.Equal(t, "string", queryidCol["type"])
-	assert.True(t, queryidCol["unique_key"].(bool))
-	assert.False(t, queryidCol["visible"].(bool))
-	assert.Equal(t, 0, queryidCol["index"])
-
-	// Verify query column
-	queryCol := columns["query"].(map[string]any)
-	assert.Equal(t, "Query", queryCol["name"])
-	assert.True(t, queryCol["sticky"].(bool))
-	assert.True(t, queryCol["full_width"].(bool))
-	assert.Equal(t, 1, queryCol["index"])
-
-	// Verify totalTime column
-	totalTimeCol := columns["totalTime"].(map[string]any)
-	assert.Equal(t, "Total Time", totalTimeCol["name"])
-	assert.Equal(t, "duration", totalTimeCol["type"])
-	assert.Equal(t, "seconds", totalTimeCol["units"])
-	assert.Equal(t, "bar", totalTimeCol["visualization"]) // duration uses bar
-	assert.Equal(t, 2, totalTimeCol["index"])
 }
 
 func TestTopQueriesColumns_Derivation(t *testing.T) {
@@ -95,6 +58,7 @@ func TestTopQueriesColumns_Derivation(t *testing.T) {
 		}
 	}
 	assert.Equal(t, []string{"rowId"}, uniqueKeys, "exactly one unique key column")
+	assert.Len(t, names, len(topQueriesColumns), "column names are unique")
 
 	for _, col := range topQueriesColumns {
 		switch col.agg {

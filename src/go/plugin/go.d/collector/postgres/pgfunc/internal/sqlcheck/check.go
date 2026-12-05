@@ -36,10 +36,6 @@ const (
 	RefusalNotRead                     // not a SELECT, VALUES, TABLE or WITH statement
 )
 
-// squashedListComment is how pg_stat_statements 1.12 (PostgreSQL 18) writes a list of constants it squashed into
-// one placeholder.
-const squashedListComment = "/*, ... */"
-
 // Check classifies a complete statement text.
 func Check(ctx context.Context, text string) (Result, error) {
 	return classifyStatement(ctx, text, false)
@@ -59,7 +55,7 @@ func CheckPrefix(ctx context.Context, text string) (command string, refusal Refu
 
 func classifyStatement(ctx context.Context, text string, prefix bool) (Result, error) {
 	c := statementClassifier{
-		Result: Result{Text: text},
+		result: Result{Text: text},
 		scanner: statementScanner{
 			ctx:    ctx,
 			text:   text,
@@ -73,12 +69,12 @@ func classifyStatement(ctx context.Context, text string, prefix bool) (Result, e
 	if c.scanner.unreadable && !prefix {
 		return Result{Text: text, Refusal: RefusalUnreadable}, nil
 	}
-	c.SquashedList = c.scanner.squashedList
-	return c.Result, nil
+	c.result.SquashedList = c.scanner.squashedList
+	return c.result, nil
 }
 
 type statementClassifier struct {
-	Result
+	result            Result
 	scanner           statementScanner
 	current           token
 	depth             int
@@ -91,10 +87,10 @@ type statementClassifier struct {
 func (c *statementClassifier) run() {
 	c.advance()
 	c.openParens()
-	c.Command = c.current.command()
+	c.result.Command = c.current.command()
 	if c.current.kind == tokenEnd {
-		if !c.scanner.prefix && c.Refusal == RefusalNone {
-			c.Refusal = RefusalNotRead
+		if !c.scanner.prefix && c.result.Refusal == RefusalNone {
+			c.result.Refusal = RefusalNotRead
 		}
 		return
 	}
@@ -102,11 +98,11 @@ func (c *statementClassifier) run() {
 	// Track the opening depth of just the active CTE bodies. A closing parenthesis at that depth
 	// leads to the next CTE or the outer command. Ordinary read expressions only need a depth counter.
 	var bodies []int
-	for c.Refusal == RefusalNone && c.current.kind != tokenEnd {
+	for c.result.Refusal == RefusalNone && c.current.kind != tokenEnd {
 		c.openParens()
 		switch c.current.command() {
 		case "INSERT", "UPDATE", "DELETE", "MERGE":
-			c.Refusal = RefusalModifiesData
+			c.result.Refusal = RefusalModifiesData
 			return
 		case "WITH":
 			c.advance()
@@ -120,12 +116,12 @@ func (c *statementClassifier) run() {
 			// The contents of read commands are opaque except for nested WITH, locks and INTO.
 		default:
 			if !c.scanner.prefix || c.current.kind == tokenWord {
-				c.Refusal = RefusalNotRead
+				c.result.Refusal = RefusalNotRead
 			}
 			return
 		}
 
-		for c.Refusal == RefusalNone {
+		for c.result.Refusal == RefusalNone {
 			afterOpening := c.current.is("(")
 			c.advance()
 			switch {
@@ -217,7 +213,7 @@ func (c *statementClassifier) cycleValue(delimiter string) bool {
 		return false
 	}
 	afterDot := false
-	for c.Refusal == RefusalNone && c.current.kind != tokenEnd && c.depth >= depth {
+	for c.result.Refusal == RefusalNone && c.current.kind != tokenEnd && c.depth >= depth {
 		if !afterDot && c.depth == depth && c.take(delimiter) {
 			return true
 		}
@@ -243,27 +239,23 @@ func (c *statementClassifier) columns() bool {
 }
 
 func (c *statementClassifier) identifier() bool {
-	switch c.current.kind {
-	case tokenWord, tokenQuoted:
-		c.advance()
-		return true
-	case tokenUnicodeIdent:
-		c.advance()
-		if c.take("UESCAPE") {
-			if c.current.kind != tokenString {
-				return false
-			}
-			c.advance()
-		}
-		return true
-	default:
+	if !c.current.isName() {
 		return false
 	}
+	unicode := c.current.kind == tokenUnicodeIdent
+	c.advance()
+	if unicode && c.take("UESCAPE") {
+		if c.current.kind != tokenString {
+			return false
+		}
+		c.advance()
+	}
+	return true
 }
 
 func (c *statementClassifier) invalidStructure() {
-	if c.Refusal == RefusalNone && !c.scanner.prefix {
-		c.Refusal = RefusalStructure
+	if c.result.Refusal == RefusalNone && !c.scanner.prefix {
+		c.result.Refusal = RefusalStructure
 	}
 }
 
@@ -282,7 +274,7 @@ func (c *statementClassifier) openParens() {
 }
 
 func (c *statementClassifier) advance() {
-	if c.Refusal != RefusalNone {
+	if c.result.Refusal != RefusalNone {
 		c.current = token{}
 		return
 	}
@@ -290,13 +282,13 @@ func (c *statementClassifier) advance() {
 	c.current = c.scanner.next()
 	// SELECT INTO is followed by a relation name or a table modifier. INTO is also a valid
 	// target label and field name, and XML constructors accept NAME into before a comma or ')'.
-	if c.intoTarget && (c.current.kind == tokenWord || c.current.kind == tokenQuoted || c.current.kind == tokenUnicodeIdent) {
-		c.Refusal = RefusalCreatesTable
+	if c.intoTarget && c.current.isName() {
+		c.result.Refusal = RefusalCreatesTable
 		return
 	}
-	isName := c.afterAS || previous.is(".")
-	c.afterAS = c.current.is("AS") && !isName
-	c.intoTarget = c.current.is("INTO") && !isName
+	namePosition := c.afterAS || previous.is(".")
+	c.afterAS = c.current.is("AS") && !namePosition
+	c.intoTarget = c.current.is("INTO") && !namePosition
 	switch {
 	case c.current.is("("):
 		c.depth++
@@ -311,16 +303,13 @@ func (c *statementClassifier) advance() {
 		}
 		c.depth--
 	case c.current.is(";"):
-		end := c.scanner.pos - 1
-		c.scanner.skipTrivia()
-		if c.scanner.pos < len(c.scanner.text) {
-			// A lone dash or slash at the cutoff could start a trailing comment.
-			rest := c.scanner.text[c.scanner.pos:]
-			if !c.scanner.prefix || rest != "-" && rest != "/" {
-				c.Refusal = RefusalMultiple
-			}
-		} else {
-			c.Text = c.Text[:end]
+		statement, rest := c.scanner.cutStatementEnd()
+		switch {
+		case rest == "":
+			c.result.Text = statement
+		// A lone dash or slash at the cutoff could start a trailing comment.
+		case !c.scanner.prefix || rest != "-" && rest != "/":
+			c.result.Refusal = RefusalMultiple
 		}
 		c.current = token{}
 	}
@@ -341,7 +330,7 @@ func (c *statementClassifier) checkRowLock() {
 		c.lock = "FOR NO KEY"
 	case c.lock == "FOR" && (c.current.is("UPDATE") || c.current.is("SHARE")),
 		c.lock == "FOR KEY" && c.current.is("SHARE"), c.lock == "FOR NO KEY" && c.current.is("UPDATE"):
-		c.Refusal = RefusalLocksRows
+		c.result.Refusal = RefusalLocksRows
 	default:
 		c.lock = ""
 	}

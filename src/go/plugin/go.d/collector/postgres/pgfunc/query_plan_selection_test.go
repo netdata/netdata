@@ -3,6 +3,8 @@
 package pgfunc
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -488,4 +490,19 @@ func TestFuncQueryPlan_AutomaticSelectionLargeRow(t *testing.T) {
 			assert.Empty(t, pt.databases)
 		})
 	}
+}
+
+type planConnectionAttempts struct {
+	testDeps
+	listing, target int
+}
+
+func (d *planConnectionAttempts) Conn(context.Context) (*sql.Conn, bool, error) {
+	d.listing++
+	return nil, false, ErrNotReady
+}
+
+func (d *planConnectionAttempts) ConnectDatabase(context.Context, string) (PlanConn, error) {
+	d.target++
+	return nil, ErrNotReady
 }

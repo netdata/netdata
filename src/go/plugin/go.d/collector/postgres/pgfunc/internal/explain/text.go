@@ -18,11 +18,11 @@ var (
 	textPlanHeader = regexp.MustCompile(`^(?:InitPlan|SubPlan) \d+\b|^CTE `)
 )
 
-// Scan nodes whose object after "on" is not a relation.
+// Scan nodes whose object after "on" is not a relation, besides the ones textPlanTarget reads before it consults this
+// list.
 var textPlanNonRelationScans = map[string]bool{
-	"Function Scan": true, "Table Function Scan": true, "Values Scan": true, "CTE Scan": true,
-	"Named Tuplestore Scan": true, "WorkTable Scan": true, "Subquery Scan": true, "Custom Scan": true,
-	"Result": true,
+	"Table Function Scan": true, "CTE Scan": true, "Named Tuplestore Scan": true, "WorkTable Scan": true,
+	"Custom Scan": true,
 }
 
 // Data-modifying nodes print the target relation after "on". The "Foreign" nodes are foreign scans that modify the
@@ -32,6 +32,9 @@ var textPlanModifyNodes = map[string]bool{
 	"Foreign Insert": true, "Foreign Update": true, "Foreign Delete": true,
 }
 
+// childArrow starts the line of every node below the top one.
+const childArrow = "->  "
+
 // textPlanFrame is a node whose properties and children may follow.
 type textPlanFrame struct {
 	row       int    // index in the rows
@@ -40,7 +43,8 @@ type textPlanFrame struct {
 	headerCol int
 }
 
-// textPlanLines preserves newlines in quoted node identifiers, SQL expressions and raw CTE headers.
+// textPlanLines splits a text plan into logical lines: a node line, a property line or a subplan header, each with the
+// newlines its quoted node identifiers, SQL expressions and raw CTE headers hold.
 func textPlanLines(text string) []string {
 	var lines []string
 	haveRoot := false
@@ -52,10 +56,10 @@ func textPlanLines(text string) []string {
 		content := strings.TrimLeft(text[:end], " ")
 		switch {
 		case strings.TrimRight(content, " \t\r") == "":
-		case !haveRoot || strings.HasPrefix(content, "->  "):
+		case !haveRoot || strings.HasPrefix(content, childArrow):
 			haveRoot = true
 			// Node types are fixed except for the raw Custom Scan provider name.
-			nodeType := strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(content, "->  "), "Parallel "), "Async ")
+			nodeType := withoutNodeModes(strings.TrimPrefix(content, childArrow))
 			if strings.HasPrefix(nodeType, "Custom Scan (") {
 				_, content, _ = strings.Cut(nodeType, ") on ")
 			}
@@ -64,7 +68,7 @@ func textPlanLines(text string) []string {
 			// EXPLAIN prints the name raw, then its child arrow one level deeper. A truncated
 			// header may end before the arrow. The delimiter itself is unescaped in a name.
 			indent := text[:end-len(content)]
-			child := strings.Index(text[end:], "\n"+indent+"  ->  ")
+			child := strings.Index(text[end:], "\n"+indent+"  "+childArrow)
 			if child < 0 {
 				return append(lines, text)
 			}
@@ -121,25 +125,6 @@ func textPlanExpression(content string) string {
 	return ""
 }
 
-// planQuoteEnd finds the end of a PostgreSQL EXPLAIN literal or identifier, or the end of cut text.
-func planQuoteEnd(text string, start int) int {
-	quote := text[start]
-	escape := quote == '\'' && start > 0 && (text[start-1] == 'E' || text[start-1] == 'e') &&
-		(start == 1 || !isIdentCont(text[start-2]))
-	for i := start + 1; i < len(text); i++ {
-		switch {
-		case escape && text[i] == '\\':
-			i++
-		case text[i] == quote:
-			if i+1 == len(text) || text[i+1] != quote {
-				return i + 1
-			}
-			i++
-		}
-	}
-	return len(text)
-}
-
 // ParseText reads a plan in PostgreSQL's text EXPLAIN format, as pg_stat_monitor and Aurora record it, into the
 // rows of the plan table. The Node column keeps each node line as recorded. It never fails: a line it cannot place
 // becomes a detail of the closest node, so a cut plan shows what it holds.
@@ -160,8 +145,8 @@ func parseTextPlanLines(lines []string) []Row {
 		col := len(line) - len(content)
 
 		if len(rows) == 0 {
-			label := strings.TrimPrefix(content, "->  ")
-			rows = append(rows, textPlanNode(line, label, 1, 0, 0))
+			label := strings.TrimPrefix(content, childArrow)
+			rows = append(rows, parseTextNode(line, label, 1, 0, 0))
 			stack = append(stack, textPlanFrame{
 				row:     0,
 				propCol: col + len(content) - len(label) + 2,
@@ -174,9 +159,9 @@ func parseTextPlanLines(lines []string) []Row {
 		}
 		top := &stack[len(stack)-1]
 
-		if label, ok := strings.CutPrefix(content, "->  "); ok {
+		if label, ok := strings.CutPrefix(content, childArrow); ok {
 			parent := rows[top.row]
-			row := textPlanNode(line, label, len(rows)+1, parent.ID, parent.Depth+1)
+			row := parseTextNode(line, label, len(rows)+1, parent.ID, parent.Depth+1)
 			switch {
 			case top.header != "" && col > top.headerCol:
 				row.Relationship = top.header
@@ -200,8 +185,8 @@ func parseTextPlanLines(lines []string) []Row {
 	return rows
 }
 
-// textPlanNode reads one node line: label first, then optional estimates and measurements.
-func textPlanNode(line, label string, id, parent, depth int) Row {
+// parseTextNode reads one node line: label first, then optional estimates and measurements.
+func parseTextNode(line, label string, id, parent, depth int) Row {
 	row := Row{
 		ID:     id,
 		Parent: parent,
@@ -213,66 +198,66 @@ func textPlanNode(line, label string, id, parent, depth int) Row {
 		if m := textPlanCosts.FindStringSubmatch(suffix); m != nil {
 			row.StartupCost, _ = strconv.ParseFloat(m[1], 64)
 			row.TotalCost, _ = strconv.ParseFloat(m[2], 64)
-			row.Rows = json.Number(m[3])
+			row.PlanRows = json.Number(m[3])
 			row.Width, _ = strconv.ParseInt(m[4], 10, 64)
 			row.Estimated = true
 		}
 		if m := textPlanActual.FindStringSubmatch(suffix); m != nil {
-			row.Details = "Actual: " + m[1]
+			row.Details = measuredPrefix + m[1]
 		} else if strings.Contains(suffix, "(never executed)") {
-			row.Details = "Actual: never executed"
+			row.Details = measuredPrefix + "never executed"
 		}
 	}
-	row.label, row.Index, row.Relation = textPlanTarget(label)
-	row.NodeType = strings.TrimSuffix(row.label.name, " Backward")
+	row.identity, row.Index, row.Relation = textPlanTarget(label)
+	row.NodeType = strings.TrimSuffix(row.identity.name, " Backward")
 	return row
 }
 
-// parsePlanLabel reads the semantic label from a printed node line.
-func parsePlanLabel(line string) planLabel {
-	line = strings.TrimPrefix(strings.TrimLeft(line, " "), "->  ")
+// textLineIdentity reads the node identity from a printed node line.
+func textLineIdentity(line string) nodeIdentity {
+	line = strings.TrimPrefix(strings.TrimLeft(line, " "), childArrow)
 	line, _ = cutTextPlanSuffix(strings.TrimRight(line, " \t\r"))
-	label, _, _ := textPlanTarget(line)
-	return label
+	identity, _, _ := textPlanTarget(line)
+	return identity
 }
 
-// textPlanTarget reads the semantic label and the unquoted index and relation strings displayed in the table.
-func textPlanTarget(line string) (label planLabel, index, relation string) {
+// textPlanTarget reads the node identity and the unquoted index and relation strings displayed in the table.
+func textPlanTarget(line string) (identity nodeIdentity, index, relation string) {
 	name, target, hasTarget := cutUnquoted(line, " on ")
 	name, rawIndex, hasIndex := cutUnquoted(name, " using ")
-	label.name = name
+	identity.name = name
 	if hasIndex {
 		parsed, _ := cutPlanIdentifier(rawIndex)
-		label.index, index = parsed.canonical, parsed.display
+		identity.index, index = parsed.canonical, parsed.display
 	}
 	if !hasTarget {
-		return label, index, ""
+		return identity, index, ""
 	}
 	object, rest := cutPlanIdentifier(target)
-	base := label.baseName()
+	base := identity.baseName()
 	if base == "Bitmap Index Scan" {
-		label.index = object.canonical
-		return label, object.display, ""
+		identity.index = object.canonical
+		return identity, object.display, ""
 	}
 	switch base {
 	case "Result", "Subquery Scan", "Values Scan":
-		label.alias = object.last
-		return label, index, ""
+		identity.alias = object.last
+		return identity, index, ""
 	}
-	label.alias = object.last
+	identity.alias = object.last
 	if rest = strings.TrimLeft(rest, " "); rest != "" {
-		label.alias, _ = cutPlanIdentifierPart(rest)
+		identity.alias, _ = cutPlanIdentifierPart(rest)
 	}
 	// A bare Function Scan target can be the function or a ROWS FROM alias. Keep its
 	// binding in both spellings so adding an explicit alias cannot change the fingerprint.
 	if base == "Function Scan" {
-		return label, index, ""
+		return identity, index, ""
 	}
-	label.object = object.canonical
+	identity.object = object.canonical
 	if textPlanModifyNodes[base] || strings.HasSuffix(base, "Scan") && !textPlanNonRelationScans[base] {
 		relation = object.display
 	}
-	return label, index, relation
+	return identity, index, relation
 }
 
 type planIdentifier struct {
@@ -300,28 +285,10 @@ func cutPlanIdentifier(s string) (planIdentifier, string) {
 	return planIdentifier{canonical: canonical.String(), display: display.String(), last: part}, rest
 }
 
-func cutPlanIdentifierPart(s string) (part, rest string) {
-	if strings.HasPrefix(s, `"`) {
-		end := planQuoteEnd(s, 0)
-		body := s[1:end]
-		// If the name ends with the text, only an odd run of trailing quotes contains a closing delimiter.
-		trailingQuotes := len(body) - len(strings.TrimRight(body, `"`))
-		if end < len(s) || trailingQuotes%2 == 1 {
-			body = body[:len(body)-1]
-		}
-		return strings.ReplaceAll(body, `""`, `"`), s[end:]
-	}
-	end := strings.IndexAny(s, ". ")
-	if end < 0 {
-		end = len(s)
-	}
-	return s[:end], s[end:]
-}
-
 // addTextPlanProperty files a "Key: value" line under conditions, output or details, keeping the recorded order.
 func addTextPlanProperty(row *Row, line string) {
 	key, value, ok := strings.Cut(line, ": ")
-	if !ok || !isTextPlanKey(key) {
+	if !ok || !isPropertyKey(key) {
 		row.Details = joinPlanText(row.Details, line)
 		return
 	}
@@ -335,16 +302,6 @@ func addTextPlanProperty(row *Row, line string) {
 	}
 }
 
-// isTextPlanKey matches property names such as "Index Cond", "Sort Key" and "Heap Fetches".
-func isTextPlanKey(key string) bool {
-	for _, c := range key {
-		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c == ' ' || c == '-') {
-			return false
-		}
-	}
-	return key != ""
-}
-
 func joinPlanText(have, add string) string {
 	if have == "" {
 		return add
@@ -352,8 +309,9 @@ func joinPlanText(have, add string) string {
 	return have + "; " + add
 }
 
-// TextLabel returns the label of a plan's first line, without its estimates, for selector labels.
-func TextLabel(line string) string {
+// TextRootLabel returns the label of a text plan's first line, without its estimates, for selector labels.
+func TextRootLabel(text string) string {
+	line, _, _ := strings.Cut(text, "\n")
 	label, _ := cutTextPlanSuffix(strings.TrimSpace(line))
 	return label
 }
@@ -371,28 +329,4 @@ func cutTextPlanSuffix(label string) (name, suffix string) {
 		}
 	}
 	return label[:end], label[end:]
-}
-
-// indexUnquoted returns the index of the first sep in s outside double-quoted identifiers, or -1. A quoted
-// identifier can hold any text, including " on " or " (actual ". A doubled quote inside one toggles the state twice.
-func indexUnquoted(s, sep string) int {
-	quoted := false
-	for i := 0; i < len(s); i++ {
-		if s[i] == '"' {
-			quoted = !quoted
-			continue
-		}
-		if !quoted && strings.HasPrefix(s[i:], sep) {
-			return i
-		}
-	}
-	return -1
-}
-
-// cutUnquoted is strings.Cut that skips separators inside double-quoted identifiers.
-func cutUnquoted(s, sep string) (before, after string, found bool) {
-	if i := indexUnquoted(s, sep); i >= 0 {
-		return s[:i], s[i+len(sep):], true
-	}
-	return s, "", false
 }

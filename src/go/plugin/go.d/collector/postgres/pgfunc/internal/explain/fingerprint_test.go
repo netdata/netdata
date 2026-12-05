@@ -33,7 +33,7 @@ const fingerprintPartitions = `Append  (cost=0.00..200.00 rows=20 width=8)
   ->  Seq Scan on ev2 ev_2  (cost=0.00..100.00 rows=10 width=8)
         Filter: (ev_2.v > 5)`
 
-func TestPlanFingerprint_TextPlans(t *testing.T) {
+func TestFingerprint_TextPlans(t *testing.T) {
 	tests := map[string]struct {
 		base    string
 		variant string
@@ -154,7 +154,7 @@ func TestPlanFingerprint_TextPlans(t *testing.T) {
 	}
 }
 
-func TestPlanFingerprint_UnseenScanBindings(t *testing.T) {
+func TestFingerprint_UnseenScanBindings(t *testing.T) {
 	// pg_stat_monitor's cost-only reorder on a self-join. The normalized root fills the
 	// fingerprint budget, so neither of the scans supplying the column qualifiers fits.
 	const first = "fn_a_where_prices_and_product_identity_concur_as_expected"
@@ -193,17 +193,16 @@ func TestPlanFingerprint_UnseenScanBindings(t *testing.T) {
 }
 
 // pg_stat_monitor records a plan for each alias spelling even when the query ID and the scan inputs agree.
-func TestPlanFingerprint_SelfJoinBindings(t *testing.T) {
+func TestFingerprint_SelfJoinBindings(t *testing.T) {
 	plan := func(left, right, condition string) string {
 		return "Hash Join\n  Hash Cond: (" + condition + ")\n  ->  Seq Scan on orders " + left +
 			"\n  ->  Hash\n        ->  Seq Scan on orders " + right
 	}
-	fp := func(text string) string { return Fingerprint(ParseText(PgsmFingerprintText(text, false))) }
-	want := fp(plan("a", "b", "a.customer = b.seller"))
-	assert.Equal(t, want, fp(plan(`"buyer orders"`, "s", `"buyer orders".customer = s.seller`)))
-	assert.NotEqual(t, want, fp(plan("a", "b", "b.customer = a.seller")))
-	assert.Equal(t, fp(plan("a", "b", "to_jsonb(a.*) <> to_jsonb(b.*)")),
-		fp(plan("buyer", "seller", "to_jsonb(buyer.*) <> to_jsonb(seller.*)")))
+	want := pgsmFingerprint(plan("a", "b", "a.customer = b.seller"))
+	assert.Equal(t, want, pgsmFingerprint(plan(`"buyer orders"`, "s", `"buyer orders".customer = s.seller`)))
+	assert.NotEqual(t, want, pgsmFingerprint(plan("a", "b", "b.customer = a.seller")))
+	assert.Equal(t, pgsmFingerprint(plan("a", "b", "to_jsonb(a.*) <> to_jsonb(b.*)")),
+		pgsmFingerprint(plan("buyer", "seller", "to_jsonb(buyer.*) <> to_jsonb(seller.*)")))
 
 	const raw = `[{"Plan":{"Node Type":"Hash Join","Hash Cond":"(a.customer = b.seller)","Plans":[
 		{"Node Type":"Seq Scan","Schema":"app","Relation Name":"orders","Alias":"a"},
@@ -215,7 +214,7 @@ func TestPlanFingerprint_SelfJoinBindings(t *testing.T) {
 
 // PostgreSQL 17 reverses the build input for the same prepared query under UNION ALL
 // when the selective parameter moves from one side of the self-join to the other.
-func TestPlanFingerprint_AppendSelfJoin(t *testing.T) {
+func TestFingerprint_AppendSelfJoin(t *testing.T) {
 	const member = `  ->  Hash Join
         Hash Cond: (b.k = a.k)
         Join Filter: (a.customer <> b.seller)
@@ -226,15 +225,14 @@ func TestPlanFingerprint_AppendSelfJoin(t *testing.T) {
                     Filter: (x < 10)`
 	swapped := strings.NewReplacer("b.k = a.k", "a.k = b.k", "orders a", "orders b", "orders b", "orders a").Replace(member)
 	alike := strings.NewReplacer("orders b", "archive rhs", "orders a", "archive lhs", "b.", "rhs.", "a.", "lhs.").Replace(member)
-	fp := func(text string) string { return Fingerprint(ParseText(PgsmFingerprintText(text, false))) }
 	for _, appendNode := range []string{"Append", "Merge Append"} {
 		plan := func(members ...string) string {
 			return appendNode + "\n" + strings.Join(members, "\n") + "\n  ->  Result"
 		}
-		require.NotEqual(t, fp(plan(member)), fp(plan(swapped)))
-		require.Equal(t, fp(plan(member)), fp(plan(alike, member)))
-		require.Equal(t, fp(plan(member, swapped)), fp(plan(swapped, member)))
-		require.NotEqual(t, fp(plan(member, swapped)), fp(plan(member, alike)))
+		require.NotEqual(t, pgsmFingerprint(plan(member)), pgsmFingerprint(plan(swapped)))
+		require.Equal(t, pgsmFingerprint(plan(member)), pgsmFingerprint(plan(alike, member)))
+		require.Equal(t, pgsmFingerprint(plan(member, swapped)), pgsmFingerprint(plan(swapped, member)))
+		require.NotEqual(t, pgsmFingerprint(plan(member, swapped)), pgsmFingerprint(plan(member, alike)))
 	}
 	// Alike members consume one share of the prefix budget. Distinct bindings consume two.
 	// The long predicate on the sibling scan puts it near the 512-byte cutoff.
@@ -250,27 +248,19 @@ func TestPlanFingerprint_AppendSelfJoin(t *testing.T) {
 	require.False(t, covered(swapped))
 }
 
-func TestPlanFingerprint_FunctionScan(t *testing.T) {
+func TestFingerprint_FunctionScan(t *testing.T) {
 	// PostgreSQL prints the same bare target for a single function and for an alias on ROWS FROM.
-	fp := func(text string) string { return Fingerprint(ParseText(PgsmFingerprintText(text, false))) }
 	for _, target := range []string{"f", "g", "generate_series", "generate_series g", `"App"."Series" "row alias"`} {
 		line := "Function Scan on " + target
-		require.Equal(t, fp("Function Scan on f"), fp(line), target)
+		require.Equal(t, pgsmFingerprint("Function Scan on f"), pgsmFingerprint(line), target)
 		require.Equal(t, line, ParseText(line)[0].Node)
 	}
 	join := func(target, condition string) string {
 		return "Nested Loop\n  Join Filter: (" + condition + ")\n  ->  Function Scan on " + target + "\n  ->  Seq Scan on orders o"
 	}
-	require.Equal(t, fp(join("f", "f.k > o.k")), fp(join("generate_series g", "g.k > o.k")))
-	require.NotEqual(t, fp(join("f", "f.k > o.k")), fp(join("f", "o.k > f.k")))
-
-	// A longer alias cannot push a following scan out of pg_stat_monitor's normalized prefix.
-	const head = "Nested Loop\n  ->  Function Scan on "
-	tail := "\n  ->  Seq Scan on items\n        Filter: (" + strings.Repeat("flag OR ", 52) + "other_flag)"
-	short := head + "f" + tail
-	long := head + strings.Repeat("x", 63) + tail
-	require.True(t, strings.HasSuffix(PgsmFingerprintText(short, false), tail))
-	require.True(t, strings.HasSuffix(PgsmFingerprintText(long, false), tail))
+	require.Equal(t, pgsmFingerprint(join("f", "f.k > o.k")),
+		pgsmFingerprint(join("generate_series g", "g.k > o.k")))
+	require.NotEqual(t, pgsmFingerprint(join("f", "f.k > o.k")), pgsmFingerprint(join("f", "o.k > f.k")))
 
 	const scan = `{"Node Type":"Function Scan","Function Name":"series","Schema":"app","Alias":"f"}`
 	for _, root := range []string{scan, `{"Node Type":"Append","Plans":[` + scan + `,{"Node Type":"Result"}]}`} {
@@ -280,14 +270,14 @@ func TestPlanFingerprint_FunctionScan(t *testing.T) {
 	}
 }
 
-func TestPlanFingerprint_QuotedIdentifiersAndLiterals(t *testing.T) {
+func TestFingerprint_QuotedIdentifiersAndLiterals(t *testing.T) {
 	a := `[{"Plan":{"Node Type":"Seq Scan","Schema":"app.schema","Relation Name":"orders"}}]`
 	b := `[{"Plan":{"Node Type":"Seq Scan","Schema":"app","Relation Name":"schema.orders"}}]`
 	assert.NotEqual(t, jsonPlanFingerprint(t, a), jsonPlanFingerprint(t, b))
-	fp := func(text string) string { return Fingerprint(ParseText(PgsmFingerprintText(text, false))) }
-	assert.NotEqual(t, fp(`Seq Scan on "app.schema".orders`), fp(`Seq Scan on app."schema.orders"`))
-	assert.Equal(t, fp("Seq Scan on t\n  Filter: (s = 'abc'::text)"),
-		fp("Seq Scan on t\n  Filter: (s = 'a\n  ->  Result\nb'::text)"))
+	assert.NotEqual(t, pgsmFingerprint(`Seq Scan on "app.schema".orders`),
+		pgsmFingerprint(`Seq Scan on app."schema.orders"`))
+	assert.Equal(t, pgsmFingerprint("Seq Scan on t\n  Filter: (s = 'abc'::text)"),
+		pgsmFingerprint("Seq Scan on t\n  Filter: (s = 'a\n  ->  Result\nb'::text)"))
 }
 
 // valuePlan returns a plan of one condition, as PostgreSQL prints a plan of "SELECT count(*) FROM t WHERE ..." without
@@ -298,7 +288,7 @@ func valuePlan(scan, condition string) string {
 
 // The plans PostgreSQL 14 and 17 print alike for one statement with other values: the statement with literals, the
 // custom plans of the prepared statement and its generic plan.
-func TestPlanFingerprint_OtherValues(t *testing.T) {
+func TestFingerprint_OtherValues(t *testing.T) {
 	const (
 		seqScan  = "Seq Scan on t"
 		pkeyScan = "Index Only Scan using t_pkey on t"
@@ -458,7 +448,7 @@ func TestPlanFingerprint_OtherValues(t *testing.T) {
 }
 
 // PostgreSQL folds value-only calls in custom plans and prints their SQL syntax in generic plans.
-func TestPlanFingerprint_SQLValueFunctions(t *testing.T) {
+func TestFingerprint_SQLValueFunctions(t *testing.T) {
 	pairs := []struct{ custom, generic string }{
 		{"seconds > 86400.000000", "seconds > EXTRACT(epoch FROM $1)"},
 		{"label = 'xab'::text", "label = SUBSTRING($1 FROM 2 FOR 3)"},
@@ -481,7 +471,7 @@ func TestPlanFingerprint_SQLValueFunctions(t *testing.T) {
 	assert.NotEqual(t, fingerprint("n > POSITION(($1) IN (label))"), fingerprint("n > POSITION(($1) IN ($2))"))
 }
 
-func TestPlanFingerprint_JSONPlans(t *testing.T) {
+func TestFingerprint_JSONPlans(t *testing.T) {
 	estimate := regexp.MustCompile(`"(Startup Cost|Total Cost|Plan Rows|Plan Width)": [0-9.]+`)
 	join := readPlanFixture(t, "pg17_generic_join.json")
 	partitions := readPlanFixture(t, "pg17_generic_partition_parallel.json")
@@ -540,7 +530,7 @@ func jsonPlanFingerprint(t *testing.T, data string) string {
 	return Fingerprint(planRows(plan.root))
 }
 
-func TestPlanFingerprint_Empty(t *testing.T) {
+func TestFingerprint_Empty(t *testing.T) {
 	assert.Empty(t, Fingerprint(nil))
 	assert.Empty(t, Fingerprint(ParseText("")))
 }

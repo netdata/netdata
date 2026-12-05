@@ -43,7 +43,8 @@ func ParseJSON(data []byte) (*Plan, error) {
 // Rows returns the plan as table rows, depth first in psql order.
 func (p *Plan) Rows() []Row { return planRows(p.root) }
 
-// Text returns the plan rendered as PostgreSQL text EXPLAIN output.
+// Text returns the plan rendered in the layout of PostgreSQL's text EXPLAIN output, without output lists and with
+// conditions and details sorted (renderPlanText).
 func (p *Plan) Text() string { return renderPlanText(p.root) }
 
 // RootLabel returns the label of the top plan node.
@@ -93,6 +94,15 @@ func (n *planNode) number(key string) float64 {
 	num, _ := n.fields[key].(json.Number)
 	f, _ := num.Float64()
 	return f
+}
+
+// rowEstimate returns the node's "Plan Rows", or "0" when the plan has none, for the table and the rendered text alike.
+func (n *planNode) rowEstimate() json.Number {
+	rows, ok := n.fields["Plan Rows"].(json.Number)
+	if !ok {
+		return "0"
+	}
+	return rows
 }
 
 func (n *planNode) flag(key string) bool {

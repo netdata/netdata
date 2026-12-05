@@ -7,9 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
-	"slices"
 	"strconv"
-	"strings"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5/pgconn"
@@ -35,18 +33,10 @@ type viewStatement struct {
 	command      string           // safe leading keyword for a selector label
 	planSQL      string           // checked complete SQL, with the trailing separator removed
 	squashedList bool
-	refusal      string // text, database or provenance refusal, independent of the role preview
+	refusal      string // text, database, provenance or missing-role refusal, independent of the role preview
 	// recordedPlans counts the plan IDs the provider recorded for the statement, 0 when its text is unavailable.
 	recordedPlans int64
-	identity      statementIdentity
-}
-
-// statementIdentity is the pg_stat_statements identity of a statement: the database and role OIDs the provider
-// recorded, and the query ID. pg_stat_monitor computes the same query ID. Several Row IDs can share one identity.
-type statementIdentity struct {
-	databaseOID uint32
-	roleOID     uint32
-	queryID     int64
+	identity      CaptureStatement
 }
 
 // A provider row is a Top Queries row. A chart combines applications and clients of one statement.
@@ -57,139 +47,12 @@ const (
 	groupByChartIdentity
 )
 
-// statsViewReader reads the verified view using the transaction that holds its lock.
-type statsViewReader struct {
-	tx         *sql.Tx
-	view       statsViewIdentity
-	statements string // provider rows grouped by the requested statement grouping
-	// maxTextLen is pg_stat_monitor's text limit in bytes, 0 for pg_stat_statements, which keeps the whole text.
-	maxTextLen int
-	version    int
-	planAll    bool
-	recorded   planRecorder
-}
-
 // These public columns share their SQL definitions with Top Queries.
 var sharedStatementColumns = []string{"rowId", "query", "database", "user", "totalTime"}
 
-// openStatsViewReader detects the statistics view, its columns and, for pg_stat_monitor, its text limit.
-func (r *Router) openStatsViewReader(
-	ctx context.Context,
-	tx *sql.Tx,
-	timeout functionTimeout,
-	version int,
-	grouping statementGrouping,
-) (*statsViewReader, *funcapi.FunctionResponse) {
-	locked, resp := lockStatsView(ctx, tx, timeout)
-	if resp != nil {
-		return nil, resp
-	}
-	view, err := viewAttributeNames(ctx, tx, locked.viewOID)
-	if err != nil {
-		return nil, timeout.queryError(ctx, err, "reading statistics view columns")
-	}
-	src := locked.statsView
-	available, err := availableColumns(src, view)
-	if err != nil {
-		return nil, funcapi.UnavailableResponse(err.Error())
-	}
-	cols := slices.DeleteFunc(available, func(col statementColumn) bool {
-		return !slices.Contains(sharedStatementColumns, col.Name)
-	})
-	if len(cols) != len(sharedStatementColumns) {
-		return nil, funcapi.InternalErrorResponse("%s lacks the columns a plan request reads", src.name)
-	}
-
-	// Target verification uses private catalog identities independently of the public Top Queries row ID.
-	cols = append(cols,
-		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "roleOID"}, agg: aggKey, src: "userid"},
-		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "databaseOID"}, agg: aggCatalog, expr: "d.oid"},
-		statementColumn{
-			ColumnMeta: funcapi.ColumnMeta{Name: "startupName"},
-			agg:        aggCatalog,
-			expr:       databaseStartupBytesSQL,
-		},
-		// Plan capture looks statements up by the pg_stat_statements identity its charts use.
-		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "statementDBID"}, agg: aggKey, src: "dbid"},
-		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "queryID"}, agg: aggKey, src: "queryid"},
-	)
-	source := &statsViewReader{
-		tx:      tx,
-		view:    locked,
-		version: version,
-		planAll: r.cfg.Functions.QueryPlan.PlanAllStatements,
-	}
-	// pg_stat_monitor returns the recorded bytes in the listing database without transcoding them.
-	unsupportedEncoding := "d.encoding = pg_catalog.pg_char_to_encoding('SQL_ASCII')"
-	var filters []string
-	if src.name == extPgStatMonitor {
-		if !view["dbid"] || !view["queryid"] || !view["cmd_type"] {
-			return nil, funcapi.UnavailableResponse("Query Plan requires dbid, queryid and cmd_type in the pg_stat_monitor view")
-		}
-		// Diagnostic rows can contain the outer session's SQL. Exclude them before choosing a group's text.
-		filters = append(filters, "s.cmd_type OPERATOR(pg_catalog.<>) 0")
-		limit, err := pgsmTextLimit(ctx, tx)
-		if err != nil {
-			return nil, timeout.queryError(ctx, err, "failed to read pg_stat_monitor.pgsm_query_max_len")
-		}
-		source.maxTextLen = limit
-		unsupportedEncoding = "d.encoding <> pg_catalog.pg_char_to_encoding(pg_catalog.current_setting('server_encoding'))"
-	}
-	cols = append(cols, statementColumn{
-		ColumnMeta: funcapi.ColumnMeta{Name: "unsupportedEncoding"},
-		agg:        aggCatalog,
-		expr:       "CASE WHEN " + unsupportedEncoding + " THEN pg_catalog.pg_encoding_to_char(d.encoding) END",
-	})
-	if source.recorded, err = detectRecordedPlans(ctx, tx, src, view); err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to detect recorded plans")
-	}
-	if col, ok := source.recorded.planCountColumn(); ok {
-		cols = append(cols, col)
-	}
-	keys := identityKeys(view)
-	var fromSuffix string
-	if grouping == groupByChartIdentity {
-		keys = []string{"dbid", "userid", "queryid"}
-		fromSuffix = captureIdentityJoin
-		// PG12/13 chart the whole triple. Since PG14 only top-level statements can be ranked.
-		if version >= pgVersion14 {
-			if !view["toplevel"] {
-				return nil, funcapi.UnavailableResponse("plan history needs toplevel in the statistics view on PostgreSQL 14 or later")
-			}
-			filters = append(filters, "s.toplevel")
-			source.recorded.topLevelOnly = true
-		}
-	}
-	source.recorded.keys = keys
-	if len(filters) > 0 {
-		fromSuffix += " WHERE " + strings.Join(filters, " AND ")
-	}
-	source.statements = statementsSQL(src, view, cols, keys, fromSuffix)
-	return source, nil
-}
-
-// pgsmTextLimit returns pg_stat_monitor's statement text limit in bytes. pg_settings keeps the number of bytes, where
-// current_setting() would answer with a unit, such as "1kB".
-func pgsmTextLimit(ctx context.Context, db queryer) (int, error) {
-	var limit sql.NullString
-	query := "SELECT setting FROM pg_catalog.pg_settings WHERE name = 'pg_stat_monitor.pgsm_query_max_len'"
-	if err := db.QueryRowContext(ctx, query).Scan(&limit); err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return 0, err
-	}
-	if !limit.Valid {
-		// The library is not loaded, so the view holds no statements.
-		return 0, nil
-	}
-	n, err := strconv.Atoi(limit.String)
-	if err != nil || n <= 0 {
-		return 0, fmt.Errorf("unexpected value %q", limit.String)
-	}
-	return n, nil
-}
-
 // rankedStatements returns the statements with the largest total execution time.
 func (s *statsViewReader) rankedStatements(ctx context.Context, limit int) ([]viewStatement, error) {
-	inner := rankStatementsSQL(s.statements, "totalTime", limit)
+	inner := rankStatementsSQL(s.statementsQuery, "totalTime", limit)
 	preview := fmt.Sprintf(`pg_catalog.left(s."query", %d)`, maxQueryTextLength)
 	// Compare lengths on the server, before client encoding conversion.
 	textCut := `pg_catalog.octet_length(p.text) < pg_catalog.octet_length(s."query")`
@@ -199,7 +62,7 @@ func (s *statsViewReader) rankedStatements(ctx context.Context, limit int) ([]vi
 
 // statementsByID returns the current full rows from the same verified view read as the ranking.
 func (s *statsViewReader) statementsByID(ctx context.Context, ids []string) (map[string]viewStatement, error) {
-	inner := `SELECT * FROM (` + s.statements + `) s WHERE s."rowId" = ANY($3::pg_catalog.text[])`
+	inner := `SELECT * FROM (` + s.statementsQuery + `) s WHERE s."rowId" = ANY($3::pg_catalog.text[])`
 	rows, err := s.readStatements(ctx, s.verifiedStatementsSQL(inner, `s."query"`, "false"), ids)
 	if err != nil {
 		return nil, err
@@ -211,9 +74,24 @@ func (s *statsViewReader) statementsByID(ctx context.Context, ids []string) (map
 	return found, nil
 }
 
+// currentStatement reads one statement by its Row ID, with the complete checked text, or reports that the view no
+// longer has it.
+func (s *statsViewReader) currentStatement(ctx context.Context, rowID string) (viewStatement, *funcapi.FunctionResponse) {
+	rows, err := s.statementsByID(ctx, []string{rowID})
+	if err != nil {
+		return viewStatement{}, s.readError(ctx, err, "failed to look up the statement")
+	}
+	stmt, ok := rows[rowID]
+	if !ok {
+		return viewStatement{}, funcapi.ErrorResponse(404,
+			"the statement is no longer in %s. Request info again to refresh the statement choices.", s.view.name)
+	}
+	return stmt, nil
+}
+
 var errStatsViewChanged = errors.New("statistics view membership or access changed")
 
-func (s *statsViewReader) readError(ctx context.Context, timeout functionTimeout, err error, operation string) *funcapi.FunctionResponse {
+func (s *statsViewReader) readError(ctx context.Context, err error, operation string) *funcapi.FunctionResponse {
 	if ctx.Err() == nil {
 		qualified := s.view.qualifiedView()
 		if errors.Is(err, errStatsViewChanged) {
@@ -222,17 +100,17 @@ func (s *statsViewReader) readError(ctx context.Context, timeout functionTimeout
 		var pgErr *pgconn.PgError
 		if errors.As(err, &pgErr) {
 			switch pgErr.Code {
-			case "22021", "22P05":
+			case sqlStateCharacterNotInRepertoire, sqlStateUntranslatableCharacter:
 				return funcapi.ErrorResponse(503, "PostgreSQL could not return data from %s because of a character encoding error (SQLSTATE %s). %s",
 					qualified, pgErr.Code, pgErr.Message)
-			case "42501":
+			case sqlStateInsufficientPrivilege:
 				return funcapi.ErrorResponse(503, "Cannot read %s. Check schema USAGE and view-level SELECT. PostgreSQL reported: %s", qualified, pgErr.Message)
-			case "55000":
+			case sqlStateObjectNotInPrerequisiteState:
 				return funcapi.ErrorResponse(503, "The statistics view %s is unavailable. %s", qualified, pgErr.Message)
 			}
 		}
 	}
-	return timeout.queryError(ctx, err, "%s", operation)
+	return s.timeout.queryError(ctx, err, "%s", operation)
 }
 
 // Both the ranked preview and the full lookup verify membership and access in the same statement that reads the text.
@@ -282,27 +160,20 @@ func (s *statsViewReader) readStatements(ctx context.Context, query string, look
 			startupName: startupName.String,
 			roleName:    user.String,
 			roleOID:     roleOID.V,
-			identity: statementIdentity{
-				databaseOID: statementDBID.V,
-				roleOID:     roleOID.V,
-				queryID:     queryID.Int64,
+			identity: CaptureStatement{
+				DatabaseOID: statementDBID.V,
+				RoleOID:     roleOID.V,
+				QueryID:     queryID.Int64,
 			},
 			rolePreview: decision,
 			previewOnly: partial.Bool,
 			sourceBytes: sourceBytes.Int64,
 		}
-		// Recorded plans are shown only with the statement text they belong to.
-		if stmt.databaseOID != 0 && !unsupportedEncoding.Valid && stmt.text != insufficientPrivilegeText {
+		if reason := unusableTextReason(&stmt, unsupportedEncoding); reason != "" {
+			stmt.refusal = reason
+		} else {
+			// Recorded plans are shown only with the statement text they belong to.
 			stmt.recordedPlans = recordedPlans.Int64
-		}
-		switch {
-		case stmt.databaseOID == 0:
-			stmt.refusal = reasonNoDatabase
-		case unsupportedEncoding.String == "SQL_ASCII":
-			stmt.refusal = reasonSQLASCII
-		case unsupportedEncoding.Valid:
-			stmt.refusal = fmt.Sprintf("pg_stat_monitor recorded its text in %s, which differs from the listing database encoding", unsupportedEncoding.String)
-		default:
 			if err := s.classifyText(ctx, &stmt); err != nil {
 				return nil, err
 			}
@@ -312,12 +183,26 @@ func (s *statsViewReader) readStatements(ctx context.Context, query string, look
 	return found, rows.Err()
 }
 
+// unusableTextReason returns why the provider's text of the statement cannot be used, or "" when it can.
+func unusableTextReason(stmt *viewStatement, unsupportedEncoding sql.NullString) string {
+	switch {
+	case stmt.databaseOID == 0:
+		return reasonNoDatabase
+	case unsupportedEncoding.String == "SQL_ASCII":
+		return reasonSQLASCII
+	case unsupportedEncoding.Valid:
+		return fmt.Sprintf(reasonEncodingFormat, unsupportedEncoding.String)
+	case stmt.text == insufficientPrivilegeText:
+		return reasonHiddenText
+	default:
+		return ""
+	}
+}
+
+// classifyText checks usable provider text: whether it is complete and Netdata can explain it.
 func (s *statsViewReader) classifyText(ctx context.Context, stmt *viewStatement) error {
 	var err error
 	switch {
-	case stmt.text == insufficientPrivilegeText:
-		stmt.refusal = reasonHiddenText
-		return nil
 	case s.maxTextLen > 0 && stmt.sourceBytes > int64(s.maxTextLen-utf8.UTFMax):
 		// pg_stat_monitor cuts text on a character boundary.
 		stmt.refusal = reasonTruncated
@@ -352,20 +237,20 @@ const captureIdentityJoin = `JOIN ROWS FROM (pg_catalog.unnest($3::pg_catalog.te
 // statementsByIdentity reads one statement per chart across its eligible provider rows.
 func (s *statsViewReader) statementsByIdentity(
 	ctx context.Context,
-	ids []statementIdentity,
-) (map[statementIdentity]viewStatement, error) {
+	ids []CaptureStatement,
+) (map[CaptureStatement]viewStatement, error) {
 	dbids, roles, queryIDs := make([]string, len(ids)), make([]string, len(ids)), make([]string, len(ids))
 	for i, id := range ids {
-		dbids[i] = strconv.FormatUint(uint64(id.databaseOID), 10)
-		roles[i] = strconv.FormatUint(uint64(id.roleOID), 10)
-		queryIDs[i] = strconv.FormatInt(id.queryID, 10)
+		dbids[i] = strconv.FormatUint(uint64(id.DatabaseOID), 10)
+		roles[i] = strconv.FormatUint(uint64(id.RoleOID), 10)
+		queryIDs[i] = strconv.FormatInt(id.QueryID, 10)
 	}
-	query := s.verifiedStatementsSQL(s.statements, `s."query"`, "false")
+	query := s.verifiedStatementsSQL(s.statementsQuery, `s."query"`, "false")
 	rows, err := s.readStatements(ctx, query, dbids, roles, queryIDs)
 	if err != nil {
 		return nil, err
 	}
-	found := make(map[statementIdentity]viewStatement, len(rows))
+	found := make(map[CaptureStatement]viewStatement, len(rows))
 	for _, row := range rows {
 		found[row.identity] = row
 	}

@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
@@ -14,12 +15,17 @@ import (
 
 const runningQueriesMethodID = "running-queries"
 
+const (
+	runningQueriesSourceHelp = "Currently executing queries from pg_stat_activity"
+	runningQueriesHelp       = runningQueriesSourceHelp + ". WARNING: Query text may contain unmasked literals (potential PII)."
+)
+
 func runningQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             runningQueriesMethodID,
 		Name:           "Running Queries",
 		UpdateEvery:    10,
-		Help:           "Currently executing queries from pg_stat_activity. WARNING: Query text may contain unmasked literals (potential PII).",
+		Help:           runningQueriesHelp,
 		RequireCloud:   true,
 		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(runningQueriesColumns)},
 	}
@@ -102,6 +108,11 @@ var runningQueriesColumns = []runningQueriesColumn{
 // funcRunningQueries handles the running-queries function.
 type funcRunningQueries struct {
 	router *Router
+
+	// The server version lives for the job runtime. The lock is never held across a query, so a request
+	// waiting for the pool keeps honoring its own deadline; concurrent first calls may read it twice.
+	mu            sync.RWMutex
+	serverVersion int // 0 until read
 }
 
 func newFuncRunningQueries(r *Router) *funcRunningQueries {
@@ -126,19 +137,14 @@ func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcap
 	}
 	defer func() { _ = conn.Close() }()
 
-	version, err := f.router.version(ctx, conn)
+	version, err := f.version(ctx, conn)
 	if err != nil {
 		return timeout.queryError(ctx, err, "running queries query failed")
 	}
 
 	cols := runningQueriesColumnsForVersion(version)
-	sortColumn := f.resolveSortColumn(params.Column("__sort"), cols)
-	if sortColumn == "" {
-		return funcapi.InternalErrorResponse("no sortable columns available")
-	}
-
-	// Build the query
-	query := f.buildQuery(cols, sortColumn)
+	sortCol := resolveSortColumn(params.Column(paramSort), cols)
+	query := runningQueriesSQL(cols, sortCol)
 
 	rows, err := conn.QueryContext(ctx, query)
 	if err != nil {
@@ -146,32 +152,53 @@ func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcap
 	}
 	defer func() { _ = rows.Close() }()
 
-	data, err := f.scanRows(rows, cols)
+	data, err := scanRunningQueriesRows(rows, cols)
 	if err != nil {
 		return timeout.queryError(ctx, err, "running queries query failed")
 	}
 
-	cs := f.columnSet(cols)
-	if len(data) == 0 {
-		return &funcapi.FunctionResponse{
-			Status:            200,
-			Message:           "No active queries found.",
-			Help:              "Currently executing queries from pg_stat_activity",
-			Columns:           cs.BuildColumns(),
-			Data:              [][]any{},
-			DefaultSortColumn: sortColumn,
-			RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(cols)},
-		}
-	}
-
-	return &funcapi.FunctionResponse{
+	resp = &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              "Currently executing queries from pg_stat_activity. WARNING: Query text may contain unmasked literals (potential PII).",
-		Columns:           cs.BuildColumns(),
+		Help:              runningQueriesHelp,
+		Columns:           runningQueriesColumnSet(cols).BuildColumns(),
 		Data:              data,
-		DefaultSortColumn: sortColumn,
+		DefaultSortColumn: sortCol.Name,
 		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(cols)},
 	}
+	if len(data) == 0 {
+		resp.Message = "No active queries found."
+		resp.Help = runningQueriesSourceHelp
+		resp.Data = [][]any{}
+	}
+	return resp
+}
+
+// version returns the server version number (for example 170002), querying it on first use.
+func (f *funcRunningQueries) version(ctx context.Context, db queryer) (int, error) {
+	f.mu.RLock()
+	v := f.serverVersion
+	f.mu.RUnlock()
+	if v != 0 {
+		return v, nil
+	}
+
+	v, err := readServerVersion(ctx, db)
+	if err != nil {
+		return 0, err
+	}
+
+	f.mu.Lock()
+	f.serverVersion = v
+	f.mu.Unlock()
+	return v, nil
+}
+
+const serverVersionSQL = "SHOW server_version_num"
+
+func readServerVersion(ctx context.Context, db queryer) (int, error) {
+	var version int
+	err := db.QueryRowContext(ctx, serverVersionSQL).Scan(&version)
+	return version, err
 }
 
 func runningQueriesColumnsForVersion(version int) []runningQueriesColumn {
@@ -184,32 +211,11 @@ func runningQueriesColumnsForVersion(version int) []runningQueriesColumn {
 	return cols
 }
 
-func (f *funcRunningQueries) columnSet(cols []runningQueriesColumn) funcapi.ColumnSet[runningQueriesColumn] {
+func runningQueriesColumnSet(cols []runningQueriesColumn) funcapi.ColumnSet[runningQueriesColumn] {
 	return funcapi.Columns(cols, func(c runningQueriesColumn) funcapi.ColumnMeta { return c.ColumnMeta })
 }
 
-func (f *funcRunningQueries) resolveSortColumn(requested string, cols []runningQueriesColumn) string {
-	for _, col := range cols {
-		if col.IsSortOption() && col.Name == requested {
-			return col.Name
-		}
-	}
-	// Return default sort column
-	for _, col := range cols {
-		if col.IsDefaultSort() {
-			return col.Name
-		}
-	}
-	// Fallback to first sortable column
-	for _, col := range cols {
-		if col.IsSortOption() {
-			return col.Name
-		}
-	}
-	return ""
-}
-
-func (f *funcRunningQueries) buildSelectClause(cols []runningQueriesColumn) string {
+func runningQueriesSelectClause(cols []runningQueriesColumn) string {
 	var parts []string
 	for _, col := range cols {
 		parts = append(parts, col.sqlExpr)
@@ -217,16 +223,7 @@ func (f *funcRunningQueries) buildSelectClause(cols []runningQueriesColumn) stri
 	return strings.Join(parts, ", ")
 }
 
-func (f *funcRunningQueries) buildQuery(cols []runningQueriesColumn, sortColumn string) string {
-	// Find the actual DB column for sorting
-	sortExpr := "query_start"
-	for _, col := range cols {
-		if col.Name == sortColumn {
-			sortExpr = col.sqlExpr
-			break
-		}
-	}
-
+func runningQueriesSQL(cols []runningQueriesColumn, sortCol runningQueriesColumn) string {
 	return fmt.Sprintf(`
 SELECT %s
 FROM pg_stat_activity
@@ -235,10 +232,10 @@ WHERE state = 'active'
   AND query NOT LIKE '%%pg_stat_activity%%'
 ORDER BY %s DESC NULLS LAST
 LIMIT 500
-`, f.buildSelectClause(cols), sortExpr)
+`, runningQueriesSelectClause(cols), sortCol.sqlExpr)
 }
 
-func (f *funcRunningQueries) scanRows(rows *sql.Rows, cols []runningQueriesColumn) ([][]any, error) {
+func scanRunningQueriesRows(rows *sql.Rows, cols []runningQueriesColumn) ([][]any, error) {
 	var result [][]any
 
 	for rows.Next() {
@@ -255,7 +252,7 @@ func (f *funcRunningQueries) scanRows(rows *sql.Rows, cols []runningQueriesColum
 
 		row := make([]any, len(cols))
 		for i, col := range cols {
-			row[i] = f.formatValue(values[i], col)
+			row[i] = formatRunningQueriesValue(values[i], col)
 		}
 		result = append(result, row)
 	}
@@ -267,7 +264,7 @@ func (f *funcRunningQueries) scanRows(rows *sql.Rows, cols []runningQueriesColum
 	return result, nil
 }
 
-func (f *funcRunningQueries) formatValue(v any, col runningQueriesColumn) any {
+func formatRunningQueriesValue(v any, col runningQueriesColumn) any {
 	if v == nil {
 		return nil
 	}

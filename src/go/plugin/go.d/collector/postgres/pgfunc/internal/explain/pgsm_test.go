@@ -13,9 +13,16 @@ import (
 
 func TestPgsmFingerprintText_AliasLength(t *testing.T) {
 	text := readPlanFixture(t, "recorded_pgsm24_cte_initplan.txt")
-	long := strings.Replace(text, "p3_orders p3_orders_1\n", "p3_orders "+strings.Repeat("x", 63)+"\n", 1)
-	fp := func(text string) string { return Fingerprint(ParseText(PgsmFingerprintText(text, false))) }
-	assert.Equal(t, fp(text), fp(long))
+	longAlias := strings.Replace(text, "p3_orders p3_orders_1\n", "p3_orders "+strings.Repeat("x", 63)+"\n", 1)
+	assert.Equal(t, pgsmFingerprint(text), pgsmFingerprint(longAlias))
+
+	// A longer alias cannot push a following scan out of pg_stat_monitor's normalized prefix.
+	const head = "Nested Loop\n  ->  Function Scan on "
+	tail := "\n  ->  Seq Scan on items\n        Filter: (" + strings.Repeat("flag OR ", 52) + "other_flag)"
+	short := head + "f" + tail
+	long := head + strings.Repeat("x", 63) + tail
+	require.True(t, strings.HasSuffix(PgsmFingerprintText(short, false), tail))
+	require.True(t, strings.HasSuffix(PgsmFingerprintText(long, false), tail))
 }
 
 func TestPgsmFingerprintText(t *testing.T) {
@@ -111,7 +118,7 @@ func TestPgsmFingerprintText_Partitions(t *testing.T) {
 	const indexDims = "Index Scan using dims_name on dims d\n              Index Cond: (name = 'x'::text)"
 	fingerprint := func(text string) string {
 		require.Less(t, len(text), PgsmPlanTextLimit, "pg_stat_monitor keeps the whole plan")
-		return Fingerprint(ParseText(PgsmFingerprintText(text, false)))
+		return pgsmFingerprint(text)
 	}
 
 	want := fingerprint(plan(1, seqDims))

@@ -9,7 +9,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 )
 
 // A plan fingerprint identifies the shape and conditions of a plan. It covers each node's name (with its join type,
@@ -47,7 +46,7 @@ func Fingerprint(rows []Row) string {
 	if len(rows) == 0 {
 		return ""
 	}
-	shape, _ := planShape(rows, &scanBindings{prefix: "@r"}, nil)
+	shape, _ := planShape(rows, rootScope(), nil)
 	sum := sha256.Sum256(shape)
 	return hex.EncodeToString(sum[:])[:fingerprintHexLength]
 }
@@ -61,28 +60,28 @@ func planShape(rows []Row, root *scanBindings, nodeSizes []int) (json.RawMessage
 	for i, row := range rows {
 		children[row.Parent] = append(children[row.Parent], i)
 		scope := scopes[row.Parent]
-		if row.Parent != 0 && isAppendNode(rows[row.Parent-1].label.name) {
+		if row.Parent != 0 && rows[row.Parent-1].identity.isAppend() {
 			scope = scope.member()
 		}
-		scope.bind(row.label.alias)
+		scope.bind(row.identity.alias)
 		scopes[row.ID] = scope
 	}
 	var encode func(i int) (json.RawMessage, int)
 	encode = func(i int) (json.RawMessage, int) {
 		row := rows[i]
 		node := fingerprintNode{
-			Name:         row.label.name,
+			Name:         row.identity.name,
 			Relationship: normalizePlanExpr(row.Relationship, nil),
 		}
 		scope := scopes[row.ID]
-		node.Conditions = normalizePredicates(row.Conditions, scope.normalizePredicate)
+		node.Conditions = normalizeConditions(row.Conditions, scope.normalizeTerm)
 		if scope.outer == nil {
-			node.Object, node.Index = row.label.object, row.label.index
-		} else if row.label.baseName() == "Function Scan" {
+			node.Object, node.Index = row.identity.object, row.identity.index
+		} else if row.identity.baseName() == "Function Scan" {
 			// JSON identifies the function independently of aliases and physical partitions.
-			node.Object = row.label.object
+			node.Object = row.identity.object
 		}
-		isAppend := isAppendNode(row.label.name)
+		isAppend := row.identity.isAppend()
 		var size int
 		var charged pgsmMemberSet
 		if nodeSizes != nil {
@@ -113,12 +112,15 @@ func planShape(rows []Row, root *scanBindings, nodeSizes []int) (json.RawMessage
 }
 
 // Each Append member numbers its own scans and can reference scans in enclosing scopes.
-// An input missing from the covered plan can be compared only within one predicate.
+// An input missing from the covered plan can be compared only within one AND term (normalizeCondition).
 type scanBindings struct {
 	outer  *scanBindings
 	prefix string
 	names  map[string]string
 }
+
+// rootScope returns the scope of the scans outside Append members.
+func rootScope() *scanBindings { return &scanBindings{prefix: "@r"} }
 
 func (bindings *scanBindings) member() *scanBindings {
 	return &scanBindings{outer: bindings, prefix: bindings.prefix + "m"}
@@ -134,7 +136,7 @@ func (bindings *scanBindings) bind(alias string) {
 	bindings.names[alias] = fmt.Sprintf("%s%d", bindings.prefix, len(bindings.names)+1)
 }
 
-func (bindings *scanBindings) normalizePredicate(s string) string {
+func (bindings *scanBindings) normalizeTerm(s string) string {
 	var unknown map[string]string
 	resolve := func(name string) string {
 		for scope := bindings; scope != nil; scope = scope.outer {
@@ -151,11 +153,4 @@ func (bindings *scanBindings) normalizePredicate(s string) string {
 		return unknown[name]
 	}
 	return collapseConstants(replaceConstants(s, resolve))
-}
-
-// isAppendNode reports whether a node name, as fingerprintLabel reads it, is an Append or Merge Append: a node whose
-// children are partitions or union members.
-func isAppendNode(name string) bool {
-	base := strings.TrimPrefix(strings.TrimPrefix(name, "Parallel "), "Async ")
-	return base == "Append" || base == "Merge Append"
 }

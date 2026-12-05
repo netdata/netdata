@@ -10,15 +10,14 @@ import (
 // A qualifierResolver returns the canonical name of a column's source. An empty name removes the qualifier.
 type qualifierResolver func(string) string
 
-func omitQualifier(string) string { return "" }
-
 // normalizePlanExpr returns a plan expression the way its fingerprint covers it, the same for every value of the
 // constants and parameters in it:
 //   - each constant or parameter, with what PostgreSQL prints around it, becomes one "?": a quoted literal with its
 //     cast ('-5'::integer, '2026-01-02 00:00:00'::timestamp without time zone, '{1,2}'::integer[]), a number, a
-//     boolean, a NULL value (NULL::integer, not the NULL of IS NULL), $n, a parameter in parentheses with a cast (($1)::text), an ARRAY[...] of them, and an arithmetic
-//     expression of them (($1 - $2)), an operator of them ('{"a": 1}'::jsonb ->> 'a'::text) or a function called
-//     with them (lower($1), "App"."Norm"($1)), which a custom plan folds into one constant;
+//     boolean, a NULL value (NULL::integer, not the NULL of IS NULL), $n, a parameter in parentheses with a cast
+//     (($1)::text), an ARRAY[...] of them, and an arithmetic expression of them (($1 - $2)), an operator of them
+//     ('{"a": 1}'::jsonb ->> 'a'::text) or a function called with them (lower($1), "App"."Norm"($1)), which a custom
+//     plan folds into one constant;
 //   - casts of columns and other expressions stay, type modifiers included;
 //   - the conjuncts of a condition "(a AND b)" are sorted, because the planner orders them by their estimated cost.
 //
@@ -28,28 +27,28 @@ func omitQualifier(string) string { return "" }
 // The expression may hold several "Key: expression" conditions joined by "; ". The resolver handles column qualifiers
 // independently from function and type qualifications. A nil resolver preserves the printed names.
 func normalizePlanExpr(s string, resolve qualifierResolver) string {
-	return normalizePredicates(s, func(predicate string) string {
-		return collapseConstants(replaceConstants(predicate, resolve))
+	return normalizeConditions(s, func(term string) string {
+		return collapseConstants(replaceConstants(term, resolve))
 	})
 }
 
-func normalizePredicates(s string, normalize func(string) string) string {
+func normalizeConditions(s string, normalize func(string) string) string {
 	if s == "" {
 		return ""
 	}
 	parts := splitPlanExpr(s, "; ")
 	if parts == nil {
-		return normalizePlanCondition(s, normalize)
+		return normalizeCondition(s, normalize)
 	}
 	for i, part := range parts {
-		parts[i] = normalizePlanCondition(part, normalize)
+		parts[i] = normalizeCondition(part, normalize)
 	}
 	return strings.Join(parts, "; ")
 }
 
-func normalizePlanCondition(s string, normalize func(string) string) string {
+func normalizeCondition(s string, normalize func(string) string) string {
 	var prefix string
-	if key, expr, ok := strings.Cut(s, ": "); ok && isTextPlanKey(key) {
+	if key, expr, ok := strings.Cut(s, ": "); ok && isPropertyKey(key) {
 		prefix, s = key+": ", expr
 	}
 	if len(s) >= 2 && s[0] == '(' && s[len(s)-1] == ')' {
@@ -289,17 +288,6 @@ func skipTypeName(s string, i int) int {
 	}
 }
 
-// skipPlanIdent advances over one quoted or unquoted identifier component.
-func skipPlanIdent(s string, i int) int {
-	if i < len(s) && s[i] == '"' {
-		return planQuoteEnd(s, i)
-	}
-	for i < len(s) && isIdentCont(s[i]) {
-		i++
-	}
-	return i
-}
-
 // splitPlanExpr splits only between top-level expressions. A quoted separator or
 // one inside a function argument belongs to the predicate. A cut group stays whole.
 func splitPlanExpr(s, separator string) []string {
@@ -331,34 +319,4 @@ func splitPlanExpr(s, separator string) []string {
 		return nil
 	}
 	return append(parts, s[start:])
-}
-
-func skipNumber(s string, i int) int {
-	for i < len(s) && isDigit(s[i]) {
-		i++
-	}
-	if i+1 < len(s) && s[i] == '.' && isDigit(s[i+1]) {
-		i++
-		for i < len(s) && isDigit(s[i]) {
-			i++
-		}
-	}
-	if i+1 < len(s) && (s[i] == 'e' || s[i] == 'E') {
-		j := i + 1
-		if j+1 < len(s) && (s[j] == '+' || s[j] == '-') {
-			j++
-		}
-		if j < len(s) && isDigit(s[j]) {
-			i = j
-			for i < len(s) && isDigit(s[i]) {
-				i++
-			}
-		}
-	}
-	return i
-}
-
-// qualifierAt reports whether s[i] is the dot between a qualifier and the name it qualifies.
-func qualifierAt(s string, i int) bool {
-	return i+1 < len(s) && s[i] == '.' && (isIdentStart(s[i+1]) || s[i+1] == '"')
 }

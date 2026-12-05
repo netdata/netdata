@@ -247,6 +247,15 @@ func (pt *planTest) expectVerifiedProvider(src statsView, view map[string]bool) 
 	}
 }
 
+// expectPgsmProvider scripts the start of a pg_stat_monitor 2.4 read on PostgreSQL 17: the server version, the
+// verified view and pgsm_query_max_len.
+func (pt *planTest) expectPgsmProvider() {
+	pt.expectVersion("170002")
+	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
+	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).
+		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+}
+
 // expectVerifiedView scripts provider verification up to the view columns.
 func (pt *planTest) expectVerifiedView(src statsView, view map[string]bool) {
 	version := "1.11"
@@ -407,3 +416,21 @@ func selectorOptions(t *testing.T, resp *funcapi.FunctionResponse) []funcapi.Par
 	require.Equal(t, paramPlan, resp.RequiredParams[1].ID)
 	return resp.RequiredParams[0].Options
 }
+
+func targetRoleCalls(version int, widen bool, roleOID string) []planCall {
+	return []planCall{
+		{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
+		{kind: "simple", sql: utf8ClientEncodingSQL},
+		{kind: "row", sql: planStartupSQL},
+		{kind: "simple", sql: catalogSearchPathSQL},
+		{kind: "row", sql: targetRoleSQL(version, widen), args: []string{roleOID}},
+	}
+}
+
+func pgsmStatement(text string, recordedPlans int) providerStatement {
+	stmt := shopStatement(`[16384, 10, -42, true, "app", "10.0.0.1"]`, text)
+	stmt.recordedPlans = recordedPlans
+	return stmt
+}
+
+var seenAt = time.Date(2026, 12, 4, 10, 20, 0, 0, time.UTC)

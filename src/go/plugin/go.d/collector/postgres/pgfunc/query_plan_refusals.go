@@ -3,16 +3,25 @@
 package pgfunc
 
 import (
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/sqlcheck"
 )
 
-// Provider refusals shown for statements whose complete text cannot be used.
+// notExplainedResponse refuses to explain the statement for the reason given.
+func notExplainedResponse(reason string) *funcapi.FunctionResponse {
+	return funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", reason)
+}
+
+// Provider refusals shown for statements whose complete text cannot be used or that left the view.
 const (
 	reasonHiddenText = "the monitoring user cannot see its text (grant it pg_read_all_stats)"
 	reasonTruncated  = "pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
 	reasonSQLASCII   = "SQL_ASCII has no declared character encoding for the statement"
 	reasonNoDatabase = "its database no longer exists"
+	// reasonEncodingFormat takes the encoding pg_stat_monitor recorded the text in.
+	reasonEncodingFormat = "pg_stat_monitor recorded its text in %s, which differs from the listing database encoding"
+	reasonGone           = "it is no longer in the statistics view"
 )
 
 // Reasons a statement is not explained. They are shown to the operator.
@@ -24,6 +33,16 @@ const (
 	reasonLocksRows    = "it locks rows (FOR UPDATE or FOR SHARE)"
 	reasonCreatesTable = "it creates a table (SELECT INTO)"
 	reasonNotRead      = "only SELECT, VALUES, TABLE and WITH statements are explained"
+	reasonPartialPlan  = "PostgreSQL omitted partition scans during initialization, so the complete generic plan is unavailable"
+)
+
+// Role refusals: planRoleDecision.reason maps the role check's decisions to them.
+const (
+	reasonRoleCannotAssume = "its role cannot assume the monitoring role, so planning it could run its code with more privileges"
+	reasonUnsafeWidening   = "plan_all_statements needs a non-superuser monitoring role without server-file access; see the setup documentation"
+	reasonSwitchedMonitor  = "default planning requires the monitoring login, session role and effective role to match"
+	reasonMissingPlanRole  = "the recorded statement role no longer exists or its identity is unavailable"
+	reasonUnknownMonitor   = "could not establish the login, session and effective roles of the monitoring connection"
 )
 
 // statementRefusalReason returns the operator text for a statement refusal, or "" when the statement may be explained.
@@ -56,7 +75,7 @@ func planRefusal(in explain.Inspection, version int) string {
 	case in.LocksRows:
 		return reasonLocksRows
 	case version < pgVersion16 && in.RemovedSubplans:
-		return "PostgreSQL omitted partition scans during initialization, so the complete generic plan is unavailable"
+		return reasonPartialPlan
 	default:
 		return ""
 	}

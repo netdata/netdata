@@ -37,10 +37,10 @@ var statementKeys = []string{"userid", "queryid", "toplevel", "application_name"
 
 // identityKeys returns the view columns that identify a statement, in rowId order: the database key, then the
 // statementKeys the view has.
-func identityKeys(view map[string]bool) []string {
-	keys := []string{databaseKey(view)}
+func identityKeys(viewCols map[string]bool) []string {
+	keys := []string{databaseKey(viewCols)}
 	for _, key := range statementKeys {
-		if view[key] {
+		if viewCols[key] {
 			keys = append(keys, key)
 		}
 	}
@@ -49,11 +49,11 @@ func identityKeys(view map[string]bool) []string {
 
 // databaseKey returns the view column that identifies the database: dbid, or datname in pg_stat_monitor 1.x, whose
 // view has no dbid (and whose userid is a regrole, which compares with an oid as is).
-func databaseKey(view map[string]bool) string {
+func databaseKey(viewCols map[string]bool) string {
 	switch {
-	case view["dbid"]:
+	case viewCols["dbid"]:
 		return "dbid"
-	case view["datname"]:
+	case viewCols["datname"]:
 		return "datname"
 	default:
 		return ""
@@ -85,10 +85,20 @@ type statementColumn struct {
 	countSrc string
 	totalSrc string
 
-	IsSortOption  bool
-	SortLabel     string
-	IsDefaultSort bool
+	// sortOpt indicates whether this column appears in the sort dropdown
+	sortOpt bool
+	// sortLbl is the label shown in the sort dropdown
+	sortLbl string
+	// defaultSort indicates whether this is the default sort column
+	defaultSort bool
 }
+
+// funcapi.SortableColumn interface implementation.
+func (c statementColumn) IsSortOption() bool  { return c.sortOpt }
+func (c statementColumn) SortLabel() string   { return c.sortLbl }
+func (c statementColumn) IsDefaultSort() bool { return c.defaultSort }
+func (c statementColumn) ColumnName() string  { return c.Name }
+func (c statementColumn) SortColumn() string  { return "" }
 
 func (c statementColumn) wrap(value string) string {
 	if c.format == "" {
@@ -106,7 +116,7 @@ func rankStatementsSQL(statements, sortCol string, limit int) string {
 // names. LEFT JOIN preserves rows for missing catalog objects. Top Queries runs in autocommit, including
 // through statement poolers, so built-in functions, types and operators must be independent of search_path.
 // Both callers supply their own column definitions; no request value becomes a SQL identifier.
-func statementsSQL(src statsView, view map[string]bool, cols []statementColumn, keys []string, fromSuffix string) string {
+func statementsSQL(src statsView, viewCols map[string]bool, cols []statementColumn, keys []string, fromSuffix string) string {
 	dbKey, dbCatalogColumn := keys[0], "oid"
 	if dbKey == "datname" {
 		dbCatalogColumn = "datname"
@@ -126,7 +136,7 @@ func statementsSQL(src statsView, view map[string]bool, cols []statementColumn, 
 		case aggCatalog:
 			outer = append(outer, fmt.Sprintf(`%s AS "%s"`, col.expr, col.Name))
 		default:
-			inner = append(inner, fmt.Sprintf(`%s AS "%s"`, aggregateExpr(col, view), col.Name))
+			inner = append(inner, fmt.Sprintf(`%s AS "%s"`, aggregateExpr(col, viewCols), col.Name))
 			outer = append(outer, fmt.Sprintf(`q."%s"`, col.Name))
 		}
 	}
@@ -161,7 +171,7 @@ func rowIDSQL(keys []string, prefix string) string {
 }
 
 // aggregateExpr returns the aggregate of a column over the view rows (alias s) of one statement identity.
-func aggregateExpr(col statementColumn, view map[string]bool) string {
+func aggregateExpr(col statementColumn, viewCols map[string]bool) string {
 	value := col.wrap("s." + col.src)
 	executed := fmt.Sprintf("s.%s OPERATOR(pg_catalog.>) 0", col.countSrc)
 	const errored = "s.elevel OPERATOR(pg_catalog.>) 0"
@@ -193,13 +203,13 @@ func aggregateExpr(col statementColumn, view map[string]bool) string {
    OPERATOR(pg_catalog.-) pg_catalog.power(pg_catalog.sum(s.%[4]s) OPERATOR(pg_catalog./) pg_catalog.sum(s.%[3]s)::pg_catalog.float8, 2),
    0)) END`, executed, value, col.countSrc, col.totalSrc)
 	case aggLatest:
-		return col.latestExpr("", view)
+		return col.latestExpr("", viewCols)
 	case aggLatestNonEmpty:
-		return col.latestExpr(value+" OPERATOR(pg_catalog.<>) ''", view)
+		return col.latestExpr(value+" OPERATOR(pg_catalog.<>) ''", viewCols)
 	case aggErrorLevel:
-		return fmt.Sprintf("COALESCE(%s, 0)", col.latestExpr(errored, view))
+		return fmt.Sprintf("COALESCE(%s, 0)", col.latestExpr(errored, viewCols))
 	case aggLatestError:
-		return col.latestExpr(errored, view)
+		return col.latestExpr(errored, viewCols)
 	case aggOldestBucket:
 		return fmt.Sprintf("pg_catalog.min(%s)::pg_catalog.text", value)
 	case aggDistinctCount:
@@ -210,13 +220,13 @@ func aggregateExpr(col statementColumn, view map[string]bool) string {
 }
 
 // latestExpr picks a value from the most recent bucket among the rows matching filter.
-func (col statementColumn) latestExpr(filter string, view map[string]bool) string {
+func (col statementColumn) latestExpr(filter string, viewCols map[string]bool) string {
 	value := col.wrap("s." + col.src)
 	var where string
 	if filter != "" {
 		where = " FILTER (WHERE " + filter + ")"
 	}
-	if !view[bucketColumn] {
+	if !viewCols[bucketColumn] {
 		return fmt.Sprintf("pg_catalog.max(%s)%s", value, where)
 	}
 	order := "s." + bucketColumn + " DESC"

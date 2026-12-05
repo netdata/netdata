@@ -52,53 +52,11 @@ func (t functionTimeout) interruption(ctx context.Context, err error) *funcapi.F
 
 // timedOut is the response to a query stopped by the Function timeout or the request deadline.
 func (t functionTimeout) timedOut() *funcapi.FunctionResponse {
-	return funcapi.ErrorResponse(504,
-		"query timed out: the Function timeout is %s (%s), but the request deadline may be shorter",
-		t.duration, t.option)
-}
-
-// An unverifiable target is unavailable. Preserve the shared cancellation and timeout responses.
-func (t functionTimeout) verificationError(ctx context.Context, err error, format string, args ...any) *funcapi.FunctionResponse {
-	resp := t.queryError(ctx, err, format, args...)
-	if resp.Status == 500 {
-		resp.Status = 503
-	}
-	return resp
-}
-
-// A transaction pooler may acquire the real backend only when it receives BEGIN.
-func (t functionTimeout) targetAcquisitionError(ctx context.Context, err error, database, operation string) *funcapi.FunctionResponse {
-	cause := err
-	var connectErr *pgconn.ConnectError
-	if errors.As(err, &connectErr) {
-		// pgx joins failed endpoint attempts in order. Classify the last and keep the full diagnostic.
-		var attempts interface{ Unwrap() []error }
-		if errors.As(connectErr.Unwrap(), &attempts) {
-			if all := attempts.Unwrap(); len(all) > 0 {
-				cause = all[len(all)-1]
-			}
-		}
-	}
-	if resp := t.interruption(ctx, cause); resp != nil {
-		return resp
-	}
-	var pgErr *pgconn.PgError
-	if errors.As(cause, &pgErr) && pgErr.Code == sqlStateTooManyConnections {
-		return funcapi.ErrorResponse(503, "the server refused a connection to database %q because of a "+
-			"connection limit; a query plan needs one connection besides the metrics connection", database)
-	}
-	return funcapi.InternalErrorResponse("%s %q: %v", operation, database, err)
+	return funcapi.ErrorResponse(504, "query timed out: %s, but the request deadline may be shorter", t)
 }
 
 // SQLSTATE codes of a query that names a view or column that no longer exists.
 const (
 	sqlStateUndefinedTable  = "42P01"
 	sqlStateUndefinedColumn = "42703"
-)
-
-// SQLSTATE codes a plan request maps to its own statuses.
-const (
-	sqlStateTooManyConnections = "53300"
-	sqlStateLockNotAvailable   = "55P03"
-	sqlStateUnknownDatabase    = "3D000"
 )

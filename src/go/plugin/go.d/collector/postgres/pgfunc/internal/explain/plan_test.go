@@ -8,7 +8,7 @@ import (
 	"github.com/stretchr/testify/assert"
 )
 
-func TestParseExplainJSON_Invalid(t *testing.T) {
+func TestParseJSON_Invalid(t *testing.T) {
 	tests := map[string]string{
 		"empty":            ``,
 		"not an array":     `{"Plan": {"Node Type": "Result"}}`,

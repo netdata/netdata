@@ -9,13 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func parsePlanFixture(t *testing.T, name string) *Plan {
-	t.Helper()
-	plan, err := ParseJSON([]byte(readPlanFixture(t, name)))
-	require.NoError(t, err)
-	return plan
-}
-
 func TestPlanRows_TreeShape(t *testing.T) {
 	type shape struct {
 		node         string
@@ -185,42 +178,42 @@ func TestNodeLabel(t *testing.T) {
 	}
 }
 
-func TestPlanSemanticLabels(t *testing.T) {
+func TestNodeIdentity(t *testing.T) {
 	tests := map[string]struct {
 		fields string
 		text   string
-		want   planLabel
+		want   nodeIdentity
 	}{
 		"implicit alias of qualified object": {
 			fields: `{"Node Type":"Seq Scan","Schema":"app","Relation Name":"orders","Alias":"orders"}`,
 			text:   "Seq Scan on app.orders",
-			want:   planLabel{name: "Seq Scan", object: "app.orders", alias: "orders"},
+			want:   nodeIdentity{name: "Seq Scan", object: "app.orders", alias: "orders"},
 		},
 		"dotted name in one component": {
 			fields: `{"Node Type":"Seq Scan","Relation Name":"app.orders","Alias":"app.orders"}`,
 			text:   `Seq Scan on "app.orders"`,
-			want:   planLabel{name: "Seq Scan", object: `"app.orders"`, alias: "app.orders"},
+			want:   nodeIdentity{name: "Seq Scan", object: `"app.orders"`, alias: "app.orders"},
 		},
 		"quoted explicit alias and index": {
 			fields: `{"Node Type":"Index Scan","Parallel Aware":true,"Async Capable":true,"Scan Direction":"Backward",
 			           "Index Name":"idx on t","Schema":"schema.name","Relation Name":"dotted.name","Alias":"a \"b\""}`,
 			text: `Parallel Async Index Scan Backward using "idx on t" on "schema.name"."dotted.name" "a ""b"""`,
-			want: planLabel{name: "Parallel Async Index Scan Backward", object: `"schema.name"."dotted.name"`, index: `"idx on t"`, alias: `a "b"`},
+			want: nodeIdentity{name: "Parallel Async Index Scan Backward", object: `"schema.name"."dotted.name"`, index: `"idx on t"`, alias: `a "b"`},
 		},
 		"alias-only scan": {
 			fields: `{"Node Type":"Subquery Scan","Alias":"a b"}`,
 			text:   `Subquery Scan on "a b"`,
-			want:   planLabel{name: "Subquery Scan", alias: "a b"},
+			want:   nodeIdentity{name: "Subquery Scan", alias: "a b"},
 		},
 		"bitmap index carries no source alias": {
 			fields: `{"Node Type":"Bitmap Index Scan","Index Name":"idx.t"}`,
 			text:   `Bitmap Index Scan on "idx.t"`,
-			want:   planLabel{name: "Bitmap Index Scan", index: `"idx.t"`},
+			want:   nodeIdentity{name: "Bitmap Index Scan", index: `"idx.t"`},
 		},
 		"join type": {
 			fields: `{"Node Type":"Hash Join","Join Type":"Left","Parallel Aware":true}`,
 			text:   "Parallel Hash Left Join",
-			want:   planLabel{name: "Parallel Hash Left Join"},
+			want:   nodeIdentity{name: "Parallel Hash Left Join"},
 		},
 	}
 
@@ -230,14 +223,14 @@ func TestPlanSemanticLabels(t *testing.T) {
 			require.NoError(t, err)
 			jsonRows := planRows(jsonPlan.root)
 			require.Len(t, jsonRows, 1)
-			assert.Equal(t, tc.want, jsonRows[0].label)
+			assert.Equal(t, tc.want, jsonRows[0].identity)
 			assert.Equal(t, tc.text, jsonRows[0].Node)
 
 			text := "  ->  " + tc.text + "  (cost=0.00..0.00 rows=0 width=0)"
-			assert.Equal(t, tc.want, parsePlanLabel(text))
+			assert.Equal(t, tc.want, textLineIdentity(text))
 			textRows := ParseText("Append\n" + text)
 			require.Len(t, textRows, 2)
-			assert.Equal(t, tc.want, textRows[1].label)
+			assert.Equal(t, tc.want, textRows[1].identity)
 			assert.Equal(t, text, textRows[1].Node)
 		})
 	}

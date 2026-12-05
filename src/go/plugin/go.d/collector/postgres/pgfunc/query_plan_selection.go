@@ -33,25 +33,13 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 	}
 }
 
-// queryPlanRequest holds the ranked previews and, for a data request, the statement and the plan to show.
-type queryPlanRequest struct {
-	options           []funcapi.ParamOption
-	statement         *viewStatement
-	sharedMetricsConn bool
-
-	recorder planRecorder
-	choice   string                // the plan selector value
-	plans    []recordedPlanSummary // the statement's recorded plans
-	recorded *recordedPlanSummary  // the recorded plan to show; nil to explain the statement
-}
-
 // The dashboard replaces its options on every successful response and needs the displayed ID for its next refresh.
-func (s queryPlanRequest) selector() []funcapi.ParamConfig {
-	options := s.options
-	if s.statement != nil {
+func (req *queryPlanRequest) selector() []funcapi.ParamConfig {
+	options := req.options
+	if req.statement != nil {
 		// The displayed statement is the default: the first enabled option can be another statement that has
 		// recorded plans.
-		displayed := s.statement.option(s.notExplained())
+		displayed := req.statement.option(req.notExplained())
 		displayed.Default = true
 		i := slices.IndexFunc(options, func(opt funcapi.ParamOption) bool { return opt.ID == displayed.ID })
 		if i >= 0 {
@@ -60,16 +48,16 @@ func (s queryPlanRequest) selector() []funcapi.ParamConfig {
 			options = append(options, displayed)
 		}
 	}
-	return []funcapi.ParamConfig{statementParam(options), planParam(s.planOptions())}
+	return []funcapi.ParamConfig{statementParam(options), planParam(req.planOptions())}
 }
 
 // notExplained is the reason the displayed statement has no estimated generic plan: none for an explained
 // statement, which passed the target's checks, else the listing's reason. A recorded plan shows without them.
-func (s queryPlanRequest) notExplained() string {
-	if s.statement == nil || s.recorded == nil {
+func (req *queryPlanRequest) notExplained() string {
+	if req.statement == nil || req.recorded == nil {
 		return ""
 	}
-	return s.statement.refusalReason()
+	return req.statement.refusalReason()
 }
 
 // option is the statement's selector choice. A statement Netdata does not explain stays selectable when it has
@@ -146,55 +134,54 @@ type selectionRule struct {
 	acceptRecorded bool
 }
 
-func (f selectionRule) recorded(s *viewStatement) bool {
-	return f.acceptRecorded && s.recordedPlans > 0
+func (rule selectionRule) recorded(s *viewStatement) bool {
+	return rule.acceptRecorded && s.recordedPlans > 0
 }
 
-func (f selectionRule) excludes(s *viewStatement) bool {
-	return s.refusalReason() != "" && !f.recorded(s)
+func (rule selectionRule) excludes(s *viewStatement) bool {
+	return s.refusalReason() != "" && !rule.recorded(s)
 }
 
-func (f selectionRule) eligibleWithoutFullText(s *viewStatement) bool {
-	return !s.previewOnly || f.recorded(s)
+func (rule selectionRule) eligibleWithoutFullText(s *viewStatement) bool {
+	return !s.previewOnly || rule.recorded(s)
 }
 
 // firstEligibleStatement updates the ranked options as it checks their complete text.
 func (s *statsViewReader) firstEligibleStatement(
 	ctx context.Context,
-	timeout functionTimeout,
 	listed []viewStatement,
 	options []funcapi.ParamOption,
-	filter selectionRule,
+	rule selectionRule,
 ) (*viewStatement, *funcapi.FunctionResponse) {
 	// Fetch the first provisional row alone so a successful lookup needs no speculative reads.
 	var budget int64
 	for i := 0; i < len(listed); {
-		if filter.excludes(&listed[i]) {
+		if rule.excludes(&listed[i]) {
 			i++
 			continue
 		}
-		if filter.eligibleWithoutFullText(&listed[i]) {
+		if rule.eligibleWithoutFullText(&listed[i]) {
 			return &listed[i], nil
 		}
-		ids, end := fullReadBatch(listed, i, budget, filter)
+		ids, end := fullReadBatch(listed, i, budget, rule)
 		full, err := s.statementsByID(ctx, ids)
 		if err != nil {
-			return nil, s.readError(ctx, timeout, err, "failed to look up ranked statements")
+			return nil, s.readError(ctx, err, "failed to look up ranked statements")
 		}
 		var winner *viewStatement
 		for ; i < end; i++ {
-			if filter.excludes(&listed[i]) {
+			if rule.excludes(&listed[i]) {
 				continue
 			}
 			stmt, ok := full[listed[i].rowID]
 			if !ok {
 				gone := listed[i]
 				gone.recordedPlans = 0
-				options[i] = gone.option("it is no longer in the statistics view")
+				options[i] = gone.option(reasonGone)
 				continue
 			}
 			options[i] = stmt.option(stmt.refusalReason())
-			if winner == nil && !filter.excludes(&stmt) {
+			if winner == nil && !rule.excludes(&stmt) {
 				winner = &stmt
 			}
 		}
@@ -203,7 +190,7 @@ func (s *statsViewReader) firstEligibleStatement(
 		}
 		budget = fullReadBatchBytes
 	}
-	if filter.acceptRecorded {
+	if rule.acceptRecorded {
 		return nil, funcapi.ErrorResponse(404,
 			"the ranked list from %s contains no statement with a recorded plan or that Netdata can explain", s.view.name)
 	}
@@ -212,16 +199,16 @@ func (s *statsViewReader) firstEligibleStatement(
 
 // fullReadBatch starts with a provisional row, even when it exceeds the budget. A complete
 // eligible row ends the search window because no lower-ranked candidate could win.
-func fullReadBatch(listed []viewStatement, start int, budget int64, filter selectionRule) ([]string, int) {
+func fullReadBatch(listed []viewStatement, start int, budget int64, rule selectionRule) ([]string, int) {
 	ids := []string{listed[start].rowID}
 	remaining := budget - listed[start].sourceBytes
 	end := start + 1
 	for ; remaining > 0 && end < len(listed); end++ {
 		row := &listed[end]
-		if filter.excludes(row) {
+		if rule.excludes(row) {
 			continue
 		}
-		if filter.eligibleWithoutFullText(row) || row.sourceBytes > remaining {
+		if rule.eligibleWithoutFullText(row) || row.sourceBytes > remaining {
 			break
 		}
 		ids = append(ids, row.rowID)
@@ -232,7 +219,6 @@ func fullReadBatch(listed []viewStatement, start int, budget int64, filter selec
 
 func (s *statsViewReader) requestedStatement(
 	ctx context.Context,
-	timeout functionTimeout,
 	listed []viewStatement,
 	id string,
 ) (*viewStatement, *funcapi.FunctionResponse) {
@@ -241,19 +227,14 @@ func (s *statsViewReader) requestedStatement(
 	if i >= 0 && (!listed[i].previewOnly || listed[i].refusal != "") {
 		stmt = listed[i]
 	} else {
-		rows, err := s.statementsByID(ctx, []string{id})
-		if err != nil {
-			return nil, s.readError(ctx, timeout, err, "failed to look up the statement")
-		}
-		var ok bool
-		if stmt, ok = rows[id]; !ok {
-			return nil, funcapi.ErrorResponse(404,
-				"the statement is no longer in %s. Request info again to refresh the statement choices.", s.view.name)
+		var resp *funcapi.FunctionResponse
+		if stmt, resp = s.currentStatement(ctx, id); resp != nil {
+			return nil, resp
 		}
 	}
 	// The plan choice decides whether a statement with recorded plans needs to be explainable.
 	if stmt.refusal != "" && stmt.recordedPlans == 0 {
-		return nil, funcapi.ErrorResponse(400, "Netdata does not explain this statement: %s", stmt.refusal)
+		return nil, notExplainedResponse(stmt.refusal)
 	}
 	return &stmt, nil
 }
