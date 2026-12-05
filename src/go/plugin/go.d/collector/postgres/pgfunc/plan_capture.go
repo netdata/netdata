@@ -26,7 +26,8 @@ const (
 // it, so that every plan in use within the history's retention has an event.
 const planConfirmInterval = 24 * time.Hour
 
-// A failed statement skips at most one day of five-minute rankings.
+// A failed statement skips at most one day of rankings. A round follows each statement ranking, every five minutes
+// (statementRankEvery in the collector package).
 const captureRoundsPerDay = 24 * 60 / 5
 
 // CaptureStatement is the pg_stat_statements identity of a statement: the database and role OIDs the provider
@@ -66,9 +67,7 @@ func (r *Router) NewPlanCapture() *PlanCapture {
 // statement back in the charts gets no event its plans already had.
 type statementCapture struct {
 	source string // the plan source this state belongs to
-
-	failures int // consecutive failed rounds
-	skip     int // rounds to skip before the next attempt
+	retry  retry
 
 	written    map[planEventKey]time.Time // journal events within the confirmation interval
 	lastSingle string                     // sole fingerprint in the previous nonempty interval, empty if there were several
@@ -94,8 +93,37 @@ func (st *statementCapture) observe(single string) (event, previous string) {
 
 // resetReads discards retry and provider state when the source changes or a statement leaves the charts.
 func (st *statementCapture) resetReads() {
-	st.failures, st.skip = 0, 0
+	st.retry = retry{}
 	st.plans, st.texts = nil, nil
+}
+
+// retry is the backoff of a statement whose capture failed, in rounds.
+type retry struct {
+	failures int // consecutive failed rounds
+	skip     int // rounds to skip before the next attempt
+}
+
+// due reports whether the statement is captured this round. A round it skips counts toward its wait.
+func (r *retry) due() bool {
+	if r.skip > 0 {
+		r.skip--
+		return false
+	}
+	return true
+}
+
+// record applies the status of a capture, 0 on success. A statement Netdata does not explain (400) waits a day; other
+// failures wait twice as long each time, up to a day.
+func (r *retry) record(status int) {
+	switch status {
+	case 0:
+		r.failures = 0
+	case 400:
+		r.skip = captureRoundsPerDay
+	default:
+		r.failures++
+		r.skip = min(1<<min(r.failures-1, 16), captureRoundsPerDay)
+	}
 }
 
 type knownPlan struct {
@@ -172,8 +200,7 @@ func (p *PlanCapture) captureDue(
 
 	var due []CaptureStatement
 	for _, stmt := range stmts {
-		if st := p.states[stmt]; st != nil && st.skip > 0 {
-			st.skip--
+		if st := p.states[stmt]; st != nil && !st.retry.due() {
 			continue
 		}
 		due = append(due, stmt)
@@ -299,7 +326,7 @@ func (p *PlanCapture) capture(
 		p.recordedEvents(now, st, item, write)
 	case item.stmt.refusalReason() != "":
 		// No planning connection was opened. The next ranking may have a server-recorded plan.
-		st.failures = 0
+		st.retry.record(0)
 		return 400, false
 	default:
 		status = p.genericEvent(ctx, now, st, item, write)
@@ -310,15 +337,7 @@ func (p *PlanCapture) capture(
 	if ctx.Err() != nil {
 		return 0, false // stopping: not the statement's failure
 	}
-	switch status {
-	case 0:
-		st.failures = 0
-	case 400:
-		st.skip = captureRoundsPerDay
-	default:
-		st.failures++
-		st.skip = min(1<<min(st.failures-1, 16), captureRoundsPerDay)
-	}
+	st.retry.record(status)
 	return status, false
 }
 
