@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package pgfunc
+package explain
 
 import (
 	"crypto/sha256"
@@ -135,8 +135,8 @@ func TestPlanFingerprint_TextPlans(t *testing.T) {
         Index Cond: (ev_2.v > 5)`,
 		},
 		"a subplan": {
-			base: readRecordedPlan(t, "recorded_pgsm24_subplan.txt"),
-			variant: strings.Replace(readRecordedPlan(t, "recorded_pgsm24_subplan.txt"),
+			base: readPlanFixture(t, "recorded_pgsm24_subplan.txt"),
+			variant: strings.Replace(readPlanFixture(t, "recorded_pgsm24_subplan.txt"),
 				"Index Scan Backward using p3_orders_pkey", "Index Scan using p3_orders_pkey", 1),
 		},
 	}
@@ -291,7 +291,7 @@ func TestPlanFingerprint_QuotedIdentifiersAndLiterals(t *testing.T) {
 }
 
 func TestPgsmFingerprintText_AliasLength(t *testing.T) {
-	text := readRecordedPlan(t, "recorded_pgsm24_cte_initplan.txt")
+	text := readPlanFixture(t, "recorded_pgsm24_cte_initplan.txt")
 	long := strings.Replace(text, "p3_orders p3_orders_1\n", "p3_orders "+strings.Repeat("x", 63)+"\n", 1)
 	fp := func(text string) string { return Fingerprint(ParseText(PgsmFingerprintText(text, false))) }
 	assert.Equal(t, fp(text), fp(long))
@@ -490,8 +490,8 @@ func TestPlanFingerprint_SQLValueFunctions(t *testing.T) {
 
 func TestPlanFingerprint_JSONPlans(t *testing.T) {
 	estimate := regexp.MustCompile(`"(Startup Cost|Total Cost|Plan Rows|Plan Width)": [0-9.]+`)
-	join := readPlanJSON(t, "pg17_generic_join.json")
-	partitions := readPlanJSON(t, "pg17_generic_partition_parallel.json")
+	join := readPlanFixture(t, "pg17_generic_join.json")
+	partitions := readPlanFixture(t, "pg17_generic_partition_parallel.json")
 
 	tests := map[string]struct {
 		base    string
@@ -580,7 +580,7 @@ func TestPgsmFingerprintText(t *testing.T) {
 			want: fingerprintHashJoin,
 		},
 		"a plan over the budget": {
-			text: readRecordedPlan(t, "recorded_pgsm24_cut_short_literal.txt"),
+			text: readPlanFixture(t, "recorded_pgsm24_cut_short_literal.txt"),
 			want: covered,
 		},
 		"union members count each": {
@@ -610,7 +610,7 @@ func TestPgsmFingerprintText(t *testing.T) {
 			truncated bool
 			want      string
 		}{
-			text:      readRecordedPlan(t, "recorded_pgsm24_cut_"+name+"_literal.txt"),
+			text:      readPlanFixture(t, "recorded_pgsm24_cut_"+name+"_literal.txt"),
 			truncated: true,
 			want:      covered,
 		}
@@ -868,7 +868,7 @@ func TestRenderPlanText(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			plan, err := ParseJSON([]byte(readPlanJSON(t, tc.fixture)))
+			plan, err := ParseJSON([]byte(readPlanFixture(t, tc.fixture)))
 			require.NoError(t, err)
 			text := renderPlanText(plan.root)
 			assert.Equal(t, tc.want, text)
@@ -906,7 +906,7 @@ func TestPlanFingerprint_PinnedValues(t *testing.T) {
 		"recorded_pgsm24_subplan.txt":            {recorded: "de55748ac299107f", pgsm: "de55748ac299107f", pgsmCut: "bc2bd3cd32d80322"},
 	}
 
-	files, err := filepath.Glob(filepath.Join("testdata", "query_plan", "*"))
+	files, err := filepath.Glob(filepath.Join("..", "..", "testdata", "query_plan", "*"))
 	require.NoError(t, err)
 	got := make(map[string]fingerprints)
 	for _, path := range files {

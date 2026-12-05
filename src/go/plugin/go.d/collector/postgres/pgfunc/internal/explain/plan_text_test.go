@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package pgfunc
+package explain
 
 import (
 	"encoding/json"
@@ -13,9 +13,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func readRecordedPlan(t *testing.T, name string) string {
+func readPlanFixture(t *testing.T, name string) string {
 	t.Helper()
-	data, err := os.ReadFile(filepath.Join("testdata", "query_plan", name))
+	data, err := os.ReadFile(filepath.Join("..", "..", "testdata", "query_plan", name))
 	require.NoError(t, err)
 	return string(data)
 }
@@ -135,13 +135,13 @@ func TestParseTextPlan(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assertPlanTableRows(t, tc.want, ParseText(readRecordedPlan(t, tc.fixture)))
+			assertPlanTableRows(t, tc.want, ParseText(readPlanFixture(t, tc.fixture)))
 		})
 	}
 }
 
 func TestParseTextPlan_CutPlan(t *testing.T) {
-	text := readRecordedPlan(t, "recorded_pgsm24_cut.txt")
+	text := readPlanFixture(t, "recorded_pgsm24_cut.txt")
 	require.Len(t, text, PgsmPlanTextLimit)
 
 	rows := ParseText(text)

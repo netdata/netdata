@@ -4,11 +4,12 @@ package pgfunc
 
 import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
 )
 
 type planColumn struct {
 	funcapi.ColumnMeta
-	value func(r *Row) any
+	value func(r *explain.Row) any
 }
 
 // planColumns are the columns of a plan response; rowId keeps the psql order.
@@ -24,7 +25,7 @@ var planColumns = []planColumn{
 		Summary:   funcapi.FieldSummaryCount,
 		Filter:    funcapi.FieldFilterNone,
 		UniqueKey: true,
-	}, value: func(r *Row) any { return r.ID }},
+	}, value: func(r *explain.Row) any { return r.ID }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "node",
 		Tooltip:   "Node",
@@ -37,7 +38,7 @@ var planColumns = []planColumn{
 		Filter:    funcapi.FieldFilterNone,
 		Sticky:    true,
 		FullWidth: true,
-	}, value: func(r *Row) any { return r.Node }},
+	}, value: func(r *explain.Row) any { return r.Node }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "nodeType",
 		Tooltip:   "Node Type",
@@ -48,7 +49,7 @@ var planColumns = []planColumn{
 		Visible:   false,
 		Summary:   funcapi.FieldSummaryCount,
 		Filter:    funcapi.FieldFilterMultiselect,
-	}, value: func(r *Row) any { return r.NodeType }},
+	}, value: func(r *explain.Row) any { return r.NodeType }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "relation",
 		Tooltip:   "Relation",
@@ -59,7 +60,7 @@ var planColumns = []planColumn{
 		Visible:   true,
 		Summary:   funcapi.FieldSummaryCount,
 		Filter:    funcapi.FieldFilterMultiselect,
-	}, value: func(r *Row) any { return r.Relation }},
+	}, value: func(r *explain.Row) any { return r.Relation }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "index",
 		Tooltip:   "Index",
@@ -70,7 +71,7 @@ var planColumns = []planColumn{
 		Visible:   true,
 		Summary:   funcapi.FieldSummaryCount,
 		Filter:    funcapi.FieldFilterMultiselect,
-	}, value: func(r *Row) any { return r.Index }},
+	}, value: func(r *explain.Row) any { return r.Index }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:          "startupCost",
 		Tooltip:       "Startup Cost",
@@ -82,7 +83,7 @@ var planColumns = []planColumn{
 		Visible:       false,
 		Summary:       funcapi.FieldSummaryMax,
 		Filter:        funcapi.FieldFilterRange,
-	}, value: func(r *Row) any { return estimate(r, r.StartupCost) }},
+	}, value: func(r *explain.Row) any { return estimate(r, r.StartupCost) }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:          "totalCost",
 		Tooltip:       "Total Cost",
@@ -94,7 +95,7 @@ var planColumns = []planColumn{
 		Visible:       true,
 		Summary:       funcapi.FieldSummaryMax,
 		Filter:        funcapi.FieldFilterRange,
-	}, value: func(r *Row) any { return estimate(r, r.TotalCost) }},
+	}, value: func(r *explain.Row) any { return estimate(r, r.TotalCost) }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "rows",
 		Tooltip:   "Rows",
@@ -105,7 +106,7 @@ var planColumns = []planColumn{
 		Visible:   true,
 		Summary:   funcapi.FieldSummaryMax,
 		Filter:    funcapi.FieldFilterRange,
-	}, value: func(r *Row) any { return estimate(r, r.Rows) }},
+	}, value: func(r *explain.Row) any { return estimate(r, r.Rows) }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "width",
 		Tooltip:   "Width",
@@ -117,7 +118,7 @@ var planColumns = []planColumn{
 		Visible:   false,
 		Summary:   funcapi.FieldSummaryMax,
 		Filter:    funcapi.FieldFilterRange,
-	}, value: func(r *Row) any { return estimate(r, r.Width) }},
+	}, value: func(r *explain.Row) any { return estimate(r, r.Width) }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "conditions",
 		Tooltip:   "Conditions",
@@ -129,7 +130,7 @@ var planColumns = []planColumn{
 		Summary:   funcapi.FieldSummaryCount,
 		Filter:    funcapi.FieldFilterNone,
 		Wrap:      true,
-	}, value: func(r *Row) any { return r.Conditions }},
+	}, value: func(r *explain.Row) any { return r.Conditions }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "details",
 		Tooltip:   "Details",
@@ -141,7 +142,7 @@ var planColumns = []planColumn{
 		Summary:   funcapi.FieldSummaryCount,
 		Filter:    funcapi.FieldFilterNone,
 		Wrap:      true,
-	}, value: func(r *Row) any { return r.Details }},
+	}, value: func(r *explain.Row) any { return r.Details }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "output",
 		Tooltip:   "Output",
@@ -153,7 +154,7 @@ var planColumns = []planColumn{
 		Summary:   funcapi.FieldSummaryCount,
 		Filter:    funcapi.FieldFilterNone,
 		Wrap:      true,
-	}, value: func(r *Row) any { return r.Output }},
+	}, value: func(r *explain.Row) any { return r.Output }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "depth",
 		Tooltip:   "Depth",
@@ -164,7 +165,7 @@ var planColumns = []planColumn{
 		Visible:   false,
 		Summary:   funcapi.FieldSummaryMax,
 		Filter:    funcapi.FieldFilterRange,
-	}, value: func(r *Row) any { return r.Depth }},
+	}, value: func(r *explain.Row) any { return r.Depth }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name:      "parent",
 		Tooltip:   "Parent",
@@ -175,7 +176,7 @@ var planColumns = []planColumn{
 		Visible:   false,
 		Summary:   funcapi.FieldSummaryCount,
 		Filter:    funcapi.FieldFilterNone,
-	}, value: func(r *Row) any {
+	}, value: func(r *explain.Row) any {
 		if r.Parent == 0 {
 			return nil
 		}
@@ -191,11 +192,11 @@ var planColumns = []planColumn{
 		Visible:   false,
 		Summary:   funcapi.FieldSummaryCount,
 		Filter:    funcapi.FieldFilterMultiselect,
-	}, value: func(r *Row) any { return r.Relationship }},
+	}, value: func(r *explain.Row) any { return r.Relationship }},
 }
 
 // estimate returns an estimate column's value, or nil when the node has none: recorded plans can lack costs.
-func estimate[T any](r *Row, value T) any {
+func estimate[T any](r *explain.Row, value T) any {
 	if !r.Estimated {
 		return nil
 	}
@@ -207,7 +208,7 @@ func planColumnSet() funcapi.ColumnSet[planColumn] {
 }
 
 // planData returns the rows as the response data, one []any per row in planColumns order.
-func planData(rows []Row) [][]any {
+func planData(rows []explain.Row) [][]any {
 	data := make([][]any, 0, len(rows))
 	for i := range rows {
 		row := make([]any, len(planColumns))

@@ -15,6 +15,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -72,7 +73,7 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			pt := newPlanTest(t, Config{})
-			pt.conn.plan, pt.conn.params = readPlanJSON(t, tc.fixture), tc.params
+			pt.conn.plan, pt.conn.params = readPlanFixture(t, tc.fixture), tc.params
 			pt.conn.version = tc.version
 			listingVersion := "130016"
 			if tc.version == "130016" {
@@ -613,7 +614,7 @@ func TestFuncQueryPlan_FinalConnectionAttempt(t *testing.T) {
 }
 
 func TestPlanHelp_Settings(t *testing.T) {
-	plan, err := ParseJSON([]byte(`[{"Plan":{"Node Type":"Result"},"Settings":{
+	plan, err := explain.ParseJSON([]byte(`[{"Plan":{"Node Type":"Result"},"Settings":{
 		"work_mem":"64MB","plan_cache_mode":"force_generic_plan","search_path":"app, public","enable_seqscan":"off"
 	}}]`))
 	require.NoError(t, err)

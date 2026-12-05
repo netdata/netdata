@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
@@ -40,7 +41,7 @@ func (f *funcQueryPlan) explain(
 
 // genericPlan is a statement's estimated generic plan and the session PostgreSQL planned it in.
 type genericPlan struct {
-	plan         *Plan
+	plan         *explain.Plan
 	version      int
 	planningRole string
 	path         planSearchPath
@@ -191,7 +192,7 @@ func readPlanStartup(
 // protocol to require a single statement: parse PREPARE on PostgreSQL 16+, or run PREPARE on 12–15.
 func readExplainPlan(
 	ctx context.Context, conn PlanConn, timeout functionTimeout, version int, statementSQL string,
-) (*Plan, *funcapi.FunctionResponse) {
+) (*explain.Plan, *funcapi.FunctionResponse) {
 	prepare := "PREPARE " + preparedPlanName + " AS " + statementSQL
 	var out []string
 	var err error
@@ -209,7 +210,7 @@ func readExplainPlan(
 	if len(out) != 1 {
 		return nil, funcapi.InternalErrorResponse("EXPLAIN returned %d rows, want 1", len(out))
 	}
-	plan, err := ParseJSON([]byte(out[0]))
+	plan, err := explain.ParseJSON([]byte(out[0]))
 	if err != nil {
 		return nil, funcapi.InternalErrorResponse("%v", err)
 	}
@@ -220,7 +221,7 @@ func readExplainPlan(
 }
 
 // planRefusal returns why a decoded generic plan is not shown, or "" when it may be shown.
-func planRefusal(in Inspection, version int) string {
+func planRefusal(in explain.Inspection, version int) string {
 	switch {
 	case in.ModifiesData:
 		return reasonModifiesData
@@ -357,7 +358,7 @@ func (t functionTimeout) targetAcquisitionError(ctx context.Context, err error, 
 }
 
 // planHelp describes the plan: what it is, the statement, and what it was planned with.
-func planHelp(version int, stmt *planStatement, planningRole string, path planSearchPath, schemas string, plan *Plan) string {
+func planHelp(version int, stmt *planStatement, planningRole string, path planSearchPath, schemas string, plan *explain.Plan) string {
 	route := "EXPLAIN (GENERIC_PLAN)"
 	if version < pgVersion16 {
 		route = "PREPARE with plan_cache_mode = force_generic_plan"

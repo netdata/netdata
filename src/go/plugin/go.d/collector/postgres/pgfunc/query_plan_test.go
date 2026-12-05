@@ -150,7 +150,7 @@ func TestFuncQueryPlan_Errors(t *testing.T) {
 			pt := newPlanTest(t, Config{})
 			pt.conn.fail, pt.connectErr = tc.fail, tc.connectErr
 			if tc.plan != "" {
-				pt.conn.plan = readPlanJSON(t, tc.plan)
+				pt.conn.plan = readPlanFixture(t, tc.plan)
 			}
 			pt.expectVersion("170002")
 			pt.expectStatements(stmtJoin)

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package pgfunc
+package explain
 
 import (
 	"encoding/json"

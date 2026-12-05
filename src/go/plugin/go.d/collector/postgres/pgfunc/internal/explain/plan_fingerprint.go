@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package pgfunc
+package explain
 
 import (
 	"bytes"
@@ -685,3 +685,6 @@ func renderPlanText(root *planNode) string {
 	walk(root, -1)
 	return strings.TrimSuffix(b.String(), "\n")
 }
+
+// PgsmPlanTextLimit is the most plan text pg_stat_monitor keeps, in bytes.
+const PgsmPlanTextLimit = 1023

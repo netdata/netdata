@@ -104,7 +104,7 @@ func (c *fakePlanConn) Close(context.Context) error {
 	return nil
 }
 
-func readPlanJSON(t *testing.T, name string) string {
+func readPlanFixture(t *testing.T, name string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "query_plan", name))
 	require.NoError(t, err)
@@ -146,7 +146,7 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 		mock: mock,
 		conn: &fakePlanConn{
 			version:  "170002",
-			plan:     readPlanJSON(t, "pg17_generic_join.json"),
+			plan:     readPlanFixture(t, "pg17_generic_join.json"),
 			params:   "0",
 			roleRow:  []string{"allowed", "app"},
 			startup:  []string{planTestStartupPath, "default", "netdata"},

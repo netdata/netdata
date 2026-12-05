@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
@@ -381,7 +382,7 @@ func (p *PlanCapture) genericEvent(
 	if resp != nil {
 		return resp.Status
 	}
-	fingerprint := Fingerprint(generic.plan.Rows())
+	fingerprint := explain.Fingerprint(generic.plan.Rows())
 	event, previous := st.observe(fingerprint)
 	key := planEventKey{st.source, fingerprint}
 	if _, written := st.written[key]; written {
@@ -423,11 +424,11 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 		var read *capturedPlanText
 		if !known || plan.hasText {
 			text := plan.text
-			truncated := item.source.kind == recordedPlansPgStatMonitor && plan.textBytes >= PgsmPlanTextLimit
+			truncated := item.source.kind == recordedPlansPgStatMonitor && plan.textBytes >= explain.PgsmPlanTextLimit
 			if item.source.kind == recordedPlansPgStatMonitor {
-				text = PgsmFingerprintText(text, truncated)
+				text = explain.PgsmFingerprintText(text, truncated)
 			}
-			fingerprint := Fingerprint(ParseText(text))
+			fingerprint := explain.Fingerprint(explain.ParseText(text))
 			if fingerprint == "" {
 				continue // nothing complete to fingerprint
 			}
@@ -507,7 +508,7 @@ func (p *PlanCapture) recordedEvents(now time.Time, st *captureState, item captu
 		}
 		plan, cut := capText(text.text, maxEventPlanBytes)
 		ev.Plan, ev.PlanTruncated = plan, cut || text.truncated
-		root := TextLabel(strings.SplitN(text.text, "\n", 2)[0])
+		root := explain.TextLabel(strings.SplitN(text.text, "\n", 2)[0])
 		if write(newPlanEvent(now, &item.stmt, item.id, ev, root)) == nil {
 			st.written[key] = now
 		}
