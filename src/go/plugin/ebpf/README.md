@@ -536,13 +536,12 @@ plugin uses maps and ring buffers, so these optional contexts are absent.
 | fd | `ebpf.filedescriptor_arena_drops` |
 | socket | `ebpf.socket_arena_drops` |
 
-Before production, compare arena and native PID collection on the same hooks
-under a representative workload. Set acceptable limits for PID event loss and
-collector CPU usage first. Check per-process counts against an independent
-reference during bursts and sustained activity. Measure idle collector CPU
-usage and CPU time per million reference events under load, including the CPU
-cost of the probes on the workload. Use those results and the need for loss
-reporting to decide whether to support arena for each job.
+The development plugin keeps continuously drained rings for fd and dcstat on
+kernels with ring-buffer support and keeps the native process maps for cachestat
+and socket. The [validation findings](validation-findings.md) record the
+workloads, delivery and CPU measurements, and the reasons for skipping the
+optional arena backends. They also cover writer recovery, DNS framing and
+earlier kernel checks.
 
 ## Install and enable on a development Agent
 
