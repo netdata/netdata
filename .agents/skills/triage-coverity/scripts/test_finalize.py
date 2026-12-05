@@ -50,14 +50,17 @@ print("200", end="")
         self.table = raw / "outstanding-all.json"
         self.table.write_text('[{"cid":42,"displayImpact":"High"}]')
 
-    def run_verdict(self, verdict, sha=None, scope="outstanding"):
+    def run_script(self, verdict, sha=None, scope="outstanding"):
         if self.capture.exists():
             self.capture.unlink()
         args = ["bash", str(self.scripts / "finalize-defect.sh"), "42", verdict,
                 scope, str(self.comment)]
         if sha is not None:
             args.append(sha)
-        result = subprocess.run(args, cwd=self.root, env=self.env, capture_output=True, text=True)
+        return subprocess.run(args, cwd=self.root, env=self.env, capture_output=True, text=True)
+
+    def run_verdict(self, verdict, sha=None, scope="outstanding"):
+        result = self.run_script(verdict, sha, scope)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("[TEST_XSRF]", result.stdout + result.stderr)
         if not self.capture.exists():
@@ -93,10 +96,40 @@ print("200", end="")
                 self.assertEqual((attrs[3], attrs[2]), (classification, "5"))
 
     def test_severity_does_not_depend_on_fix_status(self):
-        for impact, severity in (("Medium", "12"), ("Low", "13"), (None, "10")):
+        for impact, severity in (("Medium", "12"), ("Low", "13"), ("Audit", "10")):
             self.table.write_text(json.dumps([{"cid": 42, "displayImpact": impact}]))
             with self.subTest(impact=impact):
                 self.assertEqual(self.run_verdict("TRUE_BUG_LOGIC")[1], severity)
+
+    def test_scope_table_supplies_severity(self):
+        self.table.unlink()
+        (self.table.parent / "o1205-all.json").write_text('[{"cid":42,"displayImpact":"High"}]')
+        self.assertEqual(self.run_verdict("TRUE_BUG_LOGIC", scope="o1205")[1], "11")
+
+    def test_scope_table_takes_precedence_over_fallbacks(self):
+        (self.table.parent / "o1205-all.json").write_text('[{"cid":42,"displayImpact":"Low"}]')
+        self.assertEqual(self.run_verdict("TRUE_BUG_LOGIC", scope="o1205")[1], "13")
+
+    def test_missing_impact_fails_without_posting(self):
+        cases = {
+            "no table": lambda: self.table.unlink(),
+            "cid absent": lambda: self.table.write_text('[{"cid":7,"displayImpact":"High"}]'),
+            "null impact": lambda: self.table.write_text('[{"cid":42,"displayImpact":null}]'),
+        }
+        for name, prepare in cases.items():
+            with self.subTest(name):
+                self.table.write_text('[{"cid":42,"displayImpact":"High"}]')
+                prepare()
+                result = self.run_script("TRUE_BUG_LOGIC", scope="o1205")
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn("no displayImpact for CID 42", result.stderr)
+                self.assertIn("raw/o1205-all.json", result.stderr)
+                self.assertFalse(self.capture.exists())
+
+    def test_invalid_scope_is_rejected(self):
+        result = self.run_script("TRUE_BUG_LOGIC", scope="../outstanding")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertFalse(self.capture.exists())
 
     def test_bookkeeping_is_local_without_authentication(self):
         (self.root / ".env").unlink()

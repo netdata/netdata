@@ -105,11 +105,12 @@ external reference as `null`; the service field was observed as a free-form stri
 `update-triage.sh <cid> <classification> <severity> <action> <comment-file>` for authorized decisions beyond the
 high-level vocabulary. Positive-number validation is not enum-membership validation; consult its header for IDs.
 
-`./scripts/finalize-defect.sh` reads `displayImpact` for the CID from `raw/outstanding-all.json`, then
-`raw/all-in-project-all.json` as fallback. It does not read the per-CID summary or arbitrary scope-specific dump.
-It maps High/Medium/Low to Major/Moderate/Minor (11/12/13), and missing or other values to Unspecified (10).
-Check that this input represents the current finding; use the explicit-attribute helper if the verified decision
-requires a different severity. Do not rewrite unrelated cached evidence to force a severity.
+`./scripts/finalize-defect.sh` reads the CID's `displayImpact` from the first of `raw/<scope>-all.json`,
+`raw/outstanding-all.json` and `raw/all-in-project-all.json` that has one; it does not read the per-CID summary. It maps
+High/Medium/Low to Major/Moderate/Minor (11/12/13) and other values to Unspecified (10). When no table has the impact
+it fails before authentication: pass the scope of the fetch holding the CID, or use the explicit-attribute helper,
+which is also the route when the verified decision requires a different severity. Do not rewrite unrelated cached
+evidence to force a severity.
 
 Updates POST to `/sourcebrowser/updatedefecttriage.json`. Inspect the returned attributes, not just the helper's
 HTTP-success message. Its output projects `defectStatus`, `lastTriaged` and `updatedValuesByCid`; an empty or unexpected
