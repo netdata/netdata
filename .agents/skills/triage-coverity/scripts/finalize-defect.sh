@@ -44,10 +44,6 @@ COMMENT_FILE="${4:?usage}"
 COMMIT_SHA="${5:-}"
 
 cov_require_numeric_cid "${CID}"
-if [[ ! "${SCOPE}" =~ ^[a-z][a-z0-9_-]*$ ]]; then
-    echo -e "${COV_RED}[ERROR]${COV_NC} scope must match ^[a-z][a-z0-9_-]*\$ (got: '${SCOPE}')" >&2
-    exit 1
-fi
 
 # Verdicts that never touch the UI.
 # Anything other than NEEDS_HUMAN / CODE_GONE falls through to the next
@@ -61,6 +57,12 @@ case "${VERDICT}" in
     *)
         ;;
 esac
+
+# The scope forms a table path below; same rule as prepare-defect.sh.
+if [[ ! "${SCOPE}" =~ ^[a-z][a-z0-9_-]*$ ]]; then
+    echo -e "${COV_RED}[ERROR]${COV_NC} scope must match ^[a-z][a-z0-9_-]*\$ (got: '${SCOPE}')" >&2
+    exit 1
+fi
 
 # Verdict -> (classification, action).
 case "${VERDICT}" in

@@ -52,7 +52,8 @@ Coverity's `displayFile` and main-event line are hints: inspect the current func
 
 Use `./review.md#verdicts` to choose a supported verdict and record the CID, source evidence and intended attributes.
 Before an authorized update, confirm the configured project and current defect/classification. Pass the same local
-scope as for the bundle: the finalize helper reads severity from it (`./operations.md#update-details`). For scopes other
+scope as for the bundle: the finalize helper reads severity from that scope's table first, then fixed-name fallbacks
+(`./operations.md#update-details`). For scopes other
 than `outstanding` it warns and still posts; it does not verify that the old classification disagrees or that the update
 is authorized.
 

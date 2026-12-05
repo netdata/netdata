@@ -135,10 +135,24 @@ print("200", end="")
         self.assertIn("raw/o1205-all.json", result.stderr)
         self.assertFalse(self.capture.exists())
 
+    def test_unparsable_scope_table_falls_back(self):
+        (self.table.parent / "o1205-all.json").write_text('[{"cid":42,"displayImpact":"Low"}] garbage')
+        self.table.unlink()
+        (self.table.parent / "all-in-project-all.json").write_text('[{"cid":42,"displayImpact":"Medium"}]')
+        result = self.run_script("TRUE_BUG_LOGIC", scope="o1205")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("ignoring unparsable table", result.stderr)
+        payload = json.loads(self.capture.read_text())["payload"]
+        attrs = {row["attributeId"]: row["attributeValue"] for row in payload["triageValues"]}
+        self.assertEqual(attrs[1], "12")
+
     def test_invalid_scope_is_rejected(self):
         result = self.run_script("TRUE_BUG_LOGIC", scope="../outstanding")
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertFalse(self.capture.exists())
+
+    def test_bookkeeping_skips_before_scope_check(self):
+        self.assertIsNone(self.run_verdict("CODE_GONE", scope="Outstanding"))
 
     def test_bookkeeping_is_local_without_authentication(self):
         (self.root / ".env").unlink()
