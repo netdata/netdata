@@ -184,30 +184,77 @@ func (s *statsViewReader) open(ctx context.Context, grouping statementGrouping) 
 	return s.detectView(ctx, grouping)
 }
 
-// detectView locks the statistics view and detects its columns and, for pg_stat_monitor, its text limit.
+// detectView locks the statistics view and builds the statement query and the plan recorder for the grouping.
 func (s *statsViewReader) detectView(ctx context.Context, grouping statementGrouping) *funcapi.FunctionResponse {
 	locked, resp := lockStatsView(ctx, s.tx, s.timeout)
 	if resp != nil {
 		return resp
 	}
+	s.view = locked
 	viewCols, err := viewAttributeNames(ctx, s.tx, locked.viewOID)
 	if err != nil {
 		return s.timeout.queryError(ctx, err, "reading statistics view columns")
 	}
 	src := locked.statsView
+	cols, resp := planStatementColumns(src, viewCols)
+	if resp != nil {
+		return resp
+	}
+	text, resp := s.readTextProvenance(ctx, src, viewCols)
+	if resp != nil {
+		return resp
+	}
+	s.maxTextLen = text.maxTextLen
+	cols = append(cols, statementColumn{
+		ColumnMeta: funcapi.ColumnMeta{Name: "unsupportedEncoding"},
+		agg:        aggCatalog,
+		expr:       "CASE WHEN " + text.unsupportedEncoding + " THEN pg_catalog.pg_encoding_to_char(d.encoding) END",
+	})
+	recorded, err := detectRecordedPlans(ctx, s.tx, src, viewCols)
+	if err != nil {
+		return s.timeout.queryError(ctx, err, "failed to detect recorded plans")
+	}
+	if col, ok := recorded.planCountColumn(); ok {
+		cols = append(cols, col)
+	}
+	group, resp := groupStatements(grouping, s.version, viewCols)
+	if resp != nil {
+		return resp
+	}
+	recorded.keys, recorded.topLevelOnly = group.keys, group.topLevelOnly
+	s.recorded = recorded
+
+	var filters []string
+	if text.filter != "" {
+		filters = append(filters, text.filter)
+	}
+	if group.topLevelOnly {
+		filters = append(filters, "s.toplevel")
+	}
+	fromSuffix := group.join
+	if len(filters) > 0 {
+		fromSuffix += " WHERE " + strings.Join(filters, " AND ")
+	}
+	s.statementsQuery = statementsSQL(src, viewCols, cols, group.keys, fromSuffix)
+	return nil
+}
+
+// planStatementColumns returns the statement columns a plan request reads, followed by the private identities that
+// target verification and plan capture use.
+func planStatementColumns(src statsView, viewCols map[string]bool) ([]statementColumn, *funcapi.FunctionResponse) {
 	available, err := availableColumns(src, viewCols)
 	if err != nil {
-		return funcapi.UnavailableResponse(err.Error())
+		return nil, funcapi.UnavailableResponse(err.Error())
 	}
 	cols := slices.DeleteFunc(available, func(col statementColumn) bool {
 		return !slices.Contains(sharedStatementColumns, col.Name)
 	})
 	if len(cols) != len(sharedStatementColumns) {
-		return funcapi.InternalErrorResponse("%s lacks the columns a plan request reads", src.name)
+		return nil, funcapi.InternalErrorResponse("%s lacks the columns a plan request reads", src.name)
 	}
 
 	// Target verification uses private catalog identities independently of the public Top Queries row ID.
-	cols = append(cols,
+	return append(cols,
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "roleOID"}, agg: aggKey, src: "userid"},
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "databaseOID"}, agg: aggCatalog, expr: "d.oid"},
 		statementColumn{
@@ -218,55 +265,67 @@ func (s *statsViewReader) detectView(ctx context.Context, grouping statementGrou
 		// Plan capture looks statements up by the pg_stat_statements identity its charts use.
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "statementDBID"}, agg: aggKey, src: "dbid"},
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "queryID"}, agg: aggKey, src: "queryid"},
-	)
-	s.view = locked
-	// pg_stat_monitor returns the recorded bytes in the listing database without transcoding them.
-	unsupportedEncoding := "d.encoding = pg_catalog.pg_char_to_encoding('SQL_ASCII')"
-	var filters []string
-	if src.name == extPgStatMonitor {
-		if !viewCols["dbid"] || !viewCols["queryid"] || !viewCols["cmd_type"] {
-			return funcapi.UnavailableResponse("Query Plan requires dbid, queryid and cmd_type in the pg_stat_monitor view")
-		}
+	), nil
+}
+
+// textProvenance says how the provider's statement text is read: the filter that keeps diagnostic rows out of a
+// group's text, the text limit in bytes (0 keeps the whole text), and the condition of a database whose recorded text
+// the listing database cannot return.
+type textProvenance struct {
+	filter              string
+	maxTextLen          int
+	unsupportedEncoding string
+}
+
+func (s *statsViewReader) readTextProvenance(
+	ctx context.Context,
+	src statsView,
+	viewCols map[string]bool,
+) (textProvenance, *funcapi.FunctionResponse) {
+	if src.name != extPgStatMonitor {
+		return textProvenance{unsupportedEncoding: "d.encoding = pg_catalog.pg_char_to_encoding('SQL_ASCII')"}, nil
+	}
+	if !viewCols["dbid"] || !viewCols["queryid"] || !viewCols["cmd_type"] {
+		return textProvenance{}, funcapi.UnavailableResponse("Query Plan requires dbid, queryid and cmd_type in the pg_stat_monitor view")
+	}
+	limit, err := pgsmTextLimit(ctx, s.tx)
+	if err != nil {
+		return textProvenance{}, s.timeout.queryError(ctx, err, "failed to read pg_stat_monitor.pgsm_query_max_len")
+	}
+	return textProvenance{
 		// Diagnostic rows can contain the outer session's SQL. Exclude them before choosing a group's text.
-		filters = append(filters, "s.cmd_type OPERATOR(pg_catalog.<>) 0")
-		limit, err := pgsmTextLimit(ctx, s.tx)
-		if err != nil {
-			return s.timeout.queryError(ctx, err, "failed to read pg_stat_monitor.pgsm_query_max_len")
+		filter:     "s.cmd_type OPERATOR(pg_catalog.<>) 0",
+		maxTextLen: limit,
+		// pg_stat_monitor returns the recorded bytes in the listing database without transcoding them.
+		unsupportedEncoding: "d.encoding <> pg_catalog.pg_char_to_encoding(pg_catalog.current_setting('server_encoding'))",
+	}, nil
+}
+
+// statementGroups says how provider rows group into statements: the grouping keys, the join that keeps charted
+// statements and whether only top-level executions count.
+type statementGroups struct {
+	keys         []string
+	join         string
+	topLevelOnly bool
+}
+
+func groupStatements(
+	grouping statementGrouping,
+	version int,
+	viewCols map[string]bool,
+) (statementGroups, *funcapi.FunctionResponse) {
+	if grouping != groupByChartIdentity {
+		return statementGroups{keys: identityKeys(viewCols)}, nil
+	}
+	group := statementGroups{keys: []string{"dbid", "userid", "queryid"}, join: captureIdentityJoin}
+	// PG12/13 chart the whole triple. Since PG14 only top-level statements can be ranked.
+	if version >= pgVersion14 {
+		if !viewCols["toplevel"] {
+			return statementGroups{}, funcapi.UnavailableResponse("plan history needs toplevel in the statistics view on PostgreSQL 14 or later")
 		}
-		s.maxTextLen = limit
-		unsupportedEncoding = "d.encoding <> pg_catalog.pg_char_to_encoding(pg_catalog.current_setting('server_encoding'))"
+		group.topLevelOnly = true
 	}
-	cols = append(cols, statementColumn{
-		ColumnMeta: funcapi.ColumnMeta{Name: "unsupportedEncoding"},
-		agg:        aggCatalog,
-		expr:       "CASE WHEN " + unsupportedEncoding + " THEN pg_catalog.pg_encoding_to_char(d.encoding) END",
-	})
-	if s.recorded, err = detectRecordedPlans(ctx, s.tx, src, viewCols); err != nil {
-		return s.timeout.queryError(ctx, err, "failed to detect recorded plans")
-	}
-	if col, ok := s.recorded.planCountColumn(); ok {
-		cols = append(cols, col)
-	}
-	keys := identityKeys(viewCols)
-	var fromSuffix string
-	if grouping == groupByChartIdentity {
-		keys = []string{"dbid", "userid", "queryid"}
-		fromSuffix = captureIdentityJoin
-		// PG12/13 chart the whole triple. Since PG14 only top-level statements can be ranked.
-		if s.version >= pgVersion14 {
-			if !viewCols["toplevel"] {
-				return funcapi.UnavailableResponse("plan history needs toplevel in the statistics view on PostgreSQL 14 or later")
-			}
-			filters = append(filters, "s.toplevel")
-			s.recorded.topLevelOnly = true
-		}
-	}
-	s.recorded.keys = keys
-	if len(filters) > 0 {
-		fromSuffix += " WHERE " + strings.Join(filters, " AND ")
-	}
-	s.statementsQuery = statementsSQL(src, viewCols, cols, keys, fromSuffix)
-	return nil
+	return group, nil
 }
 
 // pgsmTextLimit returns pg_stat_monitor's statement text limit in bytes. pg_settings keeps the number of bytes, where
