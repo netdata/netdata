@@ -16,7 +16,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth/sqladapter"
 )
 
 //go:embed "config_schema.json"
@@ -137,27 +136,11 @@ func (c *Collector) Configuration() any {
 }
 
 func (c *Collector) Init(context.Context) error {
-	err := c.validateConfig()
-	if err != nil {
+	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("config validation: %v", err)
 	}
-	if err := c.CloudAuth.Validate(); err != nil {
-		return fmt.Errorf("config validation: %v", err)
-	}
-	if c.CloudAuth.IsEnabled() {
-		cred, err := c.CloudAuth.NewCredential()
-		if err != nil {
-			return fmt.Errorf("config validation: creating cloud auth credential: %v", err)
-		}
-		provider, err := cloudauth.NewTokenProvider(
-			cred,
-			[]string{sqladapter.AzurePostgreSQLAADScope},
-			cloudauth.DefaultTokenRefreshMargin,
-		)
-		if err != nil {
-			return fmt.Errorf("config validation: creating cloud auth token provider: %v", err)
-		}
-		c.azureTokenProvider = provider
+	if err := c.initCloudAuth(); err != nil {
+		return err
 	}
 
 	sr, err := c.initDBSelector()
@@ -180,10 +163,7 @@ func (c *Collector) Init(context.Context) error {
 		Timeout:   c.Timeout.Duration(),
 	})
 	c.funcRouter = router
-	// Capture follows the charted statements, so max_statements: 0 turns it off too.
-	if q := c.Functions.QueryPlan; q.History && !q.Disabled && c.planHistory != nil && c.MaxStatements > 0 {
-		c.capture = &planCaptureLoop{plans: router.NewPlanCapture(), queue: make(chan []pgfunc.CaptureStatement, 1)}
-	}
+	c.capture = c.initPlanCapture(router)
 
 	return nil
 }
