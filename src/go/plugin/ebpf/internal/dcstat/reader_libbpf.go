@@ -32,7 +32,7 @@ type pidReader struct {
 }
 
 type pidMapReader struct {
-	*pidmap.Reader[Snapshot]
+	*pidmap.Reader[LookupCounters]
 	*reader
 }
 
@@ -88,9 +88,12 @@ func (r *reader) Read() (Snapshot, error) {
 	}
 
 	return Snapshot{
-		Reference: uint64(snapshot.counters[C.ND_DCSTAT_REFERENCE]),
-		Slow:      uint64(snapshot.counters[C.ND_DCSTAT_SLOW]),
-		Miss:      uint64(snapshot.counters[C.ND_DCSTAT_MISS]),
+		LookupCounters: LookupCounters{
+			Reference: uint64(snapshot.counters[C.ND_DCSTAT_REFERENCE]),
+			Slow:      uint64(snapshot.counters[C.ND_DCSTAT_SLOW]),
+			Miss:      uint64(snapshot.counters[C.ND_DCSTAT_MISS]),
+		},
+		RingDrops: uint64(snapshot.counters[C.ND_DCSTAT_RING_DROPS]),
 	}, nil
 }
 
@@ -104,8 +107,8 @@ func (r *pidReader) Close() {
 	r.reader.Close()
 }
 
-func pidCounters(counts pidmap.Counters) Snapshot {
-	return Snapshot{
+func pidCounters(counts pidmap.Counters) LookupCounters {
+	return LookupCounters{
 		Reference: counts[C.ND_DCSTAT_PID_REFERENCE],
 		Slow:      counts[C.ND_DCSTAT_PID_SLOW_HIT] + counts[C.ND_DCSTAT_PID_MISS],
 		Miss:      counts[C.ND_DCSTAT_PID_MISS],
