@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strconv"
 	"sync"
+	"sync/atomic"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
@@ -23,6 +24,8 @@ import (
 
 type Controller struct {
 	mu sync.Mutex // guards mutable fields
+
+	pendingAgentModules atomic.Pointer[[]string] // immutable first-publication snapshot for the scheduler
 
 	epoch       uint64 // run generation this controller belongs to
 	attempts    jobmgr.ProcessAttemptAuthority
@@ -34,7 +37,6 @@ type Controller struct {
 
 	processNames       map[string]functionOwner                // reserved public provider names
 	processOwners      []functionOwner                         // immutable provider census
-	gatedAgentModules  []string                                // selected modules declaring Agent Function availability callbacks
 	availability       map[functionOwner]*ownerAvailability    // allocated for owners with polled capabilities
 	plans              map[functionOwner]controllerModulePlan  // per-owner route plans
 	jobs               map[string]map[string]controllerJob     // live jobs by module then job name
@@ -380,11 +382,9 @@ func newControllerWithPlans(
 		)
 	}
 	slices.Sort(names)
+	var pending []string
 	for _, module := range names {
 		owner := functionOwner{name: module}
-		if plans[owner].agentBundle.pollable {
-			controller.gatedAgentModules = append(controller.gatedAgentModules, module)
-		}
 		group, err := controller.buildAgentGroup(owner)
 		if err != nil {
 			return nil, nil, cleanupConstruction(err)
@@ -392,7 +392,11 @@ func newControllerWithPlans(
 		if group != nil {
 			controller.groups[group.key] = group
 		}
+		if controller.awaitingAgentPublication(owner) {
+			pending = append(pending, module)
+		}
 	}
+	controller.pendingAgentModules.Store(&pending)
 	if err := controller.validateProcessNames(initial); err != nil {
 		return nil, nil, cleanupConstruction(err)
 	}
@@ -777,6 +781,7 @@ func (c *Controller) reconcileOwnerLocked(ctx context.Context, owner functionOwn
 		c.dirty = errors.Join(c.dirty, err)
 		return err
 	}
+	c.removePublishedAgentModule(owner)
 	return nil
 }
 

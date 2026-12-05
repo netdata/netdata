@@ -5,6 +5,7 @@ package functions
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -266,10 +267,13 @@ func TestFunctionControllerReusesSiblingJobHandler(t *testing.T) {
 	require.NoError(t, handleA.CloseAndDrain(context.Background()))
 }
 
-func TestFunctionControllerClosesAdmissionBeforeExternalWithdrawal(t *testing.T) {
+func TestFunctionControllerDuringExternalWithdrawal(t *testing.T) {
 	handler := &controllerTestHandler{}
 	controller, catalog, err := newContainedControllerTest(t, 1, collectorapi.Registry{
 		"module": {
+			AgentFunctions: func() []funcapi.FunctionConfig {
+				return []funcapi.FunctionConfig{{ID: "history", Available: func() bool { return false }}}
+			},
 			SharedFunctions: func() []funcapi.FunctionConfig {
 				return []funcapi.FunctionConfig{{ID: "method"}}
 			},
@@ -319,6 +323,17 @@ func TestFunctionControllerClosesAdmissionBeforeExternalWithdrawal(t *testing.T)
 	})
 	if decision.Lease.Valid() {
 		_, _ = catalog.ReleaseInvocation(decision.Lease)
+	}
+	// A stalled protocol write must not hold up the scheduler's next tick.
+	pending := make(chan []string, 1)
+	go func() { pending <- controller.ModulesAwaitingPublication() }()
+	select {
+	case modules := <-pending:
+		if !slices.Equal(modules, []string{"module"}) {
+			t.Errorf("pending modules = %v, want [module]", modules)
+		}
+	case <-time.After(time.Second):
+		t.Error("scheduler waited for external withdrawal")
 	}
 	close(publicationPort.release)
 	closeErr := <-closed

@@ -5,6 +5,7 @@ package functions
 import (
 	"context"
 	"errors"
+	"slices"
 	"sync"
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
@@ -34,23 +35,32 @@ func (c *Controller) ownerAvailabilityLocked(owner functionOwner) *ownerAvailabi
 	return state
 }
 
-// ModulesAwaitingPublication returns selected modules with Agent Functions that can become
-// available even without a job. Publication is sticky for the lifetime of this controller.
+// ModulesAwaitingPublication returns a read-only snapshot. Tick dispatch must not wait for
+// the controller mutex, which can be held while a Function announcement is written.
 func (c *Controller) ModulesAwaitingPublication() []string {
-	if len(c.gatedAgentModules) == 0 {
-		return nil
+	if modules := c.pendingAgentModules.Load(); modules != nil {
+		return *modules
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	var pending []string
-	for _, module := range c.gatedAgentModules {
-		owner := functionOwner{name: module}
-		group := c.groups[controllerGroupKey{owner: owner, scope: "agent"}]
-		if group == nil || len(group.generation.methods) < len(c.plans[owner].agent) {
-			pending = append(pending, module)
-		}
+	return nil
+}
+
+func (c *Controller) awaitingAgentPublication(owner functionOwner) bool {
+	declared := len(c.plans[owner].agent)
+	group := c.groups[controllerGroupKey{owner: owner, scope: "agent"}]
+	return declared > 0 && (group == nil || len(group.generation.methods) < declared)
+}
+
+// Publication is sticky. Only a successful transition can retire a module from the
+// scheduler's snapshot. Controller.mu serializes writers; existing readers keep their slice.
+func (c *Controller) removePublishedAgentModule(owner functionOwner) {
+	if owner.process {
+		return
 	}
-	return pending
+	pending := c.ModulesAwaitingPublication()
+	if i, ok := slices.BinarySearch(pending, owner.name); ok && !c.awaitingAgentPublication(owner) {
+		remaining := slices.Concat(pending[:i], pending[i+1:])
+		c.pendingAgentModules.Store(&remaining)
+	}
 }
 
 func (c *Controller) reconcileOwner(ctx context.Context, owner functionOwner) error {

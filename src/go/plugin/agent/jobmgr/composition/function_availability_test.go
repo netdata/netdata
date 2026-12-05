@@ -141,7 +141,9 @@ func TestAgentFunctionsFirstPublishWithoutScheduledJobs(t *testing.T) {
 	}
 
 	// Once both routes are published, this idle module needs no more availability checks.
-	require.Empty(t, generation.functions.controller.ModulesAwaitingPublication())
+	require.Eventually(t, func() bool {
+		return len(generation.functions.controller.ModulesAwaitingPublication()) == 0
+	}, time.Second, time.Millisecond)
 	count := polls.Load()
 	for i := 3; i <= 5; i++ {
 		require.NoError(t, generation.tick(t.Context(), i))
