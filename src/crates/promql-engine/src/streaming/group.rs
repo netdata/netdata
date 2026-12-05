@@ -16,34 +16,242 @@ struct RawSelector {
     seed: Option<ProjectedSeed<ValueParts>>,
 }
 
-enum MemberInput {
-    Windows {
-        windows: MovingWindows,
-        captures: OwnedSamples,
-    },
-    Raw(RawSelector),
+struct WindowInput {
+    windows: MovingWindows,
+    captures: OwnedSamples,
 }
 
-enum Pending {
-    Floats {
-        values: AccountedVec<(i64, f64)>,
-        samples: OwnedSamples,
-    },
-    Typed(AccountedVec<(i64, ProjectedSeed<ValueParts>)>),
+struct FloatPending {
+    values: AccountedVec<(i64, f64)>,
+    samples: OwnedSamples,
+    head: usize,
 }
 
-struct Member<'a> {
+struct WindowState<'a> {
+    pending: FloatPending,
+    first_label: Option<&'a [u8]>,
+}
+
+enum Contribution {
+    Missing,
+    Added(Option<AnnotationKind>),
+}
+
+trait MemberInput: Sized {
+    type Config: Copy;
+    type State<'a>;
+
+    fn open<'a>(
+        config: Self::Config,
+        plan: &Plan,
+        series: &'a impl Series,
+        typed_trim: bool,
+        account: &QueryAccounting,
+    ) -> (Self, Self::State<'a>);
+    fn reader_bounds(series: &impl Series, bounds: TimeBounds, width: i64) -> TimeBounds;
+    fn advance<S: SeriesSource>(
+        plan: &Plan,
+        ordinal: usize,
+        member: &mut Member<'_, Self>,
+        reader: &mut SeriesReader<S>,
+        time: i64,
+        discard_pending: bool,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError>;
+    fn before_examined(
+        _member: &mut Member<'_, Self>,
+        _ordinal: usize,
+        _through: i64,
+        _discard_pending: bool,
+        _run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
+        Ok(())
+    }
+    fn contribute(
+        member: &mut Member<'_, Self>,
+        time: i64,
+        operator: TokenKind,
+        group: &mut Group<'_>,
+        drop_name: bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Contribution, StorageError>;
+    fn account_reads(&self, _account: &QueryAccounting) {}
+    #[cfg(feature = "qualification")]
+    fn try_native<Q, S, R, O>(
+        _plan: &Plan,
+        _query: &Q,
+        _roster: &[ResourceOwner<S, <S as Series>::Owner>],
+        _bounds: TimeBounds,
+        _members: &mut [Member<'_, Self>],
+        _reduction: &mut Reduction<'_, R>,
+        _run: &mut FoldRun<'_>,
+        _sink: &mut O,
+    ) -> Result<bool, ExecutionError>
+    where
+        Q: QueryProvider,
+        S: Series,
+        R: SeriesSource,
+        O: OutputSink,
+    {
+        Ok(false)
+    }
+}
+
+struct Member<'a, I: MemberInput> {
     group: usize,
     name: &'a [u8],
-    first_label: Option<&'a [u8]>,
     through: Option<i64>,
-    input: MemberInput,
-    pending: Pending,
-    head: usize,
+    input: I,
+    state: I::State<'a>,
     logical: u64,
 }
 
-impl Member<'_> {
+impl MemberInput for WindowInput {
+    type Config = WindowOperator;
+    type State<'a> = WindowState<'a>;
+
+    fn open<'a>(
+        config: Self::Config,
+        plan: &Plan,
+        series: &'a impl Series,
+        typed_trim: bool,
+        account: &QueryAccounting,
+    ) -> (Self, Self::State<'a>) {
+        (
+            Self {
+                windows: plan.open_windows(config, typed_trim, account),
+                captures: OwnedSamples::new(account, 0),
+            },
+            WindowState {
+                pending: FloatPending {
+                    values: AccountedVec::new(account, MemoryKind::Workspace),
+                    samples: OwnedSamples::new(account, 0),
+                    head: 0,
+                },
+                first_label: (series.label_count() > 0).then(|| series.label(0).name),
+            },
+        )
+    }
+    fn reader_bounds(_series: &impl Series, bounds: TimeBounds, _width: i64) -> TimeBounds {
+        bounds
+    }
+    fn advance<S: SeriesSource>(
+        plan: &Plan,
+        ordinal: usize,
+        member: &mut Member<'_, Self>,
+        reader: &mut SeriesReader<S>,
+        time: i64,
+        discard_pending: bool,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
+        plan.advance_window_member(ordinal, member, reader, time, discard_pending, run)
+    }
+    fn before_examined(
+        member: &mut Member<'_, Self>,
+        ordinal: usize,
+        through: i64,
+        discard_pending: bool,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
+        member.finish_before(ordinal, through + 1, discard_pending, run)
+    }
+    fn contribute(
+        member: &mut Member<'_, Self>,
+        time: i64,
+        operator: TokenKind,
+        group: &mut Group<'_>,
+        drop_name: bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Contribution, StorageError> {
+        let Some(value) = member.state.pending.take(time) else {
+            return Ok(Contribution::Missing);
+        };
+        Ok(Contribution::Added(group.add(
+            operator,
+            &OwnedValue::Float(value),
+            drop_name,
+            control,
+            account,
+        )?))
+    }
+    fn account_reads(&self, account: &QueryAccounting) {
+        account.samples_read(self.windows.read_units(account));
+    }
+    #[cfg(feature = "qualification")]
+    fn try_native<Q, S, R, O>(
+        plan: &Plan,
+        query: &Q,
+        roster: &[ResourceOwner<S, <S as Series>::Owner>],
+        bounds: TimeBounds,
+        members: &mut [Member<'_, Self>],
+        reduction: &mut Reduction<'_, R>,
+        run: &mut FoldRun<'_>,
+        sink: &mut O,
+    ) -> Result<bool, ExecutionError>
+    where
+        Q: QueryProvider,
+        S: Series,
+        R: SeriesSource,
+        O: OutputSink,
+    {
+        plan.walk_native(query, roster, bounds, members, reduction, run, sink)
+    }
+}
+
+impl MemberInput for RawSelector {
+    type Config = ();
+    type State<'a> = ();
+
+    fn open<'a>(
+        _config: Self::Config,
+        _plan: &Plan,
+        series: &'a impl Series,
+        _typed_trim: bool,
+        _account: &QueryAccounting,
+    ) -> (Self, Self::State<'a>) {
+        let raw = Self {
+            span: series.native_selector_span(),
+            seed: None,
+        };
+        let _ = (series.label_count() > 0).then(|| series.label(0).name);
+        (raw, ())
+    }
+    fn reader_bounds(series: &impl Series, bounds: TimeBounds, width: i64) -> TimeBounds {
+        series.native_selector_span().read_bounds(bounds, width)
+    }
+    fn advance<S: SeriesSource>(
+        plan: &Plan,
+        ordinal: usize,
+        member: &mut Member<'_, Self>,
+        reader: &mut SeriesReader<S>,
+        time: i64,
+        discard_pending: bool,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
+        plan.advance_raw_member(ordinal, member, reader, time, discard_pending, run)
+    }
+    fn contribute(
+        member: &mut Member<'_, Self>,
+        _time: i64,
+        operator: TokenKind,
+        group: &mut Group<'_>,
+        drop_name: bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Contribution, StorageError> {
+        let Some(point) = member.input.seed.as_ref().and_then(ProjectedSeed::selected) else {
+            return Ok(Contribution::Missing);
+        };
+        let (_, _, value) = point.parts();
+        Ok(Contribution::Added(
+            group.add(operator, value, drop_name, control, account)?,
+        ))
+    }
+}
+
+impl Member<'_, WindowInput> {
     fn finish_before(
         &mut self,
         ordinal: usize,
@@ -52,10 +260,9 @@ impl Member<'_> {
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         let plan = run.plan;
-        let MemberInput::Windows { windows, captures } = &mut self.input else {
-            unreachable!("raw selector has no moving windows")
-        };
-        let pending = &mut self.pending;
+        let WindowInput { windows, captures } = &mut self.input;
+        let pending = &mut self.state.pending;
+        let first_label = self.state.first_label;
         let logical = &mut self.logical;
         windows.finish_before(
             time,
@@ -66,7 +273,7 @@ impl Member<'_> {
             &mut |t, v, units, notes| {
                 run.window_notes(notes, self.name)?;
                 let before = run.progress.units();
-                let produced = run.value(ordinal, t, v, units, self.name, self.first_label, |_| {
+                let produced = run.value(ordinal, t, v, units, self.name, first_label, |_| {
                     Ok(Bytes::Borrowed(self.name))
                 });
                 crate::statistics::add_units(
@@ -83,11 +290,10 @@ impl Member<'_> {
                 if discard_pending {
                     return Ok(());
                 }
-                let Pending::Floats { values, samples } = pending else {
-                    unreachable!("moving-window pending floats")
-                };
-                values.push((t, value));
-                samples.resize((values.len() - self.head) as u64);
+                pending.values.push((t, value));
+                pending
+                    .samples
+                    .resize((pending.values.len() - pending.head) as u64);
                 Ok(())
             },
         )
@@ -101,19 +307,18 @@ impl Member<'_> {
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         self.finish_before(ordinal, sample.time_ms, discard_pending, run)?;
-        let MemberInput::Windows { windows, captures } = &mut self.input else {
-            unreachable!("raw selector has no moving windows")
-        };
-        windows.receive(
+        self.input.windows.receive(
             &sample,
             run.plan.tick_bounds(),
             run.plan.schedule,
             run.control,
-            captures,
+            &mut self.input.captures,
             &mut run.work,
         )
     }
+}
 
+impl<I: MemberInput> Member<'_, I> {
     fn examined(
         &mut self,
         ordinal: usize,
@@ -124,43 +329,34 @@ impl Member<'_> {
         if self.through.is_some_and(|old| through < old) {
             return Err(StorageError::Invalid("group member moved backwards").into());
         }
-        if matches!(&self.input, MemberInput::Windows { .. }) {
-            self.finish_before(ordinal, through + 1, discard_pending, run)?;
-        }
+        I::before_examined(self, ordinal, through, discard_pending, run)?;
         self.through = Some(through);
         Ok(())
     }
+}
 
+impl Member<'_, RawSelector> {
     fn restore_raw(&mut self, state: ProjectedSeed<ValueParts>) {
-        let MemberInput::Raw(raw) = &mut self.input else {
-            unreachable!("moving-window member has no selector seed")
-        };
-        debug_assert!(raw.seed.is_none());
-        raw.seed = Some(state);
+        debug_assert!(self.input.seed.is_none());
+        self.input.seed = Some(state);
     }
+}
 
+impl FloatPending {
     fn take(&mut self, time: i64) -> Option<f64> {
-        match &mut self.pending {
-            Pending::Floats { values, samples } => {
-                let &(t, value) = values.get(self.head)?;
-                debug_assert!(t >= time);
-                if t != time {
-                    return None;
-                }
-                self.head += 1;
-                samples.resize((values.len() - self.head) as u64);
-                if self.head >= values.len() - self.head {
-                    // Reuse the page's worth of completed results without retaining drained prefixes.
-                    values.drain(..self.head);
-                    self.head = 0;
-                }
-                Some(value)
-            }
-            Pending::Typed(values) => {
-                debug_assert!(values.is_empty());
-                unreachable!("raw selector reduces from its retained seed")
-            }
+        let &(t, value) = self.values.get(self.head)?;
+        debug_assert!(t >= time);
+        if t != time {
+            return None;
         }
+        self.head += 1;
+        self.samples.resize((self.values.len() - self.head) as u64);
+        if self.head >= self.values.len() - self.head {
+            // Reuse the page's worth of completed results without retaining drained prefixes.
+            self.values.drain(..self.head);
+            self.head = 0;
+        }
+        Some(value)
     }
 }
 
@@ -175,9 +371,9 @@ struct Reduction<'a, Source: crate::streaming::SeriesSource> {
 }
 
 impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
-    fn ready<S: OutputSink>(
+    fn ready<I: MemberInput, S: OutputSink>(
         &mut self,
-        members: &mut [Member<'_>],
+        members: &mut [Member<'_, I>],
         run: &mut FoldRun<'_>,
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
@@ -192,32 +388,17 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
             for member in members.iter_mut() {
                 run.control.check()?;
                 let drop_name = run.plan.projection != LabelProjection::All;
-                let annotation = if matches!(&member.input, MemberInput::Raw(_)) {
-                    let MemberInput::Raw(raw) = &member.input else {
-                        unreachable!("raw selector member")
-                    };
-                    let Some(point) = raw.seed.as_ref().and_then(ProjectedSeed::selected) else {
-                        continue;
-                    };
-                    let (_, _, value) = point.parts();
-                    self.groups[member.group].add(
-                        self.operator,
-                        value,
-                        drop_name,
-                        run.control,
-                        run.account,
-                    )?
-                } else {
-                    let Some(value) = member.take(time) else {
-                        continue;
-                    };
-                    self.groups[member.group].add(
-                        self.operator,
-                        &OwnedValue::Float(value),
-                        drop_name,
-                        run.control,
-                        run.account,
-                    )?
+                let contribution = I::contribute(
+                    member,
+                    time,
+                    self.operator,
+                    &mut self.groups[member.group],
+                    drop_name,
+                    run.control,
+                    run.account,
+                )?;
+                let Contribution::Added(annotation) = contribution else {
+                    continue;
                 };
                 if matches!(run.plan.operator, Operator::Raw)
                     && let Some(kind) = annotation
@@ -300,7 +481,7 @@ impl Plan {
     fn advance_raw_member<S: SeriesSource>(
         &self,
         ordinal: usize,
-        member: &mut Member<'_>,
+        member: &mut Member<'_, RawSelector>,
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
@@ -314,12 +495,7 @@ impl Plan {
                     .filter(|tick| *tick <= time)
                     .ok_or(StorageError::Invalid("invalid raw selector drain schedule"))?,
             };
-            let (span, seed) = {
-                let MemberInput::Raw(raw) = &mut member.input else {
-                    unreachable!("raw selector member")
-                };
-                (raw.span, raw.seed.take())
-            };
+            let (span, seed) = (member.input.span, member.input.seed.take());
             let window = crate::instant_select::InstantWindow::for_selector(
                 tick,
                 tick,
@@ -349,19 +525,13 @@ impl Plan {
                     Some(value.as_ref()),
                     point.units(),
                     member.name,
-                    member.first_label,
+                    None,
                     |_| Ok(Bytes::Borrowed(member.name)),
                 )?;
             } else {
-                run.value(
-                    ordinal,
-                    tick,
-                    None,
-                    0,
-                    member.name,
-                    member.first_label,
-                    |_| Ok(Bytes::Borrowed(member.name)),
-                )?;
+                run.value(ordinal, tick, None, 0, member.name, None, |_| {
+                    Ok(Bytes::Borrowed(member.name))
+                })?;
             }
             crate::statistics::add_units(
                 &mut member.logical,
@@ -374,18 +544,27 @@ impl Plan {
         Ok(())
     }
 
-    fn advance_group_member<S: SeriesSource>(
+    fn advance_group_member<I: MemberInput, S: SeriesSource>(
         &self,
         ordinal: usize,
-        member: &mut Member<'_>,
+        member: &mut Member<'_, I>,
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
-        if matches!(self.operator, Operator::Raw) {
-            return self.advance_raw_member(ordinal, member, reader, time, discard_pending, run);
-        }
+        I::advance(self, ordinal, member, reader, time, discard_pending, run)
+    }
+
+    fn advance_window_member<S: SeriesSource>(
+        &self,
+        ordinal: usize,
+        member: &mut Member<'_, WindowInput>,
+        reader: &mut SeriesReader<S>,
+        time: i64,
+        discard_pending: bool,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
         let bounds = reader.bounds();
         while member.through.is_none_or(|t| t < time) {
             let through =
@@ -407,11 +586,11 @@ impl Plan {
         Ok(())
     }
 
-    fn arbitrate_group_failure<S: SeriesSource>(
+    fn arbitrate_group_failure<I: MemberInput, S: SeriesSource>(
         &self,
         mut error: ExecutionError,
         ordinal: usize,
-        members: &mut [Member<'_>],
+        members: &mut [Member<'_, I>],
         readers: &mut [SeriesReader<S>],
         run: &mut FoldRun<'_>,
     ) -> ExecutionError {
@@ -451,6 +630,28 @@ impl Plan {
         bounds: TimeBounds,
         run: &mut FoldRun<'_>,
         sink: &mut S,
+    ) -> Result<(), ExecutionError> {
+        match self.operator {
+            Operator::Window(window) => {
+                self.run_group_with::<WindowInput, Q, S>(root, catalog, bounds, run, sink, window)
+            }
+            Operator::Raw => {
+                self.run_group_with::<RawSelector, Q, S>(root, catalog, bounds, run, sink, ())
+            }
+            Operator::Single(_) | Operator::Numeric(_) => {
+                unreachable!("stored or numeric window is not grouped")
+            }
+        }
+    }
+
+    fn run_group_with<I: MemberInput, Q: QueryProvider, S: OutputSink>(
+        &self,
+        root: NodeId,
+        catalog: &Catalog<'_, Q>,
+        bounds: TimeBounds,
+        run: &mut FoldRun<'_>,
+        sink: &mut S,
+        config: I::Config,
     ) -> Result<(), ExecutionError> {
         let (control, account) = (run.control, run.account);
         let typed_trim = !self.maps.iter().copied().any(Map::needs_tick_diagnostics);
@@ -546,36 +747,13 @@ impl Plan {
                         i
                     }
                 };
-                let (input, pending) = match self.operator {
-                    Operator::Window(window) => (
-                        MemberInput::Windows {
-                            windows: self.open_windows(window, typed_trim, account),
-                            captures: OwnedSamples::new(account, 0),
-                        },
-                        Pending::Floats {
-                            values: AccountedVec::new(account, MemoryKind::Workspace),
-                            samples: OwnedSamples::new(account, 0),
-                        },
-                    ),
-                    Operator::Raw => (
-                        MemberInput::Raw(RawSelector {
-                            span: series.native_selector_span(),
-                            seed: None,
-                        }),
-                        Pending::Typed(AccountedVec::new(account, MemoryKind::Workspace)),
-                    ),
-                    Operator::Single(_) | Operator::Numeric(_) => {
-                        unreachable!("stored or numeric window is not grouped")
-                    }
-                };
+                let (input, state) = I::open(config, self, series, typed_trim, account);
                 members.push(Member {
                     group,
                     name,
-                    first_label: (series.label_count() > 0).then(|| series.label(0).name),
                     through: None,
                     input,
-                    pending,
-                    head: 0,
+                    state,
                     logical: 0,
                 });
             }
@@ -611,29 +789,22 @@ impl Plan {
             };
             let result: Result<(), ExecutionError> = (|| {
                 #[cfg(feature = "qualification")]
-                if matches!(self.operator, Operator::Window(_))
-                    && self.walk_native(
-                        catalog.query(),
-                        roster,
-                        bounds,
-                        &mut members,
-                        &mut reduction,
-                        run,
-                        sink,
-                    )?
-                {
+                if I::try_native(
+                    self,
+                    catalog.query(),
+                    roster,
+                    bounds,
+                    &mut members,
+                    &mut reduction,
+                    run,
+                    sink,
+                )? {
                     return Ok(());
                 }
                 let mut readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
                 for (ordinal, row) in roster.iter().enumerate() {
                     control.check()?;
-                    let reader_bounds = if matches!(self.operator, Operator::Raw) {
-                        row.value
-                            .native_selector_span()
-                            .read_bounds(bounds, self.schedule.width)
-                    } else {
-                        bounds
-                    };
+                    let reader_bounds = I::reader_bounds(&row.value, bounds, self.schedule.width);
                     match crate::streaming::open_cursor(&row.value, reader_bounds, control, account)
                     {
                         Ok(reader) => readers.push(reader),
@@ -672,9 +843,7 @@ impl Plan {
                 Ok(())
             })();
             for member in members.iter() {
-                if let MemberInput::Windows { windows, .. } = &member.input {
-                    account.samples_read(windows.read_units(account));
-                }
+                member.input.account_reads(account);
             }
             catalog.query().forward_range_work(
                 run.work.folds,
@@ -702,7 +871,7 @@ impl Plan {
         query: &Q,
         roster: &[ResourceOwner<S, <S as Series>::Owner>],
         bounds: TimeBounds,
-        members: &mut [Member<'_>],
+        members: &mut [Member<'_, WindowInput>],
         reduction: &mut Reduction<'_, impl crate::streaming::SeriesSource>,
         run: &mut FoldRun<'_>,
         sink: &mut O,
@@ -788,5 +957,25 @@ impl Plan {
             return Err(StorageError::Invalid("group ended before all members").into());
         }
         Ok(walked)
+    }
+}
+
+#[cfg(test)]
+mod layout_tests {
+    use super::*;
+
+    #[test]
+    #[cfg(target_pointer_width = "64")]
+    fn generic_members_keep_window_state_inline_and_raw_state_empty() {
+        assert_eq!(
+            std::mem::size_of::<<RawSelector as MemberInput>::State<'static>>(),
+            0
+        );
+        assert_eq!(std::mem::size_of::<WindowInput>(), 176);
+        assert_eq!(std::mem::size_of::<FloatPending>(), 72);
+        assert_eq!(std::mem::size_of::<WindowState<'static>>(), 88);
+        assert_eq!(std::mem::size_of::<Member<'static, RawSelector>>(), 160);
+        assert_eq!(std::mem::size_of::<Member<'static, WindowInput>>(), 320);
+        assert_eq!(std::mem::align_of::<Member<'static, WindowInput>>(), 16);
     }
 }
