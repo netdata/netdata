@@ -489,6 +489,9 @@ in one segment and messages split across segments. It records a query or reply
 when the complete message is available. When the job observes a reconnect, a
 repeated DNS ID and question are timed from the new request. An unanswered
 request on the previous connection keeps its original five-second deadline.
+A TCP reset clears the current connection when its sequence information matches
+that connection. If capture gives too little information to identify the reset,
+the job retains the pending questions until a reply or their normal timeout.
 If capture starts midstream, decoding assumes the first observed payload begins
 at a DNS message boundary.
 
