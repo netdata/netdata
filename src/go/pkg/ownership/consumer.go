@@ -484,7 +484,8 @@ func (c *Consumer) apply(items []protocol.OwnershipRequestItem, statuses []Statu
 		}
 		before := st.decision()
 		if msg := st.answered(statuses[i]); msg != "" {
-			logs = append(logs, func() { c.log.Errorf("collection ownership: unit %q: %s", key.id, msg) })
+			job := st.unit.jobLabel()
+			logs = append(logs, func() { c.log.Errorf("collection ownership: unit %q (job %q): %s", key.id, job, msg) })
 		}
 		if after := st.decision(); after != before {
 			changes = st.appendChanges(changes)
@@ -527,14 +528,14 @@ func (st *unitState) appendChanges(changes []string) []string {
 // nothing is left to send.
 func (c *Consumer) expire() (idle bool) {
 	var changes []string
-	var started []string
+	var started []Unit
 
 	c.mu.Lock()
 	now := c.now()
-	for key, st := range c.units {
+	for _, st := range c.units {
 		if st.answer == StatusNone && !st.collect && now.Sub(st.added) >= NoAnswerGrace {
 			st.collect = true
-			started = append(started, key.id)
+			started = append(started, st.unit)
 			changes = st.appendChanges(changes)
 		}
 	}
@@ -546,8 +547,9 @@ func (c *Consumer) expire() (idle bool) {
 	idle = len(c.units) == 0 && len(c.releases) == 0
 	c.mu.Unlock()
 
-	for _, id := range started {
-		c.log.Warningf("collection ownership: unit %q had no answer for %s; collecting", id, NoAnswerGrace)
+	for _, u := range started {
+		c.log.Warningf("collection ownership: unit %q (job %q) had no answer for %s; collecting",
+			u.ID, u.jobLabel(), NoAnswerGrace)
 	}
 	c.notify(changes)
 	return idle

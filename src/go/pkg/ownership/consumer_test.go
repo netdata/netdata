@@ -3,6 +3,7 @@
 package ownership
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
@@ -634,4 +635,45 @@ func TestNewConsumerName(t *testing.T) {
 			}
 		})
 	}
+}
+
+// lockedBuffer is a log sink safe for the consumer's goroutines.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestConsumerUncoordinatedLogNamesJob(t *testing.T) {
+	e := newTestEndpoint(t, NewMemoryProvider())
+	e.start()
+	clock := newFakeClock()
+	var out lockedBuffer
+	c, err := NewConsumer(ConsumerConfig{
+		RunDir:    e.runDir,
+		AuthToken: testToken,
+		Name:      "go.d",
+		Log:       logger.NewWithWriter(&out),
+		now:       clock.Now,
+	})
+	require.NoError(t, err)
+	t.Cleanup(c.closeClient)
+
+	c.Set("j1", testUnit("manual:a"))
+	e.provider.SetVerdict("dc1", "manual:a", StatusNoGroup)
+	c.cycle(context.Background())
+
+	require.Equal(t, Decision{Collect: true, Answer: StatusNoGroup}, decision(t, c, "j1"))
+	assert.Contains(t, out.String(), "snmp/job-a")
 }
