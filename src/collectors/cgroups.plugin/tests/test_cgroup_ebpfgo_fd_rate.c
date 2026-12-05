@@ -9,12 +9,15 @@ static struct cgroup service;
 struct cgroup *cgroup_root = &container;
 int cgroup_update_every = 1;
 
-static struct ebpf_pid_stat fd_row;
+static struct ebpf_pid_stat fd_row = {.pid = 42};
+static struct ebpf_pid_stat service_row = {.pid = 43};
 static const struct ebpf_pid_stat *published_row;
 
 const struct ebpf_pid_stat *cgroup_ebpfgo_shared_memory_lookup(pid_t pid)
 {
-    return pid == 42 ? published_row : NULL;
+    if (published_row && pid == (pid_t)service_row.pid)
+        return &service_row;
+    return pid == (pid_t)fd_row.pid ? published_row : NULL;
 }
 
 struct chart_sink {
@@ -60,6 +63,8 @@ void rrdset_is_obsolete___safe_from_collector_thread(RRDSET *chart)
 
 static void fd_collect(bool ready, bool errors)
 {
+    if (published_row)
+        service_row.fd = published_row->fd;
     cgroup_ebpfgo_fd_set_snapshot_ready(ready, errors);
     if (ready)
         cgroup_ebpfgo_fd_update_locked();
@@ -73,10 +78,11 @@ static void fd_collect(bool ready, bool errors)
 
 static int test_error_chart_lifecycle(void)
 {
-    pid_t pid = 42;
+    pid_t pid = fd_row.pid;
+    pid_t service_pid = service_row.pid;
     container = (struct cgroup) {.enabled = true, .ebpf_pids = &pid, .ebpf_pids_count = 1, .next = &service};
     service = (struct cgroup) {.enabled = true, .options = CGROUP_OPTIONS_SYSTEM_SLICE_SERVICE,
-                               .ebpf_pids = &pid, .ebpf_pids_count = 1};
+                               .ebpf_pids = &service_pid, .ebpf_pids_count = 1};
     fd_row.fd = (struct ebpf_publish_fd_stat) {
         .ct = 1, .fd_update_every_s = 5, .open_call = 20, .close_call = 15, .open_err = 10, .close_err = 5,
     };
@@ -126,7 +132,7 @@ static int test_error_chart_lifecycle(void)
 
     // NULL and an FD row with ct==0 both signal missing data. Holding PID
     // membership past the token grace avoids replaying its old published row.
-    const struct ebpf_pid_stat other_module_row = {0};
+    const struct ebpf_pid_stat other_module_row = {.pid = fd_row.pid};
     published_row = &other_module_row;
     fd_collect(true, true);
     CHECK(charts[0][0].value == 0 && charts[1][3].value == 0);
@@ -139,7 +145,65 @@ static int test_error_chart_lifecycle(void)
     return 0;
 }
 
+static int expect_fd_sample(size_t group, int poll, unsigned opens, unsigned closes, unsigned open_err, unsigned close_err)
+{
+    const unsigned rates[] = {opens, closes, open_err, close_err};
+    for (size_t i = 0; i < _countof(rates); i++) {
+        collected_number want = (collected_number)(rates[i] * CGROUP_EBPFGO_FD_RATE_SCALE);
+        if (charts[group][i].value != want) {
+            fprintf(stderr, "%s poll %d %s: got %lld, want %lld\n", group ? "destination" : "source",
+                    poll, chart_ids[i], (long long)charts[group][i].value, (long long)want);
+            return 1;
+        }
+    }
+    return 0;
+}
 
+static int test_rate_window_across_move(void)
+{
+    pid_t pid = fd_row.pid;
+    container = (struct cgroup){.enabled = true, .ebpf_pids = &pid, .next = &service};
+    service = (struct cgroup){.enabled = true, .options = CGROUP_OPTIONS_SYSTEM_SLICE_SERVICE, .ebpf_pids = &pid};
+    fd_row.fd = (struct ebpf_publish_fd_stat){
+        .ct = fd_row.fd.ct + 1, .fd_update_every_s = 6, .open_call = 600, .close_call = 600,
+        .open_err = 12, .close_err = 6,
+    };
+    published_row = &fd_row;
+
+    int failed = 0;
+    for (int poll = 1; poll <= 11; poll++) {
+        container.ebpf_pids_count = poll <= 5;
+        service.ebpf_pids_count = poll > 5;
+        fd_collect(true, true);
+        bool source = poll <= 5;
+        bool destination = poll == 6;
+        failed |= expect_fd_sample(0, poll, source * 100, source * 100, source * 2, source);
+        failed |= expect_fd_sample(1, poll, destination * 100, destination * 100, destination * 2, destination);
+    }
+
+    // The old timestamp stays published while the PID is outside monitored groups.
+    service.ebpf_pids_count = 0;
+    for (int poll = 12; poll <= 20; poll++)
+        fd_collect(true, true);
+    service.ebpf_pids_count = 1;
+    fd_collect(true, true);
+    failed |= expect_fd_sample(1, 21, 0, 0, 0, 0);
+
+    // A fresh interval starts in the destination. A move during the next
+    // membership scan can put the PID in both lists for one poll.
+    fd_row.fd.ct++;
+    fd_row.fd.fd_update_every_s = 2;
+    fd_collect(true, true);
+    failed |= expect_fd_sample(1, 22, 300, 300, 6, 3);
+    container.ebpf_pids_count = 1;
+    fd_collect(true, true);
+    failed |= expect_fd_sample(0, 23, 300, 300, 6, 3);
+    failed |= expect_fd_sample(1, 23, 0, 0, 0, 0);
+    fd_collect(true, true);
+    failed |= expect_fd_sample(0, 24, 0, 0, 0, 0);
+    failed |= expect_fd_sample(1, 24, 0, 0, 0, 0);
+    return failed;
+}
 
 static int expect_rate(const char *name, long long actual, long long expected)
 {
@@ -172,6 +236,7 @@ int main(void)
     failed |= expect_rate("fd token survives producer interval boundary", cgroup_ebpfgo_fd_token_expired(1, 11, 10, 1), 0);
     failed |= expect_rate("fd token expires after producer interval", cgroup_ebpfgo_fd_token_expired(1, 12, 10, 1), 1);
     failed |= test_error_chart_lifecycle();
+    failed |= test_rate_window_across_move();
     freez(cgroup_ebpfgo_fd_pid_tokens);
     return failed;
 }

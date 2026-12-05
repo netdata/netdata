@@ -699,6 +699,11 @@ references, slow lookups and misses. The reader remembers the interval's
 timestamp per PID across moves. The destination can count the next interval
 it sees for that PID.
 
+For fd, cgroups and services spread a PID's calls and errors over its collection
+interval. If the PID moves while that rate is still being reported, the
+destination gets the remaining polls. If two membership lists include the PID
+on the same poll, the first group the reader visits gets that poll's rate.
+
 If the writer is killed before cleanup, readers stop using its last snapshot
 when it expires. A restarted writer can replace a complete generation owned
 by a confirmed dead process. An interrupted initialization can leave ambiguous
