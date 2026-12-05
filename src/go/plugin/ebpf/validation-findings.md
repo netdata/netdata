@@ -47,17 +47,22 @@ The ring missed one reference and two slow misses in a single 14-worker burst, e
 
 ### Directory-cache counts when an idle PID moves between cgroups
 
-A local reader control on `97c551f829` called the production apps and cgroups dcstat accumulation functions with a single in-memory v6 PID row. Both groups had previously seen the PID. The row contained 192 references, 64 slow lookups and 64 misses. Its bytes, including the collection timestamp, stayed fixed while the control supplied four successive polls. The destination held the PID only on the third poll.
+On `master` at `97c551f829`, **the app counted one burst and the two cgroups combined counted it twice** in both live trials. An eight-vCPU Debian 13 amd64 guest on Linux 6.12.111 ran the Agent, `apps.plugin` and `ebpf-dev.plugin` built from that revision. The dcstat ring writer published every six seconds. The app and cgroup readers polled every second.
 
-| Poll | App references / slow / misses | Source cgroup | Destination cgroup |
+Both cgroups had previously held the same worker. In each trial it issued 192 successful warm relative `fstatat` calls and 64 absent-name `unlinkat` calls in the source cgroup. Independent PID-filtered kernel probes and the published PID row agreed on 192 references, 64 slow lookups and 64 misses. After the source counted the burst, the idle worker stayed there for another poll, moved to the destination for one observed poll and returned before the next publication. Semaphore-protected reads showed the same PID row bytes and collection timestamp throughout the move. The kernel probes recorded no further worker lookups.
+
+| Reader poll | App references / slow / misses | Source cgroup | Destination cgroup |
 | --- | ---: | ---: | ---: |
 | Source first sees the interval | 192 / 64 / 64 | 192 / 64 / 64 | 0 / 0 / 0 |
 | Worker stays in source | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
 | Worker moves to destination | 0 / 0 / 0 | 0 / 0 / 0 | 192 / 64 / 64 |
 | Worker returns to source | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
-| **Total** | **192 / 64 / 64** | **192 / 64 / 64** | **192 / 64 / 64** |
+| Two further polls in source (each) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| **Total over the six-second publication, per trial** | **192 / 64 / 64** | **192 / 64 / 64** | **192 / 64 / 64** |
 
-The two cgroups combined counted **384 references, 128 slow lookups and 128 misses**, twice the supplied interval. The destination's last collection timestamp was older than the PID row. The source retained its timestamp while empty, so the return added zero. A fresh row with 96 references, 32 slow lookups and 32 misses then counted once in the app and source. The control supplied the membership and row directly. Live Debian writer, cgroup polling and chart results for this move are pending. [App reader](https://github.com/netdata/netdata/blob/97c551f829364f460da01966737ecdc08ce8cf05/src/collectors/apps.plugin/apps_ebpf_shared_memory.c#L151-L190) · [Cgroup reader](https://github.com/netdata/netdata/blob/97c551f829364f460da01966737ecdc08ce8cf05/src/collectors/cgroups.plugin/cgroup_ebpfgo_dcstat.c#L30-L89)
+The destination replay raised the combined cgroup count to **384 references, 128 slow lookups and 128 misses**. Both nonzero cgroup samples showed a 66% hit ratio, which hid the duplicate. On the first poll of a fresh publication after each return, the app and source recorded the new burst of 96 / 32 / 32 and the destination recorded zero.
+
+A local control using the same revision's production accumulation functions reproduced the live poll sequence with a fixed in-memory v6 row. `apps.plugin` remembers the consumed timestamp per PID. Each cgroup remembers its own latest timestamp, so the destination can count a row the source has already consumed. The source retains its timestamp while empty, which explains the zero on return. [App reader](https://github.com/netdata/netdata/blob/97c551f829364f460da01966737ecdc08ce8cf05/src/collectors/apps.plugin/apps_ebpf_shared_memory.c#L151-L190) · [Cgroup reader](https://github.com/netdata/netdata/blob/97c551f829364f460da01966737ecdc08ce8cf05/src/collectors/cgroups.plugin/cgroup_ebpfgo_dcstat.c#L30-L89)
 
 ### Detecting dcstat loss during continuous load
 
