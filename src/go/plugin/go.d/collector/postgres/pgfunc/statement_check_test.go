@@ -69,7 +69,7 @@ func TestCheckStatement(t *testing.T) {
 		},
 		"select into after a field named into": {
 			text: "SELECT t.into INTO subtotal FROM t",
-			want: statementCheck{text: "SELECT t.into INTO subtotal FROM t", command: "SELECT", reason: reasonCreatesTable},
+			want: statementCheck{text: "SELECT t.into INTO subtotal FROM t", command: "SELECT", refusal: refusalCreatesTable},
 		},
 		"cycle mark with a qualified type name": {
 			text: "WITH RECURSIVE t(n) AS (VALUES (1) UNION ALL SELECT n+1 FROM t WHERE n<3) CYCLE n SET flag TO app.using 'Y' DEFAULT app.using 'N' USING path SELECT * FROM t",
@@ -188,7 +188,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "UPDATE t SET a = $1",
 				command: "UPDATE",
-				reason:  reasonModifiesData,
+				refusal: refusalModifiesData,
 			},
 		},
 		"insert in parentheses": {
@@ -196,7 +196,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "(INSERT INTO t VALUES ($1))",
 				command: "INSERT",
-				reason:  reasonModifiesData,
+				refusal: refusalModifiesData,
 			},
 		},
 		"merge": {
@@ -204,7 +204,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "MERGE INTO t USING s ON t.id = s.id WHEN MATCHED THEN DELETE",
 				command: "MERGE",
-				reason:  reasonModifiesData,
+				refusal: refusalModifiesData,
 			},
 		},
 		"data-modifying with": {
@@ -212,7 +212,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "WITH d AS (DELETE FROM t WHERE id = $1 RETURNING *) SELECT * FROM d",
 				command: "WITH",
-				reason:  reasonModifiesData,
+				refusal: refusalModifiesData,
 			},
 		},
 		"data-modifying with after a comment that hides a quote": {
@@ -220,7 +220,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "WITH d AS (/* ' */ UPDATE t SET a = $1 RETURNING *) SELECT * FROM d",
 				command: "WITH",
-				reason:  reasonModifiesData,
+				refusal: refusalModifiesData,
 			},
 		},
 		"data-modifying with after a line comment ended by a carriage return": {
@@ -228,7 +228,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "WITH d AS ( --c\r DELETE FROM t RETURNING *) SELECT * FROM d",
 				command: "WITH",
-				reason:  reasonModifiesData,
+				refusal: refusalModifiesData,
 			},
 		},
 		"select into after a line comment ended by a carriage return": {
@@ -236,7 +236,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "SELECT 1 --c\r INTO t2",
 				command: "SELECT",
-				reason:  reasonCreatesTable,
+				refusal: refusalCreatesTable,
 			},
 		},
 		"standard string does not treat backslash as an escape": {
@@ -244,7 +244,7 @@ FROM t`,
 			want: statementCheck{
 				text:    `SELECT 'a\'; DELETE FROM t`,
 				command: "SELECT",
-				reason:  reasonMultiple,
+				refusal: refusalMultiple,
 			},
 		},
 		"escape string continued after a newline": {
@@ -252,7 +252,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "SELECT E'x'\n'\\' ' ; DELETE FROM t; --'",
 				command: "SELECT",
-				reason:  reasonMultiple,
+				refusal: refusalMultiple,
 			},
 		},
 		"escape string continued after a comment and a newline": {
@@ -260,7 +260,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "SELECT E'x' -- note\n  '\\' ' ; DELETE FROM t; --'",
 				command: "SELECT",
-				reason:  reasonMultiple,
+				refusal: refusalMultiple,
 			},
 		},
 		"no string continuation without a newline": {
@@ -268,7 +268,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "SELECT E'x' '\\' ; DELETE FROM t; --'",
 				command: "SELECT",
-				reason:  reasonMultiple,
+				refusal: refusalMultiple,
 			},
 		},
 		"dollar quote right after a number": {
@@ -276,7 +276,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "SELECT 1$a$ ' $a$; DELETE FROM t; --'",
 				command: "SELECT",
-				reason:  reasonMultiple,
+				refusal: refusalMultiple,
 			},
 		},
 
@@ -286,7 +286,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "SELECT * FROM t WHERE id = $1 FOR UPDATE SKIP LOCKED",
 				command: "SELECT",
-				reason:  reasonLocksRows,
+				refusal: refusalLocksRows,
 			},
 		},
 		"for no key update": {
@@ -294,7 +294,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "SELECT * FROM t FOR NO KEY UPDATE",
 				command: "SELECT",
-				reason:  reasonLocksRows,
+				refusal: refusalLocksRows,
 			},
 		},
 		"for key share": {
@@ -302,7 +302,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "SELECT * FROM t FOR KEY SHARE",
 				command: "SELECT",
-				reason:  reasonLocksRows,
+				refusal: refusalLocksRows,
 			},
 		},
 		"identifier glued to a number is unreadable": {
@@ -310,8 +310,8 @@ FROM t`,
 			// token and so miss the FOR SHARE. It is not a valid literal, so the text is not explained.
 			text: "SELECT * FROM t LIMIT 1FOR SHARE",
 			want: statementCheck{
-				text:   "SELECT * FROM t LIMIT 1FOR SHARE",
-				reason: reasonUnreadable,
+				text:    "SELECT * FROM t LIMIT 1FOR SHARE",
+				refusal: refusalUnreadable,
 			},
 		},
 		"select into": {
@@ -319,7 +319,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "SELECT * INTO new_t FROM t",
 				command: "SELECT",
-				reason:  reasonCreatesTable,
+				refusal: refusalCreatesTable,
 			},
 		},
 
@@ -329,7 +329,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "SELECT 1; SELECT 2",
 				command: "SELECT",
-				reason:  reasonMultiple,
+				refusal: refusalMultiple,
 			},
 		},
 		"statement after a semicolon": {
@@ -337,7 +337,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "SELECT 1; DROP TABLE t",
 				command: "SELECT",
-				reason:  reasonMultiple,
+				refusal: refusalMultiple,
 			},
 		},
 
@@ -347,7 +347,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "CREATE ROLE r PASSWORD 'secret'",
 				command: "CREATE",
-				reason:  reasonNotRead,
+				refusal: refusalNotRead,
 			},
 		},
 		"explain": {
@@ -355,7 +355,7 @@ FROM t`,
 			want: statementCheck{
 				text:    "EXPLAIN SELECT 1",
 				command: "EXPLAIN",
-				reason:  reasonNotRead,
+				refusal: refusalNotRead,
 			},
 		},
 		"copy query": {
@@ -363,21 +363,21 @@ FROM t`,
 			want: statementCheck{
 				text:    "COPY (SELECT 1) TO STDOUT",
 				command: "COPY",
-				reason:  reasonNotRead,
+				refusal: refusalNotRead,
 			},
 		},
 		"insufficient privilege text": {
 			text: "<insufficient privilege>",
 			want: statementCheck{
-				text:   "<insufficient privilege>",
-				reason: reasonNotRead,
+				text:    "<insufficient privilege>",
+				refusal: refusalNotRead,
 			},
 		},
 		"empty": {
 			text: "  -- nothing",
 			want: statementCheck{
-				text:   "  -- nothing",
-				reason: reasonNotRead,
+				text:    "  -- nothing",
+				refusal: refusalNotRead,
 			},
 		},
 
@@ -385,43 +385,43 @@ FROM t`,
 		"unterminated string": {
 			text: "SELECT 'abc",
 			want: statementCheck{
-				text:   "SELECT 'abc",
-				reason: reasonUnreadable,
+				text:    "SELECT 'abc",
+				refusal: refusalUnreadable,
 			},
 		},
 		"unterminated escape string": {
 			text: `SELECT E'abc\'`,
 			want: statementCheck{
-				text:   `SELECT E'abc\'`,
-				reason: reasonUnreadable,
+				text:    `SELECT E'abc\'`,
+				refusal: refusalUnreadable,
 			},
 		},
 		"unterminated dollar quote": {
 			text: "SELECT $q$abc$x$",
 			want: statementCheck{
-				text:   "SELECT $q$abc$x$",
-				reason: reasonUnreadable,
+				text:    "SELECT $q$abc$x$",
+				refusal: refusalUnreadable,
 			},
 		},
 		"unterminated nested comment": {
 			text: "SELECT /* a /* b */ 1",
 			want: statementCheck{
-				text:   "SELECT /* a /* b */ 1",
-				reason: reasonUnreadable,
+				text:    "SELECT /* a /* b */ 1",
+				refusal: refusalUnreadable,
 			},
 		},
 		"quote right after a number": {
 			text: "SELECT 1E'\\' ' ; DELETE FROM t; --'",
 			want: statementCheck{
-				text:   "SELECT 1E'\\' ' ; DELETE FROM t; --'",
-				reason: reasonUnreadable,
+				text:    "SELECT 1E'\\' ' ; DELETE FROM t; --'",
+				refusal: refusalUnreadable,
 			},
 		},
 		"unterminated quoted identifier": {
 			text: `SELECT "abc FROM t`,
 			want: statementCheck{
-				text:   `SELECT "abc FROM t`,
-				reason: reasonUnreadable,
+				text:    `SELECT "abc FROM t`,
+				refusal: refusalUnreadable,
 			},
 		},
 	}
@@ -437,8 +437,8 @@ FROM t`,
 
 func TestCheckStatementFunctionForArgument(t *testing.T) {
 	tests := map[string]struct {
-		text   string
-		reason string
+		text    string
+		refusal statementRefusal
 	}{
 		"substring length": {
 			text: "SELECT substring(note FROM 1 FOR update) FROM readings",
@@ -450,28 +450,28 @@ func TestCheckStatementFunctionForArgument(t *testing.T) {
 			text: "SELECT substring(overlay(note PLACING 'x' FROM 1 FOR share) FROM 1 FOR update) FROM readings",
 		},
 		"lock in subquery argument": {
-			text:   "SELECT substring((SELECT note FROM readings FOR UPDATE) FROM 1 FOR 2)",
-			reason: reasonLocksRows,
+			text:    "SELECT substring((SELECT note FROM readings FOR UPDATE) FROM 1 FOR 2)",
+			refusal: refusalLocksRows,
 		},
 		"lock after function": {
-			text:   "SELECT substring(note FROM 1 FOR update) FROM readings FOR SHARE",
-			reason: reasonLocksRows,
+			text:    "SELECT substring(note FROM 1 FOR update) FROM readings FOR SHARE",
+			refusal: refusalLocksRows,
 		},
 		"lock in sibling subquery": {
-			text:   "SELECT substring('sample' FROM 1 FOR 2), (SELECT note FROM readings FOR KEY SHARE)",
-			reason: reasonLocksRows,
+			text:    "SELECT substring('sample' FROM 1 FOR 2), (SELECT note FROM readings FOR KEY SHARE)",
+			refusal: refusalLocksRows,
 		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
 			got, err := checkFullStatement(context.Background(), tc.text)
 			require.NoError(t, err)
-			assert.Equal(t, statementCheck{text: tc.text, command: "SELECT", reason: tc.reason}, got)
+			assert.Equal(t, statementCheck{text: tc.text, command: "SELECT", refusal: tc.refusal}, got)
 
-			command, reason, err := checkStatementPrefix(context.Background(), tc.text+" ")
+			command, refusal, err := checkStatementPrefix(context.Background(), tc.text+" ")
 			require.NoError(t, err)
 			assert.Equal(t, "SELECT", command)
-			assert.Equal(t, tc.reason, reason)
+			assert.Equal(t, tc.refusal, refusal)
 		})
 	}
 }
@@ -480,25 +480,25 @@ func TestCheckStatementPrefix(t *testing.T) {
 	tests := map[string]struct {
 		text    string
 		command string
-		reason  string
+		refusal statementRefusal
 	}{
-		"complete leading read command": {"SELECT ", "SELECT", ""},
-		"unknown word stays private":    {"identifier argument", "", reasonNotRead},
-		"word at cutoff":                {"UPDATE", "", ""},
-		"complete modifying command":    {"UPDATE t", "UPDATE", reasonModifiesData},
-		"cut quoted text":               {"SELECT 'text", "SELECT", ""},
-		"cut comment after semicolon":   {"SELECT 1; /", "SELECT", ""},
-		"more than one statement":       {"SELECT 1; SELECT 2", "SELECT", reasonMultiple},
-		"cut locking clause":            {"SELECT * FROM t FOR UPDATE", "SELECT", ""},
-		"complete locking clause":       {"SELECT * FROM t FOR UPDATE ", "SELECT", reasonLocksRows},
-		"cut with clause":               {"WITH t AS (SELECT 1)", "WITH", ""},
+		"complete leading read command": {"SELECT ", "SELECT", refusalNone},
+		"unknown word stays private":    {"identifier argument", "", refusalNotRead},
+		"word at cutoff":                {"UPDATE", "", refusalNone},
+		"complete modifying command":    {"UPDATE t", "UPDATE", refusalModifiesData},
+		"cut quoted text":               {"SELECT 'text", "SELECT", refusalNone},
+		"cut comment after semicolon":   {"SELECT 1; /", "SELECT", refusalNone},
+		"more than one statement":       {"SELECT 1; SELECT 2", "SELECT", refusalMultiple},
+		"cut locking clause":            {"SELECT * FROM t FOR UPDATE", "SELECT", refusalNone},
+		"complete locking clause":       {"SELECT * FROM t FOR UPDATE ", "SELECT", refusalLocksRows},
+		"cut with clause":               {"WITH t AS (SELECT 1)", "WITH", refusalNone},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			command, reason, err := checkStatementPrefix(context.Background(), tc.text)
+			command, refusal, err := checkStatementPrefix(context.Background(), tc.text)
 			require.NoError(t, err)
 			assert.Equal(t, tc.command, command)
-			assert.Equal(t, tc.reason, reason)
+			assert.Equal(t, tc.refusal, refusal)
 		})
 	}
 }
@@ -531,7 +531,7 @@ func TestCheckStatementCancellation(t *testing.T) {
 		scanCtx := &statementCancellationContext{Context: ctx, cancel: cancel, remainingChecks: 3}
 		check, err := checkFullStatement(scanCtx, "UPDATE t SET a = 1 /* "+long+" */")
 		require.NoError(t, err)
-		assert.Equal(t, reasonModifiesData, check.reason)
+		assert.Equal(t, refusalModifiesData, check.refusal)
 	})
 }
 

@@ -314,6 +314,39 @@ func (s *statementSource) readStatements(ctx context.Context, query string, look
 	return found, rows.Err()
 }
 
+// Reasons a statement is not explained. They are shown to the operator.
+const (
+	reasonUnreadable   = "Netdata could not read the statement text (an unterminated quote or comment, or junk after a number)"
+	reasonStructure    = "Netdata could not identify the query commands"
+	reasonMultiple     = "the text holds more than one statement"
+	reasonModifiesData = "it modifies data"
+	reasonLocksRows    = "it locks rows (FOR UPDATE or FOR SHARE)"
+	reasonCreatesTable = "it creates a table (SELECT INTO)"
+	reasonNotRead      = "only SELECT, VALUES, TABLE and WITH statements are explained"
+)
+
+// statementRefusalReason returns the operator text for a statement refusal, or "" when the statement may be explained.
+func statementRefusalReason(refusal statementRefusal) string {
+	switch refusal {
+	case refusalUnreadable:
+		return reasonUnreadable
+	case refusalStructure:
+		return reasonStructure
+	case refusalMultiple:
+		return reasonMultiple
+	case refusalModifiesData:
+		return reasonModifiesData
+	case refusalLocksRows:
+		return reasonLocksRows
+	case refusalCreatesTable:
+		return reasonCreatesTable
+	case refusalNotRead:
+		return reasonNotRead
+	default:
+		return ""
+	}
+}
+
 func (s *statementSource) check(ctx context.Context, stmt *planStatement) error {
 	var err error
 	switch {
@@ -325,13 +358,15 @@ func (s *statementSource) check(ctx context.Context, stmt *planStatement) error 
 		stmt.refusal = reasonTruncated
 		return nil
 	case stmt.previewOnly:
-		stmt.command, stmt.refusal, err = checkStatementPrefix(ctx, stmt.text)
+		var refusal statementRefusal
+		stmt.command, refusal, err = checkStatementPrefix(ctx, stmt.text)
+		stmt.refusal = statementRefusalReason(refusal)
 	default:
 		var checked statementCheck
 		checked, err = checkFullStatement(ctx, stmt.text)
 		stmt.command = checked.command
-		stmt.refusal = checked.reason
-		if checked.reason == "" {
+		stmt.refusal = statementRefusalReason(checked.refusal)
+		if checked.refusal == refusalNone {
 			stmt.planSQL = checked.text
 			stmt.squashedList = checked.squashedList
 		}

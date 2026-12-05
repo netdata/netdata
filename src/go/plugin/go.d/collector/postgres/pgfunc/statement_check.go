@@ -16,21 +16,24 @@ type statementCheck struct {
 	text string
 	// command is the leading keyword in upper case, or "" when the text does not start with one.
 	command string
-	// reason is empty when the statement may be explained.
-	reason string
+	// refusal is refusalNone when the statement may be explained.
+	refusal statementRefusal
 	// squashedList is set when pg_stat_statements wrote a constant list as one placeholder (PostgreSQL 18+).
 	squashedList bool
 }
 
-// Reasons a statement is not explained. They are shown to the operator.
+// statementRefusal says why a statement is not explained. Query Plan owns the operator text for each code.
+type statementRefusal uint8
+
 const (
-	reasonUnreadable   = "Netdata could not read the statement text (an unterminated quote or comment, or junk after a number)"
-	reasonStructure    = "Netdata could not identify the query commands"
-	reasonMultiple     = "the text holds more than one statement"
-	reasonModifiesData = "it modifies data"
-	reasonLocksRows    = "it locks rows (FOR UPDATE or FOR SHARE)"
-	reasonCreatesTable = "it creates a table (SELECT INTO)"
-	reasonNotRead      = "only SELECT, VALUES, TABLE and WITH statements are explained"
+	refusalNone         statementRefusal = iota // the statement may be explained
+	refusalUnreadable                           // an unterminated quote or comment, or junk after a number
+	refusalStructure                            // the query commands could not be identified
+	refusalMultiple                             // the text holds more than one statement
+	refusalModifiesData                         // INSERT, UPDATE, DELETE or MERGE
+	refusalLocksRows                            // FOR UPDATE or FOR SHARE
+	refusalCreatesTable                         // SELECT INTO
+	refusalNotRead                              // not a SELECT, VALUES, TABLE or WITH statement
 )
 
 // squashedListComment is how pg_stat_statements 1.12 (PostgreSQL 18) writes a list of constants it squashed into
@@ -43,13 +46,13 @@ func checkFullStatement(ctx context.Context, text string) (statementCheck, error
 
 // checkStatementPrefix returns only the leading command and a definitive reason for refusal, if any.
 // The last token might continue beyond the prefix. A prefix cannot establish eligibility for planning.
-func checkStatementPrefix(ctx context.Context, text string) (command, reason string, err error) {
+func checkStatementPrefix(ctx context.Context, text string) (command string, refusal statementRefusal, err error) {
 	check, err := classifyStatement(ctx, text, true)
 	switch check.command {
 	case "SELECT", "VALUES", "TABLE", "WITH", "INSERT", "UPDATE", "DELETE", "MERGE":
-		return check.command, check.reason, err
+		return check.command, check.refusal, err
 	default:
-		return "", check.reason, err
+		return "", check.refusal, err
 	}
 }
 
@@ -67,7 +70,7 @@ func classifyStatement(ctx context.Context, text string, prefix bool) (statement
 		return statementCheck{}, err
 	}
 	if c.scanner.unreadable && !prefix {
-		return statementCheck{text: text, reason: reasonUnreadable}, nil
+		return statementCheck{text: text, refusal: refusalUnreadable}, nil
 	}
 	c.squashedList = c.scanner.squashedList
 	return c.statementCheck, nil
@@ -89,8 +92,8 @@ func (c *statementClassifier) run() {
 	c.openParens()
 	c.command = c.current.command()
 	if c.current.kind == tokenEnd {
-		if !c.scanner.prefix && c.reason == "" {
-			c.reason = reasonNotRead
+		if !c.scanner.prefix && c.refusal == refusalNone {
+			c.refusal = refusalNotRead
 		}
 		return
 	}
@@ -98,11 +101,11 @@ func (c *statementClassifier) run() {
 	// Track the opening depth of just the active CTE bodies. A closing parenthesis at that depth
 	// leads to the next CTE or the outer command. Ordinary read expressions only need a depth counter.
 	var bodies []int
-	for c.reason == "" && c.current.kind != tokenEnd {
+	for c.refusal == refusalNone && c.current.kind != tokenEnd {
 		c.openParens()
 		switch c.current.command() {
 		case "INSERT", "UPDATE", "DELETE", "MERGE":
-			c.reason = reasonModifiesData
+			c.refusal = refusalModifiesData
 			return
 		case "WITH":
 			c.advance()
@@ -116,12 +119,12 @@ func (c *statementClassifier) run() {
 			// The contents of read commands are opaque except for nested WITH, locks and INTO.
 		default:
 			if !c.scanner.prefix || c.current.kind == tokenWord {
-				c.reason = reasonNotRead
+				c.refusal = refusalNotRead
 			}
 			return
 		}
 
-		for c.reason == "" {
+		for c.refusal == refusalNone {
 			afterOpening := c.current.is("(")
 			c.advance()
 			switch {
@@ -213,7 +216,7 @@ func (c *statementClassifier) cycleValue(delimiter string) bool {
 		return false
 	}
 	afterDot := false
-	for c.reason == "" && c.current.kind != tokenEnd && c.depth >= depth {
+	for c.refusal == refusalNone && c.current.kind != tokenEnd && c.depth >= depth {
 		if !afterDot && c.depth == depth && c.take(delimiter) {
 			return true
 		}
@@ -258,8 +261,8 @@ func (c *statementClassifier) identifier() bool {
 }
 
 func (c *statementClassifier) invalidStructure() {
-	if c.reason == "" && !c.scanner.prefix {
-		c.reason = reasonStructure
+	if c.refusal == refusalNone && !c.scanner.prefix {
+		c.refusal = refusalStructure
 	}
 }
 
@@ -278,7 +281,7 @@ func (c *statementClassifier) openParens() {
 }
 
 func (c *statementClassifier) advance() {
-	if c.reason != "" {
+	if c.refusal != refusalNone {
 		c.current = token{}
 		return
 	}
@@ -287,7 +290,7 @@ func (c *statementClassifier) advance() {
 	// SELECT INTO is followed by a relation name or a table modifier. INTO is also a valid
 	// target label and field name, and XML constructors accept NAME into before a comma or ')'.
 	if c.intoTarget && (c.current.kind == tokenWord || c.current.kind == tokenQuoted || c.current.kind == tokenUnicodeIdent) {
-		c.reason = reasonCreatesTable
+		c.refusal = refusalCreatesTable
 		return
 	}
 	isName := c.afterAS || previous.is(".")
@@ -313,7 +316,7 @@ func (c *statementClassifier) advance() {
 			// A lone dash or slash at the cutoff could start a trailing comment.
 			rest := c.scanner.text[c.scanner.pos:]
 			if !c.scanner.prefix || rest != "-" && rest != "/" {
-				c.reason = reasonMultiple
+				c.refusal = refusalMultiple
 			}
 		} else {
 			c.text = c.text[:end]
@@ -337,7 +340,7 @@ func (c *statementClassifier) checkRowLock() {
 		c.lock = "FOR NO KEY"
 	case c.lock == "FOR" && (c.current.is("UPDATE") || c.current.is("SHARE")),
 		c.lock == "FOR KEY" && c.current.is("SHARE"), c.lock == "FOR NO KEY" && c.current.is("UPDATE"):
-		c.reason = reasonLocksRows
+		c.refusal = refusalLocksRows
 	default:
 		c.lock = ""
 	}
