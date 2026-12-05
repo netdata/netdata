@@ -12,6 +12,12 @@
 
 #include "../ebpf.plugin/ebpfgo.plugin/apps_ebpf_shared_pid_row.h"
 
+// Established page-cache charts report 100% in an interval with no counted accesses.
+static inline uint64_t ebpfgo_cachestat_hit_ratio(uint64_t hits, uint64_t misses)
+{
+    return hits || misses ? (uint64_t)(100.0 * hits / ((double)hits + (double)misses)) : 100;
+}
+
 typedef struct netdata_ebpfgo_shared_pid_memory {
     void *mapping;                  /* raw mmap base (for munmap and header read) */
     struct ebpf_pid_stat *shm;      /* = (char*)mapping + sizeof(ebpfgo_shm_header) */

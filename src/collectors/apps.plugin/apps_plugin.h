@@ -13,10 +13,9 @@
 #endif
 
 struct apps_ebpf_cachestat_totals {
-    uint64_t account_page_dirtied;
-    uint64_t add_to_page_cache_lru;
-    uint64_t mark_buffer_dirty;
-    uint64_t mark_page_accessed;
+    uint64_t hit, miss, dirty; // Running totals for incremental charts.
+    uint64_t interval_hit, interval_miss;
+    uint64_t ratio;
 };
 
 /* Per-target directory-cache totals for the most recent Go-plugin interval.
@@ -475,9 +474,7 @@ struct target {
     kernel_uint_t uptime_max;
 
 #if defined(OS_LINUX)
-    struct ebpf_publish_cachestat cachestat;
-    struct apps_ebpf_cachestat_totals cachestat_totals;
-    struct apps_ebpf_cachestat_totals cachestat_totals_prev;
+    struct apps_ebpf_cachestat_totals cachestat;
     struct apps_ebpf_dcstat_totals dcstat_totals;
     struct apps_ebpf_fd_totals fd_totals;
 #endif
