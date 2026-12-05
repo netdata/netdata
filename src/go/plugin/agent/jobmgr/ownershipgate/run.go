@@ -50,6 +50,24 @@ func (r *Run) Collects(id string, unit ownershipunit.Unit) bool {
 	return ok && decision.Collect
 }
 
+// Decide is Collects for the deciding read of an installing transaction. It
+// also marks the job as shown in the current run, so reload reconciliation
+// cannot drop the registration between this read and the Installed apply.
+func (r *Run) Decide(id string, unit ownershipunit.Unit) bool {
+	g := r.gate
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	reg := g.jobs[id]
+	if reg == nil || !sameUnit(reg.unit, unit) {
+		return false
+	}
+	if r.currentLocked() && r.seen != nil {
+		r.seen[id] = struct{}{}
+	}
+	decision, ok := g.consumer.Decision(id)
+	return ok && decision.Collect
+}
+
 // Wait registers unit for the job and reports whether it collects now.
 func (r *Run) Wait(id string, unit ownershipunit.Unit) bool {
 	g := r.gate

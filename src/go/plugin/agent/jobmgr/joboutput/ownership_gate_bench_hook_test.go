@@ -15,6 +15,10 @@ func (g countingOwnershipGate) Collects(string, ownershipunit.Unit) bool {
 	g.calls.Add(1)
 	return false
 }
+func (g countingOwnershipGate) Decide(string, ownershipunit.Unit) bool {
+	g.calls.Add(1)
+	return false
+}
 func (g countingOwnershipGate) Wait(string, ownershipunit.Unit) bool { g.calls.Add(1); return false }
 func (g countingOwnershipGate) Granted(string) (bool, bool)          { g.calls.Add(1); return false, true }
 func (g countingOwnershipGate) Installed(string)                     { g.calls.Add(1) }

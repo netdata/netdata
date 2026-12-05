@@ -207,7 +207,7 @@ func (dcjc *DynCfgJobController) prepareControllerActivation(ctx context.Context
 	}
 	// The deciding ownership read: only this read installs a shared job.
 	unit, shared := successor.state.constructed.OwnershipUnit()
-	if shared && !dcjc.factory.ownershipCollects(scope.ID, unit) {
+	if shared && !dcjc.factory.ownershipDecides(scope.ID, unit) {
 		if err := rejectPreparedSuccessor(context.Background(), successor); err != nil {
 			return nil, lifecycle.RetainOwnership(err)
 		}

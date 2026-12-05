@@ -28,13 +28,17 @@ const OwnershipDependencyKind = "ownership"
 //
 // Wait, Installed, Stopped and Remove run on the kernel, in the apply of the
 // transaction that commits the outcome. Collects and Granted may run on any
-// goroutine. Only the read made while preparing the installing transaction
-// decides; it runs on the job's lane, so a later change is handled by a
-// check queued behind it on the same lane. Every other read is a hint.
+// goroutine. Only Decide, the read made while preparing the installing
+// transaction, decides; it runs on the job's lane, so a later change is
+// handled by a check queued behind it on the same lane. Every other read is
+// a hint.
 type OwnershipGate interface {
 	// Collects reports whether the job holds unit and its member collects
 	// it now. A job not registered with unit does not collect.
 	Collects(id string, unit ownershipunit.Unit) bool
+	// Decide is Collects for the deciding read; it also keeps the job's
+	// registration through reload reconciliation until the outcome applies.
+	Decide(id string, unit ownershipunit.Unit) bool
 	// Wait registers unit for the job and reports whether it collects now.
 	Wait(id string, unit ownershipunit.Unit) bool
 	// Granted reports the decision of the job's registered unit.
@@ -82,13 +86,22 @@ func ownershipWaitUnit(err error) (ownershipunit.Unit, bool) {
 	return wait.unit, true
 }
 
-// ownershipCollects is the gate read of a constructed shared job. Without a
-// gate every job collects.
+// ownershipCollects is the advisory gate read of a constructed shared job.
+// Without a gate every job collects.
 func (f *Factory) ownershipCollects(id string, unit ownershipunit.Unit) bool {
 	if f == nil || f.config.Ownership == nil {
 		return true
 	}
 	return f.config.Ownership.Collects(id, unit)
+}
+
+// ownershipDecides is the deciding gate read of a constructed shared job.
+// Without a gate every job collects.
+func (f *Factory) ownershipDecides(id string, unit ownershipunit.Unit) bool {
+	if f == nil || f.config.Ownership == nil {
+		return true
+	}
+	return f.config.Ownership.Decide(id, unit)
 }
 
 func (dcjc *DynCfgJobController) ownershipGate() OwnershipGate {

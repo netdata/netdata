@@ -272,6 +272,39 @@ func TestGateReloadReconciliation(t *testing.T) {
 	}
 }
 
+// TestGateDecidingReadKeepsRegistration covers a reload sweep that runs
+// between a job's deciding read and the apply of its installation.
+func TestGateDecidingReadKeepsRegistration(t *testing.T) {
+	tests := map[string]struct {
+		read    func(run *Run) bool
+		wantKey bool
+	}{
+		"deciding read": {read: func(run *Run) bool { return run.Decide("job", unit("a")) }, wantKey: true},
+		"advisory read": {read: func(run *Run) bool { return run.Collects("job", unit("a")) }},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			gate, consumer, clock := newTestGate(t)
+			run := gate.NewRun()
+			run.Wait("job", unit("a"))
+			consumer.set("manual:a", true)
+
+			next := gate.NewRun()
+			require.True(t, test.read(next))
+			clock.advance(ReloadReconcileGrace)
+			gate.reconcile()
+			next.Installed("job")
+			keys, collecting := consumer.state()
+			if !test.wantKey {
+				require.Empty(t, keys, "an advisory read does not keep the registration")
+				return
+			}
+			require.Equal(t, []string{"job"}, keys)
+			require.Equal(t, map[string]bool{"job": true}, collecting)
+		})
+	}
+}
+
 func TestGateChecksJobsThatStopCollecting(t *testing.T) {
 	gate, consumer, _ := newTestGate(t)
 	run := gate.NewRun()
