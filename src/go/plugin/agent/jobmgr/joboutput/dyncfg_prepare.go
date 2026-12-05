@@ -243,7 +243,7 @@ func (dcjc *DynCfgJobController) prepareRestart(
 	if status != dyncfg.StatusRunning && status != dyncfg.StatusFailed {
 		return dcjc.rejectKeeping(scope, current, permit, jobFailure{
 			class:   failureNotAllowed,
-			message: fmt.Sprintf("restarting is not allowed in '%s' state.", status),
+			message: fmt.Sprintf("restarting is not allowed in '%s' state.", dcjc.publishedStatus(scope.ID, status)),
 		}, status)
 	}
 	return dcjc.prepareStoredRestart(ctx, target, record, current, scope, permit)
@@ -305,7 +305,8 @@ type candidateMessages struct {
 }
 
 // prepareCandidate prepares and probes the candidate while the incumbent keeps
-// running. UPDATE rejects every preflight failure. RESTART of an already failed
+// running. UPDATE rejects every preflight failure except an ownership wait,
+// which commits the configuration and arms accepted activation. RESTART of an already failed
 // job may retain its operational retry policy; rejected edits preserve the graph
 // and incumbent. A successful candidate transfers to accepted activation;
 // installation then waits for predecessor release outside the mutation lane.
@@ -334,6 +335,17 @@ func (dcjc *DynCfgJobController) prepareCandidate(
 	failedCleanup := cmd.cleanup(failedPostimage, dyncfg.StatusFailed)
 
 	stage, probeFailure, activation := dcjc.prepareContainedCandidate(ctx, cmd.config)
+	if _, ok := ownershipWaitUnit(activation.err); ok && ctx.Err() == nil {
+		// The member does not collect the job's unit: the command is not
+		// rejected. The configuration commits as enabled intent and accepted
+		// activation reaches the gate, which commits the standby wait.
+		acceptedPostimage := cmd.postimage
+		acceptedPostimage.Status = dyncfg.StatusAccepted.String()
+		reply := adoptedReply(cmd.command, dyncfg.StatusAccepted, jobFailure{})
+		cleanup := cmd.cleanup(acceptedPostimage, dyncfg.StatusAccepted)
+		disposition := resourceRemovalDisposition(current)
+		return dcjc.prepareMutation(ctx, scope, current, nil, permit, disposition, &acceptedPostimage, reply, cleanup)
+	}
 	if activation.err == nil && probeFailure == nil {
 		acceptedPostimage := cmd.postimage
 		acceptedPostimage.Status = dyncfg.StatusAccepted.String()

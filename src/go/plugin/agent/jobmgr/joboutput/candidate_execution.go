@@ -29,6 +29,7 @@ func candidateGraphBinding(id string, binding *candidateBinding) (*dyncfg.GraphC
 type candidateDecisionOptions struct {
 	lifecycle preparedJobConfigLifecycle
 	restart   restartObservationTransition
+	published dyncfg.Status // status frame to publish instead of the postimage status
 }
 
 func (dcjc *DynCfgJobController) prepareCandidateDecision(ctx context.Context, scope lifecycle.ResourceTransactionScope, current lifecycle.ReadyResource, permit lifecycle.LongLivedPermit, delta *candidateDelta, options ...candidateDecisionOptions) (lifecycle.PreparedResourceTransaction, error) {
@@ -63,7 +64,13 @@ func (dcjc *DynCfgJobController) prepareCandidateDecision(ctx context.Context, s
 		cleanup = dcjc.configDeleteCleanup(dcjc.configID(binding.Config.Module(), binding.Config.Name()))
 	}
 	if postimage != nil {
-		cleanup = dcjc.candidateProjectionCleanup(scope.ID, postimage, delta)
+		published := postimage
+		if option.published != "" {
+			copied := *postimage
+			copied.Status = option.published.String()
+			published = &copied
+		}
+		cleanup = dcjc.candidateProjectionCleanup(scope.ID, published, delta)
 	}
 	reply := internalReply()
 	reply.candidate = delta
@@ -198,6 +205,14 @@ func (dcjc *DynCfgJobController) prepareControllerActivation(ctx context.Context
 	if failure != nil {
 		return dcjc.prepareControllerProbeFailure(ctx, attempt, current, scope, permit, failure)
 	}
+	// The deciding ownership read: only this read installs a shared job.
+	unit, shared := successor.state.constructed.OwnershipUnit()
+	if shared && !dcjc.factory.ownershipDecides(scope.ID, unit) {
+		if err := rejectPreparedSuccessor(context.Background(), successor); err != nil {
+			return nil, lifecycle.RetainOwnership(err)
+		}
+		return dcjc.prepareOwnershipWait(ctx, attempt, current, scope, permit, unit)
+	}
 	delta, err := dcjc.candidates.prepareOutcome(scope.ID, work.Token, candidateOutcome{Kind: candidateAdmitted, Listed: true}, dcjc.scheduler.retries.now())
 	if err != nil {
 		return nil, rollbackSuccessorMutation(successor, err)
@@ -210,7 +225,12 @@ func (dcjc *DynCfgJobController) prepareControllerActivation(ctx context.Context
 	reply := internalReply()
 	reply.candidate = delta
 	return dcjc.prepareMutationWithActivationFallbacks(ctx, scope, current, successor, lifecycle.ResourceTransactionInstalled, postimage, reply,
-		dcjc.candidateProjectionCleanup(scope.ID, postimage, delta), composeAfterApply(func() { dcjc.installActivationRestart(attempt.token, scope.Successor) }, attempt.markApplied()),
+		dcjc.candidateProjectionCleanup(scope.ID, postimage, delta),
+		composeAfterApply(
+			func() { dcjc.installActivationRestart(attempt.token, scope.Successor) },
+			attempt.markApplied(),
+			dcjc.ownershipInstalled(scope.ID, successor),
+		),
 		activationFallbackPlan{postimage: postimage, cleanup: dcjc.configStatusCleanup(scope.ID, dyncfg.StatusAccepted), afterApply: func() {
 			dcjc.scheduler.accepted.waitFor(scope.ID, attempt.token, dcjc.activationRelease(scope.ID, jobmgr.ProcessAttemptJobRuntime))
 		}},
@@ -361,6 +381,9 @@ func (dcjc *DynCfgJobController) prepareControllerActivationError(ctx context.Co
 }
 
 func (dcjc *DynCfgJobController) prepareControllerWait(ctx context.Context, attempt acceptedActivationAttempt, current lifecycle.ReadyResource, scope lifecycle.ResourceTransactionScope, permit lifecycle.LongLivedPermit, cause error, release <-chan struct{}) (lifecycle.PreparedResourceTransaction, error) {
+	if unit, ok := ownershipWaitUnit(cause); ok && release == nil {
+		return dcjc.prepareOwnershipWait(ctx, attempt, current, scope, permit, unit)
+	}
 	admit := dcjc.configModules.activationWaitsForDependency(attempt.spec.config, cause)
 	delta, err := dcjc.candidates.prepareOutcome(scope.ID, attempt.spec.work.Token, candidateOutcome{Kind: candidateWaiting, Listed: true, AdmitWaiting: admit}, dcjc.scheduler.retries.now())
 	if err != nil {

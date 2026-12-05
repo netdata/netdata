@@ -15,6 +15,7 @@ import (
 	functionadapter "github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/functions"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/joboutput"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/ownershipgate"
 	secretadapter "github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/secrets"
 	secretconfig "github.com/netdata/netdata/go/plugins/plugin/agent/secrets"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -31,6 +32,7 @@ type runJobServices struct {
 	Defaults          confgroup.Registry        // per-module config defaults
 	Runtime           runtimecomp.Service       // runtime service dependency
 	InitialVnodes     map[string]*vnodes.Config // file-configured vnodes
+	Ownership         *ownershipgate.Gate       // high availability gate (optional)
 }
 
 type runGenerationConfig struct {
@@ -261,6 +263,13 @@ func newRunGeneration(
 		return nil, err
 	}
 	functionJobs := functions.jobLifecycle()
+	var ownership joboutput.OwnershipGate
+	var ownershipRun *ownershipgate.Run
+	if config.Jobs.Ownership != nil {
+		ownershipRun = config.Jobs.Ownership.NewRun()
+		ownership = ownershipRun
+		dependencyIndex = joinJobDependencyIndexes(dependencyIndex, ownershipRun)
+	}
 	jobs, err := joboutput.NewFactory(joboutput.FactoryConfig{
 		Epoch:           config.Generation,
 		PluginName:      config.Jobs.PluginName,
@@ -276,6 +285,7 @@ func newRunGeneration(
 		HandlerAttacher: functionJobs,
 		Scheduler:       scheduler,
 		Observer:        metrics,
+		Ownership:       ownership,
 	})
 	if err != nil {
 		return nil, err
@@ -299,6 +309,9 @@ func newRunGeneration(
 	}
 	if err := dynCfgBinding.bind(dynCfgJobs); err != nil {
 		return nil, err
+	}
+	if ownershipRun != nil {
+		ownershipRun.Bind(dynCfgJobs)
 	}
 	if dependencies != nil {
 		dependencies.SetActivationEnabled(dynCfgJobs.ActivationEnabled)
@@ -568,4 +581,38 @@ func (jrf joinedRunFinalizer) FinalizeRun(ctx context.Context, generation uint64
 // tick shares the process cadence with collector scheduling; providers need no job.
 func (rg *runGeneration) tick(ctx context.Context, clock int) error {
 	return errors.Join(rg.scheduler.Tick(ctx, clock), rg.functions.controller.ReconcileProcessProviders(ctx))
+}
+
+// jobDependencyIndexes fans a job graph change out to every index.
+type jobDependencyIndexes []joboutput.JobDependencyIndex
+
+func joinJobDependencyIndexes(indexes ...joboutput.JobDependencyIndex) joboutput.JobDependencyIndex {
+	var joined jobDependencyIndexes
+	for _, index := range indexes {
+		if index != nil {
+			joined = append(joined, index)
+		}
+	}
+	if len(joined) == 1 {
+		return joined[0]
+	}
+	return joined
+}
+
+func (indexes jobDependencyIndexes) PrepareJobChange(id string, postimage *dyncfg.GraphConfig) (func(), error) {
+	commits := make([]func(), 0, len(indexes))
+	for _, index := range indexes {
+		commit, err := index.PrepareJobChange(id, postimage)
+		if err != nil {
+			return nil, err
+		}
+		commits = append(commits, commit)
+	}
+	return func() {
+		for _, commit := range commits {
+			if commit != nil {
+				commit()
+			}
+		}
+	}, nil
 }

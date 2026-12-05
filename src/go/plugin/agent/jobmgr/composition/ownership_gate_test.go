@@ -1,0 +1,344 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package composition
+
+import (
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/ownership"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/stretchr/testify/require"
+)
+
+func gateReached(t *testing.T, entered <-chan struct{}) {
+	t.Helper()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the build did not reach the held call")
+	}
+}
+
+func TestOwnershipGateStandbyGrantLoss(t *testing.T) {
+	h := newGateHarness(t)
+	h.addShared("")
+	h.standby()
+	require.False(t, h.consumer.isCollecting(gateJobID))
+	h.noMoreProbes(0, 0)
+
+	h.consumer.grant(gateUnitID)
+	h.running()
+	h.noMoreProbes(1, 1)
+
+	h.consumer.lose(gateUnitID)
+	h.standby()
+	require.False(t, h.consumer.isCollecting(gateJobID))
+	h.noMoreProbes(1, 1)
+}
+
+func TestOwnershipGateUnsharedJobIsInert(t *testing.T) {
+	h := newGateHarness(t)
+	require.Equal(t, 202, h.command([]string{"go.d:collector:test", "add", "job"}, `{"update_every":1}`))
+	require.Equal(t, 202, h.command([]string{gateExternal, "enable"}, ""))
+	h.waitGraph(dyncfg.StatusRunning)
+	require.Zero(t, h.consumer.setCount(), "an unshared job registers nothing")
+	_, registered := h.consumer.registered(gateJobID)
+	require.False(t, registered)
+	require.NotContains(t, h.statusFrames(), dyncfg.StatusStandby.String())
+	h.noMoreProbes(1, 1)
+}
+
+func TestOwnershipGateLossDuringBuild(t *testing.T) {
+	h := newGateHarness(t)
+	h.addShared("")
+	h.standby()
+	entered, release := h.probe.holdInit()
+	h.consumer.grant(gateUnitID)
+	gateReached(t, entered)
+	h.consumer.lose(gateUnitID)
+	mark := len(h.output.String())
+	release()
+	// The installing read sees the loss: the wait commit publishes standby
+	// and the probed job is never installed.
+	h.waitPublishedSince(mark, dyncfg.StatusStandby)
+	require.NotContains(t, h.output.String()[mark:], "status running")
+	require.Equal(t, dyncfg.StatusAccepted.String(), h.graphStatus())
+	require.False(t, h.consumer.isCollecting(gateJobID))
+	h.noMoreProbes(1, 1)
+}
+
+func TestOwnershipGateLossAfterDecidingRead(t *testing.T) {
+	h := newGateHarness(t)
+	h.addShared("")
+	h.standby()
+	// The loss lands right after the read that decides installation said
+	// collect: the check queued on the job's lane stops the installed job.
+	fired := h.consumer.onceReadFrom("prepareControllerActivation", true, func(key string) {
+		h.consumer.set(gateUnitID, false, ownership.StatusStandby)
+		go h.gate.OnChange(key)
+	})
+	before := len(h.consumer.collectingReports(gateJobID))
+	h.consumer.grant(gateUnitID)
+	require.Eventually(t, fired, 5*time.Second, time.Millisecond, "the deciding read was not reached")
+	// The job was installed and then stopped by the check, in that order.
+	require.Eventually(t, func() bool {
+		reports := h.consumer.collectingReports(gateJobID)[before:]
+		installed := slices.Index(reports, true)
+		return installed >= 0 && slices.Contains(reports[installed:], false) &&
+			h.lastStatus() == dyncfg.StatusStandby.String()
+	}, 5*time.Second, time.Millisecond, "reported %v, published %v",
+		h.consumer.collectingReports(gateJobID), h.statusFrames())
+	h.standby()
+	h.noMoreProbes(1, 1)
+}
+
+func TestOwnershipGateGrantDuringBuild(t *testing.T) {
+	h := newGateHarness(t)
+	h.addShared("")
+	h.standby()
+	// A changed option rebuilds the standby job; the grant lands right after
+	// the build's advisory read said "not collect" and must not be lost.
+	fired := h.consumer.onceReadFrom("preparedJobCandidate).run", false, func(key string) {
+		h.consumer.set(gateUnitID, true, ownership.StatusOwned)
+		go h.gate.OnChange(key)
+	})
+	submitted := h.submit(
+		[]string{gateExternal, "update"},
+		`{"update_every":1,"option_str":"changed","ha":{"name":"`+gateUnitName+`"}}`,
+	)
+	h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+submitted+" ")
+	code, _ := h.result(submitted)
+	require.Equal(t, 202, code)
+	require.Eventually(t, fired, 5*time.Second, time.Millisecond, "the advisory read was not reached")
+	h.running()
+}
+
+func TestOwnershipGateRestartFailedJobAfterLoss(t *testing.T) {
+	h := newGateHarness(t)
+	h.probe.failCheck.Store(true)
+	h.addShared(`,"autodetection_retry":0`)
+	h.consumer.grant(gateUnitID)
+	h.waitGraph(dyncfg.StatusFailed)
+	h.consumer.lose(gateUnitID)
+	// The restart's preflight reaches the gate: the job waits in standby and
+	// the restart is answered.
+	code, body := h.reply([]string{gateExternal, "restart"}, "")
+	require.Equal(t, 503, code)
+	require.Contains(t, body, "standby")
+	h.standby()
+}
+
+func TestOwnershipGateLossDuringUpdatePreflight(t *testing.T) {
+	h := newGateHarness(t)
+	h.addShared("")
+	h.consumer.grant(gateUnitID)
+	h.running()
+	entered, release := h.probe.holdInit()
+	submitted := h.submit(
+		[]string{gateExternal, "update"},
+		`{"update_every":1,"option_str":"changed","ha":{"name":"`+gateUnitName+`"}}`,
+	)
+	gateReached(t, entered)
+	h.consumer.lose(gateUnitID)
+	release()
+	h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+submitted+" ")
+	code, _ := h.result(submitted)
+	require.Equal(t, 202, code)
+	h.standby()
+	require.False(t, h.consumer.isCollecting(gateJobID))
+}
+
+func TestOwnershipGateDisableDuringBuild(t *testing.T) {
+	h := newGateHarness(t)
+	h.addShared("")
+	h.standby()
+	entered, release := h.probe.holdInit()
+	h.consumer.grant(gateUnitID)
+	gateReached(t, entered)
+	submitted := h.submit([]string{gateExternal, "disable"}, "")
+	release()
+	h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+submitted+" ")
+	h.waitGraph(dyncfg.StatusDisabled)
+	h.waitPublished(dyncfg.StatusDisabled)
+	require.Eventually(
+		t,
+		func() bool { _, ok := h.consumer.registered(gateJobID); return !ok },
+		5*time.Second,
+		time.Millisecond,
+		"a disabled job releases its unit",
+	)
+	require.Never(
+		t,
+		func() bool { return h.graphStatus() == dyncfg.StatusRunning.String() },
+		200*time.Millisecond,
+		time.Millisecond,
+	)
+}
+
+func TestOwnershipGateJobJoinsHeldUnit(t *testing.T) {
+	h := newGateHarness(t)
+	h.addShared("")
+	h.consumer.grant(gateUnitID)
+	h.running()
+	// A second job of the same unit collects at once: Set answers collect
+	// and no change follows for its key.
+	require.Equal(
+		t,
+		202,
+		h.command(
+			[]string{"go.d:collector:test", "add", "other"},
+			`{"update_every":1,"ha":{"name":"`+gateUnitName+`"}}`,
+		),
+	)
+	require.Equal(t, 202, h.command([]string{"go.d:collector:test:other", "enable"}, ""))
+	require.Eventually(t, func() bool {
+		return strings.Contains(h.output.String(), "CONFIG go.d:collector:test:other status running")
+	}, 5*time.Second, time.Millisecond)
+	require.True(t, h.consumer.isCollecting("test_other"))
+}
+
+func TestOwnershipGateUncoordinatedDecisionsCollect(t *testing.T) {
+	for name, answer := range map[string]ownership.Status{
+		"unit past the no-answer grace": ownership.StatusNone,
+		"invalid unit":                  ownership.StatusInvalidUnit,
+		"no group":                      ownership.StatusNoGroup,
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newGateHarness(t)
+			h.addShared("")
+			h.standby()
+			h.consumer.decide(gateUnitID, true, answer)
+			h.running()
+		})
+	}
+	t.Run("unit refused before registration", func(t *testing.T) {
+		h := newGateHarness(t)
+		// The consumer answers collect at Set: the waiting commit wakes the
+		// job itself.
+		h.consumer.decide(gateUnitID, true, ownership.StatusInvalidUnit)
+		h.addShared("")
+		h.running()
+	})
+}
+
+func TestOwnershipGateMasterAloneNoProvider(t *testing.T) {
+	// With no provider the consumer collects a unit NoAnswerGrace after it
+	// was added and reports the change (pkg/ownership
+	// TestConsumerWithoutProvider). The fake consumer makes that report here:
+	// the job waits in standby until it and then runs.
+	h := newGateHarness(t)
+	h.addShared("")
+	h.standby()
+	h.noMoreProbes(0, 0)
+	h.consumer.decide(gateUnitID, true, ownership.StatusNone)
+	h.running()
+	h.noMoreProbes(1, 1)
+}
+
+func TestOwnershipGateLossWhileFailed(t *testing.T) {
+	h := newGateHarness(t)
+	h.probe.failCheck.Store(true)
+	h.addShared(`,"autodetection_retry":1`)
+	h.consumer.grant(gateUnitID)
+	h.waitGraph(dyncfg.StatusFailed)
+	inits, checks := h.probe.inits.Load(), h.probe.checks.Load()
+	h.consumer.lose(gateUnitID)
+	// No runtime is installed, so the check stops nothing; the next retry
+	// reads the decision and waits without Init or Check.
+	h.tick(2)
+	h.standby()
+	h.noMoreProbes(inits, checks)
+}
+
+func TestOwnershipGateCommandTable(t *testing.T) {
+	h := newGateHarness(t)
+	h.addShared("")
+	h.standby()
+
+	t.Run("enable an enabled standby job", func(t *testing.T) {
+		uid := h.submit([]string{gateExternal, "enable"}, "")
+		h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+uid+" ")
+		code, _ := h.result(uid)
+		require.Equal(t, 202, code)
+		require.Eventually(t, func() bool { return h.frameAfterResult(uid) != "" }, 5*time.Second, time.Millisecond)
+		require.Equal(t, dyncfg.StatusStandby.String(), h.frameAfterResult(uid), "the reply precedes the status resend")
+	})
+	t.Run("restart a standby job", func(t *testing.T) {
+		code, body := h.reply([]string{gateExternal, "restart"}, "")
+		require.Equal(t, 405, code)
+		require.Contains(t, body, "restarting is not allowed in 'standby' state.")
+	})
+	t.Run("update a standby job to another unit", func(t *testing.T) {
+		before := h.consumer.setCount()
+		uid := h.submit([]string{gateExternal, "update"}, `{"update_every":1,"ha":{"name":"unit-b"}}`)
+		h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+uid+" ")
+		code, _ := h.result(uid)
+		require.Equal(t, 202, code)
+		require.Eventually(t, func() bool {
+			u, ok := h.consumer.registered(gateJobID)
+			return ok && u.ID == "manual:unit-b" && h.consumer.setCount() > before
+		}, 5*time.Second, time.Millisecond)
+		h.waitPublished(dyncfg.StatusStandby)
+		h.noMoreProbes(0, 0)
+	})
+	t.Run("test a standby job", func(t *testing.T) {
+		require.Equal(t, 200, h.command([]string{gateExternal, "test"}, `{"update_every":1,"ha":{"name":"unit-b"}}`))
+		require.EqualValues(t, 1, h.probe.checks.Load())
+		h.waitPublished(dyncfg.StatusStandby)
+	})
+	t.Run("remove a standby job", func(t *testing.T) {
+		require.Equal(t, 200, h.command([]string{gateExternal, "remove"}, ""))
+		require.Eventually(
+			t,
+			func() bool { _, ok := h.consumer.registered(gateJobID); return !ok },
+			5*time.Second,
+			time.Millisecond,
+		)
+	})
+}
+
+func TestOwnershipGateRestartReachingStandbyAnswers503(t *testing.T) {
+	h := newGateHarness(t)
+	h.addShared("")
+	h.consumer.grant(gateUnitID)
+	h.running()
+	entered, release := h.probe.holdInit()
+	uid := h.submit([]string{gateExternal, "restart"}, "")
+	gateReached(t, entered)
+	h.consumer.lose(gateUnitID)
+	release()
+	h.output.waitContains(t, "FUNCTION_RESULT_BEGIN "+uid+" ")
+	code, body := h.result(uid)
+	require.Equal(t, 503, code)
+	require.Contains(t, body, "standby")
+	h.standby()
+}
+
+func TestOwnershipGateReloadKeepsUnits(t *testing.T) {
+	shared := confgroup.Config{
+		"module":          "test",
+		"name":            "job",
+		"update_every":    1,
+		"ha":              map[string]any{"name": gateUnitName},
+		"__source_type__": "user",
+		"__source__":      "test",
+		"__provider__":    "test",
+	}
+	h := newGateHarness(t, shared)
+	h.consumer.grant(gateUnitID)
+	h.running()
+
+	h.stopRun()
+	mark := len(h.output.String())
+	h.startRun(shared)
+	// A kept job finds its unit registered and collected: it does not wait.
+	h.running()
+	require.NotContains(t, h.output.String()[mark:], "status standby")
+	require.NotContains(t, h.output.String()[mark:], "create standby")
+	_, registered := h.consumer.registered(gateJobID)
+	require.True(t, registered)
+}

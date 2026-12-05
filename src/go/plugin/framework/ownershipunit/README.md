@@ -25,6 +25,10 @@ vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
 - A module default reaches the jobs of its own file that set no `ha` and reference no vnode. Jobs created through
   DynCfg and jobs from service discovery do not inherit it (`confgroup.Default.HA`).
 
+A job with a unit collects only while this Agent's member of the group collects the unit; otherwise it waits in
+`standby`. The job manager's [ownership gate](../../agent/jobmgr/ARCHITECTURE.md#the-ownership-gate) owns that
+behavior: collectors do nothing for it.
+
 ## Resolution
 
 `Resolve` returns the unit of a shared job; the first rule that applies wins:

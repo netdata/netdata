@@ -75,6 +75,7 @@ type FactoryConfig struct {
 	HandlerAttacher JobHandlerAttacher                            // run-owned Function publication attachment
 	Scheduler       *Scheduler                                    // tick/registration scheduler
 	Observer        lifecycle.RuntimeObserver                     // runtime gauge sink
+	Ownership       OwnershipGate                                 // high availability gate; nil: every job collects
 }
 
 // Factory owns collector construction, validation, and transfer. It does not

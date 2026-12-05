@@ -322,7 +322,7 @@ func (dcjc *DynCfgJobController) prepareResourceTransaction(
 	if spec.Current != nil &&
 		(spec.Disposition == lifecycle.ResourceTransactionRemoved || spec.Disposition == lifecycle.ResourceTransactionReplaced) {
 		identity := spec.Current.Identity()
-		retire := func() { dcjc.retireRestart(identity) }
+		retire := composeAfterApply(func() { dcjc.retireRestart(identity) }, dcjc.ownershipStopped(identity.ID))
 		spec.AfterApply = composeAfterApply(spec.AfterApply, retire)
 		if fallback := spec.ActivationBusyFallback; fallback != nil {
 			fallback.AfterApply = composeAfterApply(fallback.AfterApply, retire)

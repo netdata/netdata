@@ -618,8 +618,9 @@ Two different guarantees apply during replacement:
 - **For persistent sources, the selected desired state wins once a valid candidate settles.** Success installs it; a
   transient construction failure or probe failure retires the incumbent and commits the source-specific `Failed` or
   removed outcome.
-- **Interactive UPDATE rejects every failed preflight.** Retry policy cannot authorize adoption of a failed edit;
-  see [DynCfg reply contract](#dyncfg-reply-contract).
+- **Interactive UPDATE rejects every failed preflight except an ownership wait.** Retry policy cannot authorize
+  adoption of a failed edit; a shared job that waits for its member to collect its unit is not a failure (see
+  [The ownership gate](#the-ownership-gate)). See [DynCfg reply contract](#dyncfg-reply-contract).
 
 A proposal rejected before it establishes desired state leaves the incumbent unchanged. Preflight identity contention
 rejects interactive UPDATE; contention after its accepted retirement becomes an activation wait. Unaccepted discovery
@@ -810,10 +811,11 @@ the plugin restarts. Echo replies update status or record rejection without repl
   authority, and reference syntax without vnode, Store, or provider lookup. They retain the original raw configuration;
   active secret-reference field types are checked when the reference resolves. ADD remains passive until ENABLE.
 - **Interactive UPDATE.** Every failed preflight rejects regardless of `autodetection_retry`: invalid configuration is
-  `400`, permanent/unclassified collector failure `422`, and temporary or unavailable work `503`. Successful preflight
-  permits replacement and returns `202` with `accepted`; predecessor physical cleanup and new runtime readiness do not
-  hold the reply. The accepted replacement has no incumbent fallback. An identical running DynCfg payload retains its
-  current runtime and returns `200`.
+  `400`, permanent/unclassified collector failure `422`, and temporary or unavailable work `503`. A preflight that
+  ends in an ownership wait is not a failure: the edit is adopted with `202` and the job waits in standby. Successful
+  preflight permits replacement and returns `202` with `accepted`; predecessor physical cleanup and new runtime
+  readiness do not hold the reply. The accepted replacement has no incumbent fallback. An identical running DynCfg
+  payload retains its current runtime and returns `200`.
 - **ENABLE.** An already-enabled job preserves its intent independently of health and caller provenance, returning
   `202` while health is Accepted and `200` otherwise, including Failed. Repeated policy notifications preserve its
   public configuration, active work, finite pass, retry deadlines and exact/source scope. Passive or disabled
@@ -835,6 +837,11 @@ the plugin restarts. Echo replies update status or record rejection without repl
   authority disappears. Successful installation moves the receipt to the exact runtime identity. Run stop drains both
   pending and installed observations, including interrupted continuations with no executor.
 - **Retirement.** A mutation rolled back before graph commit returns `503`; unapplied work cannot claim acceptance.
+- **Standby.** A shared job that waits for ownership is `accepted` in the graph and published as `standby`. ENABLE of
+  an enabled standby job returns `202`, then the status resend shows `standby`. RESTART of a standby job returns `405`;
+  a RESTART whose rebuilt job reaches standby returns `503`. UPDATE returns `202` as above, also when the edit moves the
+  job to another unit. TEST keeps its codes and does not register. DISABLE and REMOVE return `200` and release the
+  job's registration.
 
 Health is reported through CONFIG status and lifecycle diagnostics. `TestDynCfgJobMutationAdoptionAndRestartPreflight`
 covers plugin mutation outcomes; composition RESTART tests exercise the outer reply, blocked startup, concurrent disable,
@@ -925,6 +932,46 @@ gets an ownership unit when the factory constructs it, from configuration alone:
 
 Grammar, resolution order and the target hash are owned by
 [ownership units](../../framework/ownershipunit/README.md).
+
+### The ownership gate
+
+A job with an ownership unit (a shared job) collects only while this plugin's member of the high availability group
+collects the unit. The gate (`ownershipgate`) owns the plugin's `pkg/ownership` consumer; the job manager sees it as
+`joboutput.OwnershipGate` through `FactoryConfig.Ownership`. A plugin built without modules has no gate and every job
+collects.
+
+- **Ownership is only an activation dependency.** Every shared job (one with an ownership unit) has the reserved
+  activation dependency kind `ownership`, named by its job ID. Collectors cannot declare that kind. A job
+  that does not collect parks its accepted activation on it; every way back to collecting is the activation wake
+  from the gate's `OnChange`.
+- **Standby is published, never stored.** The graph keeps `accepted`; status publication shows `standby` while the
+  accepted activation waits for ownership. Any new activation clears the wait.
+- **The deciding read is lane-serialized.** The candidate stage reads the decision after construction, before Init
+  and Check, as a hint that keeps standby jobs off their targets. The read that decides installation is made while
+  preparing the installing transaction, on the job's lane. A loss after that read makes the gate submit an ownership
+  check on the same lane: it stops the installed runtime, keeps the job enabled and re-arms accepted activation in one
+  transaction, without `Failed` or a retry.
+- **Registration follows the job.** The waiting commit registers the unit (`Set`); installation and stop report
+  `SetCollecting`; disable, remove and a configuration without `ha` or a vnode release it. An unshared job makes no
+  consumer call and has no per-cycle cost: its construction allocates nothing more, and its graph changes,
+  installation and stop only look up a registration.
+- **Reload reconciliation.** The gate outlives run generations. A new run clears every `collecting` report; jobs the
+  new run has not shown within `ReloadReconcileGrace` (30 s, equal to the default lease and below the consumer's
+  no-answer grace) are released. A change that keeps a job shared, its waiting commit and its deciding read show it;
+  a change that disables, removes or unshares it releases it at once. The Agent replays saved configurations without
+  an end marker, so a fixed bound decides.
+- **Uncoordinated decisions collect.** With no provider, a unit past the no-answer grace, an invalid unit or an
+  unknown group collects. The consumer logs each unit's change to one of the last two answers, and the start of
+  collection after the no-answer grace, naming the unit and its job; the gate warns when a job registers on a unit
+  that already has one, with the reason for a unit the consumer cannot send.
+- **No I/O under the gate's locks.** The consumer's change callback takes only the change bookkeeping lock, the
+  worker that submits ownership checks writes no warnings, and the registration warning is written after the gate
+  mutex is released, so a stalled log sink cannot hold back the gate's loss checks. The consumer writes its own
+  reports on its renewal goroutine, outside its locks: a sink stalled there delays its renewals and the answers they
+  bring, as an unreachable provider does.
+
+`composition/ownership_gate_test.go` drives these rules through the real kernel; `ownershipgate/gate_provider_test.go`
+runs the gate's consumer against a provider over the platform transport.
 
 ### V1 vs V2
 
@@ -1635,6 +1682,7 @@ attempt until it releases.
 | `jobmgr/joboutput` | Per-job candidate policy and exposed bindings, contained execution, installed runtimes, output fencing, deadline dispatch and vnodes |
 | `jobmgr/secrets` | Secret dependency index, store command adapter, Store materialization, pending retries, dependent-restart transaction |
 | `jobmgr/discovery` | Versioned source inventories with membership lifetimes, ordered delivery, and configured-vnode authority |
+| `jobmgr/ownershipgate` | High availability gate: the process-owned ownership consumer, shared-job registrations, reload reconciliation and ownership checks |
 | `jobmgr/composition` | The only assembler; process construction and run-generation rotation |
 | `plugin/framework/functions` | Passive Function values and the stdin input capsule |
 | `plugin/framework/dyncfg` | The dynamic-configuration `Graph` |
@@ -1650,8 +1698,8 @@ The layering is enforced by `architecture_test.go`, not just convention:
 
 - **`lifecycle` is neutral.** It imports no sibling, no adapter, and no Agent or collector package — only the standard
   library. Domain policy (which frame is a keepalive, when to go dirty) is supplied by the caller.
-- **Adapters do not import each other.** `containment`, `functions`, `joboutput`, `secrets`, and `discovery` may
-  import the root command ports and `lifecycle`, but never a sibling adapter.
+- **Adapters do not import each other.** `containment`, `functions`, `joboutput`, `secrets`, `discovery`, and
+  `ownershipgate` may import the root command ports and `lifecycle`, but never a sibling adapter.
 - **`composition` is the only assembler.** It is the single package allowed to join adapters, break construction
   cycles, and own the process/run-generation split. It is also the only package that imports `containment`.
 
