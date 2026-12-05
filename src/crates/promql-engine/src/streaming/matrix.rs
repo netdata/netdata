@@ -228,7 +228,7 @@ impl ExtendedMatrix {
         };
         // Raw matrices interpolate gauges and never apply counter corrections.
         let mut range = ForwardRange::new(input, RateKind::Delta, self.smoothed, account);
-        reader.visit(Read::Forward, control, |sample| {
+        reader.visit(Read::Forward, control, account, |sample| {
             if !sample.value.is_stale() {
                 let value = window_value(sample.value, sample.time_ms, self.window.end_ms);
                 account.samples_read(weight(value));
@@ -244,15 +244,20 @@ impl ExtendedMatrix {
             emit(plan.lower_ms, points.left)?;
             let expected = points.interior.end - points.interior.start;
             if expected > 0
-                && reader.replay_floats_between(plan.lower_ms, plan.end_ms, control, &mut emit)?
-                    != expected
+                && reader.replay_floats_between(
+                    plan.lower_ms,
+                    plan.end_ms,
+                    control,
+                    account,
+                    &mut emit,
+                )? != expected
             {
                 return Err(StorageError::Invalid("provider replay changed sample count").into());
             }
             emit(plan.end_ms, points.right)?;
             logical = expected + 2;
         }
-        reader.release(control)?;
+        reader.release(control, account)?;
         Ok(logical)
     }
 }

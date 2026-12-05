@@ -681,6 +681,7 @@ impl SelectionPlan {
                         schedule.start_ms,
                         series.native_selector_span(),
                         control,
+                        account,
                     )? {
                         output.emit(
                             ordinal,
@@ -708,7 +709,7 @@ impl SelectionPlan {
                 account.work(1);
                 for (ordinal, labels, member) in &mut *members {
                     let series = &roster[*ordinal].value;
-                    member.visit(tick, control, |time_ms, point, units| {
+                    member.visit(tick, control, account, |time_ms, point, units| {
                         // Each public callback carries the full row. Share its lifetime with this point.
                         let rewritten = std::cell::OnceCell::new();
                         let views = std::cell::OnceCell::new();

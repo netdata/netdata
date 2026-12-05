@@ -188,19 +188,18 @@ pub trait SeriesSource {
     ) -> Result<(), ExecutionError>;
 }
 
-pub struct SeriesReader<'a, S: SeriesSource> {
+pub struct SeriesReader<S: SeriesSource> {
     source: Option<ResourceOwner<S, <S as SeriesSource>::Owner>>,
-    account: &'a QueryAccounting,
     bounds: TimeBounds,
     scanned_to: Option<i64>,
     released_through: Option<i64>,
 }
 
-impl<'a, S: SeriesSource> SeriesReader<'a, S> {
+impl<S: SeriesSource> SeriesReader<S> {
     pub fn new(
         source: S,
         bounds: TimeBounds,
-        account: &'a QueryAccounting,
+        account: &QueryAccounting,
     ) -> Result<Self, StorageError> {
         let resources = source.resources();
         let source = ResourceOwner::<S, S::Owner>::with_policy(source, resources, account);
@@ -209,7 +208,6 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         }
         Ok(Self {
             source: Some(source),
-            account,
             bounds,
             scanned_to: None,
             released_through: None,
@@ -235,9 +233,10 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         &mut self,
         end_ms: i64,
         control: &Control,
+        account: &QueryAccounting,
         visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        self.advance(end_ms, Stop::Exhaust, control, visit)
+        self.advance(end_ms, Stop::Exhaust, control, account, visit)
             .map(|_| ())
     }
 
@@ -246,9 +245,10 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         &mut self,
         end_ms: i64,
         control: &Control,
+        account: &QueryAccounting,
         visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<Endpoint, ExecutionError> {
-        self.advance(end_ms, Stop::AtEndpoint, control, visit)
+        self.advance(end_ms, Stop::AtEndpoint, control, account, visit)
     }
 
     fn window_end(&self, end_ms: i64) -> (i64, Stop) {
@@ -264,10 +264,12 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         &mut self,
         end_ms: i64,
         control: &Control,
+        account: &QueryAccounting,
         visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let (through, stop) = self.window_end(end_ms);
-        self.advance(through, stop, control, visit).map(|_| ())
+        self.advance(through, stop, control, account, visit)
+            .map(|_| ())
     }
 
     pub(crate) fn replay_window(
@@ -275,14 +277,26 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         start_ms: i64,
         end_ms: i64,
         control: &Control,
+        account: &QueryAccounting,
         visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let (end_ms, stop) = self.window_end(end_ms);
-        self.revisit(TimeBounds { start_ms, end_ms }, control, stop, visit)
+        self.revisit(
+            TimeBounds { start_ms, end_ms },
+            control,
+            account,
+            stop,
+            visit,
+        )
     }
 
-    fn check_forward(&mut self, end_ms: i64, control: &Control) -> Result<(), ExecutionError> {
-        self.check(control)?;
+    fn check_forward(
+        &mut self,
+        end_ms: i64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        self.check(control, account)?;
         if end_ms < self.bounds.start_ms
             || end_ms > self.bounds.end_ms
             || self.scanned_to.is_some_and(|last| end_ms < last)
@@ -297,9 +311,10 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         end_ms: i64,
         stop: Stop,
         control: &Control,
+        account: &QueryAccounting,
         visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<Endpoint, ExecutionError> {
-        self.check_forward(end_ms, control)?;
+        self.check_forward(end_ms, control, account)?;
         if self.scanned_to != Some(end_ms) {
             // A previous endpoint is strictly less than end_ms, even at i64::MAX.
             let start_ms = self
@@ -309,6 +324,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
                 Read::Forward,
                 TimeBounds { start_ms, end_ms },
                 control,
+                account,
                 stop,
                 visit,
             )?;
@@ -331,9 +347,10 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         &mut self,
         end_ms: i64,
         control: &Control,
+        account: &QueryAccounting,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<i64, ExecutionError> {
-        self.advance_window_until(end_ms, true, control, |s, interval| {
+        self.advance_window_until(end_ms, true, control, account, |s, interval| {
             visit(*s, interval)?;
             Ok(ControlFlow::Continue(()))
         })
@@ -345,9 +362,10 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         end_ms: i64,
         yield_page: bool,
         control: &Control,
+        account: &QueryAccounting,
         visit: impl FnMut(&SampleRef<'_>, i64) -> Result<ControlFlow<i64>, ExecutionError>,
     ) -> Result<i64, ExecutionError> {
-        self.check(control)?;
+        self.check(control, account)?;
         let (end_ms, stop) = self.window_end(end_ms);
         if self.scanned_to == Some(end_ms) {
             return Ok(end_ms);
@@ -364,6 +382,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
             Read::Forward,
             TimeBounds { start_ms, end_ms },
             control,
+            account,
             stop,
             visit,
         )?;
@@ -375,26 +394,28 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         &mut self,
         bounds: TimeBounds,
         control: &Control,
+        account: &QueryAccounting,
         visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        self.revisit(bounds, control, Stop::Exhaust, visit)
+        self.revisit(bounds, control, account, Stop::Exhaust, visit)
     }
 
     fn revisit(
         &mut self,
         bounds: TimeBounds,
         control: &Control,
+        account: &QueryAccounting,
         stop: Stop,
         visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        self.check(control)?;
+        self.check(control, account)?;
         if bounds.start_ms > bounds.end_ms
             || self.keep_from().is_none_or(|first| bounds.start_ms < first)
             || self.scanned_to.is_none_or(|last| bounds.end_ms > last)
         {
             return Err(StorageError::Invalid("replay outside retained stream interval").into());
         }
-        self.visit(Read::Replay, bounds, control, stop, visit)
+        self.visit(Read::Replay, bounds, control, account, stop, visit)
             .map(|_| ())
     }
 
@@ -402,8 +423,9 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         &mut self,
         time_ms: i64,
         control: &Control,
+        account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        self.check(control)?;
+        self.check(control, account)?;
         if time_ms < self.bounds.start_ms
             || self.scanned_to.is_none_or(|last| time_ms > last)
             || self.released_through.is_some_and(|old| time_ms < old)
@@ -412,9 +434,9 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         }
         if self.released_through != Some(time_ms) {
             let source = self.source.as_mut().expect("checked stream");
-            let result = source.value.release_through(time_ms, control, self.account);
+            let result = source.value.release_through(time_ms, control, account);
             source.lease.update(source.value.resources());
-            self.finish(result, control)?;
+            self.finish(result, control, account)?;
             self.released_through = Some(time_ms);
         }
         Ok(())
@@ -425,10 +447,11 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         read: Read,
         bounds: TimeBounds,
         control: &Control,
+        account: &QueryAccounting,
         stop: Stop,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(i64, Endpoint), ExecutionError> {
-        self.visit_until(read, bounds, control, stop, |s, interval| {
+        self.visit_until(read, bounds, control, account, stop, |s, interval| {
             visit(*s, interval)?;
             Ok(ControlFlow::Continue(()))
         })
@@ -439,12 +462,12 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         read: Read,
         bounds: TimeBounds,
         control: &Control,
+        account: &QueryAccounting,
         stop: Stop,
         mut visit: impl FnMut(&SampleRef<'_>, i64) -> Result<ControlFlow<i64>, ExecutionError>,
     ) -> Result<(i64, Endpoint), ExecutionError> {
         let source = self.source.as_mut().expect("checked stream");
         let maximum = source.value.max_page_samples();
-        let account = self.account;
         let physical = TimeBounds {
             start_ms: bounds.start_ms,
             end_ms: self.bounds.end_ms,
@@ -545,7 +568,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         let result = source.value.visit(read, bounds, control, account, dispatch);
         let exhausted = stop == Stop::AtEndpoint && source.value.exhausted();
         source.lease.update(source.value.resources());
-        self.finish(consumer_error.map_or(result, Err), control)?;
+        self.finish(consumer_error.map_or(result, Err), control, account)?;
         Ok((
             yielded.unwrap_or(bounds.end_ms),
             Endpoint {
@@ -555,17 +578,22 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         ))
     }
 
-    fn check(&mut self, control: &Control) -> Result<(), ExecutionError> {
+    fn check(
+        &mut self,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
         if self.source.is_none() {
             return Err(StorageError::Invalid("stream closed after failure").into());
         }
-        self.finish(Ok(()), control)
+        self.finish(Ok(()), control, account)
     }
 
     fn finish(
         &mut self,
         result: Result<(), ExecutionError>,
         control: &Control,
+        account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let result = result.and_then(|()| control.check().map_err(ExecutionError::from));
         if result.is_err() {
@@ -574,7 +602,7 @@ impl<'a, S: SeriesSource> SeriesReader<'a, S> {
         }
         result.map_err(|error| match error {
             ExecutionError::Evaluation(crate::evaluator::EvaluationError::Storage(error)) => {
-                error.accounted(self.account).into()
+                error.accounted(account).into()
             }
             other => other,
         })

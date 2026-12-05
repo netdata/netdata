@@ -3,15 +3,13 @@
 use super::*;
 use crate::storage::{CursorAction, PageWalk};
 
-impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
-    for SeriesReader<'_, S>
-{
+impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError> for SeriesReader<S> {
     fn walk(
         self,
         bounds: TimeBounds,
         seek: Option<i64>,
         control: &Control,
-        _: &QueryAccounting,
+        account: &QueryAccounting,
         visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
     ) -> Result<ControlFlow<()>, ExecutionError> {
         if self.bounds.start_ms != bounds.start_ms || self.bounds.end_ms != bounds.end_ms {
@@ -21,19 +19,19 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
             return Err(StorageError::Invalid("schedule requires a fresh series reader").into());
         }
         let mut reader = self;
-        reader.consume_schedule(bounds, None, false, control, visit)
+        reader.consume_schedule(bounds, None, false, control, account, visit)
     }
 }
 
 impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
-    for &mut SeriesReader<'_, S>
+    for &mut SeriesReader<S>
 {
     fn walk(
         self,
         bounds: TimeBounds,
         seek: Option<i64>,
         control: &Control,
-        _account: &QueryAccounting,
+        account: &QueryAccounting,
         visit: impl for<'a> FnMut(SampleRef<'a>, i64) -> Result<CursorAction, ExecutionError>,
     ) -> Result<ControlFlow<()>, ExecutionError> {
         if bounds.start_ms < self.bounds.start_ms {
@@ -48,12 +46,12 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
                 return Err(StorageError::Invalid("selector reader moved backwards").into());
             }
             if last == bounds.end_ms {
-                self.check(control)?;
+                self.check(control, account)?;
                 return Ok(ControlFlow::Continue(()));
             }
         }
         if bounds.start_ms > bounds.end_ms {
-            self.check(control)?;
+            self.check(control, account)?;
             return Ok(ControlFlow::Continue(()));
         }
         if self
@@ -63,26 +61,26 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
             .value
             .exhausted()
         {
-            self.check(control)?;
+            self.check(control, account)?;
             self.scanned_to = Some(bounds.end_ms);
-            self.release_through(bounds.end_ms, control)?;
+            self.release_through(bounds.end_ms, control, account)?;
             return Ok(ControlFlow::Continue(()));
         }
-        self.consume_schedule(bounds, seek, true, control, visit)
+        self.consume_schedule(bounds, seek, true, control, account, visit)
     }
 }
 
-impl<S: SeriesSource> SeriesReader<'_, S> {
+impl<S: SeriesSource> SeriesReader<S> {
     fn consume_schedule(
         &mut self,
         bounds: TimeBounds,
         initial_seek: Option<i64>,
         resumable: bool,
         control: &Control,
+        account: &QueryAccounting,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<CursorAction, ExecutionError>,
     ) -> Result<ControlFlow<()>, ExecutionError> {
-        self.check(control)?;
-        let account = self.account;
+        self.check(control, account)?;
         let mut start = self
             .scanned_to
             .map_or(bounds.start_ms, |last| last.saturating_add(1));
@@ -102,11 +100,11 @@ impl<S: SeriesSource> SeriesReader<'_, S> {
             }
             let through = target.saturating_sub(1);
             self.scanned_to = Some(through);
-            self.release_through(through, control)?;
+            self.release_through(through, control, account)?;
             let source = self.source.as_mut().expect("checked stream");
             let result = source.value.seek_consuming(target, control, account);
             source.lease.update(source.value.resources());
-            self.finish(result, control)?;
+            self.finish(result, control, account)?;
             walk.after_seek(target);
             start = target;
         }
@@ -218,10 +216,10 @@ impl<S: SeriesSource> SeriesReader<'_, S> {
                 },
             );
             source.lease.update(source.value.resources());
-            self.finish(failure.map_or(result, Err), control)?;
+            self.finish(failure.map_or(result, Err), control, account)?;
             let through = yielded.unwrap_or(bounds.end_ms);
             self.scanned_to = Some(through);
-            self.release_through(through, control)?;
+            self.release_through(through, control, account)?;
             if matches!(action, CursorAction::Stop) {
                 return Ok(ControlFlow::Break(()));
             }
@@ -234,10 +232,10 @@ impl<S: SeriesSource> SeriesReader<'_, S> {
                     let source = self.source.as_mut().expect("checked stream");
                     let result = source.value.seek_consuming(target, control, account);
                     source.lease.update(source.value.resources());
-                    self.finish(result, control)?;
+                    self.finish(result, control, account)?;
                     if target > bounds.end_ms {
                         self.scanned_to = Some(bounds.end_ms);
-                        self.release_through(bounds.end_ms, control)?;
+                        self.release_through(bounds.end_ms, control, account)?;
                         return Ok(ControlFlow::Continue(()));
                     }
                     walk.after_seek(target);

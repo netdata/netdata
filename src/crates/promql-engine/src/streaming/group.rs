@@ -301,7 +301,7 @@ impl Plan {
         &self,
         ordinal: usize,
         member: &mut Member<'_>,
-        reader: &mut SeriesReader<'_, S>,
+        reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
         run: &mut FoldRun<'_>,
@@ -378,7 +378,7 @@ impl Plan {
         &self,
         ordinal: usize,
         member: &mut Member<'_>,
-        reader: &mut SeriesReader<'_, S>,
+        reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
         run: &mut FoldRun<'_>,
@@ -388,10 +388,11 @@ impl Plan {
         }
         let bounds = reader.bounds();
         while member.through.is_none_or(|t| t < time) {
-            let through = reader.advance_window_page(self.last, run.control, |s, _| {
-                member.receive(ordinal, s, discard_pending, run)
-            })?;
-            reader.release_through(through, run.control)?;
+            let through =
+                reader.advance_window_page(self.last, run.control, run.account, |s, _| {
+                    member.receive(ordinal, s, discard_pending, run)
+                })?;
+            reader.release_through(through, run.control, run.account)?;
             member.examined(
                 ordinal,
                 if through == bounds.end_ms {
@@ -411,7 +412,7 @@ impl Plan {
         mut error: ExecutionError,
         ordinal: usize,
         members: &mut [Member<'_>],
-        readers: &mut [SeriesReader<'_, S>],
+        readers: &mut [SeriesReader<S>],
         run: &mut FoldRun<'_>,
     ) -> ExecutionError {
         if group_error_bypasses_arbiter(&error) {

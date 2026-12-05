@@ -107,7 +107,7 @@ impl Plan {
     fn reduce_windows(
         &self,
         window: NumericWindow,
-        mut reader: SeriesReader<'_, impl SeriesSource>,
+        mut reader: SeriesReader<impl SeriesSource>,
         bounds: TimeBounds,
         control: &Control,
         account: &QueryAccounting,
@@ -119,7 +119,7 @@ impl Plan {
         let mut next = self.first;
         let mut distinct = 0;
         let mut operand_error = None;
-        let scanned = reader.advance_window(self.last, control, |sample, _| {
+        let scanned = reader.advance_window(self.last, control, account, |sample, _| {
             finish_before(&mut active, sample.time_ms, control, account, emit)?;
             if !sample.value.is_stale() {
                 self.schedule.open_for_sample(
@@ -180,7 +180,7 @@ impl Plan {
         });
         account.samples_read(distinct);
         scanned?;
-        reader.release_through(self.last.min(bounds.end_ms), control)?;
+        reader.release_through(self.last.min(bounds.end_ms), control, account)?;
         drop(reader);
         finish_before(&mut active, self.last + 1, control, account, emit)
     }
@@ -189,7 +189,7 @@ impl Plan {
     fn rank_windows(
         &self,
         window: NumericWindow,
-        mut reader: SeriesReader<'_, impl SeriesSource>,
+        mut reader: SeriesReader<impl SeriesSource>,
         query: &impl QueryProvider,
         bounds: TimeBounds,
         control: &Control,
@@ -231,7 +231,7 @@ impl Plan {
             if let Some(scanned) = reader.scanned_to() {
                 let through = next.map_or(scanned, |t| (t - self.schedule.width).min(scanned));
                 if reader.keep_from().is_some_and(|first| first <= through) {
-                    reader.release_through(through, control)?;
+                    reader.release_through(through, control, account)?;
                 }
             }
             let Some(t) = next else {
@@ -286,7 +286,7 @@ pub(super) fn first_window_view(sample: SampleRef<'_>, grid: Grid) -> SampleRef<
 #[allow(clippy::too_many_arguments)]
 fn ranked_window(
     window: NumericWindow,
-    reader: &mut SeriesReader<'_, impl SeriesSource>,
+    reader: &mut SeriesReader<impl SeriesSource>,
     query: &impl QueryProvider,
     grid: Grid,
     range: TimeBounds,
@@ -318,15 +318,16 @@ fn ranked_window(
             range.start_ms,
             if last < range.end_ms { last } else { tick },
             control,
+            account,
             &mut member,
         )?;
     }
     if scanned.is_none_or(|last| last < range.end_ms) {
-        reader.advance_window(tick, control, member)?;
+        reader.advance_window(tick, control, account, member)?;
     }
     account.samples_read(distinct);
     let output = finish_window(&mut step, query, control, account, work, |visit| {
-        reader.replay_window(range.start_ms, tick, control, |sample, _| {
+        reader.replay_window(range.start_ms, tick, control, account, |sample, _| {
             visit(first_window_view(sample, grid))
         })
     })?;
@@ -768,7 +769,7 @@ mod tests {
             assert!(matches!(result, Err(ExecutionError::Evaluation(e)) if e == expected));
             assert_eq!(replayed.get(), 1);
             assert!(matches!(
-                reader.replay(bounds, &Control::default(), |_, _| Ok(())),
+                reader.replay(bounds, &Control::default(), &account, |_, _| Ok(())),
                 Err(ExecutionError::Evaluation(EvaluationError::Storage(
                     StorageError::Invalid("stream closed after failure")
                 )))

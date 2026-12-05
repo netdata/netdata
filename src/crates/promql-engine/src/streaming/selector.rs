@@ -35,17 +35,17 @@ pub(crate) fn smooth_once(
     };
     let mut reader = reader.with_statistics(statistics_only);
     let mut smooth = crate::range_extended::ForwardSmooth::new(input, account);
-    reader.visit_members(super::Read::Forward, control, |_, sample| {
+    reader.visit_members(super::Read::Forward, control, account, |_, sample| {
         account.samples_read(statistics::weight(sample.value));
         smooth.receive(sample);
         Ok(())
     })?;
     let result = smooth.finish(control, account, |consume| {
-        reader.visit_members(super::Read::Replay, control, |index, sample| {
+        reader.visit_members(super::Read::Replay, control, account, |index, sample| {
             Ok(consume(index, sample)?)
         })
     })?;
-    reader.release(control)?;
+    reader.release(control, account)?;
     Ok(result)
 }
 
@@ -113,7 +113,7 @@ impl crate::instant_select::Projector for FullValue {
 
 /// Run a value selector at the logical iterator positions required by its lookup clock.
 pub(crate) fn scan_projected<S: SeriesSource>(
-    reader: SeriesReader<'_, S>,
+    reader: SeriesReader<S>,
     schedule: SelectorSchedule,
     span: SelectorSpan,
     statistics_only: bool,
@@ -214,7 +214,7 @@ impl SelectorSchedule {
     /// Absence needs the selected sample's statistical weight, including for histograms.
     pub(crate) fn scan_presence(
         self,
-        reader: SeriesReader<'_, impl SeriesSource>,
+        reader: SeriesReader<impl SeriesSource>,
         span: SelectorSpan,
         control: &Control,
         account: &QueryAccounting,
@@ -255,8 +255,8 @@ impl SelectorSchedule {
 }
 
 /// Direct clock functions visit each stored series at a tick before advancing the query clock.
-pub(crate) struct ClockMember<'a, S: SeriesSource> {
-    reader: SeriesReader<'a, S>,
+pub(crate) struct ClockMember<S: SeriesSource> {
+    reader: SeriesReader<S>,
     lookback_ms: i64,
     latest: Option<ClockPoint>,
     next_sample_ms: Option<i64>,
@@ -277,7 +277,7 @@ pub(crate) fn open_clock_member<'a, S: Series>(
     schedule: SelectorSchedule,
     control: &Control,
     account: &'a QueryAccounting,
-) -> Result<ClockMember<'a, impl SeriesSource + 'a>, ExecutionError> {
+) -> Result<ClockMember<impl SeriesSource + 'a>, ExecutionError> {
     schedule.validate()?;
     Ok(ClockMember {
         reader: open_cursor(series, bounds, control, account)?,
@@ -303,7 +303,7 @@ fn clock_sample(time_ms: i64, start_time_ms: i64) -> SampleRef<'static> {
     }
 }
 
-impl<S: SeriesSource> ClockMember<'_, S> {
+impl<S: SeriesSource> ClockMember<S> {
     /// A fixed lookup can fall outside its offset storage span. Its scheduled seek still observes
     /// the initial page and needs EOF when the lookup lies past the stored endpoint.
     pub(crate) fn fixed_point(
@@ -311,8 +311,8 @@ impl<S: SeriesSource> ClockMember<'_, S> {
         tick: i64,
         span: SelectorSpan,
         control: &Control,
+        account: &QueryAccounting,
     ) -> Result<Option<SampleRef<'static>>, ExecutionError> {
-        let account = self.reader.account;
         let _observation = control.observe(account);
         let window = crate::instant_select::InstantWindow::for_selector(
             tick,
@@ -339,9 +339,9 @@ impl<S: SeriesSource> ClockMember<'_, S> {
         &mut self,
         tick: i64,
         control: &Control,
+        account: &QueryAccounting,
         mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        let account = self.reader.account;
         let _observation = control.observe(account);
         control.check()?;
         let bounds = self.reader.bounds;
@@ -350,28 +350,31 @@ impl<S: SeriesSource> ClockMember<'_, S> {
             && self.next_sample_ms.is_none_or(|next| tick >= next)
         {
             let through = tick.min(bounds.end_ms);
-            let endpoint =
-                self.reader
-                    .advance_to_endpoint(through, control, |sample, interval_ms| {
-                        self.latest = None;
-                        let lookback_ms = self.lookback_ms.max(interval_ms);
-                        if !sample.value.is_stale()
-                            && within_lookback(sample.time_ms, tick, lookback_ms)
-                        {
-                            // A direct clock consumes one sample and never inspects its buckets.
-                            self.latest = Some(ClockPoint {
-                                time_ms: sample.time_ms,
-                                start_time_ms: sample.start_time_ms,
-                                lookback_ms,
-                                used: false,
-                                _sample: statistics::OwnedSamples::new(account, 1),
-                            });
-                        }
-                        Ok(())
-                    })?;
+            let endpoint = self.reader.advance_to_endpoint(
+                through,
+                control,
+                account,
+                |sample, interval_ms| {
+                    self.latest = None;
+                    let lookback_ms = self.lookback_ms.max(interval_ms);
+                    if !sample.value.is_stale()
+                        && within_lookback(sample.time_ms, tick, lookback_ms)
+                    {
+                        // A direct clock consumes one sample and never inspects its buckets.
+                        self.latest = Some(ClockPoint {
+                            time_ms: sample.time_ms,
+                            start_time_ms: sample.start_time_ms,
+                            lookback_ms,
+                            used: false,
+                            _sample: statistics::OwnedSamples::new(account, 1),
+                        });
+                    }
+                    Ok(())
+                },
+            )?;
             self.next_sample_ms = endpoint.next_sample_ms;
             self.exhausted = endpoint.exhausted;
-            self.reader.release_through(through, control)?;
+            self.reader.release_through(through, control, account)?;
         }
         control.check()?;
         account.work(1);
@@ -446,7 +449,7 @@ mod tests {
         schedule: SelectorSchedule,
         control: &Control,
         account: &'a QueryAccounting,
-        open: impl FnOnce() -> Result<SeriesReader<'a, S>, StorageError>,
+        open: impl FnOnce() -> Result<SeriesReader<S>, StorageError>,
         mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         scan_projected(

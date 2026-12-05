@@ -21,7 +21,7 @@ pub fn computed_floats<'a, P>(
     bounds: TimeBounds,
     account: &'a QueryAccounting,
     produce: P,
-) -> Result<SeriesReader<'a, impl SeriesSource + 'a>, StorageError>
+) -> Result<SeriesReader<impl SeriesSource + 'a>, StorageError>
 where
     P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionError> + 'a,
 {

@@ -19,7 +19,7 @@ pub(super) struct Average {
 }
 
 struct Row<'a, S: crate::streaming::SeriesSource> {
-    input: SeriesReader<'a, S>,
+    input: SeriesReader<S>,
     labels: SampleLabels<'a>,
     projected: bool,
     windows: Windows,
@@ -119,25 +119,27 @@ impl<S: SeriesSource> Consumer<'_, S> {
     ) -> Result<(), ExecutionError> {
         let row = &mut self.rows[index];
         self.slot.set(value);
-        row.input.advance_to(time, self.control, |sample, _| {
-            let SampleValueRef::Float(value) = sample.value else {
-                unreachable!("computed group is a float")
-            };
-            row.windows.receive(
-                crate::range_float::Point::from_sample(sample, value, false),
-                TimeBounds {
-                    start_ms: self.spec.first,
-                    end_ms: self.spec.last,
-                },
-                self.spec.schedule,
-                AVG,
-                self.control,
-                &mut row.captures,
-                &mut self.work,
-            )
-        })?;
+        row.input
+            .advance_to(time, self.control, self.account, |sample, _| {
+                let SampleValueRef::Float(value) = sample.value else {
+                    unreachable!("computed group is a float")
+                };
+                row.windows.receive(
+                    crate::range_float::Point::from_sample(sample, value, false),
+                    TimeBounds {
+                        start_ms: self.spec.first,
+                        end_ms: self.spec.last,
+                    },
+                    self.spec.schedule,
+                    AVG,
+                    self.control,
+                    &mut row.captures,
+                    &mut self.work,
+                )
+            })?;
         // The rolling summary now owns everything the outer windows need from this point.
-        row.input.release_through(time, self.control)?;
+        row.input
+            .release_through(time, self.control, self.account)?;
         Ok(())
     }
 

@@ -292,7 +292,7 @@ impl FoldRun<'_> {
         series: &impl Series,
         query: &impl QueryProvider,
         range_operands: &mut RangeOperands,
-        reader: MatrixStream<'_, impl SeriesSource>,
+        reader: MatrixStream<impl SeriesSource>,
         predictions: Option<PredictionSink<'_>>,
     ) -> Result<Option<ValueParts>, ExecutionError> {
         let (control, account) = (self.control, self.account);
@@ -301,11 +301,11 @@ impl FoldRun<'_> {
         let (mut result, units) =
             self.reduce_stored(window, physical, query, &mut reader, Read::Forward)?;
         let Some(emit) = predictions else {
-            reader.release(control)?;
+            reader.release(control, account)?;
             return self.stored_output(window, series, result, units);
         };
         if result.value.is_none() {
-            reader.release(control)?;
+            reader.release(control, account)?;
             // Fewer than two floats cannot produce a fit on any request tick.
             let steps = window.output.steps().expect("prepared prediction grid");
             self.stored_output(
@@ -321,7 +321,7 @@ impl FoldRun<'_> {
             let time = window.value_time_ms;
             clock.advance();
             let Some((next, _)) = clock.current() else {
-                reader.release(control)?;
+                reader.release(control, account)?;
                 let value = self
                     .stored_output(window, series, result, units)?
                     .expect("productive fit");
@@ -351,7 +351,7 @@ impl FoldRun<'_> {
         window: StoredWindow,
         physical: RateWindow,
         query: &impl QueryProvider,
-        reader: &mut MatrixStream<'_, impl SeriesSource>,
+        reader: &mut MatrixStream<impl SeriesSource>,
         read: Read,
     ) -> Result<(Output, u64), ExecutionError> {
         let (control, account) = (self.control, self.account);
@@ -374,7 +374,7 @@ impl FoldRun<'_> {
         let mut units = 0;
         let mut kernel_error = None;
         // The matrix iterator finishes this member before its function can fail.
-        reader.visit_members(read, control, |_, sample| {
+        reader.visit_members(read, control, account, |_, sample| {
             add_units(&mut units, weight(sample.value), account);
             if kernel_error.is_none() {
                 match &mut reducer {
@@ -410,7 +410,7 @@ impl FoldRun<'_> {
         let result = match reducer {
             Reducer::Extended(rate) => rate
                 .finish(control, account, |consume| {
-                    reader.visit_members(Read::Replay, control, |index, sample| {
+                    reader.visit_members(Read::Replay, control, account, |index, sample| {
                         Ok(consume(index, sample)?)
                     })
                 })?
@@ -422,7 +422,7 @@ impl FoldRun<'_> {
                 account,
                 &mut self.work,
                 |consume| {
-                    reader.visit(Read::Replay, control, |sample| {
+                    reader.visit(Read::Replay, control, account, |sample| {
                         consume(numeric::at_tick(sample, window.matrix.end_ms))
                     })
                 },

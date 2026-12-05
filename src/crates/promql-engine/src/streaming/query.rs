@@ -1315,8 +1315,8 @@ impl MovingScan {
         };
         if let Some(first) = input.keep_from().filter(|first| *first > self.ticks.end_ms) {
             // Complete the priming read even when the first position is past the last lookup.
-            input.advance_window(self.ticks.end_ms, control, |_, _| Ok(()))?;
-            input.release_through(first, control)?;
+            input.advance_window(self.ticks.end_ms, control, account, |_, _| Ok(()))?;
+            input.release_through(first, control, account)?;
             return Ok(());
         }
         let mut windows = open_windows();
@@ -1333,6 +1333,7 @@ impl MovingScan {
                     self.ticks.end_ms,
                     kind.is_some(),
                     control,
+                    account,
                     |s, _| {
                         // Between evaluation ticks an input can only add to open windows.
                         if next_tick < s.time_ms {
@@ -1452,14 +1453,14 @@ impl MovingScan {
                 let released =
                     pending.map_or(through, |w| (w.tick - self.schedule.width).min(through));
                 if input.keep_from().is_some_and(|from| from <= released) {
-                    input.release_through(released, control)?;
+                    input.release_through(released, control, account)?;
                 }
             }
         })();
         drop(decoder);
         account.samples_read(windows.read_units(account));
         let mut final_histogram = scanned?;
-        input.release_through(end, control)?;
+        input.release_through(end, control, account)?;
         drop(input);
         windows.finish_with_replay(
             self.ticks.end_ms + 1,
@@ -1481,7 +1482,7 @@ impl MovingScan {
         &self,
         kind: WindowOperator,
         window: HistogramWindow,
-        reader: &mut crate::streaming::SeriesReader<'_, impl crate::streaming::SeriesSource>,
+        reader: &mut crate::streaming::SeriesReader<impl crate::streaming::SeriesSource>,
         control: &Control,
         account: &QueryAccounting,
         work: &mut WindowWork,
@@ -1518,7 +1519,7 @@ impl MovingScan {
             let mut decoder = window
                 .first_hint
                 .map(|_| crate::histogram_stats::StatisticsDecoder::default());
-            reader.replay_window(start, replay_end, control, |mut sample, _| {
+            reader.replay_window(start, replay_end, control, account, |mut sample, _| {
                 let mut projected = decoder
                     .as_mut()
                     .map(|d| d.next_accounted(sample.value, control, account))

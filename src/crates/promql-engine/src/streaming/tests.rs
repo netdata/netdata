@@ -162,10 +162,14 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
         let mut reader =
             SeriesReader::new(Pages::new(&disk, keep, &work), bounds(0, 9), &account).unwrap();
         assert_eq!((reader.keep_from(), reader.scanned_to()), (Some(0), None));
-        assert!(reader.replay(bounds(0, 0), &control, ignore).is_err());
+        assert!(
+            reader
+                .replay(bounds(0, 0), &control, &account, ignore)
+                .is_err()
+        );
         let mut samples = Vec::new();
         reader
-            .advance_to(5, &control, |s, _| {
+            .advance_to(5, &control, &account, |s, _| {
                 samples.push(record(s));
                 Ok(())
             })
@@ -175,7 +179,7 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
         for _ in 0..2 {
             samples.clear();
             reader
-                .replay(bounds(2, 5), &control, |s, _| {
+                .replay(bounds(2, 5), &control, &account, |s, _| {
                     samples.push(record(s));
                     Ok(())
                 })
@@ -188,36 +192,42 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
         }
         assert_eq!(work.reads.get(), if keep { 2 } else { 6 });
         reader
-            .replay(bounds(4, 5), &control, |_, _| panic!("examined gap"))
+            .replay(bounds(4, 5), &control, &account, |_, _| {
+                panic!("examined gap")
+            })
             .unwrap();
         let reads = work.reads.get();
-        reader.release_through(2, &control).unwrap();
-        reader.release_through(2, &control).unwrap();
+        reader.release_through(2, &control, &account).unwrap();
+        reader.release_through(2, &control, &account).unwrap();
         assert_eq!(work.releases.get(), 1);
         assert_eq!(work.reads.get(), reads);
         assert_eq!(Rc::strong_count(&disk[0]), 1);
         assert_eq!(Rc::strong_count(&disk[1]), if keep { 2 } else { 1 });
-        assert!(reader.replay(bounds(2, 3), &control, ignore).is_err());
-        assert!(reader.release_through(6, &control).is_err());
-        assert!(reader.advance_to(4, &control, ignore).is_err());
+        assert!(
+            reader
+                .replay(bounds(2, 3), &control, &account, ignore)
+                .is_err()
+        );
+        assert!(reader.release_through(6, &control, &account).is_err());
+        assert!(reader.advance_to(4, &control, &account, ignore).is_err());
         assert_eq!(work.reads.get(), reads);
         reader
-            .advance_to(7, &control, |_, _| panic!("gap"))
+            .advance_to(7, &control, &account, |_, _| panic!("gap"))
             .unwrap();
         assert_eq!(reader.scanned_to(), Some(7));
         reader
-            .advance_to(8, &control, |s, _| {
+            .advance_to(8, &control, &account, |s, _| {
                 assert_eq!(record(s), (8, 7, last));
                 Ok(())
             })
             .unwrap();
-        reader.release_through(8, &control).unwrap();
+        reader.release_through(8, &control, &account).unwrap();
         assert_eq!(
             (reader.keep_from(), reader.scanned_to()),
             (Some(9), Some(8))
         );
         reader
-            .advance_to(9, &control, |_, _| panic!("trailing gap"))
+            .advance_to(9, &control, &account, |_, _| panic!("trailing gap"))
             .unwrap();
         drop(reader);
         account.snapshot().assert_memory_released();
@@ -242,27 +252,33 @@ fn both_ends_of_the_timestamp_domain_can_be_scanned_replayed_and_released() {
     for time in [i64::MIN, i64::MAX] {
         let mut times = Vec::new();
         reader
-            .advance_to(time, &control, |s, _| {
+            .advance_to(time, &control, &account, |s, _| {
                 times.push(s.time_ms);
                 Ok(())
             })
             .unwrap();
         reader
-            .replay(bounds(time, time), &control, |s, _| {
+            .replay(bounds(time, time), &control, &account, |s, _| {
                 times.push(s.time_ms);
                 Ok(())
             })
             .unwrap();
         assert_eq!(times, [time, time]);
-        reader.release_through(time, &control).unwrap();
-        assert!(reader.replay(bounds(time, time), &control, ignore).is_err());
+        reader.release_through(time, &control, &account).unwrap();
+        assert!(
+            reader
+                .replay(bounds(time, time), &control, &account, ignore)
+                .is_err()
+        );
     }
     assert_eq!(
         (reader.keep_from(), reader.scanned_to()),
         (None, Some(i64::MAX))
     );
     reader
-        .advance_to(i64::MAX, &control, |_, _| panic!("duplicate endpoint"))
+        .advance_to(i64::MAX, &control, &account, |_, _| {
+            panic!("duplicate endpoint")
+        })
         .unwrap();
     assert_eq!(Rc::strong_count(&disk[0]), 1);
 }
@@ -277,23 +293,23 @@ fn a_failed_replay_closes_only_its_reader_and_reports_the_error() {
     let mut a = SeriesReader::new(Pages::new(&disk, true, &first), bounds(0, 8), &account).unwrap();
     let mut b =
         SeriesReader::new(Pages::new(&disk, true, &second), bounds(0, 8), &account).unwrap();
-    a.advance_to(3, &control, ignore).unwrap();
-    b.advance_to(2, &control, ignore).unwrap();
+    a.advance_to(3, &control, &account, ignore).unwrap();
+    b.advance_to(2, &control, &account, ignore).unwrap();
     assert_eq!(Rc::strong_count(&disk[0]), 3);
     first.expired.set(true);
     assert!(matches!(
-        a.replay(bounds(2, 2), &control, ignore),
+        a.replay(bounds(2, 2), &control, &account, ignore),
         Err(ExecutionError::Evaluation(EvaluationError::Storage(
             StorageError::Invalid("fixture snapshot expired")
         )))
     ));
     assert_eq!(Rc::strong_count(&disk[0]), 2);
-    assert!(a.advance_to(4, &control, ignore).is_err());
+    assert!(a.advance_to(4, &control, &account, ignore).is_err());
     assert_eq!((b.keep_from(), b.scanned_to()), (Some(0), Some(2)));
-    b.replay(bounds(2, 2), &control, ignore).unwrap();
+    b.replay(bounds(2, 2), &control, &account, ignore).unwrap();
     control.cancellation.cancel();
     assert!(matches!(
-        b.release_through(2, &control),
+        b.release_through(2, &control, &account),
         Err(ExecutionError::Evaluation(EvaluationError::Interrupted(
             crate::storage::Interrupted::Cancelled
         )))
@@ -322,11 +338,17 @@ fn borrowed_cursor_reuses_one_open_handle_across_clipped_pages_and_replay() {
             output.push((s.time_ms, record(s).2));
             Ok(())
         };
-        reader.advance_to(2, &control, &mut collect).unwrap();
-        reader.release_through(0, &control).unwrap();
-        reader.replay(bounds(1, 1), &control, &mut collect).unwrap();
-        reader.advance_to(5, &control, &mut collect).unwrap();
-        reader.advance_to(7, &control, collect).unwrap();
+        reader
+            .advance_to(2, &control, &account, &mut collect)
+            .unwrap();
+        reader.release_through(0, &control, &account).unwrap();
+        reader
+            .replay(bounds(1, 1), &control, &account, &mut collect)
+            .unwrap();
+        reader
+            .advance_to(5, &control, &account, &mut collect)
+            .unwrap();
+        reader.advance_to(7, &control, &account, collect).unwrap();
         assert_eq!(
             output,
             [0, 1, 2, 1, 3, 4, 5, 6, 7].map(|i| (i, Datum::Float((i as f64 + 0.5).to_bits())))
@@ -354,7 +376,7 @@ fn error_after_last_sample_is_observed_before_the_stream_advances() {
     )
     .unwrap();
     let mut provisional = 0;
-    let result = reader.advance_to(counter(1).time_ms, &control, |_, _| {
+    let result = reader.advance_to(counter(1).time_ms, &control, &account, |_, _| {
         provisional += 1;
         Ok(())
     });
@@ -385,7 +407,7 @@ fn computed_replay_uses_its_own_live_outputs_and_reuses_released_slots() {
     let mut stored = open_cursor(&input, bounds(0, 8), &control, &account).unwrap();
     let produced = Cell::new(0);
     let mut mapped = computed_floats(bounds(0, 8), &account, |span, control, emit| {
-        stored.advance_to(span.end_ms, control, |s, _| {
+        stored.advance_to(span.end_ms, control, &account, |s, _| {
             let SampleValueRef::Float(value) = s.value else {
                 unreachable!()
             };
@@ -396,16 +418,16 @@ fn computed_replay_uses_its_own_live_outputs_and_reuses_released_slots() {
                 FloatFunction::Abs.apply(value, [0.0; 2]).unwrap(),
             )
         })?;
-        stored.release_through(span.end_ms, control)
+        stored.release_through(span.end_ms, control, &account)
     })
     .unwrap();
-    mapped.advance_to(2, &control, ignore).unwrap();
+    mapped.advance_to(2, &control, &account, ignore).unwrap();
     let after_three = account.snapshot().memory[MemoryKind::Workspace as usize].current;
     assert!(after_three >= 3 * size_of::<crate::range_float::Point>() as u64);
     let mut values = Vec::new();
     let before_replay = input.counters.next_calls.load(Ordering::Relaxed);
     mapped
-        .replay(bounds(0, 2), &control, |s, _| {
+        .replay(bounds(0, 2), &control, &account, |s, _| {
             values.push(record(s));
             Ok(())
         })
@@ -419,17 +441,21 @@ fn computed_replay_uses_its_own_live_outputs_and_reuses_released_slots() {
         input.counters.next_calls.load(Ordering::Relaxed),
         before_replay
     );
-    mapped.release_through(2, &control).unwrap();
-    mapped.advance_to(5, &control, ignore).unwrap();
-    mapped.release_through(5, &control).unwrap();
-    mapped.advance_to(8, &control, ignore).unwrap();
+    mapped.release_through(2, &control, &account).unwrap();
+    mapped.advance_to(5, &control, &account, ignore).unwrap();
+    mapped.release_through(5, &control, &account).unwrap();
+    mapped.advance_to(8, &control, &account, ignore).unwrap();
     assert_eq!(
         account.snapshot().memory[MemoryKind::Workspace as usize].current,
         after_three
     );
     assert_eq!(produced.get(), 9);
     assert_eq!(input.counters.samples_returned.load(Ordering::Relaxed), 9);
-    assert!(mapped.replay(bounds(5, 6), &control, ignore).is_err());
+    assert!(
+        mapped
+            .replay(bounds(5, 6), &control, &account, ignore)
+            .is_err()
+    );
     drop(mapped);
     drop(stored);
     account.snapshot().assert_memory_released();
@@ -448,7 +474,7 @@ fn downstream_error_stops_upstream_production_and_releases_computed_state() {
         Ok(())
     })
     .unwrap();
-    let result = reader.advance_to(9, &control, |s, _| {
+    let result = reader.advance_to(9, &control, &account, |s, _| {
         if s.time_ms == 2 {
             return Err(EvaluationError::Invalid("failed consumer").into());
         }
@@ -462,7 +488,7 @@ fn downstream_error_stops_upstream_production_and_releases_computed_state() {
     ));
     assert_eq!(produced.get(), 3);
     assert_eq!(reader.scanned_to(), None);
-    assert!(reader.advance_to(9, &control, ignore).is_err());
+    assert!(reader.advance_to(9, &control, &account, ignore).is_err());
     account.snapshot().assert_memory_released();
 }
 
@@ -478,7 +504,7 @@ fn ignoring_a_rejected_publication_cannot_commit_a_partial_interval() {
     })
     .unwrap();
     let mut calls = 0;
-    let error = reader.advance_to(3, &control, |_, _| {
+    let error = reader.advance_to(3, &control, &account, |_, _| {
         calls += 1;
         Err(EvaluationError::Invalid("rejected value").into())
     });
@@ -522,24 +548,25 @@ fn counter_reset_replay_and_computed_rate_use_independent_anchors() {
         let query = &account;
         let mut rate = computed_floats(output_bounds, query, move |span, control, emit| {
             let mut kernel = FloatStep::new(window.into(), RateKind::Rate);
-            stored.advance_to(span.end_ms, control, |s, _| {
+            stored.advance_to(span.end_ms, control, query, |s, _| {
                 Ok(kernel.receive(s, control, query)?)
             })?;
             assert!(kernel.finish_pass().is_none());
-            stored.replay(input_bounds, control, |s, _| {
+            stored.replay(input_bounds, control, query, |s, _| {
                 Ok(kernel.receive(s, control, query)?)
             })?;
             let RateValue::Float(value) = kernel.finish_pass().unwrap().value else {
                 panic!("expected a counter rate");
             };
-            stored.release_through(span.end_ms, control)?;
+            stored.release_through(span.end_ms, control, query)?;
             emit(span.end_ms, 0, value)
         })
         .unwrap();
-        rate.advance_to(window.end_ms, &control, ignore).unwrap();
+        rate.advance_to(window.end_ms, &control, &account, ignore)
+            .unwrap();
         let reads = input.counters.next_calls.load(Ordering::Relaxed);
         let mut answers = Vec::new();
-        rate.replay(output_bounds, &control, |s, _| {
+        rate.replay(output_bounds, &control, &account, |s, _| {
             let SampleValueRef::Float(value) = s.value else {
                 panic!("expected a computed float");
             };
@@ -551,7 +578,8 @@ fn counter_reset_replay_and_computed_rate_use_independent_anchors() {
         assert_eq!(answers, [0.875_f64.to_bits()]);
         assert_eq!(input.counters.next_calls.load(Ordering::Relaxed), reads);
         assert_eq!(input.counters.opened.load(Ordering::Relaxed), 1);
-        rate.release_through(window.end_ms, &control).unwrap();
+        rate.release_through(window.end_ms, &control, &account)
+            .unwrap();
         drop(rate);
         assert_eq!(input.counters.closed.load(Ordering::Relaxed), 1);
         account.snapshot().assert_memory_released();

@@ -26,7 +26,7 @@ pub fn open_cursor<'a, S: Series>(
     bounds: TimeBounds,
     control: &Control,
     account: &'a QueryAccounting,
-) -> Result<SeriesReader<'a, impl SeriesSource + 'a>, StorageError> {
+) -> Result<SeriesReader<impl SeriesSource + 'a>, StorageError> {
     control.check()?;
     if bounds.start_ms > bounds.end_ms {
         return Err(StorageError::Invalid("invalid stream bounds"));
@@ -56,7 +56,7 @@ fn from_owner<C: SampleCursor>(
     cursor: OwnedCursor<C>,
     bounds: TimeBounds,
     account: &QueryAccounting,
-) -> Result<SeriesReader<'_, CursorSource<C>>, StorageError> {
+) -> Result<SeriesReader<CursorSource<C>>, StorageError> {
     let maximum = cursor.value.max_page_samples();
     SeriesReader::new(
         CursorSource {
@@ -156,15 +156,15 @@ impl MatrixInterval {
 }
 
 /// A matrix uses the same left-open interval for its membership and arithmetic passes.
-pub(crate) struct MatrixStream<'a, S: SeriesSource> {
-    stream: SeriesReader<'a, S>,
+pub(crate) struct MatrixStream<S: SeriesSource> {
+    stream: SeriesReader<S>,
     lower_ms: i64,
     end_ms: i64,
     statistics_only: bool,
 }
 
-impl<'a, S: SeriesSource> MatrixStream<'a, S> {
-    pub(crate) fn new(stream: SeriesReader<'a, S>, lower_ms: i64, end_ms: i64) -> Self {
+impl<S: SeriesSource> MatrixStream<S> {
+    pub(crate) fn new(stream: SeriesReader<S>, lower_ms: i64, end_ms: i64) -> Self {
         Self {
             stream,
             lower_ms,
@@ -182,10 +182,10 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
         &mut self,
         read: Read,
         control: &Control,
+        account: &QueryAccounting,
         mut consume: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let bounds = self.stream.bounds;
-        let account = self.stream.account;
         // A new matrix pass starts a new statistics-decoder seek epoch.
         let mut decoder = self
             .statistics_only
@@ -205,10 +205,12 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
             Ok(())
         };
         match read {
-            Read::Forward => self.stream.advance_window(self.end_ms, control, receive),
+            Read::Forward => self
+                .stream
+                .advance_window(self.end_ms, control, account, receive),
             Read::Replay => {
                 self.stream
-                    .replay_window(bounds.start_ms, self.end_ms, control, receive)
+                    .replay_window(bounds.start_ms, self.end_ms, control, account, receive)
             }
         }
     }
@@ -218,11 +220,12 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
         &mut self,
         read: Read,
         control: &Control,
+        account: &QueryAccounting,
         mut consume: impl FnMut(u64, SampleRef<'_>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let end = self.end_ms;
         let mut index = 0;
-        self.visit(read, control, |sample| {
+        self.visit(read, control, account, |sample| {
             if !sample.value.is_stale() {
                 let value = crate::matrix_reader::window_value(sample.value, sample.time_ms, end);
                 consume(index, SampleRef { value, ..sample })?;
@@ -238,6 +241,7 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
         lower_ms: i64,
         upper_ms: i64,
         control: &Control,
+        account: &QueryAccounting,
         mut emit: impl FnMut(i64, f64) -> Result<(), ExecutionError>,
     ) -> Result<u64, ExecutionError> {
         let start = lower_ms.saturating_add(1).max(self.stream.bounds.start_ms);
@@ -245,7 +249,7 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
         let mut count = 0;
         if start <= end {
             self.stream
-                .replay_window(start, end, control, |sample, _| {
+                .replay_window(start, end, control, account, |sample, _| {
                     let SampleValueRef::Float(value) = sample.value else {
                         return Err(
                             StorageError::Invalid("provider replay changed sample kinds").into(),
@@ -261,9 +265,13 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
         Ok(count)
     }
 
-    pub(crate) fn release(mut self, control: &Control) -> Result<(), ExecutionError> {
+    pub(crate) fn release(
+        mut self,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
         if let Some(through) = self.stream.scanned_to() {
-            self.stream.release_through(through, control)?;
+            self.stream.release_through(through, control, account)?;
         }
         Ok(())
     }
@@ -271,10 +279,11 @@ impl<'a, S: SeriesSource> MatrixStream<'a, S> {
     fn consume(
         mut self,
         control: &Control,
+        account: &QueryAccounting,
         consume: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        self.visit(Read::Forward, control, consume)?;
-        self.release(control)
+        self.visit(Read::Forward, control, account, consume)?;
+        self.release(control, account)
     }
 }
 
@@ -285,7 +294,7 @@ pub(crate) fn open_matrix<'a, S: Series>(
     interval: MatrixInterval,
     control: &Control,
     account: &'a QueryAccounting,
-) -> Result<Option<MatrixStream<'a, impl SeriesSource + 'a>>, ExecutionError> {
+) -> Result<Option<MatrixStream<impl SeriesSource + 'a>>, ExecutionError> {
     control.check()?;
     prime_matrix(
         own_cursor(series, physical, control, account)?,
@@ -303,7 +312,7 @@ pub(crate) fn open_window_cursor<'a, S: Series>(
     initial_matrix: Option<MatrixInterval>,
     control: &Control,
     account: &'a QueryAccounting,
-) -> Result<Option<SeriesReader<'a, impl SeriesSource + 'a>>, ExecutionError> {
+) -> Result<Option<SeriesReader<impl SeriesSource + 'a>>, ExecutionError> {
     control.check()?;
     let cursor = own_cursor(series, bounds, control, account)?;
     if let Some(window) = initial_matrix {
@@ -329,7 +338,7 @@ pub(crate) fn read_matrix<S: Series>(
         control,
         account,
     )? {
-        reader.consume(control, visit)?;
+        reader.consume(control, account, visit)?;
     }
     Ok(())
 }
@@ -340,7 +349,7 @@ fn prime_matrix<'a, C: SampleCursor>(
     interval: MatrixInterval,
     control: &Control,
     account: &'a QueryAccounting,
-) -> Result<Option<MatrixStream<'a, CursorSource<C>>>, ExecutionError> {
+) -> Result<Option<MatrixStream<CursorSource<C>>>, ExecutionError> {
     let MatrixInterval {
         lower_ms,
         end_ms,
@@ -512,14 +521,14 @@ mod tests {
         for read in [Read::Forward, Read::Replay, Read::Replay] {
             let mut observed = Vec::new();
             reader
-                .visit(read, &control, |sample| {
+                .visit(read, &control, &account, |sample| {
                     observed.push((sample.time_ms, sample.value.is_stale()));
                     Ok(())
                 })
                 .unwrap();
             assert_eq!(observed, [(2, false), (3, true)]);
         }
-        reader.release(&control).unwrap();
+        reader.release(&control, &account).unwrap();
         account.snapshot().assert_memory_released();
     }
 
@@ -547,7 +556,7 @@ mod tests {
             (9, Some(11), 6, 2),
         ] {
             let endpoint = reader
-                .advance_to_endpoint(tick, &control, |s, _| {
+                .advance_to_endpoint(tick, &control, &account, |s, _| {
                     received.push(s.time_ms);
                     Ok(())
                 })
@@ -557,7 +566,7 @@ mod tests {
             assert_eq!(account.snapshot().provider_calls, calls);
         }
         assert_eq!(received, [1, 3, 7, 9]);
-        reader.release_through(2, &control).unwrap();
+        reader.release_through(2, &control, &account).unwrap();
         received.clear();
         reader
             .replay(
@@ -566,6 +575,7 @@ mod tests {
                     end_ms: 7,
                 },
                 &control,
+                &account,
                 |s, _| {
                     received.push(s.time_ms);
                     Ok(())
@@ -576,13 +586,15 @@ mod tests {
         assert_eq!(account.snapshot().provider_calls, 4);
         received.clear();
         reader
-            .advance_to_endpoint(16, &control, |s, _| {
+            .advance_to_endpoint(16, &control, &account, |s, _| {
                 received.push(s.time_ms);
                 Ok(())
             })
             .unwrap();
         assert_eq!(received, [11, 13, 16]);
-        let failure = reader.advance_to(17, &control, |_, _| panic!("past the last sample"));
+        let failure = reader.advance_to(17, &control, &account, |_, _| {
+            panic!("past the last sample")
+        });
         assert!(
             matches!(failure, Err(ExecutionError::Evaluation(EvaluationError::Storage(
             StorageError::Provider(ref message))) ) if &message[..] == b"terminal fault")
@@ -608,14 +620,18 @@ mod tests {
                 &account,
             )
             .unwrap();
-            reader.advance_window(3, &control, |_, _| Ok(())).unwrap();
-            reader.replay_window(1, 3, &control, |_, _| Ok(())).unwrap();
+            reader
+                .advance_window(3, &control, &account, |_, _| Ok(()))
+                .unwrap();
+            reader
+                .replay_window(1, 3, &control, &account, |_, _| Ok(()))
+                .unwrap();
             let before = account.snapshot();
             if cancel {
                 control.cancellation.cancel();
             }
             let mut received = Vec::new();
-            let next = reader.advance_window(7, &control, |s, _| {
+            let next = reader.advance_window(7, &control, &account, |s, _| {
                 received.push(s.time_ms);
                 Ok(())
             });
@@ -634,7 +650,7 @@ mod tests {
             } else {
                 next.unwrap();
                 reader
-                    .advance_window(9, &control, |s, _| {
+                    .advance_window(9, &control, &account, |s, _| {
                         received.push(s.time_ms);
                         Ok(())
                     })
@@ -661,7 +677,9 @@ mod tests {
             &account,
         )
         .unwrap();
-        let result = reader.advance_to(5, &control, |_, _| panic!("cancelled page delivered"));
+        let result = reader.advance_to(5, &control, &account, |_, _| {
+            panic!("cancelled page delivered")
+        });
         assert!(matches!(
             result,
             Err(ExecutionError::Evaluation(EvaluationError::Interrupted(_)))
@@ -693,13 +711,13 @@ mod tests {
         )
         .unwrap();
         reader
-            .advance_to(5, &control, |s, _| {
+            .advance_to(5, &control, &account, |s, _| {
                 assert_eq!(s.time_ms, 0);
                 Ok(())
             })
             .unwrap();
         reader
-            .advance_to(10, &control, |_, _| panic!("empty tail"))
+            .advance_to(10, &control, &account, |_, _| panic!("empty tail"))
             .unwrap();
         reader
             .replay(
@@ -708,6 +726,7 @@ mod tests {
                     end_ms: 10,
                 },
                 &control,
+                &account,
                 |_, _| panic!("empty replay"),
             )
             .unwrap();
@@ -790,7 +809,7 @@ mod tests {
             )
             .and_then(|stream| {
                 if let Some(stream) = stream {
-                    stream.consume(&Control::default(), |sample| {
+                    stream.consume(&Control::default(), &account, |sample| {
                         assert!(failed_callback);
                         assert_eq!(sample.time_ms, 1);
                         Err(ExecutionError::Sink(b"sink fault".to_vec().into()))
