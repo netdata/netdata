@@ -51,6 +51,7 @@ env:
     cgroup-orchestrator-test
     cgroup-name-config-test
     cgroup-ebpfgo-cachestat-test
+    cgroup-ebpfgo-dcstat-test
     cgroup-ebpfgo-fd-rate-test
     cgroups-plugin-labels-test
     local-sockets-mnl-test
