@@ -136,102 +136,28 @@ bool cgroup_ebpfgo_cachestat_refresh(void)
     return cgroup_ebpfgo_shared_memory_refresh();
 }
 
-static inline void cgroup_ebpfgo_cachestat_initialize(struct cgroup *cg)
-{
-    cg->cachestat.prev = cg->cachestat.current;
-}
-
-static inline void cgroup_ebpfgo_cachestat_calculate(struct cgroup *cg)
-{
-    uint64_t mpa = 0;
-    if (cg->cachestat.current.mark_page_accessed >= cg->cachestat.prev.mark_page_accessed)
-        mpa = cg->cachestat.current.mark_page_accessed - cg->cachestat.prev.mark_page_accessed;
-
-    uint64_t mbd = 0;
-    if (cg->cachestat.current.mark_buffer_dirty >= cg->cachestat.prev.mark_buffer_dirty)
-        mbd = cg->cachestat.current.mark_buffer_dirty - cg->cachestat.prev.mark_buffer_dirty;
-
-    uint64_t apcl = 0;
-    if (cg->cachestat.current.add_to_page_cache_lru >= cg->cachestat.prev.add_to_page_cache_lru)
-        apcl = cg->cachestat.current.add_to_page_cache_lru - cg->cachestat.prev.add_to_page_cache_lru;
-
-    uint64_t apd = 0;
-    if (cg->cachestat.current.account_page_dirtied >= cg->cachestat.prev.account_page_dirtied)
-        apd = cg->cachestat.current.account_page_dirtied - cg->cachestat.prev.account_page_dirtied;
-
-    // dirty/hit/miss are accumulated from per-PID Go-side deltas in
-    // cgroup_ebpfgo_cachestat_sum_pids; only ratio is computed here.
-    uint64_t total = (mpa > mbd) ? (mpa - mbd) : 0;
-
-    uint64_t misses = (apcl > apd) ? (apcl - apd) : 0;
-
-    uint64_t hits = (total > misses) ? (total - misses) : 0;
-
-    NETDATA_DOUBLE ratio = (total > 0) ? ((NETDATA_DOUBLE)hits / (NETDATA_DOUBLE)total) : 1;
-
-    cg->cachestat.ratio = (long long)(ratio * 100);
-}
-
 static void cgroup_ebpfgo_cachestat_sum_pids(struct cgroup *cg)
 {
-    uint64_t mpa = 0;
-    uint64_t mbd = 0;
-    uint64_t apcl = 0;
-    uint64_t apd = 0;
-    uint64_t ct = 0;
-
-    // snapshot ct before reset so per-PID delta gating works correctly
-    uint64_t prev_ct = cg->cachestat.ct;
-
-    cg->cachestat.prev = cg->cachestat.current;
-    memset(&cg->cachestat.current, 0, sizeof(cg->cachestat.current));
-    cg->cachestat.ratio = 0;
-    cg->cachestat.dirty = 0;
-    cg->cachestat.hit = 0;
-    cg->cachestat.miss = 0;
-    cg->cachestat.ct = 0;
-
-    if (!cg->ebpf_pids_count)
-        goto calculate;
+    cgroup_ebpfgo_publish_cachestat_t interval = {0};
 
     for (size_t i = 0; i < cg->ebpf_pids_count; i++) {
-        pid_t pid = cg->ebpf_pids[i];
-
-        const struct ebpf_pid_stat *item = cgroup_ebpfgo_shared_memory_lookup(pid);
+        const struct ebpf_pid_stat *item = cgroup_ebpfgo_shared_memory_lookup(cg->ebpf_pids[i]);
         if (!item)
             continue;
 
-        const struct ebpf_cachestat *current = &item->cachestat.current;
-        mpa += current->mark_page_accessed;
-        mbd += current->mark_buffer_dirty;
-        apcl += current->add_to_page_cache_lru;
-        apd += current->account_page_dirtied;
+        const struct ebpf_publish_cachestat *sample = &item->cachestat;
+        if (sample->ct > interval.ct)
+            interval.ct = sample->ct;
 
-        if (item->cachestat.ct > ct)
-            ct = item->cachestat.ct;
-
-        // accumulate Go-side per-interval deltas only when Go published fresh data
-        if (item->cachestat.ct > prev_ct) {
-            cg->cachestat.dirty += item->cachestat.dirty;
-            cg->cachestat.hit   += item->cachestat.hit;
-            cg->cachestat.miss  += item->cachestat.miss;
+        if (sample->ct > cg->cachestat.ct) {
+            interval.hit += sample->hit;
+            interval.miss += sample->miss;
+            interval.dirty += sample->dirty;
         }
     }
 
-calculate:
-    cg->cachestat.current.mark_page_accessed = mpa;
-    cg->cachestat.current.mark_buffer_dirty = mbd;
-    cg->cachestat.current.add_to_page_cache_lru = apcl;
-    cg->cachestat.current.account_page_dirtied = apd;
-    cg->cachestat.ct = ct;
-
-    if (!cg->cachestat.prev.mark_page_accessed && !cg->cachestat.prev.add_to_page_cache_lru &&
-        !cg->cachestat.prev.mark_buffer_dirty && !cg->cachestat.prev.account_page_dirtied) {
-        cgroup_ebpfgo_cachestat_initialize(cg);
-        return;
-    }
-
-    cgroup_ebpfgo_cachestat_calculate(cg);
+    interval.ratio = ebpfgo_cachestat_hit_ratio(interval.hit, interval.miss);
+    cg->cachestat = interval;
 }
 
 void cgroup_ebpfgo_refresh_pid_lists(void)
@@ -303,9 +229,7 @@ void cgroup_ebpfgo_cachestat_update_charts(struct cgroup *cg)
 
     // Don't create charts until the cgroup has actual page-cache activity.
     // Once st_cachestat_ratio exists the guard is skipped — charts persist even on idle.
-    if (!cg->st_cachestat_ratio &&
-        !cg->cachestat.ratio && !cg->cachestat.dirty &&
-        !cg->cachestat.hit && !cg->cachestat.miss)
+    if (!cg->st_cachestat_ratio && !cg->cachestat.dirty && !cg->cachestat.hit && !cg->cachestat.miss)
         return;
 
     const bool is_service = is_cgroup_systemd_service(cg);

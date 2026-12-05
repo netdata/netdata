@@ -53,6 +53,11 @@ if(OS_LINUX)
             src/collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_fd_rate.c)
     target_link_libraries(cgroup-ebpfgo-fd-rate-test libnetdata)
 
+    add_executable(cgroup-ebpfgo-cachestat-test EXCLUDE_FROM_ALL
+            src/collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_cachestat.c
+            src/collectors/cgroups.plugin/cgroup_ebpfgo_cachestat.c)
+    target_link_libraries(cgroup-ebpfgo-cachestat-test libnetdata)
+
     add_executable(cgroup-orchestrator-test EXCLUDE_FROM_ALL
             src/collectors/cgroups.plugin/tests/test_cgroup_orchestrator.c
             src/collectors/cgroups.plugin/cgroup-orchestrator.c)

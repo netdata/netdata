@@ -50,6 +50,7 @@ env:
     cgroup-lookup-netipc-test
     cgroup-orchestrator-test
     cgroup-name-config-test
+    cgroup-ebpfgo-cachestat-test
     cgroup-ebpfgo-fd-rate-test
     cgroups-plugin-labels-test
     local-sockets-mnl-test
