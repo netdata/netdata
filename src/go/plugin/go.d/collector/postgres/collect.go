@@ -25,7 +25,7 @@ func (c *Collector) collect() error {
 			return err
 		}
 		c.db = db
-		c.metricsDB.Store(db)
+		c.functionConns.metrics.Store(db)
 	}
 
 	if err := c.readServerFacts(); err != nil {

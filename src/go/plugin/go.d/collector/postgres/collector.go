@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	_ "embed"
 	"fmt"
-	"sync/atomic"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -81,14 +80,14 @@ func New() *Collector {
 				},
 			},
 		},
-		store:            store,
-		meter:            meter,
-		serverInst:       newServerInstruments(meter),
-		stmtInst:         newStatementInstruments(meter),
-		stmts:            newStatementStats(),
-		now:              time.Now,
-		functionConnTurn: make(chan struct{}, 1),
-		secondaryDBs:     make(map[string]*secondaryDB),
+		store:         store,
+		meter:         meter,
+		serverInst:    newServerInstruments(meter),
+		stmtInst:      newStatementInstruments(meter),
+		stmts:         newStatementStats(),
+		now:           time.Now,
+		functionConns: functionConns{turn: make(chan struct{}, 1)},
+		secondaryDBs:  make(map[string]*secondaryDB),
 		mx: &collectedMetrics{
 			dbs:       make(map[string]*dbMetrics),
 			indexes:   make(map[indexKey]*indexMetrics),
@@ -99,50 +98,41 @@ func New() *Collector {
 	}
 }
 
-type (
-	Collector struct {
-		collectorapi.Base
-		Config `yaml:",inline" json:""`
+type Collector struct {
+	collectorapi.Base
+	Config `yaml:",inline" json:""`
 
-		store      metrix.CollectorStore
-		meter      metrix.SnapshotMeter
-		serverInst *serverInstruments
-		stmtInst   *statementInstruments
+	store      metrix.CollectorStore
+	meter      metrix.SnapshotMeter
+	serverInst *serverInstruments
+	stmtInst   *statementInstruments
 
-		// db serves metrics: collect opens it (a failed open or ping is retried next cycle) and keeps it until
-		// Cleanup. functionDB serves Functions: it is created in Init, never replaced by a request, keeps no idle
-		// connection, and is closed (handle kept) in Cleanup, so one side holding its single connection cannot
-		// stall the other. metricsDB publishes db to Function requests, which share it until
-		// functionsShareMetricsUntil (Unix nanoseconds) after the server refuses a metrics or Function connection.
-		// functionConnTurn admits one Function request at a time to take a connection (functionDeps.Conn).
-		db                         *sql.DB
-		functionDB                 *sql.DB
-		metricsDB                  atomic.Pointer[sql.DB]
-		functionConnTurn           chan struct{}
-		functionsShareMetricsUntil atomic.Int64
-		secondaryDBs               map[string]*secondaryDB
-		relations                  map[*sql.DB]*databaseRelations
+	// db serves metrics: collect opens it (a failed open or ping is retried next cycle) and keeps it until
+	// Cleanup. Functions get their connections through functionConns.
+	db            *sql.DB
+	functionConns functionConns
+	secondaryDBs  map[string]*secondaryDB
+	relations     map[*sql.DB]*databaseRelations
 
-		server          serverInfo
-		dbSelector      matcher.Matcher
-		slowQueriesTime time.Time
+	server          serverInfo
+	dbSelector      matcher.Matcher
+	slowQueriesTime time.Time
 
-		azureTokenProvider *cloudauth.TokenProvider
+	azureTokenProvider *cloudauth.TokenProvider
 
-		mx    *collectedMetrics
-		stmts statementStats
-		now   func() time.Time
+	mx    *collectedMetrics
+	stmts statementStats
+	now   func() time.Time
 
-		funcRouter funcapi.MethodHandler
+	funcRouter funcapi.MethodHandler
 
-		// planHistory receives plan history events; nil in tests that construct the collector directly.
-		// planCapture is nil unless functions.query_plan.history turns capture on. captureQueue hands each
-		// statement ranking to Run.
-		planHistory  *PlanHistory
-		planCapture  *pgfunc.PlanCapture
-		captureQueue chan []pgfunc.CaptureStatement
-	}
-)
+	// planHistory receives plan history events; nil in tests that construct the collector directly.
+	// planCapture is nil unless functions.query_plan.history turns capture on. captureQueue hands each
+	// statement ranking to Run.
+	planHistory  *PlanHistory
+	planCapture  *pgfunc.PlanCapture
+	captureQueue chan []pgfunc.CaptureStatement
+}
 
 func (c *Collector) Configuration() any {
 	return c.Config
@@ -181,14 +171,11 @@ func (c *Collector) Init(context.Context) error {
 	c.mx.xactTimeHist = newRunningTimeHistogram(c.XactTimeHistogram)
 	c.mx.queryTimeHist = newRunningTimeHistogram(c.QueryTimeHistogram)
 
-	functionDB, err := c.newConnectionPool()
+	functionPool, err := c.newConnectionPool()
 	if err != nil {
 		return err
 	}
-	// A Function holds a server session only while its request runs, so on a server or role with few sessions
-	// it cannot keep one that metrics need. Function requests are rare (the UI refreshes them every 10 seconds).
-	functionDB.SetMaxIdleConns(0)
-	c.functionDB = functionDB
+	c.functionConns.setPool(functionPool)
 
 	router := pgfunc.NewRouter(functionDeps{collector: c}, pgfunc.Config{
 		Functions: c.Functions,
@@ -227,12 +214,8 @@ func (c *Collector) Cleanup(ctx context.Context) {
 	if c.funcRouter != nil {
 		c.funcRouter.Cleanup(ctx)
 	}
-	// functionDB stays set after Close so an in-flight request fails with a closed-database error
-	// instead of a nil dereference; sql.DB.Close tolerates a repeated Cleanup.
-	if c.functionDB != nil {
-		if err := c.functionDB.Close(); err != nil {
-			c.Warningf("cleanup: error closing the PostgreSQL Function connection: %v", err)
-		}
+	if err := c.functionConns.close(); err != nil {
+		c.Warningf("cleanup: error closing the PostgreSQL Function connection: %v", err)
 	}
 	if c.db == nil {
 		return

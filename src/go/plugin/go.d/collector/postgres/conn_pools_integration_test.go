@@ -42,7 +42,7 @@ func TestMetricsDoNotWaitForFunctionsPostgreSQL(t *testing.T) {
 	c := newPoolTestCollector(t)
 
 	// Hold the only Function connection, as a slow Function query would.
-	held, err := c.functionDB.Conn(context.Background())
+	held, err := c.functionConns.pool.Conn(context.Background())
 	require.NoError(t, err)
 	defer func() { _ = held.Close() }()
 
@@ -58,7 +58,7 @@ func TestFunctionsShareTheOnlyConnectionPostgreSQL(t *testing.T) {
 		}
 		assert.NoError(t, collectCycle(t, c), "metrics keep working")
 	}
-	assert.Greater(t, c.functionsShareMetricsUntil.Load(), time.Now().UnixNano(), "Functions share after a refusal")
+	assert.Greater(t, c.functionConns.sharedUntil.Load(), time.Now().UnixNano(), "Functions share after a refusal")
 }
 
 func TestMetricsKeepTheOnlyConnectionPostgreSQL(t *testing.T) {
@@ -73,7 +73,7 @@ func TestMetricsKeepTheOnlyConnectionPostgreSQL(t *testing.T) {
 	status, err := overlapTopQueriesAndCollection(t, c, admin)
 	assert.Equal(t, 200, status)
 	assert.NoError(t, err, "metrics wait for the Function and collect")
-	assert.Zero(t, c.functionDB.Stats().OpenConnections, "Functions keep no idle session")
+	assert.Zero(t, c.functionConns.pool.Stats().OpenConnections, "Functions keep no idle session")
 }
 
 func TestMetricsRefusedAtMostOncePerIntervalPostgreSQL(t *testing.T) {
@@ -123,7 +123,7 @@ func TestRefusedDatabaseIsCollectedLaterPostgreSQL(t *testing.T) {
 		require.NoError(t, collectCycle(t, c))
 	}
 	assert.Equal(t, retryAt, conn.retryAt, "not before the retry interval")
-	assert.Zero(t, c.functionsShareMetricsUntil.Load(), "a per-database refusal does not make Functions share")
+	assert.Zero(t, c.functionConns.sharedUntil.Load(), "a per-database refusal does not make Functions share")
 
 	_, err := admin.ExecContext(ctx, `ALTER ROLE pgplans_one_conn CONNECTION LIMIT 2`)
 	require.NoError(t, err)
@@ -152,7 +152,7 @@ func TestDatabaseLimitKeepsFunctionsOnTheirOwnConnectionPostgreSQL(t *testing.T)
 	for _, method := range functionMethods {
 		assert.Equal(t, 200, callFunction(t, c, method), method)
 	}
-	assert.Zero(t, c.functionsShareMetricsUntil.Load(), "another database's limit does not make Functions share")
+	assert.Zero(t, c.functionConns.sharedUntil.Load(), "another database's limit does not make Functions share")
 }
 
 // overlapTopQueriesAndCollection starts Top Queries, blocks it on a lock held on the statistics view, starts a metrics

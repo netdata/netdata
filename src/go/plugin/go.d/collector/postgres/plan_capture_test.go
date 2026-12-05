@@ -139,9 +139,9 @@ func TestPlanCapture_PrivateConnectionRefused(t *testing.T) {
 	c := New()
 	c.Functions.QueryPlan.History = true
 	var attempts, sessions atomic.Int32
-	c.functionDB = c.newDSNPool(refusedConnector{attempts: &attempts})
+	c.functionConns.pool = c.newDSNPool(refusedConnector{attempts: &attempts})
 	c.db = c.newDSNPool(acceptingConnector{sessions: &sessions})
-	c.metricsDB.Store(c.db)
+	c.functionConns.metrics.Store(c.db)
 	t.Cleanup(func() { c.Cleanup(context.Background()) })
 
 	metrics, err := c.db.Conn(ctx)
