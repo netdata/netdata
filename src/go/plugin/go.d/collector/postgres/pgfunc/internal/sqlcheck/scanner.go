@@ -36,6 +36,11 @@ func (t token) is(text string) bool {
 	}
 }
 
+// isName reports whether the token can be a name: a word, a quoted identifier or a Unicode identifier.
+func (t token) isName() bool {
+	return t.kind == tokenWord || t.kind == tokenQuoted || t.kind == tokenUnicodeIdent
+}
+
 func (t token) command() string {
 	// PostgreSQL command keywords fit well within this bound. Never copy an arbitrarily large identifier
 	// into a refused statement's label.
@@ -131,6 +136,14 @@ func (s *statementScanner) next() token {
 		return token{}
 	}
 	return token{kind: kind, text: text[start:i]}
+}
+
+// cutStatementEnd, called after the semicolon that ends a statement, returns the statement before the semicolon and
+// the text left after the comments and spaces that follow it.
+func (s *statementScanner) cutStatementEnd() (statement, rest string) {
+	statement = s.text[:s.pos-1]
+	s.skipTrivia()
+	return statement, s.text[s.pos:]
 }
 
 // squashedListComment is how pg_stat_statements 1.12 (PostgreSQL 18) writes a list of constants it squashed into
