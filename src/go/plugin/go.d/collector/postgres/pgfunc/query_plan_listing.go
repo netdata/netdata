@@ -178,9 +178,9 @@ WHERE attrelid = $1 AND attnum > 0 AND NOT attisdropped`
 
 // statsViewReader reads the verified view using the transaction that holds its lock.
 type statsViewReader struct {
-	tx         *sql.Tx
-	view       statsViewIdentity
-	statements string // provider rows grouped by the requested statement grouping
+	tx              *sql.Tx
+	view            statsViewIdentity
+	statementsQuery string // provider rows grouped by the requested statement grouping
 	// maxTextLen is pg_stat_monitor's text limit in bytes, 0 for pg_stat_statements, which keeps the whole text.
 	maxTextLen int
 	version    int
@@ -229,7 +229,7 @@ func (r *Router) openStatsViewReader(
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "statementDBID"}, agg: aggKey, src: "dbid"},
 		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "queryID"}, agg: aggKey, src: "queryid"},
 	)
-	source := &statsViewReader{
+	reader := &statsViewReader{
 		tx:      tx,
 		view:    locked,
 		version: version,
@@ -248,7 +248,7 @@ func (r *Router) openStatsViewReader(
 		if err != nil {
 			return nil, timeout.queryError(ctx, err, "failed to read pg_stat_monitor.pgsm_query_max_len")
 		}
-		source.maxTextLen = limit
+		reader.maxTextLen = limit
 		unsupportedEncoding = "d.encoding <> pg_catalog.pg_char_to_encoding(pg_catalog.current_setting('server_encoding'))"
 	}
 	cols = append(cols, statementColumn{
@@ -256,10 +256,10 @@ func (r *Router) openStatsViewReader(
 		agg:        aggCatalog,
 		expr:       "CASE WHEN " + unsupportedEncoding + " THEN pg_catalog.pg_encoding_to_char(d.encoding) END",
 	})
-	if source.recorded, err = detectRecordedPlans(ctx, tx, src, viewCols); err != nil {
+	if reader.recorded, err = detectRecordedPlans(ctx, tx, src, viewCols); err != nil {
 		return nil, timeout.queryError(ctx, err, "failed to detect recorded plans")
 	}
-	if col, ok := source.recorded.planCountColumn(); ok {
+	if col, ok := reader.recorded.planCountColumn(); ok {
 		cols = append(cols, col)
 	}
 	keys := identityKeys(viewCols)
@@ -273,15 +273,15 @@ func (r *Router) openStatsViewReader(
 				return nil, funcapi.UnavailableResponse("plan history needs toplevel in the statistics view on PostgreSQL 14 or later")
 			}
 			filters = append(filters, "s.toplevel")
-			source.recorded.topLevelOnly = true
+			reader.recorded.topLevelOnly = true
 		}
 	}
-	source.recorded.keys = keys
+	reader.recorded.keys = keys
 	if len(filters) > 0 {
 		fromSuffix += " WHERE " + strings.Join(filters, " AND ")
 	}
-	source.statements = statementsSQL(src, viewCols, cols, keys, fromSuffix)
-	return source, nil
+	reader.statementsQuery = statementsSQL(src, viewCols, cols, keys, fromSuffix)
+	return reader, nil
 }
 
 // pgsmTextLimit returns pg_stat_monitor's statement text limit in bytes. pg_settings keeps the number of bytes, where

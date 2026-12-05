@@ -203,8 +203,8 @@ func TestFuncQueryPlan_RefusesUnverifiedProvider(t *testing.T) {
 			require.Equal(t, 503, resp.Status, resp.Message)
 			assert.Contains(t, resp.Message, tc.wantMsg)
 			assert.Contains(t, resp.Message, `"extensions"."pg_stat_statements"`)
-			assert.Empty(t, pt.databases, "refusing the source prevents a target dial")
-			assert.Zero(t, pt.db.Stats().InUse, "refusing the source returns the pool connection")
+			assert.Empty(t, pt.databases, "refusing the statistics view prevents a target dial")
+			assert.Zero(t, pt.db.Stats().InUse, "refusing the statistics view returns the pool connection")
 		})
 	}
 }
@@ -282,7 +282,7 @@ func TestFuncQueryPlan_InterruptionDuringStatisticsRead(t *testing.T) {
 	expired, stop := context.WithDeadline(t.Context(), time.Now().Add(-time.Second))
 	defer stop()
 
-	source := statsViewReader{view: statsViewIdentity{statsView: pgssSource}}
+	reader := statsViewReader{view: statsViewIdentity{statsView: pgssSource}}
 	err := &pgconn.PgError{Code: "22021", Message: "invalid byte sequence"}
 	for _, tc := range []struct {
 		ctx    context.Context
@@ -291,7 +291,7 @@ func TestFuncQueryPlan_InterruptionDuringStatisticsRead(t *testing.T) {
 		{canceled, 499},
 		{expired, 504},
 	} {
-		resp := source.readError(tc.ctx, (Config{}).queryPlanTimeout(), err, "listing statements")
+		resp := reader.readError(tc.ctx, (Config{}).queryPlanTimeout(), err, "listing statements")
 		assert.Equal(t, tc.status, resp.Status, resp.Message)
 	}
 }

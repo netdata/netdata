@@ -127,8 +127,8 @@ func planParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 }
 
 // planOptions offers auto and generic, then the statement's recorded plans. The displayed choice is the default.
-func (s queryPlanRequest) planOptions() []funcapi.ParamOption {
-	if s.statement == nil {
+func (req *queryPlanRequest) planOptions() []funcapi.ParamOption {
+	if req.statement == nil {
 		return []funcapi.ParamOption{
 			{
 				ID:      planChoiceAuto,
@@ -142,26 +142,26 @@ func (s queryPlanRequest) planOptions() []funcapi.ParamOption {
 		ID:   planChoiceAuto,
 		Name: "Automatic: estimated generic plan (no recorded plan)",
 	}
-	if len(s.plans) > 0 {
-		auto.Name = "Automatic: recorded plan " + s.plans[0].id + " (the most time)"
+	if len(req.plans) > 0 {
+		auto.Name = "Automatic: recorded plan " + req.plans[0].id + " (the most time)"
 	}
 	generic := funcapi.ParamOption{
 		ID:   planChoiceGeneric,
 		Name: "Estimated generic plan",
 	}
-	if reason := s.notExplained(); reason != "" {
+	if reason := req.notExplained(); reason != "" {
 		generic.Name += " (not explained: " + reason + ")"
 		generic.Disabled = true
 	}
 	options := []funcapi.ParamOption{auto, generic}
-	for _, plan := range s.plans {
+	for _, plan := range req.plans {
 		options = append(options, funcapi.ParamOption{
 			ID:   plan.id,
-			Name: plan.label(s.recorder.kind),
+			Name: plan.label(req.recorder.kind),
 		})
 	}
 	for i := range options {
-		options[i].Default = options[i].ID == s.choice
+		options[i].Default = options[i].ID == req.choice
 	}
 	return options
 }
@@ -242,16 +242,16 @@ func recordedPlanResponse(request *queryPlanRequest) *funcapi.FunctionResponse {
 
 // recordedPlanHelp describes the recorded plan: where it comes from, its statistics, its limits and the statement.
 func recordedPlanHelp(request *queryPlanRequest, rows []explain.Row, truncated bool) string {
-	plan, stmt, src := request.recorded, request.statement, request.recorder
+	plan, stmt, recorder := request.recorded, request.statement, request.recorder
 	var b strings.Builder
 	fmt.Fprintf(
 		&b,
 		"Recorded plan %s from %s: a plan PostgreSQL used for executions of this statement, as recorded then. "+
 			"It is not an estimate made now.\n\n",
 		plan.id,
-		src.name(),
+		recorder.name(),
 	)
-	switch src.kind {
+	switch recorder.kind {
 	case pgStatMonitorRecorder:
 		b.WriteString(
 			"pg_stat_monitor records the plan text without costs, so the cost, row and width columns are empty. " +
@@ -306,12 +306,12 @@ func auroraCaptureContent(rows []explain.Row) string {
 }
 
 // noRecordedPlanNote explains, after an automatic choice fell back to the estimated plan, why no recorded plan showed.
-func (s queryPlanRequest) noRecordedPlanNote() string {
-	if s.choice != planChoiceAuto || s.recorder.note == "" {
+func (req *queryPlanRequest) noRecordedPlanNote() string {
+	if req.choice != planChoiceAuto || req.recorder.note == "" {
 		return ""
 	}
-	if s.recorder.kind == noRecorder {
-		return "\n\nNo recorded plan: " + s.recorder.note
+	if req.recorder.kind == noRecorder {
+		return "\n\nNo recorded plan: " + req.recorder.note
 	}
-	return "\n\nNo recorded plan for this statement: " + s.recorder.note
+	return "\n\nNo recorded plan for this statement: " + req.recorder.note
 }

@@ -60,7 +60,7 @@ var sharedStatementColumns = []string{"rowId", "query", "database", "user", "tot
 
 // rankedStatements returns the statements with the largest total execution time.
 func (s *statsViewReader) rankedStatements(ctx context.Context, limit int) ([]viewStatement, error) {
-	inner := rankStatementsSQL(s.statements, "totalTime", limit)
+	inner := rankStatementsSQL(s.statementsQuery, "totalTime", limit)
 	preview := fmt.Sprintf(`pg_catalog.left(s."query", %d)`, maxQueryTextLength)
 	// Compare lengths on the server, before client encoding conversion.
 	textCut := `pg_catalog.octet_length(p.text) < pg_catalog.octet_length(s."query")`
@@ -70,7 +70,7 @@ func (s *statsViewReader) rankedStatements(ctx context.Context, limit int) ([]vi
 
 // statementsByID returns the current full rows from the same verified view read as the ranking.
 func (s *statsViewReader) statementsByID(ctx context.Context, ids []string) (map[string]viewStatement, error) {
-	inner := `SELECT * FROM (` + s.statements + `) s WHERE s."rowId" = ANY($3::pg_catalog.text[])`
+	inner := `SELECT * FROM (` + s.statementsQuery + `) s WHERE s."rowId" = ANY($3::pg_catalog.text[])`
 	rows, err := s.readStatements(ctx, s.verifiedStatementsSQL(inner, `s."query"`, "false"), ids)
 	if err != nil {
 		return nil, err
@@ -231,7 +231,7 @@ func (s *statsViewReader) statementsByIdentity(
 		roles[i] = strconv.FormatUint(uint64(id.roleOID), 10)
 		queryIDs[i] = strconv.FormatInt(id.queryID, 10)
 	}
-	query := s.verifiedStatementsSQL(s.statements, `s."query"`, "false")
+	query := s.verifiedStatementsSQL(s.statementsQuery, `s."query"`, "false")
 	rows, err := s.readStatements(ctx, query, dbids, roles, queryIDs)
 	if err != nil {
 		return nil, err

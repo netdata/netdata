@@ -160,11 +160,11 @@ func (f *funcQueryPlan) resolveRequest(
 	if info {
 		return request, nil
 	}
-	filter := selectionRule{acceptRecorded: choice != planChoiceGeneric}
+	rule := selectionRule{acceptRecorded: choice != planChoiceGeneric}
 	if rowID != "" {
 		request.statement, resp = reader.requestedStatement(ctx, timeout, listed, rowID)
 	} else {
-		request.statement, resp = reader.firstEligibleStatement(ctx, timeout, listed, request.options, filter)
+		request.statement, resp = reader.firstEligibleStatement(ctx, timeout, listed, request.options, rule)
 	}
 	if resp != nil {
 		return nil, resp
