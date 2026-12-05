@@ -152,6 +152,13 @@ struct group_by_expectations {
     size_t starts_used;
 };
 
+static void group_by_expectation_add(struct group_by_expectations *expected,
+                                     uint32_t dimension, bool hidden) {
+    uint32_t *counts = hidden ? expected->hgbc : expected->gbc;
+    if(counts)
+        counts[dimension]++;
+}
+
 static size_t group_by_metric_first_row(const RRDR *r, const QUERY_METRIC *qm) {
     time_t first = 0;
     for(size_t tier = 0; tier < nd_profile.storage_tiers; tier++) {
@@ -192,7 +199,7 @@ static void group_by_expect_contributor(RRDR *r, struct group_by_expectations *e
         r->first_expected_row[dimension] = MIN(r->first_expected_row[dimension], row);
 
     if(!row) {
-        (hidden ? expected->hgbc : expected->gbc)[dimension]++;
+        group_by_expectation_add(expected, dimension, hidden);
         return;
     }
 
@@ -229,7 +236,7 @@ static void rrd2rrdr_group_by_stamp_partial(RRDR *r, struct group_by_expectation
     for(size_t row = 0; row < r->n; row++) {
         while(next_start < expected->starts_used && expected->starts[next_start].row == row) {
             const struct group_by_contributor_start *start = &expected->starts[next_start++];
-            (start->hidden ? expected->hgbc : expected->gbc)[start->dimension]++;
+            group_by_expectation_add(expected, start->dimension, start->hidden);
         }
 
         // The previous row supplies the baseline for the live-edge trim.
