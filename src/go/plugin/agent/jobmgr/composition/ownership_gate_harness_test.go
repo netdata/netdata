@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"runtime"
 	"slices"
@@ -38,6 +39,7 @@ type gateFakeConsumer struct {
 	collecting map[string]bool
 	reports    map[string][]bool // every SetCollecting of a held key, in order
 	sets       int
+	history    []string       // the unit ID of every Set, in order
 	removes    map[string]int // releases of a held key
 	// onDecision, when set, sees every decision read, outside the lock.
 	onDecision func(key string, d ownership.Decision)
@@ -70,7 +72,15 @@ func (f *gateFakeConsumer) Set(key string, u ownership.Unit) ownership.Decision 
 	}
 	f.keys[key] = u
 	f.sets++
+	f.history = append(f.history, u.ID)
 	return f.decisionLocked(u.ID)
+}
+
+// setUnits returns the unit IDs of the Sets after the first mark ones.
+func (f *gateFakeConsumer) setUnits(mark int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.history[mark:])
 }
 
 func (f *gateFakeConsumer) SetCollecting(key string, collecting bool) {
@@ -225,6 +235,13 @@ type gateProbe struct {
 	failCheck      atomic.Bool // every Check fails; a job whose option_str is unreachableOption always fails it
 	// nodeGUID, when set, is the node every created collector declares.
 	nodeGUID atomic.Pointer[string]
+
+	// activationDependencies makes the module validate a changed binding
+	// before activation (admission), which yields the job graph claim.
+	activationDependencies bool
+	admissionHold          chan struct{} // the next admission waits on it when set
+	admissionEntered       chan struct{}
+	lifecycle              []byte // 'B' for every build, 'A' for every admission, in order
 }
 
 // unreachableOption is the option_str of a job whose Check always fails.
@@ -293,12 +310,69 @@ func (p *gateProbe) holdInit() (entered <-chan struct{}, release func()) {
 	}
 }
 
+// holdAdmission holds the next admission of the module's jobs.
+func (p *gateProbe) holdAdmission() (entered <-chan struct{}, release func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	hold, in := make(chan struct{}), make(chan struct{}, 1)
+	p.admissionHold, p.admissionEntered = hold, in
+	var once sync.Once
+	return in, func() { once.Do(func() { close(hold) }) }
+}
+
+// lifecycleSince returns the builds and admissions after the first mark.
+func (p *gateProbe) lifecycleSince(mark int) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return string(p.lifecycle[mark:])
+}
+
+func (p *gateProbe) lifecycleMark() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.lifecycle)
+}
+
+// observeLifecycle records a build or an admission, and holds an admission
+// while holdAdmission asks for it.
+func (p *gateProbe) observeLifecycle() {
+	var event byte
+	switch {
+	case calledFrom("(*Factory).buildV1"):
+		event = 'B'
+	case calledFrom("(*Factory).ValidateConfig"):
+		event = 'A'
+	default:
+		return
+	}
+	p.mu.Lock()
+	p.lifecycle = append(p.lifecycle, event)
+	hold, entered := p.admissionHold, p.admissionEntered
+	if event == 'A' {
+		p.admissionHold = nil
+	}
+	p.mu.Unlock()
+	if event == 'A' && hold != nil {
+		entered <- struct{}{}
+		<-hold
+	}
+}
+
 func (p *gateProbe) creator() collectorapi.Creator {
+	creator := p.collectorCreator()
+	if p.activationDependencies {
+		creator.ActivationDependencies = func(map[string]any) ([]collectorapi.ActivationDependency, error) { return nil, nil }
+	}
+	return creator
+}
+
+func (p *gateProbe) collectorCreator() collectorapi.Creator {
 	return collectorapi.Creator{
 		Config:          func() any { return &collectorapi.MockConfiguration{} },
 		JobConfigSchema: collectorapi.MockConfigSchema,
 		Create: func() collectorapi.CollectorV1 {
 			p.creates.Add(1)
+			p.observeLifecycle()
 			p.mu.Lock()
 			hold, entered := p.createHold, p.createEntered
 			p.mu.Unlock()
@@ -376,6 +450,8 @@ type gateHarness struct {
 	invariantStop chan struct{}
 	invariantDone chan struct{}
 	sawStandby    atomic.Bool
+	// modules are registered next to the probe's "test" module.
+	modules collectorapi.Registry
 }
 
 func newGateHarness(t testing.TB, configs ...confgroup.Config) *gateHarness {
@@ -386,6 +462,13 @@ func newGateHarness(t testing.TB, configs ...confgroup.Config) *gateHarness {
 // newGateHarnessWith is newGateHarness with the probe set up by setup before
 // the first run starts.
 func newGateHarnessWith(t testing.TB, setup func(*gateProbe), configs ...confgroup.Config) *gateHarness {
+	t.Helper()
+	return newGateHarnessWithModules(t, setup, nil, configs...)
+}
+
+// newGateHarnessWithModules is newGateHarnessWith with modules registered
+// next to the probe's.
+func newGateHarnessWithModules(t testing.TB, setup func(*gateProbe), modules collectorapi.Registry, configs ...confgroup.Config) *gateHarness {
 	t.Helper()
 	consumer := newGateFakeConsumer()
 	clock := &gateClock{
@@ -399,6 +482,7 @@ func newGateHarnessWith(t testing.TB, setup func(*gateProbe), configs ...confgro
 	consumer.gate = gate
 	h := &gateHarness{
 		clockGate: clock,
+		modules:   modules,
 	}
 	return startGateHarnessWith(t, h, gate, consumer, setup, configs...)
 }
@@ -465,14 +549,12 @@ func (h *gateHarness) startRun(configs ...confgroup.Config) {
 	discovery := testRunDiscoveryServices(t, configs...)
 	discovery.BuildContext.Registry = jobs.Defaults
 	generation, err := newTestRunGeneration(t, runGenerationConfig{
-		Secrets:         testRunSecrets(t),
-		Generation:      h.runs,
-		ShutdownTimeout: 3 * time.Second,
-		UIDs:            lifecycle.NewUIDLedger(),
-		Frames:          frames,
-		Modules: collectorapi.Registry{
-			"test": h.probe.creator(),
-		},
+		Secrets:           testRunSecrets(t),
+		Generation:        h.runs,
+		ShutdownTimeout:   3 * time.Second,
+		UIDs:              lifecycle.NewUIDLedger(),
+		Frames:            frames,
+		Modules:           h.registry(),
 		Jobs:              jobs,
 		Discovery:         discovery,
 		DependencySources: []DependencySource{h.gate},
@@ -488,6 +570,14 @@ func (h *gateHarness) startRun(configs ...confgroup.Config) {
 	h.generation = generation
 	t.Cleanup(func() { h.stopRunOf(generation) })
 	h.startInvariant(generation)
+}
+
+func (h *gateHarness) registry() collectorapi.Registry {
+	registry := collectorapi.Registry{
+		"test": h.probe.creator(),
+	}
+	maps.Copy(registry, h.modules)
+	return registry
 }
 
 func (h *gateHarness) stopRunOf(generation *runGeneration) {

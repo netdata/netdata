@@ -151,6 +151,26 @@ func (dcjc *DynCfgJobController) ownershipStatus(id string, status dyncfg.Status
 	return status
 }
 
+// prepareOwnershipAdmission commits the wait an ownership admission chose:
+// the standby wait, or the node rule's refusal.
+func (dcjc *DynCfgJobController) prepareOwnershipAdmission(
+	ctx context.Context,
+	attempt acceptedActivationAttempt,
+	current lifecycle.ReadyResource,
+	scope lifecycle.ResourceTransactionScope,
+	permit lifecycle.LongLivedPermit,
+	admission ownershipAdmission,
+) (lifecycle.PreparedResourceTransaction, error) {
+	switch admission.verdict {
+	case ownershipStandby:
+		return dcjc.prepareOwnershipWait(ctx, attempt, current, scope, permit, admission.resolution)
+	case ownershipRefused:
+		return dcjc.prepareNodeConflictWait(ctx, attempt, current, scope, permit, admission)
+	default:
+		return nil, errors.New("job output: ownership admission commits no wait")
+	}
+}
+
 // prepareOwnershipWait commits a shared job that does not collect: accepted
 // in the graph, published as standby, with its activation parked on the
 // ownership dependency. No job configuration failure is recorded, and a
@@ -161,12 +181,9 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 	current lifecycle.ReadyResource,
 	scope lifecycle.ResourceTransactionScope,
 	permit lifecycle.LongLivedPermit,
-	unit ownershipunit.Unit,
+	resolution ownershipResolution,
 ) (lifecycle.PreparedResourceTransaction, error) {
-	holding := waitingHolding(attempt.spec.config, unit)
-	if conflict := dcjc.checkNodeRule(scope.ID, holding); conflict != nil {
-		return dcjc.prepareNodeConflictWait(ctx, attempt, current, scope, permit, conflict)
-	}
+	unit := resolution.unit
 	token := attempt.spec.work.Token
 	delta, err := dcjc.candidates.prepareOutcome(
 		scope.ID,
@@ -176,7 +193,7 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 			Listed:        true,
 			AdmitWaiting:  true,
 			OwnershipWait: true,
-			Ownership:     sharedResolution(attempt.spec.work.Config, unit, holding),
+			Ownership:     resolution,
 		},
 		dcjc.scheduler.retries.now(),
 	)

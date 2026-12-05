@@ -25,6 +25,8 @@ type ownershipResolution struct {
 	// refusal resolves nothing, so the unit follows the other rules: an
 	// unchanged claimant keeps it held, a changed one leaves it dormant.
 	nodeRefused bool
+	// epoch is the node index epoch the decision read; the commit verifies it.
+	epoch ownershipEpoch
 }
 
 // sharedResolution is the resolution of a shared job that waits for

@@ -253,7 +253,10 @@ func (dcjc *DynCfgJobController) Prepare(
 		transaction, err = dcjc.reject(scope, current, permit, notImplementedFailure(target.command))
 	}
 	var admission *configAdmissionError
-	if errors.As(err, &admission) && ctx.Err() == nil && !lifecycle.OwnershipRetained(err) {
+	var preflight *candidatePreflightError
+	if (errors.As(err, &admission) || errors.As(err, &preflight)) && ctx.Err() == nil && !lifecycle.OwnershipRetained(err) {
+		// An admission failure, or a preflight that went stale while the
+		// command prepared, keeps the job as it was.
 		if rejection, ok := preparationFailure(classifyActivationError(err),
 			validationBusyMessage, validationBusyMessage, validationBusyMessage); ok {
 			transaction, err = dcjc.rejectKeeping(scope, current, permit, rejection, dyncfg.Status(record.Status))

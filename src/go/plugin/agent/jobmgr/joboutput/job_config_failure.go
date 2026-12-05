@@ -80,6 +80,9 @@ func jobConfigFailure(err error, stage string) collectorapi.JobConfigFailure {
 	case errors.Is(err, errStaleVnode):
 		f.Stage = "activation"
 		f.Reason = "stale_vnode"
+	case errors.Is(err, errStaleOwnership):
+		f.Stage = "activation"
+		f.Reason = "stale_ownership"
 	case errors.As(err, &invalid):
 		f.Stage = "configuration"
 		f.Reason = "invalid_configuration"

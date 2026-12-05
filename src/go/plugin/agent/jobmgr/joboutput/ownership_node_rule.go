@@ -76,8 +76,9 @@ func (dcjc *DynCfgJobController) prepareNodeConflictWait(
 	current lifecycle.ReadyResource,
 	scope lifecycle.ResourceTransactionScope,
 	permit lifecycle.LongLivedPermit,
-	conflict error,
+	admission ownershipAdmission,
 ) (lifecycle.PreparedResourceTransaction, error) {
+	conflict := admission.conflict
 	jobmgr.ObserveDiagnostic(dcjc.diagnostics, jobmgr.DiagnosticEvent{
 		Level:      jobmgr.DiagnosticWarning,
 		Name:       "job not admitted by the high availability node rule",
@@ -96,7 +97,7 @@ func (dcjc *DynCfgJobController) prepareNodeConflictWait(
 	// longer writes the node it held, and it waits with its unit held.
 	return dcjc.prepareDependencyWait(ctx, attempt, current, scope, permit, dependencyWait{
 		cause:      cause,
-		resolution: nodeRefusedResolution(),
+		resolution: admission.resolution,
 		restart: restartObservationTransition{
 			settlement: &activationRestartSettlement{
 				work: attempt.spec.work.Token,
@@ -146,19 +147,25 @@ func (dcjc *DynCfgJobController) VnodeEditConflict(next *vnodes.Config) error {
 	return nil
 }
 
-// VnodeCommitted records a vnode's new ownership in the node index; next is
-// nil when the vnode was removed. The vnode route calls it in the apply of the
-// transaction that commits the vnode, so no job check runs between the commit
-// and the index update.
-func (dcjc *DynCfgJobController) VnodeCommitted(name string, next *vnodes.Config) {
+// VnodeCommitted records a vnode's new ownership in the node index when the
+// commit changed it; after is nil when the vnode was removed, before when it
+// was added. The vnode route calls it in the apply of every transaction that
+// commits the vnode, so no job check runs between the commit and the index
+// update.
+func (dcjc *DynCfgJobController) VnodeCommitted(name string, before, after *vnodes.Config) {
 	if dcjc == nil || dcjc.ownershipGate() == nil {
 		return
 	}
-	var now vnodeOwnership // a removed vnode writes no node
-	if next != nil {
-		now = vnodeConfigOwnership(next)
+	var was, now vnodeOwnership // a missing vnode writes no node
+	if before != nil {
+		was = vnodeConfigOwnership(before)
 	}
-	dcjc.nodes.rekey(name, now)
+	if after != nil {
+		now = vnodeConfigOwnership(after)
+	}
+	if was != now {
+		dcjc.nodes.rekey(name, now)
+	}
 }
 
 // VnodeChanged follows a committed vnode change: it queues the ownership
@@ -190,5 +197,5 @@ func (dcjc *DynCfgJobController) vnodeResharedSinceBuild(id string) bool {
 		return false
 	}
 	now, ok := dcjc.vnodeOwnershipNow(h.vnode)
-	return ok && h.pin.rebuilds(now)
+	return ok && h.reshared(now)
 }

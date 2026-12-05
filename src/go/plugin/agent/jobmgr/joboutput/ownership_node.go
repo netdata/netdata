@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
@@ -76,6 +77,12 @@ func (o vnodeOwnership) rebuilds(now vnodeOwnership) bool {
 	return (o.shared || now.shared) && o != now
 }
 
+// reshared reports whether a job built with this holding must be built again
+// for the vnode ownership now: its vnode changed how its jobs are shared.
+func (h *nodeHolding) reshared(now vnodeOwnership) bool {
+	return h.vnode != "" && h.pin.rebuilds(now)
+}
+
 // nodeHolding is the node a job writes, as the node rule sees it.
 type nodeHolding struct {
 	label string // "module:job"
@@ -143,7 +150,13 @@ func waitingHolding(config confgroup.Config, unit ownershipunit.Unit) *nodeHoldi
 // changes or removes the vnode. Every change is made in the apply of a transaction that
 // holds the job graph claim, and every check runs under that claim, so
 // checks never see the vnode authority and the index disagree.
+//
+// epoch counts the writes an ownership decision depends on: a holding set or
+// dropped, and a vnode whose ownership changed. A decision records it when it
+// reads, and its commit is refused when it moved since (ownershipEpoch).
 type nodeIndex struct {
+	epoch atomic.Uint64 // written under mu
+
 	mu      sync.Mutex
 	jobs    map[string]*nodeHolding        // job ID → holding
 	byNode  map[string]map[string]struct{} // declared node → job IDs
@@ -190,6 +203,7 @@ func (ni *nodeIndex) set(id string, h *nodeHolding, now vnodeOwnership) (wake []
 			now = current
 		}
 	}
+	ni.epoch.Add(1)
 	ni.dropLocked(id)
 	if h != nil {
 		ni.jobs[id] = h
@@ -227,10 +241,13 @@ func (ni *nodeIndex) dropLocked(id string) {
 	}
 }
 
-// rekey records a vnode's new ownership when the index tracks the vnode.
+// rekey records that a vnode's ownership changed to now, and keeps it when
+// the index tracks the vnode. An untracked vnode counts too: a job about to
+// become its first holder read it from the vnode authority.
 func (ni *nodeIndex) rekey(name string, now vnodeOwnership) {
 	ni.mu.Lock()
 	defer ni.mu.Unlock()
+	ni.epoch.Add(1)
 	old, tracked := ni.vnodes[name]
 	if !tracked {
 		return
@@ -250,6 +267,7 @@ func (ni *nodeIndex) refuse(id string) (wake []string) {
 	if ni.jobs[id] == nil {
 		return nil
 	}
+	ni.epoch.Add(1)
 	ni.dropLocked(id)
 	wake = ni.takeWaitingLocked()
 	wake = slices.DeleteFunc(wake, func(other string) bool { return other == id })

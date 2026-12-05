@@ -161,6 +161,23 @@ func (vc *VNodeConfiguration) PrepareMetadata(token *AcquisitionToken, metadata 
 	return prepared, err
 }
 
+// Change returns the vnode the prepared change commits, and its
+// configuration before and after: before is nil for an addition, after for a
+// removal.
+func (pv PreparedVNode) Change() (id string, before, after *vnodes.Config) {
+	if pv.state == nil {
+		return "", nil, nil
+	}
+	s := pv.state
+	if s.expected != nil {
+		before = s.expected.config
+	}
+	if !s.remove {
+		after = s.next.config
+	}
+	return s.id, before, after
+}
+
 // MetadataError explains a rejected acquisition whose last-good fallback was
 // prepared successfully. Callers report it only after committing that fallback.
 func (pv PreparedVNode) MetadataError() error {

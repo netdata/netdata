@@ -169,8 +169,9 @@ func TestJobConfigFailureStalePreparation(t *testing.T) {
 		err    error
 		reason string
 	}{
-		"stale Store": {err: ErrStaleStoreGeneration, reason: "stale_secret_generation"},
-		"stale vnode": {err: staleVnodeError(), reason: "stale_vnode"},
+		"stale Store":     {err: ErrStaleStoreGeneration, reason: "stale_secret_generation"},
+		"stale vnode":     {err: staleVnodeError(), reason: "stale_vnode"},
+		"stale ownership": {err: &candidatePreflightError{cause: errStaleOwnership}, reason: "stale_ownership"},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -114,10 +115,55 @@ func TestVnodeCommittedRemovalReleasesNode(t *testing.T) {
 	}
 	require.Error(t, dcjc.checkNodeRule("m_b", shared))
 
+	removed := configs["db"]
 	delete(configs, "db")
-	dcjc.VnodeCommitted("db", nil)
+	dcjc.VnodeCommitted("db", removed, nil)
 
 	require.NoError(t, dcjc.checkNodeRule("m_b", shared))
+}
+
+func TestVnodeCommittedMovesEpochOnOwnershipChange(t *testing.T) {
+	const guidA = "11111111-1111-1111-1111-111111111111"
+	const guidB = "22222222-2222-2222-2222-222222222222"
+	vnode := func(guid string, ha *ownershipunit.Option) *vnodes.Config {
+		return &vnodes.Config{
+			VirtualNode: vnodes.VirtualNode{
+				Name:     "db",
+				Hostname: "db",
+				GUID:     guid,
+			},
+			HA: ha,
+		}
+	}
+	shared := &ownershipunit.Option{Name: "db"}
+	tests := map[string]struct {
+		tracked       bool
+		before, after *vnodes.Config
+		moves         bool
+	}{
+		"metadata only, tracked":   {tracked: true, before: vnode(guidA, shared), after: vnode(guidA, shared)},
+		"metadata only, untracked": {before: vnode(guidA, nil), after: vnode(guidA, nil)},
+		"reshare, tracked":         {tracked: true, before: vnode(guidA, nil), after: vnode(guidA, shared), moves: true},
+		"reshare, untracked":       {before: vnode(guidA, nil), after: vnode(guidA, shared), moves: true},
+		"GUID edit, untracked":     {before: vnode(guidA, nil), after: vnode(guidB, nil), moves: true},
+		"addition":                 {after: vnode(guidA, nil), moves: true},
+		"removal, tracked":         {tracked: true, before: vnode(guidA, nil), moves: true},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			configs := map[string]*vnodes.Config{"db": tc.before}
+			dcjc := newNodeRuleController(configs)
+			if tc.tracked {
+				dcjc.holdNode("m_a", &nodeHolding{
+					label: "m:a",
+					vnode: "db",
+				})
+			}
+			before := dcjc.readOwnershipEpoch()
+			dcjc.VnodeCommitted("db", tc.before, tc.after)
+			assert.Equal(t, tc.moves, dcjc.verifyOwnership(&candidateDelta{resolution: ownershipResolution{epoch: before}}) != nil)
+		})
+	}
 }
 
 func TestNodeConflictWaitAnswersRestart(t *testing.T) {

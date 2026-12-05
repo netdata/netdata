@@ -85,6 +85,13 @@ func TestOwnershipLifetimeUnsharedFailedReplayReleases(t *testing.T) {
 // observeCandidates commits one inventory of the job's discovered candidates.
 func (h *gateHarness) observeCandidates(version uint64, candidates ...joboutput.DiscoveredJobCandidate) {
 	h.t.Helper()
+	h.observeInventory(version, false, candidates...)
+}
+
+// observeInventory commits one inventory of the job's discovered candidates;
+// autoEnable enables the job the way a discovery source does.
+func (h *gateHarness) observeInventory(version uint64, autoEnable bool, candidates ...joboutput.DiscoveredJobCandidate) {
+	h.t.Helper()
 	sources := map[string]uint64{}
 	for _, candidate := range candidates {
 		sources[candidate.Source] = 1
@@ -96,6 +103,7 @@ func (h *gateHarness) observeCandidates(version uint64, candidates ...joboutput.
 			Version:    version,
 			Sources:    sources,
 			Candidates: candidates,
+			AutoEnable: autoEnable,
 		}},
 	})
 	require.NoError(h.t, err)

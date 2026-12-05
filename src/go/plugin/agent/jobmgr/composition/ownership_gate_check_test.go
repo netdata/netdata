@@ -41,6 +41,15 @@ type checkingGate struct {
 	active     atomic.Bool
 	reconciles atomic.Int64
 	reads      atomic.Int64 // Claim calls of the job manager
+	// onDecide, when set, runs once inside the next deciding read.
+	onDecide atomic.Pointer[func()]
+}
+
+func (c *checkingGate) Decide(id string, unit ownershipunit.Unit) bool {
+	if hook := c.onDecide.Swap(nil); hook != nil {
+		(*hook)()
+	}
+	return c.OwnershipGate.Decide(id, unit)
 }
 
 func (c *checkingGate) Claim(id string) (ownershipunit.Unit, string, bool, bool) {

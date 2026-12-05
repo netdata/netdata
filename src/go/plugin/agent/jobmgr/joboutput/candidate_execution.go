@@ -159,9 +159,17 @@ func (dcjc *DynCfgJobController) prepareCandidateCommit(delta *candidateDelta, h
 // executor's object identity and the controller token are independent fences.
 func (dcjc *DynCfgJobController) prepareControllerActivation(ctx context.Context, attempt acceptedActivationAttempt, current lifecycle.ReadyResource, scope lifecycle.ResourceTransactionScope, permit lifecycle.LongLivedPermit) (transaction lifecycle.PreparedResourceTransaction, resultErr error) {
 	defer func() {
+		if ctx.Err() != nil || lifecycle.OwnershipRetained(resultErr) {
+			return
+		}
 		var admission *configAdmissionError
-		if errors.As(resultErr, &admission) && ctx.Err() == nil && !lifecycle.OwnershipRetained(resultErr) {
+		switch {
+		case errors.As(resultErr, &admission):
 			transaction, resultErr = dcjc.prepareControllerAdmissionFailure(ctx, attempt, current, scope, permit, resultErr)
+		case errors.Is(resultErr, errStaleOwnership):
+			// The commit's ownership no longer rests on the node index it
+			// read: the job builds again.
+			transaction, resultErr = dcjc.prepareControllerActivationError(ctx, attempt, current, scope, permit, classifyActivationError(resultErr))
 		}
 	}()
 	work := attempt.spec.work
@@ -177,8 +185,13 @@ func (dcjc *DynCfgJobController) prepareControllerActivation(ctx context.Context
 		return dcjc.prepareControllerActivationError(ctx, attempt, current, scope, permit, classifyActivationError(attempt.err))
 	}
 	if work.Tentative || state.Binding == nil || state.Binding.Key != work.Token.Candidate {
-		// Every changed binding retains its checked stage across admission.
-		// Admission validation may yield and invalidate its dependency proof.
+		// A changed binding is admitted first: admission validation may yield
+		// the job graph claim, and every outcome below decides after it.
+		admitted, err := dcjc.admitActivationBinding(ctx, state, config)
+		if err != nil {
+			return nil, err
+		}
+		ctx = admitted
 		result, err := attempt.stage.inspect()
 		if err != nil {
 			return dcjc.prepareControllerActivationError(ctx, attempt, current, scope, permit, classifyActivationError(err))
@@ -221,24 +234,23 @@ func (dcjc *DynCfgJobController) prepareControllerActivation(ctx context.Context
 	if failure != nil {
 		return dcjc.prepareControllerProbeFailure(ctx, attempt, current, scope, permit, failure)
 	}
-	if conflict := dcjc.checkNodeRule(scope.ID, successor.state.constructed.nodeHolding); conflict != nil {
-		if err := rejectPreparedSuccessor(context.Background(), successor); err != nil {
-			return nil, lifecycle.RetainOwnership(err)
+	admission, err := dcjc.admitOwnership(scope.ID, builtOutcome{
+		config: work.Config,
+		job:    &successor.state.constructed,
+	})
+	if err != nil || admission.verdict != ownershipCommit {
+		if rejectErr := rejectPreparedSuccessor(context.Background(), successor); rejectErr != nil {
+			return nil, lifecycle.RetainOwnership(rejectErr)
 		}
-		return dcjc.prepareNodeConflictWait(ctx, attempt, current, scope, permit, conflict)
-	}
-	// The deciding ownership read: only this read installs a shared job.
-	unit, shared := successor.state.constructed.OwnershipUnit()
-	if shared && !dcjc.factory.ownershipDecides(scope.ID, unit) {
-		if err := rejectPreparedSuccessor(context.Background(), successor); err != nil {
-			return nil, lifecycle.RetainOwnership(err)
+		if err != nil {
+			return dcjc.prepareControllerActivationError(ctx, attempt, current, scope, permit, classifyActivationError(err))
 		}
-		return dcjc.prepareOwnershipWait(ctx, attempt, current, scope, permit, unit)
+		return dcjc.prepareOwnershipAdmission(ctx, attempt, current, scope, permit, admission)
 	}
 	delta, err := dcjc.candidates.prepareOutcome(scope.ID, work.Token, candidateOutcome{
 		Kind:      candidateAdmitted,
 		Listed:    true,
-		Ownership: builtResolution(work.Config, successor.state.constructed),
+		Ownership: admission.resolution,
 	}, dcjc.scheduler.retries.now())
 	if err != nil {
 		return nil, rollbackSuccessorMutation(successor, err)
@@ -320,13 +332,20 @@ func (dcjc *DynCfgJobController) prepareControllerProbeFailure(ctx context.Conte
 	if dcjc.configModules.activationWaitsForDependency(config, failure) {
 		return dcjc.prepareControllerWait(ctx, attempt, current, scope, permit, failure, nil)
 	}
+	admission, err := dcjc.admitOwnership(scope.ID, builtOutcome{
+		config:  attempt.spec.work.Config,
+		failure: failure,
+	})
+	if err != nil {
+		return dcjc.prepareControllerActivationError(ctx, attempt, current, scope, permit, classifyActivationError(err))
+	}
 	retry := failure.retryPolicy()
 	listed := config.SourceType() != confgroup.TypeStock || failure.keepsFailedStockListed()
 	delta, err := dcjc.candidates.prepareOutcome(scope.ID, attempt.spec.work.Token, candidateOutcome{
 		Kind:      candidateFailed,
 		Retry:     retry,
 		Listed:    listed,
-		Ownership: failure.ownership(attempt.spec.work.Config),
+		Ownership: admission.resolution,
 	}, dcjc.scheduler.retries.now())
 	if err != nil {
 		return nil, err
@@ -445,7 +464,14 @@ func (dcjc *DynCfgJobController) prepareControllerActivationError(ctx context.Co
 
 func (dcjc *DynCfgJobController) prepareControllerWait(ctx context.Context, attempt acceptedActivationAttempt, current lifecycle.ReadyResource, scope lifecycle.ResourceTransactionScope, permit lifecycle.LongLivedPermit, cause error, release <-chan struct{}) (lifecycle.PreparedResourceTransaction, error) {
 	if unit, ok := ownershipWaitUnit(cause); ok && release == nil {
-		return dcjc.prepareOwnershipWait(ctx, attempt, current, scope, permit, unit)
+		admission, err := dcjc.admitOwnership(scope.ID, builtOutcome{
+			config:   attempt.spec.work.Config,
+			waitUnit: &unit,
+		})
+		if err != nil {
+			return dcjc.prepareControllerActivationError(ctx, attempt, current, scope, permit, classifyActivationError(err))
+		}
+		return dcjc.prepareOwnershipAdmission(ctx, attempt, current, scope, permit, admission)
 	}
 	return dcjc.prepareDependencyWait(ctx, attempt, current, scope, permit, dependencyWait{cause: cause, release: release})
 }

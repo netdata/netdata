@@ -1045,9 +1045,8 @@ func (pjc *preparedJobCandidate) inspect() (stagedJobResult, error) {
 	result := pjc.result
 	pjc.mu.Unlock()
 	if result.err != nil || result.failure != nil {
-		if result.resolvedOwnership() && !pjc.vnodeIsCurrent() {
-			return stagedJobResult{}, staleVnodeError()
-		}
+		// What such a result resolved about the job's ownership is admitted
+		// by admitOwnership, which rebuilds it when its vnode reshared.
 		return result, result.err
 	}
 	if result.owner == nil {
@@ -1071,18 +1070,6 @@ func (pjc *preparedJobCandidate) inspect() (stagedJobResult, error) {
 		return stagedJobResult{}, staleVnodeError()
 	}
 	return result, validateStoreSnapshot(result.storeSnapshot)
-}
-
-// resolvedOwnership reports whether a result that installs nothing carries
-// what its build resolved about the job's sharing: a standby wait registers
-// its unit, and the claim of a failed constructed job keeps its unit and
-// node. Like an installation, such a result is applied only while the vnode
-// it was built with is current.
-func (r stagedJobResult) resolvedOwnership() bool {
-	if _, wait := ownershipWaitUnit(r.err); wait {
-		return true
-	}
-	return r.failure != nil && r.failure.built
 }
 
 // vnodeIsCurrent reports whether the configured vnode the candidate was built
