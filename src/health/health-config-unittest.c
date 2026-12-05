@@ -1494,9 +1494,11 @@ static int test_dyncfg_exec_is_agent_local(int *passed) {
 }
 
 static int test_file_invalid_same_name_rule_is_skipped(int *passed) {
-    const char *tmpdir = getenv("TMPDIR");
-    if(!tmpdir || !*tmpdir)
-        tmpdir = P_tmpdir;
+    char tmpdir[FILENAME_MAX + 1];
+    if(!os_tmpdir(tmpdir, sizeof(tmpdir))) {
+        fprintf(stderr, "FAILED [file invalid same-name rule]: cannot get the temporary directory\n");
+        return 1;
+    }
 
     char filename[FILENAME_MAX + 1];
     snprintfz(filename, sizeof(filename), "%s/netdata-health-config-unittest-XXXXXX", tmpdir);
@@ -1900,9 +1902,12 @@ static int test_dyncfg_condition_file_round_trip(int *passed) {
             continue;
         }
 
-        const char *tmpdir = getenv("TMPDIR");
-        if(!tmpdir || !*tmpdir)
-            tmpdir = P_tmpdir;
+        char tmpdir[FILENAME_MAX + 1];
+        if(!os_tmpdir(tmpdir, sizeof(tmpdir))) {
+            fprintf(stderr, "FAILED [condition whitespace fixture]: cannot get the temporary directory\n");
+            failed++;
+            continue;
+        }
         char filename[FILENAME_MAX + 1];
         snprintfz(filename, sizeof(filename), "%s/netdata-health-condition-XXXXXX", tmpdir);
         int fd = mkstemp(filename);
@@ -2241,9 +2246,11 @@ static int test_silencers_json_round_trip(int *passed) {
     SILENCERS *saved_silencers = silencers;
     STRING *saved_filename = health_globals.config.silencers_filename;
 
-    const char *tmpdir = getenv("TMPDIR");
-    if(!tmpdir || !*tmpdir)
-        tmpdir = P_tmpdir;
+    char tmpdir[FILENAME_MAX + 1];
+    if(!os_tmpdir(tmpdir, sizeof(tmpdir))) {
+        fprintf(stderr, "FAILED [silencers json]: cannot get the temporary directory\n");
+        return 1;
+    }
     char filename[FILENAME_MAX + 1];
     snprintfz(filename, sizeof(filename), "%s/netdata-silencers-XXXXXX", tmpdir);
     int fd = mkstemp(filename);

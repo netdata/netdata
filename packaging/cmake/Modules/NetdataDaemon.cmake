@@ -212,7 +212,7 @@ target_link_libraries(netdata PRIVATE
         "$<$<BOOL:${OS_MACOS}>:${IOKIT};${FOUNDATION}>"
         "$<$<BOOL:${ENABLE_SENTRY}>:sentry>"
         PkgConfig::CURL
-        "$<$<BOOL:${OS_WINDOWS}>:odbc32;setupapi;winspool>"
+        "$<$<BOOL:${OS_WINDOWS}>:odbc32;setupapi;user32;winspool>"
 )
 
 netdata_add_protobuf(netdata)

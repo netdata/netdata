@@ -74,7 +74,7 @@ ALWAYS_INLINE int64_t JudyAllocThreadPulseGetAndReset(void) {
 // --------------------------------------------------------------------------------------------------------------------
 // Judy API
 
-inline Word_t JudyMalloc(Word_t Words)
+Word_t JudyMalloc(Word_t Words)
 {
     Word_t Addr;
 
