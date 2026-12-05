@@ -77,10 +77,10 @@ WHERE p.pronamespace = 'pg_catalog'::pg_catalog.regnamespace AND p.proname = 'au
 func detectRecordedPlans(
 	ctx context.Context,
 	tx *sql.Tx,
-	src queryStatsSource,
+	src statsView,
 	view map[string]bool,
 ) (recordedPlanSource, error) {
-	if src.name == queryStatsSourcePgStatMonitor {
+	if src.name == extPgStatMonitor {
 		if missing := missingColumns(view, pgsmPlanColumns); len(missing) > 0 {
 			return recordedPlanSource{
 				note: "The pg_stat_monitor view lacks the plan columns " + strings.Join(missing, ", ") + ".",
@@ -158,8 +158,8 @@ func (r recordedPlanSource) name() string {
 }
 
 // countColumn is the private statement column that counts pg_stat_monitor plan IDs in the existing grouping.
-func (r recordedPlanSource) countColumn() (pgColumn, bool) {
-	col := pgColumn{
+func (r recordedPlanSource) countColumn() (statementColumn, bool) {
+	col := statementColumn{
 		ColumnMeta: funcapi.ColumnMeta{
 			Name: "recordedPlans",
 		},

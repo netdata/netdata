@@ -11,7 +11,7 @@ import (
 
 func TestBuildTopQueriesSQL(t *testing.T) {
 	tests := map[string]struct {
-		src         queryStatsSource
+		src         statsView
 		view        map[string]bool
 		sort        string
 		contains    []string
@@ -78,7 +78,7 @@ func TestBuildTopQueriesSQL(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			cols, err := availableTopQueriesColumns(tc.src, tc.view)
+			cols, err := availableColumns(tc.src, tc.view)
 			require.NoError(t, err)
 			query := rankStatementsSQL(statementsSQL(tc.src, tc.view, cols, identityKeys(tc.view), ""), tc.sort, 7)
 			for _, want := range tc.contains {

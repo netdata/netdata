@@ -35,7 +35,7 @@ func TestFunctionTimeout_ContextErrors(t *testing.T) {
 		{"driver timed out", live, context.DeadlineExceeded, 504, "the Function timeout"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			resp := (Config{}).runningQueriesTimeout().queryError(tc.ctx, fmt.Errorf("driver: %w", tc.err), "reading rows")
+			resp := (Config{}).jobTimeout().queryError(tc.ctx, fmt.Errorf("driver: %w", tc.err), "reading rows")
 			require.Equal(t, tc.status, resp.Status, resp.Message)
 			assert.Contains(t, resp.Message, tc.message)
 		})

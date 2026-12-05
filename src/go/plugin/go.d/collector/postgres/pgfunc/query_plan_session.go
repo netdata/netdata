@@ -81,7 +81,7 @@ func (r *Router) planGeneric(
 	if resp != nil {
 		return nil, resp
 	}
-	budget := timeout.value.Milliseconds()
+	budget := timeout.duration.Milliseconds()
 	_, err = conn.Query(ctx, planSessionSQL,
 		strconv.FormatInt(max(budget, 1), 10), strconv.FormatInt(max(budget/2, 1), 10), path.value)
 	if err != nil {
@@ -124,7 +124,7 @@ type planSessionStartup struct {
 func readPlanStartup(
 	ctx context.Context, conn PlanConn, timeout functionTimeout, stmt *planStatement,
 ) (planSessionStartup, *funcapi.FunctionResponse) {
-	if _, err := conn.SimpleQuery(ctx, planClientEncodingSQL); err != nil {
+	if _, err := conn.SimpleQuery(ctx, utf8ClientEncodingSQL); err != nil {
 		return planSessionStartup{}, timeout.queryError(ctx, err, "setting the planning connection's client encoding")
 	}
 	row, err := conn.QueryRow(ctx, planStartupSQL)

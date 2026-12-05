@@ -14,13 +14,13 @@ import (
 
 // functionTimeout bounds one Function request and names the option that sets it.
 type functionTimeout struct {
-	option string
-	value  time.Duration
+	option   string
+	duration time.Duration
 }
 
 // String says what the timeout is and which option sets it.
 func (t functionTimeout) String() string {
-	return fmt.Sprintf("the Function timeout is %s (%s)", t.value, t.option)
+	return fmt.Sprintf("the Function timeout is %s (%s)", t.duration, t.option)
 }
 
 const sqlStateQueryCanceled = "57014"
@@ -53,7 +53,7 @@ func (t functionTimeout) interruption(ctx context.Context, err error) *funcapi.F
 // timedOut is the response to a query stopped by the Function timeout or the request deadline.
 func (t functionTimeout) timedOut() *funcapi.FunctionResponse {
 	return funcapi.ErrorResponse(504,
-		"query timed out: the Function timeout is %s (%s), but the request deadline may be shorter", t.value, t.option)
+		"query timed out: the Function timeout is %s (%s), but the request deadline may be shorter", t.duration, t.option)
 }
 
 // An unverifiable target is unavailable. Preserve the shared cancellation and timeout responses.

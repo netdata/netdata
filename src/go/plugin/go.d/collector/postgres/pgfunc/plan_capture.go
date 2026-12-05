@@ -216,7 +216,7 @@ type captureWork struct {
 // it releases before any planning connection opens.
 func (p *PlanCapture) readRound(ctx context.Context, due []statementIdentity) ([]captureWork, string, error) {
 	timeout := p.router.cfg.queryPlanTimeout()
-	ctx, cancel := context.WithTimeout(ctx, timeout.value)
+	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
 	defer cancel()
 
 	conn, err := p.router.deps.PrivateConn(ctx)
@@ -332,7 +332,7 @@ func (p *PlanCapture) genericEvent(
 	write func(PlanEvent) error,
 ) int {
 	timeout := p.router.cfg.queryPlanTimeout()
-	ctx, cancel := context.WithTimeout(ctx, timeout.value)
+	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
 	defer cancel()
 
 	stmt := item.stmt

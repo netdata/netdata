@@ -194,7 +194,7 @@ const statsReadSearchPathPattern = `^SET LOCAL search_path TO pg_catalog, pg_tem
 func expectSafeReadTransaction(mock sqlmock.Sqlmock) {
 	mock.ExpectBegin()
 	mock.ExpectExec(statsReadSearchPathPattern).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec("^" + planClientEncodingSQL + "$").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("^" + utf8ClientEncodingSQL + "$").WillReturnResult(sqlmock.NewResult(0, 0))
 }
 
 const planProviderMembershipPattern = `.*c\.relkind = 'v'.*pg_catalog\.pg_depend d ` +
@@ -226,7 +226,7 @@ func (pt *planTest) expectRankedRead(limit int) *sqlmock.ExpectedQuery {
 	return pt.expectStatementRead(planStatementListPattern + strconv.Itoa(limit) + `\b`)
 }
 
-func (pt *planTest) expectProvider(src queryStatsSource, extensionOID, viewOID int, selectable bool, version string) {
+func (pt *planTest) expectProvider(src statsView, extensionOID, viewOID int, selectable bool, version string) {
 	rows := sqlmock.NewRows([]string{"extension_oid", "extname", "nspname", "view_oid", "can_select", "extversion"})
 	if src.found() {
 		rows.AddRow(extensionOID, string(src.name), src.schema, viewOID, selectable, version)
@@ -235,22 +235,22 @@ func (pt *planTest) expectProvider(src queryStatsSource, extensionOID, viewOID i
 		WillReturnRows(rows).RowsWillBeClosed()
 }
 
-func (pt *planTest) expectProviderLock(src queryStatsSource) {
+func (pt *planTest) expectProviderLock(src statsView) {
 	lock := `LOCK TABLE "` + src.schema + `"."` + string(src.name) + `" IN ACCESS SHARE MODE`
 	pt.mock.ExpectExec("^" + regexp.QuoteMeta(lock) + "$").WillReturnResult(sqlmock.NewResult(0, 0))
 }
 
-func (pt *planTest) expectVerifiedProvider(src queryStatsSource, view map[string]bool) {
+func (pt *planTest) expectVerifiedProvider(src statsView, view map[string]bool) {
 	pt.expectVerifiedView(src, view)
-	if src.name == queryStatsSourcePgStatStatements {
+	if src.name == extPgStatStatements {
 		pt.expectAuroraPlans(nil)
 	}
 }
 
 // expectVerifiedView scripts provider verification up to the view columns.
-func (pt *planTest) expectVerifiedView(src queryStatsSource, view map[string]bool) {
+func (pt *planTest) expectVerifiedView(src statsView, view map[string]bool) {
 	version := "1.11"
-	if src.name == queryStatsSourcePgStatMonitor {
+	if src.name == extPgStatMonitor {
 		version = "2.4"
 	}
 	pt.expectProvider(src, planProviderExtensionOID, planProviderViewOID, true, version)

@@ -84,16 +84,16 @@ func (r *Router) openStatementSource(
 	if resp != nil {
 		return nil, resp
 	}
-	view, err := statsViewColumns(ctx, tx, locked.viewOID)
+	view, err := viewAttributeNames(ctx, tx, locked.viewOID)
 	if err != nil {
 		return nil, timeout.queryError(ctx, err, "reading statistics view columns")
 	}
-	src := locked.queryStatsSource
-	available, err := availableTopQueriesColumns(src, view)
+	src := locked.statsView
+	available, err := availableColumns(src, view)
 	if err != nil {
 		return nil, funcapi.UnavailableResponse(err.Error())
 	}
-	cols := slices.DeleteFunc(available, func(col pgColumn) bool {
+	cols := slices.DeleteFunc(available, func(col statementColumn) bool {
 		return !slices.Contains(planSourceColumns, col.Name)
 	})
 	if len(cols) != len(planSourceColumns) {
@@ -102,12 +102,12 @@ func (r *Router) openStatementSource(
 
 	// Target verification uses private catalog identities independently of the public Top Queries row ID.
 	cols = append(cols,
-		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "roleOID"}, agg: aggKey, src: "userid"},
-		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "databaseOID"}, agg: aggCatalog, expr: "d.oid"},
-		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "startupName"}, agg: aggCatalog, expr: databaseStartupBytesSQL},
+		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "roleOID"}, agg: aggKey, src: "userid"},
+		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "databaseOID"}, agg: aggCatalog, expr: "d.oid"},
+		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "startupName"}, agg: aggCatalog, expr: databaseStartupBytesSQL},
 		// Plan capture looks statements up by the pg_stat_statements identity its charts use.
-		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "statementDBID"}, agg: aggKey, src: "dbid"},
-		pgColumn{ColumnMeta: funcapi.ColumnMeta{Name: "queryID"}, agg: aggKey, src: "queryid"},
+		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "statementDBID"}, agg: aggKey, src: "dbid"},
+		statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "queryID"}, agg: aggKey, src: "queryid"},
 	)
 	source := &statementSource{
 		tx:      tx,
@@ -118,7 +118,7 @@ func (r *Router) openStatementSource(
 	// pg_stat_monitor returns the recorded bytes in the listing database without transcoding them.
 	unsupportedEncoding := "d.encoding = pg_catalog.pg_char_to_encoding('SQL_ASCII')"
 	var filters []string
-	if src.name == queryStatsSourcePgStatMonitor {
+	if src.name == extPgStatMonitor {
 		if !view["dbid"] || !view["queryid"] || !view["cmd_type"] {
 			return nil, funcapi.UnavailableResponse("Query Plan requires dbid, queryid and cmd_type in the pg_stat_monitor view")
 		}
@@ -131,7 +131,7 @@ func (r *Router) openStatementSource(
 		source.maxTextLen = limit
 		unsupportedEncoding = "d.encoding <> pg_catalog.pg_char_to_encoding(pg_catalog.current_setting('server_encoding'))"
 	}
-	cols = append(cols, pgColumn{
+	cols = append(cols, statementColumn{
 		ColumnMeta: funcapi.ColumnMeta{Name: "unsupportedEncoding"},
 		agg:        aggCatalog,
 		expr:       "CASE WHEN " + unsupportedEncoding + " THEN pg_catalog.pg_encoding_to_char(d.encoding) END",

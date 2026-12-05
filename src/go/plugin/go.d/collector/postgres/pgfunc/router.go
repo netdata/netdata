@@ -21,9 +21,9 @@ type Router struct {
 	// Detection results live for the job runtime. The lock is never held across a query, so a request
 	// waiting for the pool keeps honoring its own deadline; concurrent first calls may probe twice.
 	mu            sync.RWMutex
-	serverVersion int                                      // 0 until detected
-	statsSource   queryStatsSource                         // positive results only
-	statsColumns  map[queryStatsSourceName]map[string]bool // view columns per detected source
+	serverVersion int                                // 0 until detected
+	statsSource   statsView                          // positive results only
+	statsColumns  map[statsExtension]map[string]bool // view columns per detected source
 
 	handlers map[string]funcapi.MethodHandler
 }
@@ -32,7 +32,7 @@ func NewRouter(deps Deps, cfg Config) *Router {
 	r := &Router{
 		deps:         deps,
 		cfg:          cfg,
-		statsColumns: make(map[queryStatsSourceName]map[string]bool),
+		statsColumns: make(map[statsExtension]map[string]bool),
 		handlers:     make(map[string]funcapi.MethodHandler),
 	}
 	r.handlers[topQueriesMethodID] = newFuncTopQueries(r)
@@ -50,11 +50,11 @@ var _ funcapi.RawMethodHandler = (*Router)(nil)
 func (r *Router) MethodTimeout(method string) time.Duration {
 	switch method {
 	case topQueriesMethodID:
-		return r.cfg.topQueriesTimeout().value
+		return r.cfg.topQueriesTimeout().duration
 	case runningQueriesMethodID:
-		return r.cfg.runningQueriesTimeout().value
+		return r.cfg.jobTimeout().duration
 	case queryPlanMethodID:
-		return r.cfg.queryPlanTimeout().value
+		return r.cfg.queryPlanTimeout().duration
 	}
 	return 0
 }

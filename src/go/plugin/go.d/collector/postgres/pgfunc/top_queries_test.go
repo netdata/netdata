@@ -18,13 +18,13 @@ import (
 )
 
 func TestResolveSortColumn(t *testing.T) {
-	pgsm, err := availableTopQueriesColumns(pgsmSource, pgsmColumns24)
+	pgsm, err := availableColumns(pgsmSource, pgsmColumns24)
 	require.NoError(t, err)
-	pgss, err := availableTopQueriesColumns(pgssSource, pgssColumns17)
+	pgss, err := availableColumns(pgssSource, pgssColumns17)
 	require.NoError(t, err)
 
 	tests := map[string]struct {
-		cols      []pgColumn
+		cols      []statementColumn
 		requested string
 		want      string
 	}{
@@ -44,7 +44,7 @@ func TestResolveSortColumn(t *testing.T) {
 
 func TestFuncTopQueries_Handle(t *testing.T) {
 	r, mock := newMockRouter(t)
-	cols, err := availableTopQueriesColumns(pgssSource, pgssColumns111)
+	cols, err := availableColumns(pgssSource, pgssColumns111)
 	require.NoError(t, err)
 
 	names := make([]string, len(cols))
@@ -103,7 +103,7 @@ func TestFuncTopQueries_Handle(t *testing.T) {
 }
 
 func TestFuncTopQueries_DetectsAgain(t *testing.T) {
-	cols, err := availableTopQueriesColumns(pgssSource, pgssColumns111)
+	cols, err := availableColumns(pgssSource, pgssColumns111)
 	require.NoError(t, err)
 	names := make([]string, len(cols))
 	for i, col := range cols {
@@ -220,7 +220,7 @@ func TestFunctions_TopQueriesNoExtension(t *testing.T) {
 	r, mock := newMockRouter(t)
 	// MethodParams falls back to the declared options. Handle checks again and reports what to install.
 	for range 2 {
-		expectStatsSource(mock, queryStatsSource{})
+		expectStatsSource(mock, statsView{})
 	}
 
 	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
@@ -242,7 +242,7 @@ func TestFunctions_TopQueriesParamsDetectedFirst(t *testing.T) {
 		}
 		return options
 	}
-	cols, err := availableTopQueriesColumns(pgssSource, pgssColumns111)
+	cols, err := availableColumns(pgssSource, pgssColumns111)
 	require.NoError(t, err)
 	names := make([]string, len(cols))
 	for i, col := range cols {
@@ -268,7 +268,7 @@ func TestFunctions_TopQueriesParamsDetectedFirst(t *testing.T) {
 }
 
 func TestFunctions_TopQueriesInfoDoesNotKeepAnUnreadableView(t *testing.T) {
-	cols, err := availableTopQueriesColumns(pgssSource, pgssColumns111)
+	cols, err := availableColumns(pgssSource, pgssColumns111)
 	require.NoError(t, err)
 	names := make([]string, len(cols))
 	for i, col := range cols {

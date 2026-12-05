@@ -23,7 +23,7 @@ import (
 func targetRoleCalls(version int, widen bool, roleOID string) []planCall {
 	return []planCall{
 		{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
-		{kind: "simple", sql: planClientEncodingSQL},
+		{kind: "simple", sql: utf8ClientEncodingSQL},
 		{kind: "row", sql: planStartupSQL},
 		{kind: "simple", sql: catalogSearchPathSQL},
 		{kind: "row", sql: targetRoleSQL(version, widen), args: []string{roleOID}},
@@ -183,7 +183,7 @@ func TestFuncQueryPlan_TargetDatabaseMismatch(t *testing.T) {
 			assert.Empty(t, resp.Data)
 			assert.Equal(t, []planCall{
 				{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
-				{kind: "simple", sql: planClientEncodingSQL},
+				{kind: "simple", sql: utf8ClientEncodingSQL},
 				{kind: "row", sql: planStartupSQL},
 			}, pt.conn.calls)
 			assert.True(t, pt.conn.closed)
@@ -213,7 +213,7 @@ func TestFuncQueryPlan_TargetDatabaseReadError(t *testing.T) {
 			}
 			assert.Equal(t, []planCall{
 				{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
-				{kind: "simple", sql: planClientEncodingSQL},
+				{kind: "simple", sql: utf8ClientEncodingSQL},
 				{kind: "row", sql: planStartupSQL},
 			}, pt.conn.calls)
 			assert.True(t, pt.conn.closed)

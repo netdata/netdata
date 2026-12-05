@@ -87,7 +87,7 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 	}
 
 	timeout := f.router.cfg.queryPlanTimeout()
-	ctx, cancel := context.WithTimeout(ctx, timeout.value)
+	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
 	defer cancel()
 
 	selection, resp := f.readPlanSelection(ctx, timeout, req.Info, rowID, choice)

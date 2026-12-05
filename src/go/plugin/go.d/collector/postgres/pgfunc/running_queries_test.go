@@ -32,7 +32,7 @@ func TestRunningQueriesColumns_HasValidMetadata(t *testing.T) {
 		assert.NotEmpty(t, col.Name, "column must have Name")
 		assert.NotEmpty(t, col.Tooltip, "column %s must have Tooltip", col.Name)
 		assert.NotEqual(t, funcapi.FieldTypeNone, col.Type, "column %s must have Type", col.Name)
-		assert.NotEmpty(t, col.DBColumn, "column %s must have DBColumn", col.Name)
+		assert.NotEmpty(t, col.sqlExpr, "column %s must have sqlExpr", col.Name)
 
 		if col.Type == funcapi.FieldTypeDuration {
 			assert.NotEmpty(t, col.Units, "duration column %s must have Units", col.Name)
