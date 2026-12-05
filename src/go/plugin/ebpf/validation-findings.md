@@ -169,7 +169,21 @@ On `5ab0c7a820` in #25234, the reader returned all six large replies and their s
 
 For each of the six 3,437-byte replies, the offline comparison placed disjoint pieces of the captured payload in the production queue, then passed the last out-of-order piece and the missing in-sequence data through the TCP reader. In the overlap cases, two adjacent pieces shared eight bytes. Every queued piece contributed new bytes. The other exchanges used their original packets. We sampled through the five-second timeout deadline and checked each row's question, client port, response code and timeout status. There were no duplicate rows or pending questions at the end of any run.
 
-Both saved Debian captures also ran unchanged against this reader. Each returned 26/26 successful replies with a peak queue depth of zero. The controlled full queue drained when the next in-sequence bytes arrived. Neither capture supplied an instance of a further out-of-order range needing admission to an already full queue, so the row outcome for that case remains unmeasured. [TCP reader](internal/dns/tcp.go) · [Overlap review thread](https://github.com/netdata/netdata/pull/25234#discussion_r4805234950)
+Both saved Debian captures also ran unchanged against this reader. Each returned 26/26 successful replies with a peak queue depth of zero. In the controlled depth-64 test, the next in-sequence bytes drained the queue.
+
+#### Another out-of-order range arrives at capacity
+
+On the same revision (`5ab0c7a820`), a unit check offered the TCP reader an out-of-order range with a new start position. With 63 occupied slots, the reader retained it in the last slot. With all 64 occupied, the reader discarded it and kept every existing entry. [TCP reader](internal/dns/tcp.go) · [Overlap review thread](https://github.com/netdata/netdata/pull/25234#discussion_r4805234950)
+
+A separate offline replay measured what happens when the collector lacks bytes from a large reply. Both saved Debian captures gave the same counts below. The client had verified all 26 responses in each capture, including each small reply on the same connection as its preceding large reply.
+
+| Bytes available to the reader | Large replies | Same-connection follow-ups | Other replies | Missing rows after deadline |
+| --- | ---: | ---: | ---: | ---: |
+| Original capture | 6 OK | 6 OK | 14 OK | 0 |
+| Gap persisted through both deadlines | 6 timed out | 6 timed out | 14 OK | 0 |
+| Gap filled after the follow-up reply arrived, before either deadline | 6 OK | 6 OK | 14 OK | 0 |
+
+With the gap still open, the reader could not decode either reply. Each question first appeared as a timeout row exactly five seconds after its own request. All 12 were false timeouts against the client records. Filling the gap in time let the reader decode both replies exactly once. No run produced duplicate rows or left questions pending. Queue occupancy was controlled in the unit check. The replay used the saved traffic to measure the effect of missing or recovered bytes. [DNS tracker](internal/dns/tracker.go)
 
 ## Earlier kernel checks that changed the implementation
 
