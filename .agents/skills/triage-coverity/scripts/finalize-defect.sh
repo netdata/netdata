@@ -86,9 +86,10 @@ tables=("raw/${SCOPE}-all.json" "raw/outstanding-all.json" "raw/all-in-project-a
 for t in "${tables[@]}"; do
     f="${audit}/${t}"
     if [[ -f "${f}" && -r "${f}" ]]; then
+        # Use the result only if the whole table parses.
         impact="$(jq -r --argjson cid "${CID}" \
             'first(.[] | select(.cid==$cid) | .displayImpact | select(. != null and . != "")) // empty' \
-            "${f}" 2>/dev/null || true)"
+            "${f}" 2>/dev/null)" || impact=""
         [[ -n "${impact}" ]] && break
     fi
 done
