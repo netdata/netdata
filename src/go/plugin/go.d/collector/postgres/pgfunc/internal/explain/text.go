@@ -18,11 +18,11 @@ var (
 	textPlanHeader = regexp.MustCompile(`^(?:InitPlan|SubPlan) \d+\b|^CTE `)
 )
 
-// Scan nodes whose object after "on" is not a relation.
+// Scan nodes whose object after "on" is not a relation, besides the ones textPlanTarget reads before it consults this
+// list.
 var textPlanNonRelationScans = map[string]bool{
-	"Function Scan": true, "Table Function Scan": true, "Values Scan": true, "CTE Scan": true,
-	"Named Tuplestore Scan": true, "WorkTable Scan": true, "Subquery Scan": true, "Custom Scan": true,
-	"Result": true,
+	"Table Function Scan": true, "CTE Scan": true, "Named Tuplestore Scan": true, "WorkTable Scan": true,
+	"Custom Scan": true,
 }
 
 // Data-modifying nodes print the target relation after "on". The "Foreign" nodes are foreign scans that modify the
