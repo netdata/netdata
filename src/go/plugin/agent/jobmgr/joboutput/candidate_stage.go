@@ -1025,8 +1025,9 @@ func (pjc *preparedJobCandidate) publish(result stagedJobResult) {
 
 // inspect validates a completed candidate without transferring ownership. A
 // retained result can have been cut by a later preflight or invalidated by a
-// Store change or vnode removal while it waited for its predecessor to release
-// the runtime. Ordinary vnode edits remain valid and catch up after attachment.
+// Store change, or by a vnode edit that removed, replaced or reshared its
+// vnode, while it waited for its predecessor to release the runtime. Other
+// vnode edits leave it valid; it catches up after attachment.
 func (pjc *preparedJobCandidate) inspect() (stagedJobResult, error) {
 	if pjc == nil {
 		return stagedJobResult{}, errors.New("job output: nil candidate stage")
@@ -1044,8 +1045,7 @@ func (pjc *preparedJobCandidate) inspect() (stagedJobResult, error) {
 	result := pjc.result
 	pjc.mu.Unlock()
 	if result.err != nil || result.failure != nil {
-		// A standby wait would register the unit the stale vnode resolved.
-		if _, wait := ownershipWaitUnit(result.err); wait && !pjc.vnodeIsCurrent() {
+		if result.resolvedOwnership() && !pjc.vnodeIsCurrent() {
 			return stagedJobResult{}, staleVnodeError()
 		}
 		return result, result.err
@@ -1071,6 +1071,18 @@ func (pjc *preparedJobCandidate) inspect() (stagedJobResult, error) {
 		return stagedJobResult{}, staleVnodeError()
 	}
 	return result, validateStoreSnapshot(result.storeSnapshot)
+}
+
+// resolvedOwnership reports whether a result that installs nothing carries
+// what its build resolved about the job's sharing: a standby wait registers
+// its unit, and the claim of a failed constructed job keeps its unit and
+// node. Like an installation, such a result is applied only while the vnode
+// it was built with is current.
+func (r stagedJobResult) resolvedOwnership() bool {
+	if _, wait := ownershipWaitUnit(r.err); wait {
+		return true
+	}
+	return r.failure != nil && r.failure.built
 }
 
 // vnodeIsCurrent reports whether the configured vnode the candidate was built

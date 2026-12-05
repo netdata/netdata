@@ -134,6 +134,34 @@ func TestOwnershipNodeVnodeEditDuringBuild(t *testing.T) {
 	require.False(t, h.consumer.isCollecting(gateJobID))
 }
 
+func TestOwnershipNodeVnodeEditDuringFailingBuild(t *testing.T) {
+	h := newGateHarness(t)
+	code, _ := h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, `{"name":"`+gateUnitName+`"}`))
+	require.Equal(t, 202, code)
+	h.consumer.grant(gateUnitID)
+	entered, release := h.probe.holdInit()
+	defer release()
+	payload := `{"update_every":1,"vnode":"db","autodetection_retry":1,"option_str":"` + unreachableOption + `"}`
+	require.Equal(t, 202, h.command([]string{"go.d:collector:test", "add", "job"}, payload))
+	h.submit([]string{gateExternal, "enable"}, "")
+	gateReached(t, entered)
+
+	// The vnode stops being shared while the shared build runs Init, and the
+	// build then fails its Check. The failure would keep the unit of the old
+	// vnode registered until the automatic retry; instead the job builds
+	// again at once and fails under the unshared vnode, with no registration.
+	code, _ = h.vnodeCommand("db", dyncfg.CommandUpdate, vnodePayload(nodeGUIDA, ""))
+	require.Equal(t, 202, code)
+	release()
+	require.Eventually(t, func() bool { return h.probe.inits.Load() == 2 }, 5*time.Second, time.Millisecond,
+		"the failure of the build with the old vnode was committed")
+	h.waitGraph(dyncfg.StatusFailed)
+	require.Eventually(t, func() bool { _, ok := h.consumer.registered(gateJobID); return !ok }, 5*time.Second,
+		time.Millisecond, "the failed job keeps the unit of the old vnode")
+	h.waitNodeHeld(gateJobID, true)
+	h.claimsAgree()
+}
+
 func TestOwnershipNodeVnodeEditWhilePredecessorStops(t *testing.T) {
 	h := newGateHarness(t)
 	code, _ := h.vnodeCommand("db", dyncfg.CommandAdd, vnodePayload(nodeGUIDA, ""))
