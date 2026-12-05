@@ -1,0 +1,180 @@
+{
+  "schema_version": 1,
+  "scope": "Stage-3 ordinary-clock raw-selector SUM/AVG grouped reductions on the shared streaming evaluator; finite private qualification, not production cutover or stage-3 exit.",
+  "implementation": {
+    "source_commit": "fb2df384a0e22589c3e6511b9686fa152473e404",
+    "source_commits": [
+      "1d96f3e0ed9b8d497b42dc84106a2a9c87260327",
+      "cf6f9360dd4dcab95aa5832214c1ff8fba263e61",
+      "fb2df384a0e22589c3e6511b9686fa152473e404"
+    ],
+    "signature": "G",
+    "source_files": 885,
+    "source_archive_sha256": "3acd54a05a6dcb4119efbe5dd7230141563234810fb2506f4a1ef8b71750b004",
+    "source_manifest_sha256": "4d8d612a6b9377772762a880d55dc34fea3137e08de98f41cb28a47141862faa",
+    "build_receipt_sha256": "e581a45b90eebd773f368b4d25328f646cfc72245446019b2d449e7f96e12f47",
+    "reference_commit": "5241a27fe3c6983549fccc32f6e65917408c63cd"
+  },
+  "binaries": {
+    "query_fixture_release_sha256": "a43830d5e814076496b13375c2fba463c0e8933cb5a81f593cebd7249a7474ba",
+    "query_fixture_release_min_sha256": "fe5a226cc683386159acf8a36a1d3acd9a79a4777420af9c918154376ff6dd6b",
+    "abi_release_sha256": "229d8f64b049ce3177285b4cded1ee850a031d43c1e21cf5e418d2d938e5db3d",
+    "abi_release_min_sha256": "fcc5f4c2ef040d91563828608145db26d126cdb92d371413c361f256d9ea7cc8",
+    "native_archive_sha256": "bb6f73a8f56346caeb2043f364b1ca4b46354b043db762ef0f0b69f02e718d23"
+  },
+  "design": {
+    "scheduler": "The existing tick-major grouped scheduler and ordinal fault arbiter are retained. Raw members advance one aligned lookup and become reducible only after every member examines that tick.",
+    "selection": "The existing instant_select body is shared. A resumed member retains its typed projected predecessor, last physical sample time and sample-stop-versus-EOF state. The cursor retains the unread page suffix as the future candidate.",
+    "thin_lookback": "A sample-stopped continuation whose lower bound passes the physical predecessor clears that predecessor and performs the required forward Seek before Next. EOF continuations add no Seek.",
+    "pending": "Raw pending entries own the complete typed resume state. Reduction borrows the value and returns the state to its member. Fault drain first restores one unconsumed pending state, then visits every remaining tick without ready, sink output or new pending rows.",
+    "grouping": "Raw input retains all labels until the shared aggregate group hash/keep-name projection, including explicit __name__, __type__ and __unit__ grouping and without forms.",
+    "excluded": "Fixed @, offsets, maps, subqueries, nested aggregates, a second scheduler, M-by-G membership, series-by-time caches and new provider APIs remain outside this tranche."
+  },
+  "unit_qualification": {
+    "tests_per_profile": 1276,
+    "passed_per_profile": 1274,
+    "failed_per_profile": 0,
+    "ignored_per_profile": 2,
+    "profiles": ["release", "release-min"],
+    "focused_raw_tests": 8,
+    "release_log_sha256": "1eb4984d0766e426a9e401d3882f0569c011f1fe65656ff26ab39235bf5d5556",
+    "release_min_log_sha256": "c37cf10207c851230e7db9ba904ab1e9b6fcb7399dce4bfb6c24e9545cc5ea72"
+  },
+  "whole_panel": {
+    "cells": 12,
+    "profiles": ["release", "release-min"],
+    "page_sizes": [1, 17, 1024],
+    "streaming_completed_per_cell": 13830,
+    "streaming_passed_per_cell": 13830,
+    "streaming_open_per_cell": 7612,
+    "frozen_completed_and_passed_per_cell": 21442,
+    "added_per_streaming_cell": 142,
+    "previously_completed_records_identical": 210780,
+    "dispositions_compared": 257304,
+    "lost": 0,
+    "semantic_failures": 0,
+    "bit_differences": 0,
+    "raw_panel_sha256": "92cda9b8fee0c0d7e764078c3a61487b98ae4305a1b5f497cfedc6e19e1b2407",
+    "coverage_sha256": "f3e4a3c1b8c6ed1d216d7cf87a811fefa95683c31f56b66dbf4acf4597b7ed87"
+  },
+  "tranche_identity": {
+    "ids_sha256": "3fb7b8e0223bfe33b964623e0981f2147e86c961a1c747f7c595d750ef920828",
+    "certificate_sha256": "21bd5137adc4db06efea45d7892a0fd5c4d9016e55b3cc5c0c2d10db99f253e3",
+    "instant": 69,
+    "range": 73,
+    "without": 4,
+    "typed_results": 38,
+    "fixed_at": 0
+  },
+  "directed_fault_order": {
+    "go_cases": 66,
+    "wire_executions": 792,
+    "receipt_sha256": "a47c32d0e8a387446ae1f0b3b694a27052fae4043d5814d7405b05521395ee53",
+    "summary_sha256": "04fea7dfe23fcd9a337b6233706095eefbef83399e45ef5176668af3fdbe2330",
+    "raw_streaming_differences": 0,
+    "streaming_exact_per_cell": 53,
+    "streaming_intentional_scope_per_cell": 11,
+    "streaming_registered_direct_clock_differences_per_cell": 2,
+    "total_retained_differences": 48
+  },
+  "public_abi": {
+    "requests": 48,
+    "executions": 576,
+    "checks_failed": 0,
+    "raw_observations": 96,
+    "raw_error_and_logical_mismatches": 0,
+    "retained_observations": 480,
+    "retained_status_message_logical_changes": 0,
+    "physical_read_equal": 54,
+    "physical_read_different": 6,
+    "receipt_sha256": "974d230be9f08c0985e0c51f6796096b962c459d2a2040f74c75bf68a4d53b1d",
+    "summary_sha256": "645d55e57733d1ef1ff0a6f3a97e9f6730f8b25748d7734a387788edb19403d3",
+    "scope": "Raw ordinary, ordinal and modeled-open error text and logical totals match Go. Sink and cancellation retain their public-C control models; physical read counts remain separately classified."
+  },
+  "standing_identity": {
+    "requests": 124,
+    "groups": 11,
+    "runs": 12,
+    "passed": true,
+    "summary_sha256": "d70ed7360127fa1c22fcd23eeebf0f73bec02ee0b4caf774b1945a5ae3308d0b"
+  },
+  "embedding": {
+    "native_embedding": "pass",
+    "profiles": ["release", "release-min"],
+    "sanitizers": true,
+    "abort_rejection": true,
+    "structures": 58,
+    "callbacks": 17,
+    "shared_constants": 33,
+    "manifest_sha256": "8c1666b530fba932d2426711981c616fcd785232274348ea97011a301d3633c4",
+    "log_sha256": "6244579583e23ca914da86c72f670e1b486d93d5f7328a8df7c90aaaec379e85"
+  },
+  "pending_memory": {
+    "selected_point_bytes": 72,
+    "projected_seed_bytes": 96,
+    "pending_entry_bytes": 104,
+    "float_value_additional_workspace_bytes": 0,
+    "bucketed_native_value_workspace_bytes": 376,
+    "float_pending_roster_2048_bytes": 212992,
+    "native_pending_roster_2048_bytes": 983040,
+    "layout_probe_log_sha256": "1ed5dc783216921d45edc471de4220b95ffea7ce11002cf80402b3fe0f2f65d6",
+    "scope": "Actual AMD64 Rust layout in a separate test-only archived source copy. Native payload uses two positive spans and two buckets; other histogram shapes own different bytes."
+  },
+  "raw_cost": {
+    "report_sha256": "8701e3afd2b61823f8f7ffe8507ee972a9ca11706970600bad74bfb009fa81ff",
+    "exact_comparison_groups": 48,
+    "members": [20, 2048],
+    "group_shapes": ["G=1", "G=M"],
+    "operators": ["sum", "avg"],
+    "value_kinds": ["float", "float_histogram"],
+    "result": "All generated answers match exactly. At 2,048 members, streaming Workspace peak exceeds frozen in every measured raw shape. Process max RSS is lower in some cells and higher in others; it does not erase the owned-memory regression.",
+    "release_page17_examples": [
+      {"kind": "float", "groups": "G=1", "frozen_workspace": 1287346, "streaming_workspace": 2590577, "frozen_max_rss_kib": 16220, "streaming_max_rss_kib": 15324},
+      {"kind": "float", "groups": "G=M", "frozen_workspace": 1818696, "streaming_workspace": 3121498, "frozen_max_rss_kib": 18908, "streaming_max_rss_kib": 18012},
+      {"kind": "float_histogram", "groups": "G=1", "frozen_workspace": 1287346, "streaming_workspace": 3361257, "frozen_max_rss_kib": 19760, "streaming_max_rss_kib": 20700},
+      {"kind": "float_histogram", "groups": "G=M", "frozen_workspace": 2608751, "streaming_workspace": 4759850, "frozen_max_rss_kib": 26972, "streaming_max_rss_kib": 25180}
+    ],
+    "release_min_page17_rss_regressions": "Examples include +32 KiB for float G=M SUM, +216 KiB for native G=1 SUM and +1,856 KiB for native G=M SUM.",
+    "stage_gate": "The stage-exit owned/RSS ceiling is not claimed. Stage 3 remains open for memory attribution and correction."
+  },
+  "wide_extent_batching": {
+    "report_sha256": "264040c7184aab412c731e9c07995463b5f37317327b5d94f4b7927db0ec3496",
+    "agent_sha256": "23f69c4c6f8612c08edef18b804d7da42ad7ca8daab7322c8c5f543f4888e0d5",
+    "c_source_commit": "14f2ad150dd5aa0050cd0479a3e96f9d699c9a54",
+    "query": "Four-tick exact-name last_over_time over the copied 2,048-series store; both evaluators returned the same 8,192 values.",
+    "before": {"streaming_extents": 2048, "frozen_extents": 20, "streaming_first_cpu_ms": 1368.974, "frozen_first_cpu_ms": 208.947, "streaming_first_wall_ms": 1372.332, "frozen_first_wall_ms": 208.684},
+    "after": {"streaming_extents": 2048, "frozen_extents": 20, "streaming_first_cpu_ms": 1978.286, "frozen_first_cpu_ms": 436.760, "streaming_first_wall_ms": 3650.875, "frozen_first_wall_ms": 598.639, "streaming_repeat_cpu_ms": 283.208, "frozen_repeat_cpu_ms": 302.487, "streaming_repeat_wall_ms": 334.077, "frozen_repeat_wall_ms": 339.743},
+    "os_read_bytes": 0,
+    "cpu_pressure_avg10_percent": [44.12, 45.39],
+    "disposition": "The acquisition gap remains. Absolute after timings come from a loaded shared host and are not a latency score or direct before/after speed claim."
+  },
+  "review": {
+    "independent_source_review": true,
+    "corrected_findings": [
+      "post-EOF resume could issue an unnecessary seek",
+      "raw failure drain skipped intermediate ticks and could lose its pending predecessor",
+      "raw metadata was projected before explicit grouping",
+      "sample-stopped resume lost the physical position required for thin-lookback Seek"
+    ],
+    "remaining_correctness_blockers": 0
+  },
+  "limitations": [
+    "Finite generated and pinned corpora do not prove arbitrary-input equivalence.",
+    "Only the private streaming evaluator is admitted; no production default, rollout or public provider contract changes.",
+    "Fixed @ and the two directed direct-clock differences remain with stage 4; other open forms retain their stage owners.",
+    "The raw high-cardinality owned-memory regression and wide extent acquisition gap prevent a stage-3 exit claim.",
+    "Synthetic fixture timings and copied-store observations do not establish live production throughput, concurrent behavior or universal RSS bounds."
+  ],
+  "artifacts": {
+    "build": ".tmp/stage3-raw-groups-qualified-QNWQZxX1/final/build.json",
+    "panel": ".tmp/stage3-raw-groups-qualified-QNWQZxX1/panels/raw-panel.json",
+    "coverage": ".tmp/stage3-raw-groups-qualified-QNWQZxX1/panels/coverage.json",
+    "gained_ids": ".tmp/stage3-raw-groups-qualified-QNWQZxX1/gained-ids.json",
+    "fault_order": ".tmp/stage3-raw-groups-qualified-QNWQZxX1/order-summary.json",
+    "abi": ".tmp/stage3-raw-groups-qualified-QNWQZxX1/abi2/raw-abi-summary.json",
+    "identity": ".tmp/stage3-raw-groups-qualified-QNWQZxX1/identity/streaming-identity-kh9c6j4_/summary.json",
+    "raw_cost": ".tmp/stage3-raw-groups-qualified-QNWQZxX1/raw-cost-second/report.json",
+    "layout_probe": ".tmp/stage3-raw-groups-qualified-QNWQZxX1/layout-probe.log",
+    "extent_batching": ".tmp/stage3-raw-groups-qualified-QNWQZxX1/extent-after-fourth/report.json"
+  }
+}

@@ -13086,3 +13086,39 @@ reduce raw sample or backing reads; retain standalone timing controls and the se
 See [LABEL_COMPARISON.md](LABEL_COMPARISON.md) for entry/chunk interruption, unchanged byte-work accounting,
 actual deadline-enabled C consumers and paired whole-query timings. Keep deadline modes and slow optional-backing
 fallbacks explicit; removing duplicate clock observations does not reduce accounted sample work.
+
+## Resumable grouped raw selectors
+
+Ordinary-clock direct raw-selector `sum` and `avg` use the existing tick-major grouped scheduler for `by`, `without`,
+instant and range requests. Fixed `@`, offsets, maps, subqueries and nested aggregates remain with their existing
+owners. Raw labels stay intact until the shared aggregate grouping projection; explicit `__name__`, `__type__` and
+`__unit__` keys therefore participate before name removal.
+
+The same `instant_select` body drives whole schedules and grouped one-tick resume. A raw member retains one typed
+projected predecessor plus its physical pause state; the cursor retains the unread page suffix as the future candidate.
+A sample-stopped thin-lookback continuation performs its required Seek before Next, while EOF continuation adds no
+seek. Pending entries carry the complete typed state and return it to the member after reduction. Before fault drain,
+restore one unconsumed pending state, then visit every remaining aligned tick without `ready`, output or new pending rows.
+
+[Qualification](streaming-raw-groups-qualification.json) binds signed source `fb2df384a0` and both optimized binary
+profiles. Evidence includes:
+
+- Both full optimized ledgers: **1,274 passed, zero failed, two ignored** per profile.
+- Twelve whole panels at pages 1/17/1024: **13,830 passed** per streaming cell, exactly **+142**, with **210,780**
+  previous records identical and zero losses, semantic failures or bit differences. The gained IDs comprise 69 instant,
+  73 range, four `without` and 38 typed results; none uses fixed `@`.
+- The 66-case directed Go/wire cohort: 792 executions, zero streaming raw-group differences, and only the registered
+  direct-clock controls left for stage 4.
+- Forty-eight public ABI requests in 576 executions: zero failed checks, zero raw error/logical mismatches and zero
+  changes to the 480 retained status/message/logical observations. Physical-read differences remain separately classified.
+- The 124-request standing identity cohort in all twelve configurations, plus both-profile C/C++ embedding, caller
+  sanitizers and panic-abort rejection.
+
+The pending layout is 104 bytes per entry. A float owns no additional Workspace value payload; the measured native
+example with two positive spans and two buckets owns 376 bytes. Retained pending storage at 2,048 members is therefore
+212,992 bytes for floats and 983,040 bytes for that native shape. These are entry/value bytes, not total query memory.
+
+High-cardinality cost remains a stage-3 blocker. At 2,048 members, raw streaming Workspace exceeds frozen at G=1 and
+G=M for floats and native histograms; process max RSS is lower in some cells and higher in others. The copied-store
+wide extent row still expands 2,048 extents on streaming versus 20 on frozen with zero cached OS reads. Do not claim
+stage exit, a memory ceiling or a production latency result from the correctness panel.

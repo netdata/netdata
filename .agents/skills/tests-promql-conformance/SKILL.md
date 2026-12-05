@@ -527,3 +527,9 @@ Before linking a standalone C consumer, explicitly build `--lib` and bind the re
 source inventory. A `--bin` build may update dependency artifacts while leaving the top-level static archive
 stale; matching a previously recorded archive hash does not establish current-source provenance. The affected
 historical Count consumers and their replacement are documented in `COUNT_SET_DISCOVERY.md`.
+
+Resumable grouped raw-selector SUM/AVG follows
+`src/crates/promql-engine/tests/promql-conformance/README.md#resumable-grouped-raw-selectors`: preserve the typed
+predecessor and physical pause state, thin-lookback Seek-before-Next, complete state through reduction/fault drain,
+and raw labels until aggregate projection. Measure pending and 2,048-member memory separately from RSS; correctness
+coverage does not close the registered owned-memory or wide-acquisition cost gates.
