@@ -1037,20 +1037,21 @@ or declared against declared.
   linear in the number of jobs (`BenchmarkNodeRuleUnsharedVnodeJobs`).
 - **First holder keeps the node.** Members load equal configuration files in the same order; DynCfg jobs added in a
   different order on different members can be refused on different sides, and the message makes that visible.
-- **Where it is checked.** Before the standby commit and before the deciding read of an installation. A job that
-  breaks the rule is not admitted: its activation waits on its `ownership` dependency, accepted, with a warning
-  naming the other job, and wakes when a holding changes or a vnode commits. The refused job keeps its unit held
-  while it waits; only its node is dropped, which wakes the jobs refused on that node. A refusal resolves nothing, so
-  a refused changed configuration leaves the claim dormant, as any changed configuration that has not resolved does. Interactive UPDATE and RESTART also
-  check their preflight and reply `400` naming the other job. ENABLE keeps its contract: it accepts enabled intent,
-  and the activation waits.
-- **Vnode edits.** A vnode `add` or `update` that would make its jobs break the rule is rejected with `400`. A
-  committed edit that changes the vnode's sharing, unit or GUID while it is shared on either side rebuilds its jobs:
-  the gate queues an ownership check of each installed job of the vnode, which stops it and re-arms activation; a
-  standby job wakes on its `vnode` dependency; a build that started before the edit is neither installed nor parked
-  in standby, so it never registers the old unit or GUID (`vnodeCurrent`). Until its check runs, an installed job already follows the edit through the live vnode path, so
-  it can write briefly under the new GUID before it stops. The rebuilt job registers the vnode's new GUID as its
-  `NodeID`, also when its unit keeps a manual name. Edits of an unshared vnode rebuild nothing.
+- **Where it is checked.** Before the standby commit and before the deciding read of an installation. A job that breaks
+  the rule is not admitted: its activation waits on its `ownership` dependency, accepted, with a warning naming the
+  other job, and wakes when a holding changes or a vnode commits. The refused job keeps its unit held while it waits;
+  only its node is dropped, which wakes the jobs refused on that node. A refusal resolves nothing, so a refused changed
+  configuration leaves the claim dormant, as any changed configuration that has not resolved does. Interactive UPDATE
+  and RESTART also check their preflight and reply `400` naming the other job. ENABLE keeps its contract: it accepts
+  enabled intent, and the activation waits.
+- **Vnode edits.** A vnode `add` or `update` that would make its jobs break the rule is rejected with `400`. A committed
+  edit that changes the vnode's sharing, unit or GUID while it is shared on either side rebuilds its jobs: the gate
+  queues an ownership check of each installed job of the vnode, which stops it and re-arms activation; a standby job
+  wakes on its `vnode` dependency; a build that started before the edit is neither installed nor parked in standby, so
+  it never registers the old unit or GUID (`vnodeCurrent`). Until its check runs, an installed job already follows the
+  edit through the live vnode path, so it can write briefly under the new GUID before it stops. The rebuilt job
+  registers the vnode's new GUID as its `NodeID`, also when its unit keeps a manual name. Edits of an unshared vnode
+  rebuild nothing.
 - **Across plugins.** The rule is per plugin. Jobs of one node in two plugins of one member get the same answer from
   the provider; a node shared in one plugin and unshared in another is not detected.
 
