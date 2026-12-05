@@ -33,7 +33,7 @@ type viewStatement struct {
 	command      string           // safe leading keyword for a selector label
 	planSQL      string           // checked complete SQL, with the trailing separator removed
 	squashedList bool
-	refusal      string // text, database or provenance refusal, independent of the role preview
+	refusal      string // text, database, provenance or missing-role refusal, independent of the role preview
 	// recordedPlans counts the plan IDs the provider recorded for the statement, 0 when its text is unavailable.
 	recordedPlans int64
 	identity      CaptureStatement

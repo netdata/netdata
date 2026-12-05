@@ -17,9 +17,9 @@ import (
 
 const topQueriesMethodID = "top-queries"
 
-// statsViewCache holds the statistics view and its columns that Top Queries detected. Detection results live for the
-// job runtime. The lock is never held across a query, so a request waiting for the pool keeps honoring its own
-// deadline; concurrent first calls may probe twice.
+// statsViewCache holds the statistics view and its columns that Top Queries detected. A detection lasts until a request
+// finds the view unreadable or gone. The lock is never held across a query, so a request waiting for the pool keeps
+// honoring its own deadline; concurrent first calls may probe twice.
 type statsViewCache struct {
 	mu      sync.RWMutex
 	view    statsView                          // positive results only
@@ -135,8 +135,9 @@ func newFuncTopQueries(r *Router) *funcTopQueries {
 }
 
 // MethodParams returns the sort options of the installed statistics view, detecting the view on first use within
-// the request's deadline (router.MethodTimeout). When detection fails it returns nil, so the declared options apply:
-// Handle detects again and reports why, at once when the deadline has passed.
+// the request's deadline (router.MethodTimeout). When detection fails it returns nil, so the declared options apply
+// and Handle detects again and reports why. When the deadline has passed, it returns the timeout description, which
+// the controller reports as 504.
 func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.ParamConfig, error) {
 	if f.router.cfg.Functions.TopQueries.Disabled {
 		return nil, fmt.Errorf("top-queries function disabled in configuration")

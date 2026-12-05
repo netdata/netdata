@@ -158,7 +158,7 @@ func TestPgMethods(t *testing.T) {
 	require.True(hasDefault, "should have a default sort option")
 }
 
-// Test that method config sort options have valid column references
+// Every sort option of every method has an ID and a label; Top Queries labels share one prefix.
 func TestPgMethods_SortOptionsHaveLabels(t *testing.T) {
 	methods := Methods()
 
