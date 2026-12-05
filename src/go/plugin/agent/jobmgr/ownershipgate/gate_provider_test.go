@@ -121,3 +121,66 @@ func shortRunDir(t *testing.T) string {
 	t.Cleanup(func() { _ = os.RemoveAll(dir) })
 	return dir
 }
+
+// TestGateProviderLossFlowsPastHeldWarnings runs the gate's own consumer
+// against a provider while every gate warning write is held: renewals go on
+// and a loss reaches the job's lane.
+func TestGateProviderLossFlowsPastHeldWarnings(t *testing.T) {
+	const token = 0x5eed
+	runDir := shortRunDir(t)
+	quiet := logger.New()
+	quiet.Mute()
+
+	provider := ownership.NewMemoryProvider()
+	provider.SetTiming(2*time.Second, time.Second)
+	provider.SetGroups("dc1")
+	server := ownership.NewServer(runDir, token, provider, quiet)
+	served := make(chan error, 1)
+	go func() { served <- server.Run() }()
+	select {
+	case <-server.Listening():
+	case err := <-served:
+		t.Fatalf("provider stopped before listening: %v", err)
+	case <-time.After(10 * time.Second):
+		t.Fatal("provider not listening after 10s")
+	}
+	defer func() { server.Stop(); require.NoError(t, <-served) }()
+
+	writer := newHeldWriter()
+	gate, err := New(Config{
+		PluginName: "go.d",
+		RunDir:     runDir,
+		AuthToken:  token,
+		Log:        logger.NewWithWriter(writer),
+	})
+	require.NoError(t, err)
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() { defer close(done); gate.Run(ctx) }()
+	defer func() { close(writer.release); cancel(); <-done }()
+
+	run := gate.NewRun()
+	checker := &recordingChecker{}
+	run.Bind(checker)
+	run.Wait("warn", unit("warn"))
+	run.Wait("lost", unit("lost"))
+	require.Eventually(t, func() bool {
+		return run.Decide("warn", unit("warn")) && run.Decide("lost", unit("lost"))
+	}, 10*time.Second, 5*time.Millisecond)
+	run.Installed("warn")
+	run.Installed("lost")
+
+	provider.SetVerdict("dc1", "manual:warn", ownership.StatusNoGroup)
+	require.Eventually(t, func() bool {
+		d, ok := gate.consumer.Decision("warn")
+		return ok && d.Answer == ownership.StatusNoGroup
+	}, 10*time.Second, 5*time.Millisecond)
+	provider.SetVerdict("dc1", "manual:lost", ownership.StatusStandby)
+
+	require.Eventually(t, func() bool { return checker.count("lost") > 0 }, 10*time.Second, 5*time.Millisecond,
+		"the loss check was not submitted")
+	calls := provider.Calls()
+	require.Eventually(t, func() bool { return provider.Calls() > calls }, 10*time.Second, 5*time.Millisecond,
+		"renewals stopped")
+	require.Len(t, provider.Leases(), 2)
+}

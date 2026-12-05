@@ -3,6 +3,7 @@
 package ownershipgate
 
 import (
+	"bytes"
 	"context"
 	"maps"
 	"slices"
@@ -10,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
@@ -386,4 +388,119 @@ func TestGateWireUnit(t *testing.T) {
 		Module: "go.d/test",
 		Job:    "a",
 	}, consumer.keys["job"])
+}
+
+// heldWriter blocks every write of an uncoordinated-job warning until it is
+// released, like a stalled log sink.
+type heldWriter struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func newHeldWriter() *heldWriter {
+	return &heldWriter{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+}
+
+func (w *heldWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("collects without coordination")) {
+		w.once.Do(func() { close(w.entered) })
+		<-w.release
+	}
+	return len(p), nil
+}
+
+func (f *fakeConsumer) answer(unitID string, collect bool, answer ownership.Status) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.decisions[unitID] = ownership.Decision{
+		Collect: collect,
+		Answer:  answer,
+	}
+}
+
+// returnsWithin reports whether fn returns within a second.
+func returnsWithin(fn func()) bool {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		fn()
+	}()
+	select {
+	case <-done:
+		return true
+	case <-time.After(time.Second):
+		return false
+	}
+}
+
+func TestGateDiagnosticsDoNotBlockOwnershipChanges(t *testing.T) {
+	tests := map[string]struct {
+		// uncoordinated makes a job collect without coordination.
+		uncoordinated func(t *testing.T, gate *Gate, run *Run, consumer *fakeConsumer)
+		// warns reports whether the gate writes a warning about it.
+		warns bool
+	}{
+		"job registers on an uncoordinated unit": {
+			uncoordinated: func(t *testing.T, gate *Gate, run *Run, consumer *fakeConsumer) {
+				consumer.answer("manual:warn", true, ownership.StatusNoGroup)
+				go run.Wait("warn", unit("warn"))
+			},
+			warns: true,
+		},
+		"registered unit becomes uncoordinated": {
+			uncoordinated: func(t *testing.T, gate *Gate, run *Run, consumer *fakeConsumer) {
+				consumer.set("manual:warn", true)
+				require.True(t, run.Wait("warn", unit("warn")))
+				consumer.answer("manual:warn", true, ownership.StatusNoGroup)
+				gate.OnChange("warn")
+			},
+			// The consumer reports the answer change; the gate's worker writes
+			// nothing.
+			warns: false,
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			consumer := newFakeConsumer()
+			writer := newHeldWriter()
+			gate, err := NewWithConsumer("go.d", consumer, logger.NewWithWriter(writer))
+			require.NoError(t, err)
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan struct{})
+			go func() { defer close(done); gate.Run(ctx) }()
+			defer func() { close(writer.release); cancel(); <-done }()
+			run := gate.NewRun()
+			checker := &recordingChecker{}
+			run.Bind(checker)
+			consumer.set("manual:lost", true)
+			require.True(t, run.Wait("lost", unit("lost")))
+			run.Installed("lost")
+
+			test.uncoordinated(t, gate, run, consumer)
+			if test.warns {
+				select {
+				case <-writer.entered:
+				case <-time.After(5 * time.Second):
+					t.Fatal("the gate wrote no warning")
+				}
+			}
+
+			// A held warning write does not hold back ownership changes.
+			consumer.set("manual:lost", false)
+			require.True(t, returnsWithin(func() { gate.OnChange("lost") }), "the consumer callback blocked")
+			require.Eventually(t, func() bool { return checker.count("lost") > 0 }, 5*time.Second, 5*time.Millisecond,
+				"the loss check was not submitted")
+			if !test.warns {
+				select {
+				case <-writer.entered:
+					t.Fatal("the gate's worker wrote a warning")
+				default:
+				}
+			}
+		})
+	}
 }

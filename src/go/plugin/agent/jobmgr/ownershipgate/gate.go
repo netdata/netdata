@@ -9,6 +9,7 @@ package ownershipgate
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"time"
 
@@ -64,11 +65,15 @@ type Gate struct {
 	now      func() time.Time
 	wake     chan struct{}
 
-	mu     sync.Mutex
-	jobs   map[string]*registration // job ID → registration
-	run    *Run                     // current run
-	notify *subscription            // current run's dependency subscription
-	dirty  map[string]struct{}      // job IDs whose decision may have changed
+	mu   sync.Mutex
+	jobs map[string]*registration // job ID → registration
+	run  *Run                     // current run
+
+	// notifyMu guards only the change bookkeeping, so the consumer's callback
+	// never waits on registration work.
+	notifyMu sync.Mutex
+	notify   *subscription       // current run's dependency subscription
+	dirty    map[string]struct{} // job IDs whose decision may have changed
 }
 
 type subscription struct {
@@ -78,7 +83,7 @@ type subscription struct {
 type registration struct {
 	unit      ownershipunit.Unit
 	installed bool
-	warned    ownership.Status // last uncoordinated answer reported for the job
+	warned    ownership.Status // last uncoordinated answer reported at registration
 }
 
 // New returns a gate with its own consumer. The consumer opens no session
@@ -133,10 +138,10 @@ func newGate(pluginName string, consumer Consumer, log *logger.Logger) *Gate {
 func (g *Gate) OnChange(key string) { g.onChange(key) }
 
 func (g *Gate) onChange(key string) {
-	g.mu.Lock()
+	g.notifyMu.Lock()
 	sub := g.notify
 	g.dirty[key] = struct{}{}
-	g.mu.Unlock()
+	g.notifyMu.Unlock()
 	g.signal()
 	if sub != nil {
 		sub.notify(dependencyKind, key)
@@ -155,15 +160,15 @@ func (g *Gate) SubscribeDependencies(notify func(kind, name string)) func() {
 	sub := &subscription{
 		notify: notify,
 	}
-	g.mu.Lock()
+	g.notifyMu.Lock()
 	g.notify = sub
-	g.mu.Unlock()
+	g.notifyMu.Unlock()
 	return func() {
-		g.mu.Lock()
+		g.notifyMu.Lock()
 		if g.notify == sub {
 			g.notify = nil
 		}
-		g.mu.Unlock()
+		g.notifyMu.Unlock()
 	}
 }
 
@@ -248,13 +253,19 @@ func (g *Gate) reconcile() {
 
 // drain checks every job whose decision may have changed. A job that does
 // not collect is checked on its lane even when no runtime is installed yet:
-// an installation prepared before the change may still apply.
+// an installation prepared before the change may still apply. The worker
+// writes no diagnostics: the consumer reports each unit's uncoordinated
+// answer, so a stalled log sink cannot hold back a loss check.
 func (g *Gate) drain(ctx context.Context) {
+	g.notifyMu.Lock()
+	dirty := g.dirty
+	g.dirty = make(map[string]struct{})
+	g.notifyMu.Unlock()
+
 	g.mu.Lock()
 	run := g.run
 	var checks []string
-	for id := range g.dirty {
-		delete(g.dirty, id)
+	for id := range dirty {
 		r := g.jobs[id]
 		if r == nil {
 			continue
@@ -263,7 +274,6 @@ func (g *Gate) drain(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		g.warnLocked(r, decision)
 		if !decision.Collect {
 			checks = append(checks, id)
 		}
@@ -287,19 +297,21 @@ func (g *Gate) drain(ctx context.Context) {
 	}
 }
 
-// warnLocked reports, once per answer change, a job that collects without
-// coordination.
-func (g *Gate) warnLocked(r *registration, d ownership.Decision) {
+// warningLocked returns the warning about a job that registers on a unit
+// that collects without coordination, once per answer. The caller writes it
+// after releasing the gate mutex.
+func (g *Gate) warningLocked(r *registration, d ownership.Decision) string {
 	switch d.Answer {
 	case ownership.StatusNoGroup, ownership.StatusInvalidUnit:
 		if r.warned != d.Answer {
 			r.warned = d.Answer
-			g.log.Warningf("collection ownership: job %q collects without coordination: the unit is %s",
+			return fmt.Sprintf("collection ownership: job %q collects without coordination: the unit is %s",
 				r.unit.Label.Module+"/"+r.unit.Label.Job, d.Answer)
 		}
 	default:
 		r.warned = d.Answer
 	}
+	return ""
 }
 
 func (g *Gate) wire(u ownershipunit.Unit) ownership.Unit {

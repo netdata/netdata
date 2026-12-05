@@ -70,11 +70,19 @@ func (r *Run) Decide(id string, unit ownershipunit.Unit) bool {
 
 // Wait registers unit for the job and reports whether it collects now.
 func (r *Run) Wait(id string, unit ownershipunit.Unit) bool {
+	collect, warning := r.wait(id, unit)
+	if warning != "" {
+		r.gate.log.Warning(warning)
+	}
+	return collect
+}
+
+func (r *Run) wait(id string, unit ownershipunit.Unit) (collect bool, warning string) {
 	g := r.gate
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if !r.currentLocked() {
-		return false
+		return false, ""
 	}
 	reg := g.jobs[id]
 	if reg == nil {
@@ -84,11 +92,11 @@ func (r *Run) Wait(id string, unit ownershipunit.Unit) bool {
 	reg.unit, reg.installed = unit, false
 	decision := g.consumer.Set(id, g.wire(unit))
 	g.consumer.SetCollecting(id, false)
-	g.warnLocked(reg, decision)
+	warning = g.warningLocked(reg, decision)
 	if r.seen != nil {
 		r.seen[id] = struct{}{}
 	}
-	return decision.Collect
+	return decision.Collect, warning
 }
 
 // Granted reports the decision of the job's registered unit.

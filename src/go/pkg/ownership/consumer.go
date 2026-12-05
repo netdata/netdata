@@ -148,7 +148,8 @@ func newConsumerID() (uint64, error) {
 
 // Set adds the job key holding unit u, or moves it to u, and returns its
 // decision. A unit that breaks the contract is not sent; its jobs collect
-// and an error is logged.
+// with the answer StatusInvalidUnit, which the caller reports. Set writes
+// no log: callers may hold their own locks around it.
 func (c *Consumer) Set(key string, u Unit) Decision {
 	err := u.Validate()
 
@@ -171,7 +172,6 @@ func (c *Consumer) Set(key string, u Unit) Decision {
 
 	if err != nil {
 		job.invalid = true
-		c.log.Errorf("collection ownership: job %q collects without coordination: %v", key, err)
 		return Decision{Collect: true, Answer: StatusInvalidUnit}
 	}
 
