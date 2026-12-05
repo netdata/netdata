@@ -6,7 +6,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
 func TestRenderPlanText(t *testing.T) {
@@ -63,8 +62,7 @@ func TestRenderPlanText(t *testing.T) {
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			plan, err := ParseJSON([]byte(readPlanFixture(t, tc.fixture)))
-			require.NoError(t, err)
+			plan := parsePlanFixture(t, tc.fixture)
 			text := renderPlanText(plan.root)
 			assert.Equal(t, tc.want, text)
 			// The rendering reads back as a plan of the same shape.

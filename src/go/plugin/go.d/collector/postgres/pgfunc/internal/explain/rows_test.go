@@ -9,13 +9,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-func parsePlanFixture(t *testing.T, name string) *Plan {
-	t.Helper()
-	plan, err := ParseJSON([]byte(readPlanFixture(t, name)))
-	require.NoError(t, err)
-	return plan
-}
-
 func TestPlanRows_TreeShape(t *testing.T) {
 	type shape struct {
 		node         string
