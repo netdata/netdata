@@ -135,6 +135,23 @@ We repeated all 12 Debian cases with the original writer binaries and workloads.
 - **Development writer and shipped default buffer.** Across both exits and moves, the app reported **75%** on 1,536 hits and 512 misses. Each cgroup reported **75%** on 768 hits and 256 misses. All 24 transition readings and both subsequent active publications matched the workers. The mixed control still gave 30% for the app, 22% for the source and 75% for the destination. The source and destination also reported 75% on their first counted 75% interval. The 154 extra access hooks during each exit belonged to the departing PID and were absent from the readers’ accepted counts.
 - **Shipped base object.** The app also reported **75%** at each transition. The cgroup reader rejected the fixed-stamp rows, so both cgroups reported **100% on zero hits and zero misses** while each permanent worker recorded 768 hits and 256 misses. Both returned to 75% when they next accepted those counts. The 16 intervals without charts were the two early intervals in each cgroup across the four base-object runs, before the cgroups accepted their first activity.
 
+### Page-cache counts when an idle worker leaves and returns between publications
+
+On Debian 13 amd64 (Linux 6.12.111), the app counted each worker burst once. The two cgroups combined counted each burst **three times**. The development writer ran continuously at a six-second interval on master `9a1f58903e`. Apps and cgroups collected every second. Both cgroup charts were active before the test.
+
+A single worker read known warm and cold pages in the source cgroup, then stayed idle. After the source counted the burst, one stationary poll returned zero new hits and misses. We moved the worker to the empty destination for exactly one observed poll and returned it to the now-empty source before the next publication. The destination counted the burst on arrival and the source counted it again on return.
+
+All count pairs below are hits / misses over one publication. The app column uses the change in its cumulative counters. The cgroup columns sum the six one-second samples from each chart.
+
+| Worker burst | Fixed PID timestamp (`ct`, ns since boot) | App | Source cgroup | Destination cgroup | Both cgroups |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 768 / 256 | 29,029,528,483 | 768 / 256 | 1,536 / 512 | 768 / 256 | 2,304 / 768 |
+| 384 / 128 | 47,029,613,707 | 384 / 128 | 768 / 256 | 384 / 128 | 1,152 / 384 |
+
+In each trial, six reads under the shared-memory semaphore confirmed that the publication header and all PID rows stayed byte-for-byte identical. Independent probes verified the worker's burst and recorded zero additional cache events during the moves. The worker returned 2.591 s and 2.569 s after publication, respectively. A fresh burst of 128 hits and 64 misses after each trial advanced the PID timestamp. Apps and the source each counted it once at the next active sample. The destination counted zero.
+
+Apps remember which sample each PID contributed. The cgroup reader compares each PID timestamp with the maximum timestamp from that cgroup's previous membership. An empty poll resets that maximum to zero, so the same published counts qualify again when the worker enters. This experiment measured one worker moving between otherwise empty cgroups. [App sample check](https://github.com/netdata/netdata/blob/9a1f58903e20a37c5c331b22bf0149ea336a747d/src/collectors/apps.plugin/apps_ebpf_shared_memory.c#L32-L49) · [Cgroup timestamp check](https://github.com/netdata/netdata/blob/9a1f58903e20a37c5c331b22bf0149ea336a747d/src/collectors/cgroups.plugin/cgroup_ebpfgo_cachestat.c#L179-L226)
+
 ## Recovery, framing and configuration
 
 | Check | Workload and independent reference | Finding |
