@@ -220,8 +220,7 @@ func (p *PlanCapture) captureDue(
 		return nil, err
 	}
 	run := captureRun{
-		router:   p.router,
-		states:   p.states,
+		capture:  p,
 		now:      now,
 		write:    write,
 		recorder: recorder,
@@ -233,7 +232,7 @@ func (p *PlanCapture) captureDue(
 		if !p.router.deps.PlanConnAllowed() {
 			return failed, ErrMetricsReserved
 		}
-		status, reserved := run.capture(ctx, item)
+		status, reserved := run.captureOne(ctx, item)
 		if reserved {
 			return failed, ErrMetricsReserved
 		}
@@ -311,25 +310,24 @@ func (p *PlanCapture) readRound(
 // captureRun captures the statements one round read: the round's time, its event writer and the plan recorder of the
 // statistics view it read.
 type captureRun struct {
-	router   *Router
-	states   map[CaptureStatement]*statementCapture
+	capture  *PlanCapture
 	now      time.Time
 	write    func(PlanEvent) error
 	recorder planRecorder
 }
 
-// capture records the plan a statement uses now and returns the status of a failure, 0 on success. It reports
+// captureOne records the plan a statement uses now and returns the status of a failure, 0 on success. It reports
 // reserved when planning stopped because the metrics connection became reserved: the round ends there, and the
 // statement does not wait.
-func (r *captureRun) capture(ctx context.Context, item captureCandidate) (status int, reserved bool) {
+func (r *captureRun) captureOne(ctx context.Context, item captureCandidate) (status int, reserved bool) {
 	source := PlanSourceGeneric
 	if item.stmt.recordedPlans > 0 {
 		source = r.recorder.planSource()
 	}
-	st := r.states[item.stmt.identity]
+	st := r.capture.states[item.stmt.identity]
 	if st == nil {
 		st = &statementCapture{written: make(map[planEventKey]time.Time)}
-		r.states[item.stmt.identity] = st
+		r.capture.states[item.stmt.identity] = st
 	}
 	if st.source != source {
 		st.resetReads()
@@ -347,7 +345,7 @@ func (r *captureRun) capture(ctx context.Context, item captureCandidate) (status
 		return 400, false
 	default:
 		status = r.genericEvent(ctx, st, item)
-		if status != 0 && !r.router.deps.PlanConnAllowed() {
+		if status != 0 && !r.capture.router.deps.PlanConnAllowed() {
 			return 0, true // planning met the reservation: not the statement's failure
 		}
 	}
@@ -360,12 +358,12 @@ func (r *captureRun) capture(ctx context.Context, item captureCandidate) (status
 
 // genericEvent plans the statement and records its sole fingerprint for this interval.
 func (r *captureRun) genericEvent(ctx context.Context, st *statementCapture, item captureCandidate) int {
-	timeout := r.router.cfg.queryPlanTimeout()
+	timeout := r.capture.router.cfg.queryPlanTimeout()
 	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
 	defer cancel()
 
 	stmt := item.stmt
-	generic, resp := r.router.planGeneric(ctx, timeout, &stmt, false)
+	generic, resp := r.capture.router.planGeneric(ctx, timeout, &stmt, false)
 	if resp != nil {
 		return resp.Status
 	}
