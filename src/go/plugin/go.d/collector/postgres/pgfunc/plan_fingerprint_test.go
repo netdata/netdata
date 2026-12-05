@@ -247,6 +247,33 @@ func TestPlanFingerprint_AppendSelfJoin(t *testing.T) {
 	require.False(t, covered(swapped))
 }
 
+func TestPlanFingerprint_FunctionScan(t *testing.T) {
+	// PostgreSQL prints the same bare target for a single function and for an alias on ROWS FROM.
+	fp := func(text string) string { return planFingerprint(parseTextPlan(pgsmFingerprintText(text, false))) }
+	for _, target := range []string{"f", "g", "generate_series", "generate_series g", `"App"."Series" "row alias"`} {
+		line := "Function Scan on " + target
+		require.Equal(t, fp("Function Scan on f"), fp(line), target)
+		require.Equal(t, line, parseTextPlan(line)[0].node)
+	}
+	join := func(target, condition string) string {
+		return "Nested Loop\n  Join Filter: (" + condition + ")\n  ->  Function Scan on " + target + "\n  ->  Seq Scan on orders o"
+	}
+	require.Equal(t, fp(join("f", "f.k > o.k")), fp(join("generate_series g", "g.k > o.k")))
+	require.NotEqual(t, fp(join("f", "f.k > o.k")), fp(join("f", "o.k > f.k")))
+
+	// A longer alias cannot push a following scan out of pg_stat_monitor's normalized prefix.
+	const head = "Nested Loop\n  ->  Function Scan on "
+	tail := "\n  ->  Seq Scan on items\n        Filter: (" + strings.Repeat("flag OR ", 52) + "other_flag)"
+	short := head + "f" + tail
+	long := head + strings.Repeat("x", 63) + tail
+	require.True(t, strings.HasSuffix(pgsmFingerprintText(short, false), tail))
+	require.True(t, strings.HasSuffix(pgsmFingerprintText(long, false), tail))
+
+	const raw = `[{"Plan":{"Node Type":"Function Scan","Function Name":"series","Schema":"app","Alias":"f"}}]`
+	require.Equal(t, jsonPlanFingerprint(t, raw), jsonPlanFingerprint(t, strings.Replace(raw, `"f"`, `"g"`, 1)))
+	require.NotEqual(t, jsonPlanFingerprint(t, raw), jsonPlanFingerprint(t, strings.Replace(raw, `"series"`, `"other"`, 1)))
+}
+
 func TestPlanFingerprint_QuotedIdentifiersAndLiterals(t *testing.T) {
 	a := `[{"Plan":{"Node Type":"Seq Scan","Schema":"app.schema","Relation Name":"orders"}}]`
 	b := `[{"Plan":{"Node Type":"Seq Scan","Schema":"app","Relation Name":"schema.orders"}}]`

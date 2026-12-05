@@ -259,10 +259,16 @@ func textPlanTarget(line string) (label planLabel, index, relation string) {
 		label.alias = object.last
 		return label, index, ""
 	}
-	label.object, label.alias = object.canonical, object.last
+	label.alias = object.last
 	if rest = strings.TrimLeft(rest, " "); rest != "" {
 		label.alias, _ = cutPlanIdentifierPart(rest)
 	}
+	// A bare Function Scan target can be the function or a ROWS FROM alias. Keep its
+	// binding in both spellings so adding an explicit alias cannot change the fingerprint.
+	if base == "Function Scan" {
+		return label, index, ""
+	}
+	label.object = object.canonical
 	if textPlanModifyNodes[base] || strings.HasSuffix(base, "Scan") && !textPlanNonRelationScans[base] {
 		relation = object.display
 	}
