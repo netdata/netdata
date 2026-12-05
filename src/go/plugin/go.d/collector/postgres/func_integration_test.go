@@ -33,9 +33,9 @@ func TestTopQueriesRowIdentityPostgreSQL(t *testing.T) {
 	}
 	ctx := context.Background()
 	admin := openTestDB(t, dsn, "")
+	dropTestDatabase(ctx, t, admin, "pgplans_db1")
+	dropTestDatabase(ctx, t, admin, "pgplans_db2")
 	for _, stmt := range []string{
-		`DROP DATABASE IF EXISTS pgplans_db1 WITH (FORCE)`,
-		`DROP DATABASE IF EXISTS pgplans_db2 WITH (FORCE)`,
 		`DROP ROLE IF EXISTS pgplans_login1`,
 		`DROP ROLE IF EXISTS pgplans_login2`,
 		`DROP ROLE IF EXISTS pgplans_nologin`,
@@ -181,8 +181,8 @@ func TestTopQueriesExtensionSchemaPostgreSQL(t *testing.T) {
 	}
 	ctx := context.Background()
 	admin := openTestDB(t, dsn, "")
+	dropTestDatabase(ctx, t, admin, "pgplans_extschema")
 	for _, stmt := range []string{
-		`DROP DATABASE IF EXISTS pgplans_extschema WITH (FORCE)`,
 		`CREATE DATABASE pgplans_extschema`,
 	} {
 		_, err := admin.ExecContext(ctx, stmt)
@@ -228,8 +228,8 @@ WHERE name = 'pg_stat_statements' AND version IN ('1.10', '1.11')`).Scan(&availa
 	if available != 2 {
 		t.Skip("needs pg_stat_statements 1.10 and 1.11 (PostgreSQL 17+)")
 	}
+	dropTestDatabase(ctx, t, admin, "pgplans_extupdate")
 	for _, stmt := range []string{
-		`DROP DATABASE IF EXISTS pgplans_extupdate WITH (FORCE)`,
 		`CREATE DATABASE pgplans_extupdate`,
 	} {
 		_, err := admin.ExecContext(ctx, stmt)
@@ -395,4 +395,22 @@ func openTestDB(t *testing.T, dsn, dbname string) *sql.DB {
 	t.Cleanup(func() { _ = db.Close() })
 	require.NoError(t, db.PingContext(context.Background()))
 	return db
+}
+
+// dropTestDatabase drops a test database together with its sessions. DROP DATABASE ... WITH (FORCE) needs
+// PostgreSQL 13; on 12 the sessions are terminated first.
+func dropTestDatabase(ctx context.Context, t *testing.T, db *sql.DB, name string) {
+	t.Helper()
+	var version int
+	require.NoError(t, db.QueryRowContext(ctx, `SELECT current_setting('server_version_num')::int`).Scan(&version))
+	if version >= 130000 {
+		_, err := db.ExecContext(ctx, "DROP DATABASE IF EXISTS "+name+" WITH (FORCE)")
+		require.NoError(t, err)
+		return
+	}
+	_, err := db.ExecContext(ctx,
+		`SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = $1 AND pid <> pg_backend_pid()`, name)
+	require.NoError(t, err)
+	_, err = db.ExecContext(ctx, "DROP DATABASE IF EXISTS "+name)
+	require.NoError(t, err)
 }

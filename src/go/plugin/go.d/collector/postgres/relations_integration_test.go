@@ -34,8 +34,7 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	var primaryName string
 	require.NoError(t, db.QueryRow(`SELECT current_database()`).Scan(&primaryName))
-	_, err = db.Exec(`DROP DATABASE IF EXISTS netdata_top_secondary WITH (FORCE)`)
-	require.NoError(t, err)
+	dropTestDatabase(ctx, t, db, "netdata_top_secondary")
 	_, err = db.Exec(`DROP TABLE IF EXISTS a,b,c`)
 	require.NoError(t, err)
 	_, err = db.Exec(`CREATE DATABASE netdata_top_secondary`)
