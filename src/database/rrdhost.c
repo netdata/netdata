@@ -628,6 +628,11 @@ RRDHOST *rrdhost_create(
         rrdhost_system_info_mc_version_set(host->system_info, metric_correlations_version);
     }
 
+    // an archived host is loading from the moment it is indexed: the context worker skips it until its contexts
+    // are loaded
+    if(archived)
+        rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_CONTEXT_LOAD | RRDHOST_FLAG_ARCHIVED | RRDHOST_FLAG_ORPHAN);
+
     // ------------------------------------------------------------------------
     // link it and add it to the index
 
@@ -718,8 +723,7 @@ RRDHOST *rrdhost_create(
             store_host_info_and_metadata(host);
         rrdhost_load_rrdcontext_data(host);
         ml_host_new(host);
-    } else
-        rrdhost_flag_set(host, RRDHOST_FLAG_PENDING_CONTEXT_LOAD | RRDHOST_FLAG_ARCHIVED | RRDHOST_FLAG_ORPHAN);
+    }
 
     return host;
 }
