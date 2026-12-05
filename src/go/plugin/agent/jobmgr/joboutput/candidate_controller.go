@@ -244,7 +244,7 @@ type candidateRecord struct {
 	sourceChanges    map[string]candidateSourceAdmission
 	sourcesOwned     bool
 	// claim is the record's claim on its ownership unit, written only by
-	// nextClaim. The gate registration follows it.
+	// prepareOwnershipClaim. The gate registration follows it.
 	claim *OwnershipClaim
 }
 

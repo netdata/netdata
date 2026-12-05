@@ -66,8 +66,9 @@ func claimant(r *candidateRecord) (confgroup.Config, bool) {
 }
 
 // nextClaim derives a record's claim on its unit from the claim before the
-// change, the record after it and what the change's build resolved. It is
-// the only writer of candidateRecord.claim.
+// change, the record after it and what the change's build resolved.
+// prepareOwnershipClaim stores the result in candidateRecord.claim; nothing
+// else writes it.
 //
 // A claimant that needs no operator action to collect keeps its unit: a
 // failed job does not fail over. A claim no known claimant collects is

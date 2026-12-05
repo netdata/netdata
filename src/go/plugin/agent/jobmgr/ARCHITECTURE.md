@@ -946,16 +946,18 @@ collects.
   from the gate's `OnChange`.
 - **Standby is published, never stored.** The graph keeps `accepted`; status publication shows `standby` while the
   committed activation waits for ownership. Any new activation clears the wait. A command's preflight only suspends
-  it: a rejected change, and any command answered before the rejection resumes the wait, restates `standby`.
+  it, and a rejected change resumes it. A frame that restates the job while the wait is committed shows `standby`:
+  the rejected change, and any command answered before the wait resumes.
 - **The deciding read is lane-serialized.** The candidate stage reads the decision after construction, before Init
   and Check, as a hint that keeps standby jobs off their targets. The read that decides installation is made while
   preparing the installing transaction, on the job's lane. A loss after that read makes the gate submit an ownership
   check on the same lane: it stops the installed runtime, keeps the job enabled and re-arms accepted activation in one
   transaction, without `Failed` or a retry.
 - **Registration follows the claim.** A job's candidate record holds its claim on a unit, and the gate holds a
-  registration exactly while that claim exists. One writer derives the claim (`nextClaim`) for every committed record
-  change in `prepareCandidateCommit`, including changes that leave the job graph untouched, and the commit hook makes
-  the gate equal it (`Reconcile`, which sets state). Sharing is known only to a build: the standby wait, the install
+  registration while that claim is held, and while it is dormant until its deadline. One place derives and stores
+  the claim (`prepareOwnershipClaim`, through `nextClaim`) for every committed record change in
+  `prepareCandidateCommit`, including changes that leave the job graph untouched, and the commit hook makes the gate
+  equal it (`Reconcile`, which sets state). Sharing is known only to a build: the standby wait, the install
   and a failed probe resolve it; installation and stop only report `SetCollecting`.
   - A claimant that needs no operator action keeps its unit, held with no deadline: installed, building, waiting
     for ownership or any other dependency, in automatic retry (also a stock job hidden after a failure). A failed
@@ -969,8 +971,9 @@ collects.
     configuration that has not resolved yet and is not building, and a claim carried across a reload. A changed
     configuration's build in flight keeps the claim as it was, so a build that never resolves cannot restart the
     bound. The gate keeps the deadline and releases the registration when it passes; a dormant claim never
-    registers a unit again, so a commit prepared before the deadline cannot extend it. The record's next commit
-    finds no registration and clears the claim.
+    registers a unit again, so a commit prepared before the deadline cannot extend it. The record keeps the dormant
+    claim until its next commit, which finds no registration and derives the claim as if there had been none: no
+    claim, unless that commit resolves the job as shared.
   - Expiry takes no lane, although a dormant claim can have a build in flight: a changed configuration retrying, or a
     carried claim whose configuration builds in the new run. Expiry before the build's deciding read makes the read
     find no registration, so the build waits in standby and its commit registers the unit again. Expiry after that
