@@ -692,7 +692,9 @@ old row to the replacement. Jobs verify identities at their own intervals. When
 one observes an exit, another job's last sample can still be visible until its
 next scan or expiry. The per-thread cachestat backend can lose activity from workers
 that exit between scans. Dcstat and fd attribute worker activity to the process while its
-verified identity remains live.
+verified identity remains live. If a PID moves between cgroups before the next
+dcstat publication, the destination can count the same lookup interval again
+when its last collection timestamp is older than the PID's sample.
 
 If the writer is killed before cleanup, readers stop using its last snapshot
 when it expires. A restarted writer can replace a complete generation owned
