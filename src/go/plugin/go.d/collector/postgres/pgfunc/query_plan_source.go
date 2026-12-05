@@ -14,6 +14,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/sqlcheck"
 )
 
 // Provider refusals shown for statements whose complete text cannot be used.
@@ -326,21 +327,21 @@ const (
 )
 
 // statementRefusalReason returns the operator text for a statement refusal, or "" when the statement may be explained.
-func statementRefusalReason(refusal statementRefusal) string {
+func statementRefusalReason(refusal sqlcheck.Refusal) string {
 	switch refusal {
-	case refusalUnreadable:
+	case sqlcheck.RefusalUnreadable:
 		return reasonUnreadable
-	case refusalStructure:
+	case sqlcheck.RefusalStructure:
 		return reasonStructure
-	case refusalMultiple:
+	case sqlcheck.RefusalMultiple:
 		return reasonMultiple
-	case refusalModifiesData:
+	case sqlcheck.RefusalModifiesData:
 		return reasonModifiesData
-	case refusalLocksRows:
+	case sqlcheck.RefusalLocksRows:
 		return reasonLocksRows
-	case refusalCreatesTable:
+	case sqlcheck.RefusalCreatesTable:
 		return reasonCreatesTable
-	case refusalNotRead:
+	case sqlcheck.RefusalNotRead:
 		return reasonNotRead
 	default:
 		return ""
@@ -358,17 +359,17 @@ func (s *statementSource) check(ctx context.Context, stmt *planStatement) error 
 		stmt.refusal = reasonTruncated
 		return nil
 	case stmt.previewOnly:
-		var refusal statementRefusal
-		stmt.command, refusal, err = checkStatementPrefix(ctx, stmt.text)
+		var refusal sqlcheck.Refusal
+		stmt.command, refusal, err = sqlcheck.CheckPrefix(ctx, stmt.text)
 		stmt.refusal = statementRefusalReason(refusal)
 	default:
-		var checked statementCheck
-		checked, err = checkFullStatement(ctx, stmt.text)
-		stmt.command = checked.command
-		stmt.refusal = statementRefusalReason(checked.refusal)
-		if checked.refusal == refusalNone {
-			stmt.planSQL = checked.text
-			stmt.squashedList = checked.squashedList
+		var checked sqlcheck.Result
+		checked, err = sqlcheck.Check(ctx, stmt.text)
+		stmt.command = checked.Command
+		stmt.refusal = statementRefusalReason(checked.Refusal)
+		if checked.Refusal == sqlcheck.RefusalNone {
+			stmt.planSQL = checked.Text
+			stmt.squashedList = checked.SquashedList
 		}
 	}
 	if stmt.refusal == "" && stmt.roleOID == 0 {
