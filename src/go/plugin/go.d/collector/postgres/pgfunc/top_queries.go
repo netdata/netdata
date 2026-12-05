@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"sync"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -20,12 +21,25 @@ const (
 	paramSort          = "__sort"
 )
 
-// detectStatsView detects the best installed query statistics extension in the DSN database, preferring
+// statsViewCache holds the statistics view and its columns that Top Queries detected. Detection results live for the
+// job runtime. The lock is never held across a query, so a request waiting for the pool keeps honoring its own
+// deadline; concurrent first calls may probe twice.
+type statsViewCache struct {
+	mu      sync.RWMutex
+	view    statsView                          // positive results only
+	columns map[statsExtension]map[string]bool // view columns per detected extension
+}
+
+func newStatsViewCache() *statsViewCache {
+	return &statsViewCache{columns: make(map[statsExtension]map[string]bool)}
+}
+
+// detectView detects the best installed query statistics extension in the DSN database, preferring
 // pg_stat_monitor. A detected view is cached; a missing one is checked again on the next call.
-func (r *Router) detectStatsView(ctx context.Context, db queryer) (statsView, error) {
-	r.mu.RLock()
-	cached := r.detectedView
-	r.mu.RUnlock()
+func (c *statsViewCache) detectView(ctx context.Context, db queryer) (statsView, error) {
+	c.mu.RLock()
+	cached := c.view
+	c.mu.RUnlock()
 	if cached.found() {
 		return cached, nil
 	}
@@ -40,9 +54,9 @@ func (r *Router) detectStatsView(ctx context.Context, db queryer) (statsView, er
 		return statsView{}, fmt.Errorf("querying installed extensions: %w", err)
 	}
 
-	r.mu.Lock()
-	r.detectedView = found
-	r.mu.Unlock()
+	c.mu.Lock()
+	c.view = found
+	c.mu.Unlock()
 	return found, nil
 }
 
@@ -53,18 +67,18 @@ func statsViewGone(err error) bool {
 	return errors.As(err, &pgErr) && (pgErr.Code == sqlStateUndefinedTable || pgErr.Code == sqlStateUndefinedColumn)
 }
 
-// cachedStatsView returns the view and its columns that an earlier request detected, without querying.
-func (r *Router) cachedStatsView() (statsView, map[string]bool) {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	return r.detectedView, r.statsColumns[r.detectedView.name]
+// detected returns the view and its columns that an earlier request detected, without querying.
+func (c *statsViewCache) detected() (statsView, map[string]bool) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.view, c.columns[c.view.name]
 }
 
-// visibleViewColumns returns the column names of the statistics view, querying them on first use.
-func (r *Router) visibleViewColumns(ctx context.Context, db queryer, src statsView) (map[string]bool, error) {
-	r.mu.RLock()
-	cols := r.statsColumns[src.name]
-	r.mu.RUnlock()
+// viewColumns returns the column names of the statistics view, querying them on first use.
+func (c *statsViewCache) viewColumns(ctx context.Context, db queryer, src statsView) (map[string]bool, error) {
+	c.mu.RLock()
+	cols := c.columns[src.name]
+	c.mu.RUnlock()
 	if cols != nil {
 		return cols, nil
 	}
@@ -76,10 +90,18 @@ WHERE table_schema OPERATOR(pg_catalog.=) $1::pg_catalog.name AND table_name OPE
 		return nil, fmt.Errorf("querying %s columns: %w", src.name, err)
 	}
 
-	r.mu.Lock()
-	r.statsColumns[src.name] = cols
-	r.mu.Unlock()
+	c.mu.Lock()
+	c.columns[src.name] = cols
+	c.mu.Unlock()
 	return cols, nil
+}
+
+// forget drops the detected statistics view and its columns, so the next call detects them again.
+func (c *statsViewCache) forget() {
+	c.mu.Lock()
+	c.view = statsView{}
+	clear(c.columns)
+	c.mu.Unlock()
 }
 
 func topQueriesFunctionConfig() funcapi.FunctionConfig {
@@ -108,10 +130,11 @@ var _ funcapi.MethodHandler = (*funcTopQueries)(nil)
 // funcTopQueries handles the "top-queries" function for PostgreSQL.
 type funcTopQueries struct {
 	router *Router
+	views  *statsViewCache
 }
 
 func newFuncTopQueries(r *Router) *funcTopQueries {
-	return &funcTopQueries{router: r}
+	return &funcTopQueries{router: r, views: newStatsViewCache()}
 }
 
 // MethodParams returns the sort options of the installed statistics view, detecting the view on first use within
@@ -121,7 +144,7 @@ func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.
 	if f.router.cfg.Functions.TopQueries.Disabled {
 		return nil, fmt.Errorf("top-queries function disabled in configuration")
 	}
-	cols, err := availableColumns(f.router.cachedStatsView())
+	cols, err := availableColumns(f.views.detected())
 	if err != nil {
 		if cols, err = f.detectColumns(ctx); err != nil {
 			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
@@ -143,21 +166,21 @@ func (f *funcTopQueries) detectColumns(ctx context.Context) ([]statementColumn, 
 		return nil, errors.New(resp.Message)
 	}
 	defer func() { _ = conn.Close() }()
-	src, err := f.router.detectStatsView(ctx, conn)
+	src, err := f.views.detectView(ctx, conn)
 	if err != nil {
 		return nil, err
 	}
 	if !src.found() {
 		return nil, errors.New("no query statistics extension is installed")
 	}
-	view, err := f.router.visibleViewColumns(ctx, conn, src)
+	view, err := f.views.viewColumns(ctx, conn, src)
 	if err != nil {
 		return nil, err
 	}
 	cols, err := availableColumns(src, view)
 	if err != nil {
 		// As in Handle: detect the view again next time, so that granting SELECT on it takes effect at once.
-		f.router.forgetStatsView()
+		f.views.forget()
 	}
 	return cols, err
 }
@@ -196,7 +219,7 @@ func declaredSortOptions() []funcapi.ParamOption {
 
 // collectTopQueries returns one row per statement identity from pg_stat_monitor or pg_stat_statements.
 func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, timeout functionTimeout, sortColumn string) *funcapi.FunctionResponse {
-	src, err := f.router.detectStatsView(ctx, db)
+	src, err := f.views.detectView(ctx, db)
 	if err != nil {
 		return timeout.queryError(ctx, err, "failed to detect query stats source")
 	}
@@ -204,7 +227,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 		return noQueryStatsResponse()
 	}
 
-	view, err := f.router.visibleViewColumns(ctx, db, src)
+	view, err := f.views.viewColumns(ctx, db, src)
 	if err != nil {
 		return timeout.queryError(ctx, err, "failed to detect available columns")
 	}
@@ -212,7 +235,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 	if err != nil {
 		// The view is unreadable or gone. Detect it again on the next request, so that granting SELECT on it, or
 		// installing the other extension, takes effect without restarting the job.
-		f.router.forgetStatsView()
+		f.views.forget()
 		return funcapi.InternalErrorResponse("%v", err)
 	}
 
@@ -225,7 +248,7 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 	rows, err := db.QueryContext(ctx, query)
 	if err != nil {
 		if statsViewGone(err) {
-			f.router.forgetStatsView()
+			f.views.forget()
 		}
 		return timeout.queryError(ctx, err, "query failed")
 	}
@@ -348,11 +371,3 @@ func (f *funcTopQueries) topQueriesSortParam(queryCols []statementColumn) (funca
 
 // Cleanup implements funcapi.MethodHandler.
 func (f *funcTopQueries) Cleanup(ctx context.Context) {}
-
-// forgetStatsView drops the detected statistics view and its columns, so the next call detects them again.
-func (r *Router) forgetStatsView() {
-	r.mu.Lock()
-	r.detectedView = statsView{}
-	clear(r.statsColumns)
-	r.mu.Unlock()
-}
