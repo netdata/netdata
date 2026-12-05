@@ -120,14 +120,16 @@ func (pt *planTest) expectCapturePlans(
 		WillReturnRows(capturePlanRows(kind, plans...)).RowsWillBeClosed()
 }
 
-// expectPgsmCapture scripts a capture read of one statement with recorded plans from pg_stat_monitor.
+// expectPgsmCapture scripts the listing and any recorded plans for one pg_stat_monitor statement.
 func (pt *planTest) expectPgsmCapture(stmt providerStatement, known []string, plans ...capturePlan) {
 	pt.expectVersion("170002")
 	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
 	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).
 		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
 	pt.expectCaptureStatements([]CaptureStatement{captureJoinID}, stmt)
-	pt.expectCapturePlans(recordedPlansPgStatMonitor, captureJoinID, known, plans...)
+	if stmt.recordedPlans > 0 {
+		pt.expectCapturePlans(recordedPlansPgStatMonitor, captureJoinID, known, plans...)
+	}
 	pt.mock.ExpectRollback()
 }
 
@@ -377,34 +379,33 @@ func TestPlanCapture_GenericWriteFailureThenAnotherPlan(t *testing.T) {
 	}
 }
 
-func TestPlanCapture_RefusedStatementWaitsADay(t *testing.T) {
+func TestPlanCapture_PlannerRefusalWaitsADay(t *testing.T) {
 	pt := newPlanTest(t, Config{})
-	updateID := CaptureStatement{
-		DatabaseOID: 16384,
-		RoleOID:     10,
-		QueryID:     7,
-	}
+	pt.conn.params = "2"
+	// The text passes the local check, but the rewritten plan locks rows.
+	pt.conn.plan = `[{"Plan":{"Node Type":"LockRows"}}]`
+	stmt := charted(stmtJoin, captureJoinID)
 	capture := newTestCapture(pt)
 	var log eventLog
 
-	pt.expectGenericCapture([]CaptureStatement{updateID}, charted(stmtUpdate, updateID))
-	round, events := log.run(t, capture, captureAt, updateID)
+	pt.expectGenericCapture([]CaptureStatement{captureJoinID}, stmt)
+	round, events := log.run(t, capture, captureAt, captureJoinID)
 	assert.Equal(t, CaptureRound{
 		Failed: map[int]int{400: 1},
 	}, round)
 	assert.Empty(t, events)
-	assert.Empty(t, pt.databases, "a statement Netdata does not explain gets no plan connection")
+	require.Len(t, pt.databases, 1)
 
 	// No statistics read for a day: the mock fails on any query.
 	at := captureAt
 	for range captureRoundsPerDay {
 		at = at.Add(captureRound)
-		round, events = log.run(t, capture, at, updateID)
+		round, events = log.run(t, capture, at, captureJoinID)
 		assert.Equal(t, CaptureRound{}, round)
 		assert.Empty(t, events)
 	}
-	pt.expectGenericCapture([]CaptureStatement{updateID}, charted(stmtUpdate, updateID))
-	round, _ = log.run(t, capture, at.Add(captureRound), updateID)
+	pt.expectGenericCapture([]CaptureStatement{captureJoinID}, stmt)
+	round, _ = log.run(t, capture, at.Add(captureRound), captureJoinID)
 	assert.Equal(t, CaptureRound{
 		Failed: map[int]int{400: 1},
 	}, round)
@@ -760,17 +761,25 @@ func TestPlanCapture_PgStatMonitorEvents(t *testing.T) {
 	assert.Empty(t, pt.databases, "recorded plans need no plan connection")
 }
 
-func TestPlanCapture_RecordedRowLock(t *testing.T) {
+func TestPlanCapture_RecordedRowLockAfterLocalRefusal(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	capture := newTestCapture(pt)
 	var log eventLog
 	const query = "SELECT id FROM items WHERE id = 1000 FOR UPDATE"
 	const plan = "LockRows\n  ->  Index Scan using items_pkey on items\n        Index Cond: (id = 1000)"
-	stmt := charted(pgsmStatement(query, 1), captureJoinID)
+	stmt := charted(pgsmStatement(query, 0), captureJoinID)
+	pt.expectPgsmCapture(stmt, nil)
+	round, events := log.run(t, capture, captureAt, captureJoinID)
+	require.Equal(t, map[int]int{400: 1}, round.Failed)
+	require.Empty(t, events)
+
+	next := captureAt.Add(captureRound)
+	stmt.recordedPlans = 1
 	pt.expectPgsmCapture(stmt, []string{}, capturePlan{
-		id: "7", calls: 1, totalTime: 1, seen: captureAt, text: plan, withText: true,
+		id: "7", calls: 1, totalTime: 1, seen: next, text: plan, withText: true,
 	})
-	_, events := log.run(t, capture, captureAt, captureJoinID)
+	round, events = log.run(t, capture, next, captureJoinID)
+	require.Empty(t, round.Failed)
 	require.Len(t, events, 1)
 	assert.Equal(t, PlanSourcePgStatMonitor, events[0].Source)
 	assert.Equal(t, query, events[0].Statement)

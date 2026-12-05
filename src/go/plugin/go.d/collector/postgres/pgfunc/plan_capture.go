@@ -40,11 +40,8 @@ const (
 // it, so that every plan in use within the history's retention has an event.
 const planConfirmInterval = 24 * time.Hour
 
-// Capture rounds follow the collector's statement ranking, every 5 minutes. A statement that fails waits a doubling
-// number of rounds, up to a day; one that Netdata does not explain waits a day.
-const (
-	captureRoundsPerDay = 24 * 60 / 5
-)
+// A failed statement skips at most one day of five-minute rankings.
+const captureRoundsPerDay = 24 * 60 / 5
 
 // CaptureStatement is a charted statement, by the pg_stat_statements identity of its charts.
 type CaptureStatement struct {
@@ -346,7 +343,9 @@ func (p *PlanCapture) capture(
 	case source != PlanSourceGeneric:
 		p.recordedEvents(now, st, item, write)
 	case item.stmt.listingReason() != "":
-		status = 400 // Netdata does not explain it: the same refusal as Query Plan, before any connection
+		// No planning connection was opened. The next ranking may have a server-recorded plan.
+		st.failures = 0
+		return 400, false
 	default:
 		status = p.genericEvent(ctx, now, st, item, write)
 		if status != 0 && !p.router.deps.PlanConnAllowed() {
