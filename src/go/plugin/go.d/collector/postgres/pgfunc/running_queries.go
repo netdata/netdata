@@ -15,12 +15,17 @@ import (
 
 const runningQueriesMethodID = "running-queries"
 
+const (
+	runningQueriesSourceHelp = "Currently executing queries from pg_stat_activity"
+	runningQueriesHelp       = runningQueriesSourceHelp + ". WARNING: Query text may contain unmasked literals (potential PII)."
+)
+
 func runningQueriesFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             runningQueriesMethodID,
 		Name:           "Running Queries",
 		UpdateEvery:    10,
-		Help:           "Currently executing queries from pg_stat_activity. WARNING: Query text may contain unmasked literals (potential PII).",
+		Help:           runningQueriesHelp,
 		RequireCloud:   true,
 		RequiredParams: []funcapi.ParamConfig{funcapi.BuildSortParam(runningQueriesColumns)},
 	}
@@ -152,27 +157,20 @@ func (f *funcRunningQueries) Handle(ctx context.Context, _ string, params funcap
 		return timeout.queryError(ctx, err, "running queries query failed")
 	}
 
-	cs := runningQueriesColumnSet(cols)
-	if len(data) == 0 {
-		return &funcapi.FunctionResponse{
-			Status:            200,
-			Message:           "No active queries found.",
-			Help:              "Currently executing queries from pg_stat_activity",
-			Columns:           cs.BuildColumns(),
-			Data:              [][]any{},
-			DefaultSortColumn: sortCol.Name,
-			RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(cols)},
-		}
-	}
-
-	return &funcapi.FunctionResponse{
+	resp = &funcapi.FunctionResponse{
 		Status:            200,
-		Help:              "Currently executing queries from pg_stat_activity. WARNING: Query text may contain unmasked literals (potential PII).",
-		Columns:           cs.BuildColumns(),
+		Help:              runningQueriesHelp,
+		Columns:           runningQueriesColumnSet(cols).BuildColumns(),
 		Data:              data,
 		DefaultSortColumn: sortCol.Name,
 		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(cols)},
 	}
+	if len(data) == 0 {
+		resp.Message = "No active queries found."
+		resp.Help = runningQueriesSourceHelp
+		resp.Data = [][]any{}
+	}
+	return resp
 }
 
 // version returns the server version number (for example 170002), querying it on first use.
