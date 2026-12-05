@@ -123,9 +123,11 @@ The script will automatically:
 - Build Netdata with optimized settings
 - Package everything into a self-extracting installer
 
-When building for an architecture different from your host:
+When your host cannot run the target architecture natively (for example, an x86_64 host building for ARM, or an
+arm64 host without 32-bit ARM support building `armv6l` or `armv7l`):
 
-- The build process uses QEMU for emulation
+- The script registers QEMU user-mode emulation, which needs a privileged (rootful) container. With
+  `SKIP_EMULATION=1` set it stops with an error instead (CI does this for lanes meant to run natively)
 - Build times will be significantly longer
 - More disk space may be required
 - Some features may have architecture-specific limitations

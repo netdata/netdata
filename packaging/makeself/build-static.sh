@@ -26,28 +26,24 @@ fi
 
 case "${BUILDARCH}" in
     x86_64) # x86-64-v2 equivalent
-        QEMU_ARCH="x86_64"
         QEMU_CPU="Nehalem-v2"
         TUNING_FLAGS="-march=x86-64"
         GOAMD64="v1"
         GOARCH="amd64"
         ;;
     armv6l) # Raspberry Pi 1 equivalent
-        QEMU_ARCH="arm"
         QEMU_CPU="arm1176"
         TUNING_FLAGS="-march=armv6zk -mtune=arm1176jzf-s"
         GOARM="6"
         GOARCH="arm"
         ;;
     armv7l) # Baseline ARMv7 CPU
-        QEMU_ARCH="arm"
         QEMU_CPU="cortex-a7"
         TUNING_FLAGS="-march=armv7-a"
         GOARM="7"
         GOARCH="arm"
         ;;
     aarch64) # Baseline ARMv8 CPU
-        QEMU_ARCH="aarch64"
         QEMU_CPU="cortex-a53"
         # Work around Cortex-A53 errata 835769 and 843419 (Raspberry Pi 3, ODROID-C2, ...). The builder's GCC enables
         # neither by default, and neither QEMU nor the CI runners' ARM cores exhibit them. The 843419 fix happens at
@@ -58,11 +54,7 @@ case "${BUILDARCH}" in
         ;;
 esac
 
-[ -f "/proc/sys/fs/binfmt_misc/qemu-${QEMU_ARCH}" ] && SKIP_EMULATION=1
-
-if [ "${BUILDARCH}" != "$(uname -m)" ] && [ -z "${SKIP_EMULATION}" ]; then
-    ${docker} run --rm --privileged tonistiigi/binfmt:master --install "${QEMU_ARCH}" || exit 1
-fi
+"$(dirname "${0}")/../ensure-container-platform.sh" "${platform}" || exit 1
 
 DOCKER_IMAGE_NAME="netdata/static-builder:v1"
 stock_env=()
