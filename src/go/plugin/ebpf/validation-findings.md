@@ -377,7 +377,7 @@ The two trials per backend used opposite workload orders. Worker CPU sums the fo
 
 #### Where 7,528 paced calls left the app total
 
-The development collector keeps the VFS counter maps and the ring for identity. In the first paced map trial, the four workers completed 4,000 groups of eight calls. The kernel counters on their CPUs and the cgroup chart accounted for every group. The app dropped 941 groups when VFS lost two intermediate classifications and adopted the current image counters as a fresh baseline.
+The development collector keeps the VFS counter maps and the ring for identity. In the first paced map trial, the four workers completed 4,000 groups of eight calls. The kernel counters on their CPUs and the cgroup chart accounted for every group. The app was short by exactly 941 groups, and VFS reported two missed classifications during the work. Debian replays traced the loss to the new app baseline taken after a classification gap.
 
 | Paced trial | Read calls | Write calls | Read errors | Write errors | Read bytes | Write bytes |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -387,7 +387,7 @@ The development collector keeps the VFS counter maps and the ring for identity. 
 
 **Original Debian run.** The first warning about two missed scans occurred during idle, at 13:35:16.001 UTC. The app counter was zero before paced work began at 13:35:17.617. From 13:35:17.400 through 13:35:19.478 the witness ring consumer position stayed fixed while apps.plugin continued reading proc entries. At the last observation 193,536 bytes were pending in the 1 MiB ring. By 13:35:19.499 the reader had caught up. The app sample timestamped 13:35:19.498 still showed zero. At 13:35:20.001 VFS reported two more missed scans. Both map insertion failure counters, the unstable-image counter and the witness-loss counter stayed flat through the workload.
 
-At the scheduled pace, 941 groups take 1.882 seconds, placing the end of the missing work at the observed catch-up. Nine positive stored app samples integrated to 12,236 calls per direction, matching the raw app counters. A later direct read of one worker’s unchanged image retained all 1,000 of its paced groups. The original capture had no Go runtime trace or per-worker recovery baselines.
+At the scheduled pace, 941 groups take 1.882 seconds. The deficit is consistent with omitting the work from startup until the reader caught up. Nine positive stored app samples integrated to 12,236 calls per direction, matching the raw app counters. A later direct read of one worker’s unchanged image retained all 1,000 of its paced groups. The original capture had no Go runtime trace, scan sequence numbers or per-worker recovery baselines. It cannot identify what first delayed VFS or exactly which groups it omitted.
 
 **How a late reader drops app attribution.** The Go feed publishes each complete classification, keeps its latest snapshot and gives each subscriber one pending notification. If three frames arrive before VFS processes that notification, it sees the newest snapshot and detects the two skipped scans. A skipped scan could have reassigned a process. VFS therefore clears its app assignments and witnesses, then uses the current image counters as the baseline for new attribution. The next verified scan credits only subsequent increases. Cgroups keep their own counter history. [Classification receiver](workload/feed.go) · [Publisher and subscriber](workload/service.go) · [Gap recovery](workload/scoped_runtime.go) · [Image baselines](workload/vfs_maps.go)
 
