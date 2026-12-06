@@ -38,7 +38,9 @@ type scopedRuntime struct {
 
 func (s *scopedRuntime) clearApps() {
 	if s.vfs != nil {
-		s.vfs.clearApps()
+		if err := s.vfs.clearApps(s.counts.apps); err != nil {
+			s.warn("%v", err)
+		}
 	}
 	s.counts.finishVerifiedReleases()
 	s.counts.setReader(s.counts.reader)
@@ -233,13 +235,15 @@ func (s *scopedRuntime) setWitnessReader(ctx context.Context, r native.ProcReade
 	} else if r.TID != 0 {
 		s.witnessFailed = false
 	}
-	s.counts.setReader(r)
 	if s.vfs != nil {
-		s.vfs.clearApps()
-		if r.TID != 0 {
-			if err := s.vfs.baselineApps(); err != nil {
-				s.warn("%v", err)
-			}
+		if err := s.vfs.clearApps(s.counts.apps); err != nil {
+			s.warn("%v", err)
+		}
+	}
+	s.counts.setReader(r)
+	if s.vfs != nil && r.TID != 0 {
+		if err := s.vfs.baselineApps(); err != nil {
+			s.warn("%v", err)
 		}
 	}
 	s.witnessCount = 0

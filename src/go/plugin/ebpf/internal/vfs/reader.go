@@ -58,6 +58,7 @@ type ScopeFailures struct {
 	AppFailures           uint64
 	UnstableApps          uint64
 	ImageLifetimeFailures uint64
+	MissedLifetimeProbes  uint64
 }
 
 type Witness struct {
