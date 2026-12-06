@@ -12,7 +12,7 @@ static struct ebpf_pid_stat row = {
     .pid = 42,
     .socket = {
         .bytes_sent = 1048576, .bytes_received = 8192,
-        .call_tcp_v4_connection = 60, .socket_update_every_s = 6,
+        .call_tcp_v4_connection = 60, .call_tcp_v6_connection = 37, .socket_update_every_s = 6,
     }
 };
 static usec_t snapshot_age;
@@ -33,10 +33,12 @@ static int check_socket_interval(usec_t age, bool active)
     cgroup_ebpfgo_socket_update_locked();
     uint64_t sent = active ? row.socket.bytes_sent : 0;
     uint64_t received = active ? row.socket.bytes_received : 0;
-    uint64_t connects = active ? row.socket.call_tcp_v4_connection : 0;
-    if (group.net.call_tcp_v4_connection != connects) {
-        fprintf(stderr, "socket snapshot age %" PRIu64 " usec: IPv4 connects %" PRIu64 ", expected %" PRIu64 "\n",
-                age, group.net.call_tcp_v4_connection, connects);
+    uint64_t connects_v4 = active ? row.socket.call_tcp_v4_connection : 0;
+    uint64_t connects_v6 = active ? row.socket.call_tcp_v6_connection : 0;
+    if (group.net.call_tcp_v4_connection != connects_v4 || group.net.call_tcp_v6_connection != connects_v6) {
+        fprintf(stderr, "socket snapshot age %" PRIu64 " usec: IPv4 connects %" PRIu64 ", IPv6 connects %" PRIu64
+                        ", expected %" PRIu64 "/%" PRIu64 "\n",
+                age, group.net.call_tcp_v4_connection, group.net.call_tcp_v6_connection, connects_v4, connects_v6);
         return 1;
     }
 
