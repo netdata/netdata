@@ -59,9 +59,10 @@ Another Netdata installation running as the same user on the same host uses the 
 
 The Agent writes its `/tmp` copy with these properties (mode `0600`). Once a preferred directory can be written again,
 it tries to empty the copies the new save supersedes (the `cache` copy after a `lib` save, its own `/tmp` copy after
-either) instead of deleting them; the Agent skips empty copies. Where the new copy's directory cannot be synced to disk
-(always on Windows), the old copies stay and lose to the newer one by modification time. Older Agent versions also used `/run`,
-`/var/run` and the working directory, and wrote `/tmp` copies with mode `0664`; those copies are no longer read.
+either) instead of deleting them; the Agent skips empty copies. For the status and dedup files, which are synced to
+disk, this happens only after the new copy's directory is synced; where that fails (always on Windows), the old copies
+stay and lose to the newer one by modification time. Older Agent versions also used `/run`, `/var/run` and the working
+directory, and wrote `/tmp` copies with mode `0664`; those copies are no longer read.
 Leftover copies can contain the Machine GUID and crash details: after checking which installation created them,
 remove them, especially before downgrading.
 
