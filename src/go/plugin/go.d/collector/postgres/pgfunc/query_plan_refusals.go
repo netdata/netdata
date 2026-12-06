@@ -20,7 +20,8 @@ const (
 	reasonSQLASCII   = "SQL_ASCII has no declared character encoding for the statement"
 	reasonNoDatabase = "its database no longer exists"
 	// reasonEncodingFormat takes the encoding pg_stat_monitor recorded the text in.
-	reasonEncodingFormat = "pg_stat_monitor recorded its text in %s, which differs from the listing database encoding"
+	reasonEncodingPrefix = "pg_stat_monitor recorded its text in "
+	reasonEncodingFormat = reasonEncodingPrefix + "%s, which differs from the listing database encoding"
 	reasonGone           = "it is no longer in the statistics view"
 )
 
@@ -38,11 +39,13 @@ const (
 
 // Role refusals: planRoleDecision.reason maps the role check's decisions to them.
 const (
-	reasonRoleCannotAssume = "its role cannot assume the monitoring role, so planning it could run its code with more privileges"
-	reasonUnsafeWidening   = "plan_all_statements needs a non-superuser monitoring role without server-file access; see the setup documentation"
-	reasonSwitchedMonitor  = "default planning requires the monitoring login, session role and effective role to match"
-	reasonMissingPlanRole  = "the recorded statement role no longer exists or its identity is unavailable"
-	reasonUnknownMonitor   = "could not establish the login, session and effective roles of the monitoring connection"
+	reasonRoleCannotAssume = "its role cannot assume the monitoring role, and planning it as the monitoring role could " +
+		"run that role's functions with the monitoring role's privileges. To plan such statements, set " +
+		"functions.query_plan.plan_all_statements; see the setup documentation for the risk"
+	reasonUnsafeWidening  = "plan_all_statements needs a non-superuser monitoring role without server-file access; see the setup documentation"
+	reasonSwitchedMonitor = "default planning requires the monitoring login, session role and effective role to match"
+	reasonMissingPlanRole = "the recorded statement role no longer exists or its identity is unavailable"
+	reasonUnknownMonitor  = "could not establish the login, session and effective roles of the monitoring connection"
 )
 
 // statementRefusalReason returns the operator text for a statement refusal, or "" when the statement may be explained.

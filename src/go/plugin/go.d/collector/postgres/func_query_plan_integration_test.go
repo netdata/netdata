@@ -86,16 +86,17 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 	}
 
 	t.Run("long read by selector ID", func(t *testing.T) {
-		prefix := database + " · " + role + " · SELECT · "
-		option := findOption(t, prefix)
+		// The label shows the start of the text on one line, shortened.
+		option := findOption(t, " · "+database+" · "+role+" · SELECT update /* source layout ééé")
+		assert.True(t, strings.HasSuffix(option.Name, "..."), option.Name)
 		rowID, err := base64.RawURLEncoding.DecodeString(option.ID)
 		require.NoError(t, err)
-		assert.Equal(t, prefix+string(rowID)+" (full text checked before explaining)", option.Name)
+		assert.True(t, strings.HasPrefix(string(rowID), "["), "the option ID encodes a Top Queries Row ID")
 		resp := explain(option.ID)
 		rows := functionRows(t, resp)
 		require.Len(t, rows, 2)
-		assert.Equal(t, "Limit", rows[0]["nodeType"])
-		assert.Equal(t, role+".readings", rows[1]["relation"], "the table and LIMIT are beyond the selector preview")
+		assert.Equal(t, "Limit", rows[0]["Node Type"])
+		assert.Equal(t, role+".readings", rows[1]["Relation"], "the table and LIMIT are beyond the selector preview")
 		assert.Contains(t, resp.Help, "Statement: "+longPrefix)
 	})
 	t.Run("view with rewritten row locking", func(t *testing.T) {
@@ -124,7 +125,7 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 		}
 		var scanned []string
 		for _, row := range functionRows(t, resp) {
-			if relation, ok := row["relation"].(string); ok && relation != "" {
+			if relation, ok := row["Relation"].(string); ok && relation != "" {
 				scanned = append(scanned, relation)
 			}
 		}

@@ -168,12 +168,17 @@ func genericJoinPlan(t *testing.T, fixture string) (plan, fingerprint string) {
 	return parsed.Text(), explain.Fingerprint(parsed.Rows())
 }
 
-func genericEvent(event, plan, fingerprint, previous string) PlanEvent {
-	verb := "in use"
-	was := ""
+// joinPlanMessage is how event messages name the join plans: the merge variant reads the same tables and costs the
+// same.
+const joinPlanMessage = "Bitmap Heap Scan on app.orders, Bitmap Index Scan on orders_customer_idx, " +
+	"Seq Scan on app.customers (estimated cost 969.83)"
+
+// genericEvent is an expected event for stmtJoin; a changed event names its previous plan.
+func genericEvent(event, plan, fingerprint, previous, previousPlan string) PlanEvent {
+	message := "Estimated generic plan " + event + ": SELECT c.region, count(*), sum(o.total) FROM orders o JOIN " +
+		"customers c ON c.i... (shop · app): "
 	if event == PlanEventChanged {
-		verb = "changed to"
-		was = ", was " + previous
+		message += joinPlanMessage + " → "
 	}
 	return PlanEvent{
 		Database:            "shop",
@@ -184,9 +189,9 @@ func genericEvent(event, plan, fingerprint, previous string) PlanEvent {
 		Fingerprint:         fingerprint,
 		PreviousFingerprint: previous,
 		Plan:                plan,
+		PreviousPlan:        previousPlan,
 		Statement:           *stmtJoin.text,
-		Message: fmt.Sprintf("Generic plan %s Limit (fingerprint %s%s) for query ID -42 in database shop as app",
-			verb, fingerprint, was),
+		Message:             message + joinPlanMessage,
 	}
 }
 
@@ -217,7 +222,7 @@ func TestPlanCapture_GenericEvents(t *testing.T) {
 			name: "the first plan",
 			at:   captureAt,
 			plan: join,
-			want: []PlanEvent{genericEvent(PlanEventObserved, joinPlan, joinFP, "")},
+			want: []PlanEvent{genericEvent(PlanEventObserved, joinPlan, joinFP, "", "")},
 		},
 		{
 			name: "the same plan",
@@ -228,7 +233,7 @@ func TestPlanCapture_GenericEvents(t *testing.T) {
 			name: "another plan",
 			at:   changedAt,
 			plan: merge,
-			want: []PlanEvent{genericEvent(PlanEventChanged, mergePlan, mergeFP, joinFP)},
+			want: []PlanEvent{genericEvent(PlanEventChanged, mergePlan, mergeFP, joinFP, joinPlan)},
 		},
 		{
 			name: "back to a plan with an event less than a day old",
@@ -249,13 +254,13 @@ func TestPlanCapture_GenericEvents(t *testing.T) {
 			name: "a day after its event",
 			at:   confirmedAt,
 			plan: merge,
-			want: []PlanEvent{genericEvent(PlanEventObserved, mergePlan, mergeFP, "")},
+			want: []PlanEvent{genericEvent(PlanEventObserved, mergePlan, mergeFP, "", "")},
 		},
 		{
 			name: "back to a plan whose event is more than a day old",
 			at:   confirmedAt.Add(captureRound),
 			plan: join,
-			want: []PlanEvent{genericEvent(PlanEventChanged, joinPlan, joinFP, mergeFP)},
+			want: []PlanEvent{genericEvent(PlanEventChanged, joinPlan, joinFP, mergeFP, mergePlan)},
 		},
 	}
 	for _, s := range steps {
@@ -290,7 +295,7 @@ func TestPlanCapture_GenericWriteFailure(t *testing.T) {
 	pt.expectGenericCapture(due, stmt)
 	round, events = log.run(t, capture, next, captureJoinID)
 	assert.Equal(t, CaptureRound{}, round)
-	assert.Equal(t, []PlanEvent{genericEvent(PlanEventObserved, plan, fingerprint, "")}, events)
+	assert.Equal(t, []PlanEvent{genericEvent(PlanEventObserved, plan, fingerprint, "", "")}, events)
 }
 
 func TestPlanCapture_GenericWriteFailureThenAnotherPlan(t *testing.T) {
@@ -322,13 +327,13 @@ func TestPlanCapture_GenericWriteFailureThenAnotherPlan(t *testing.T) {
 			name: "another plan replaces it",
 			at:   captureAt.Add(captureRound),
 			plan: merge,
-			want: []PlanEvent{genericEvent(PlanEventChanged, mergePlan, mergeFP, joinFP)},
+			want: []PlanEvent{genericEvent(PlanEventChanged, mergePlan, mergeFP, joinFP, joinPlan)},
 		},
 		{
 			name: "back to the plan whose event was refused",
 			at:   captureAt.Add(2 * captureRound),
 			plan: join,
-			want: []PlanEvent{genericEvent(PlanEventChanged, joinPlan, joinFP, mergeFP)},
+			want: []PlanEvent{genericEvent(PlanEventChanged, joinPlan, joinFP, mergeFP, mergePlan)},
 		},
 	}
 	var log eventLog
@@ -403,7 +408,7 @@ func TestPlanCapture_FailureBackoff(t *testing.T) {
 			assert.Empty(t, events, "round %d", i)
 		case i == 5:
 			assert.Equal(t, CaptureRound{}, round, "round %d", i)
-			assert.Equal(t, []PlanEvent{genericEvent(PlanEventObserved, plan, fingerprint, "")}, events)
+			assert.Equal(t, []PlanEvent{genericEvent(PlanEventObserved, plan, fingerprint, "", "")}, events)
 		default:
 			assert.Equal(t, CaptureRound{}, round, "round %d", i)
 			assert.Empty(t, events, "round %d", i)
@@ -440,7 +445,7 @@ func TestPlanCapture_StatementLeavesTheCharts(t *testing.T) {
 	back := captureAt.Add(planConfirmInterval + captureRound)
 	pt.expectGenericCapture(due, stmt)
 	_, events = log.run(t, capture, back, captureJoinID)
-	assert.Equal(t, []PlanEvent{genericEvent(PlanEventObserved, plan, fingerprint, "")}, events)
+	assert.Equal(t, []PlanEvent{genericEvent(PlanEventObserved, plan, fingerprint, "", "")}, events)
 }
 
 func TestPlanCapture_RecordedStatementLeavesTheCharts(t *testing.T) {
@@ -453,7 +458,7 @@ func TestPlanCapture_RecordedStatementLeavesTheCharts(t *testing.T) {
 		capturePlan{id: "7", calls: 10, totalTime: 50, seen: seenAt, text: captureIndexOnly, withText: true})
 	_, events := log.run(t, capture, captureAt, captureJoinID)
 	assert.Equal(t, []PlanEvent{
-		recordedEvent(PlanSourcePgStatMonitor, PlanEventObserved, captureIndexOnly, "", "7", 10, 50),
+		recordedEvent(PlanSourcePgStatMonitor, captureIndexOnly, "7", 10, 50, 100, "100% of calls, 5.00 ms mean"),
 	}, events)
 
 	_, events = log.run(t, capture, captureAt.Add(captureRound))
@@ -539,7 +544,7 @@ func TestPlanCapture_Skipped(t *testing.T) {
 		pt.expectGenericCapture(due, stmt)
 		round, events = log.run(t, capture, next, captureJoinID)
 		assert.Equal(t, CaptureRound{}, round)
-		assert.Equal(t, []PlanEvent{genericEvent(PlanEventObserved, plan, fingerprint, "")}, events)
+		assert.Equal(t, []PlanEvent{genericEvent(PlanEventObserved, plan, fingerprint, "", "")}, events)
 	})
 	t.Run("the statistics view fails", func(t *testing.T) {
 		pt := newPlanTest(t, Config{})
@@ -579,29 +584,44 @@ func pgsmCaptureStatement() providerStatement {
 	return charted(pgsmStatement("SELECT count(*) FROM p3_orders WHERE customer = $1", 2), captureJoinID)
 }
 
-func recordedEvent(source, event, text, previous, planID string, calls int64, total float64) PlanEvent {
-	fingerprint := explain.Fingerprint(explain.ParseText(text))
-	verb, was := "in use", ""
-	if event == PlanEventChanged {
-		verb, was = "changed to", ", was "+previous
-	}
+// capturePlanSummaries are the tables and indexes event messages name for the capture plans.
+var capturePlanSummaries = map[string]string{
+	captureIndexOnly:      "Index Only Scan using p3_orders_customer on p3_orders",
+	captureIndexOnlyOther: "Index Only Scan using p3_orders_customer on p3_orders",
+	captureSeqScan:        "Seq Scan on p3_orders",
+	captureBitmap:         "Bitmap Heap Scan on p3_orders, Bitmap Index Scan on p3_orders_customer",
+}
+
+// recordedEvent is an expected observed event of pgsmCaptureStatement. detail is what its message shows after the
+// plan's tables and indexes.
+func recordedEvent(source, text, planID string, calls int64, total, percent float64, detail string) PlanEvent {
 	return PlanEvent{
-		Database:            "shop",
-		User:                "app",
-		QueryID:             -42,
-		Event:               event,
-		Source:              source,
-		Fingerprint:         fingerprint,
-		PreviousFingerprint: previous,
-		EnginePlanID:        planID,
-		Plan:                text,
-		Statement:           "SELECT count(*) FROM p3_orders WHERE customer = $1",
-		HasStats:            true,
-		Calls:               calls,
-		TotalTime:           total,
-		Message: fmt.Sprintf("Recorded plan %s Aggregate (fingerprint %s%s) for query ID -42 in database shop as app",
-			verb, fingerprint, was),
+		Database:     "shop",
+		User:         "app",
+		QueryID:      -42,
+		Event:        PlanEventObserved,
+		Source:       source,
+		Fingerprint:  explain.Fingerprint(explain.ParseText(text)),
+		EnginePlanID: planID,
+		Plan:         text,
+		Statement:    "SELECT count(*) FROM p3_orders WHERE customer = $1",
+		HasStats:     true,
+		Calls:        calls,
+		TotalTime:    total,
+		CallsPercent: percent,
+		Message: fmt.Sprintf("Recorded plan observed: SELECT count(*) FROM p3_orders WHERE customer = $1 (shop · app): "+
+			"%s (%s)", capturePlanSummaries[text], detail),
 	}
+}
+
+// changedFrom turns an expected event into the change from the previous plan, with that plan's detail.
+func changedFrom(ev PlanEvent, previousText, previousDetail, detail string) PlanEvent {
+	ev.Event = PlanEventChanged
+	ev.PreviousFingerprint = explain.Fingerprint(explain.ParseText(previousText))
+	ev.PreviousPlan = previousText
+	ev.Message = fmt.Sprintf("Recorded plan changed: SELECT count(*) FROM p3_orders WHERE customer = $1 (shop · app): "+
+		"%s (%s) → %s (%s)", capturePlanSummaries[previousText], previousDetail, capturePlanSummaries[ev.Plan], detail)
+	return ev
 }
 
 func TestPlanCapture_PgStatMonitorEvents(t *testing.T) {
@@ -632,8 +652,8 @@ func TestPlanCapture_PgStatMonitorEvents(t *testing.T) {
 				{id: "8", calls: 2, totalTime: 5, seen: seen(0), text: captureSeqScan, withText: true},
 			},
 			want: []PlanEvent{
-				recordedEvent(PlanSourcePgStatMonitor, PlanEventObserved, captureIndexOnly, "", "7", 10, 50),
-				recordedEvent(PlanSourcePgStatMonitor, PlanEventObserved, captureSeqScan, "", "8", 2, 5),
+				recordedEvent(PlanSourcePgStatMonitor, captureIndexOnly, "7", 10, 50, 83.3, "83% of calls, 5.00 ms mean"),
+				recordedEvent(PlanSourcePgStatMonitor, captureSeqScan, "8", 2, 5, 16.7, "17% of calls, 2.50 ms mean"),
 			},
 		},
 		{
@@ -666,14 +686,10 @@ func TestPlanCapture_PgStatMonitorEvents(t *testing.T) {
 				{id: "9", calls: 1, totalTime: 1, seen: seen(10)},
 			},
 			want: []PlanEvent{
-				recordedEvent(
-					PlanSourcePgStatMonitor,
-					PlanEventChanged,
-					captureBitmap,
-					indexOnlyFP,
-					"10",
-					3,
-					100,
+				// The previous plan is the latest text of its shape, plan 9's. It is no longer in use.
+				changedFrom(
+					recordedEvent(PlanSourcePgStatMonitor, captureBitmap, "10", 3, 100, 100, ""),
+					captureIndexOnlyOther, "no calls since the previous capture", "100% of calls",
 				),
 			},
 		},
@@ -696,7 +712,7 @@ func TestPlanCapture_PgStatMonitorEvents(t *testing.T) {
 				{id: "7", calls: 15, totalTime: 60, seen: seen(5)},
 			},
 			want: []PlanEvent{
-				recordedEvent(PlanSourcePgStatMonitor, PlanEventObserved, captureBitmap, "", "10", 4, 110),
+				recordedEvent(PlanSourcePgStatMonitor, captureBitmap, "10", 4, 110, 100, "100% of calls, 27.50 ms mean"),
 			},
 		},
 		{
@@ -708,8 +724,10 @@ func TestPlanCapture_PgStatMonitorEvents(t *testing.T) {
 				{id: "10", calls: 4, totalTime: 110, seen: seen(20)},
 			},
 			want: []PlanEvent{
-				recordedEvent(PlanSourcePgStatMonitor, PlanEventChanged, captureSeqScan,
-					explain.Fingerprint(explain.ParseText(captureBitmap)), "11", 1, 1),
+				changedFrom(
+					recordedEvent(PlanSourcePgStatMonitor, captureSeqScan, "11", 1, 1, 100, ""),
+					captureBitmap, "no calls since the previous capture", "100% of calls",
+				),
 			},
 		},
 	}
@@ -850,7 +868,8 @@ func TestPlanCapture_AuroraFirstRead(t *testing.T) {
 	pt.mock.ExpectRollback()
 	_, events = log.run(t, capture, next, captureJoinID)
 	assert.Equal(t, []PlanEvent{
-		recordedEvent(PlanSourceAurora, PlanEventObserved, captureSeqScan, "", "-2054628807", 60, 350),
+		// Aurora's calls since the previous read rank the plans in use: 10 here.
+		recordedEvent(PlanSourceAurora, captureSeqScan, "-2054628807", 60, 350, 100, "100% of calls, 5.83 ms mean"),
 	}, events)
 }
 
@@ -873,7 +892,7 @@ func TestPlanCapture_RecordedEventPlanText(t *testing.T) {
 		capturePlan{id: "9", calls: 1, totalTime: 1, seen: seenAt, text: captureIndexOnlyOther, withText: true})
 	_, events = log.run(t, capture, later, captureJoinID)
 	assert.Equal(t, []PlanEvent{
-		recordedEvent(PlanSourcePgStatMonitor, PlanEventObserved, captureIndexOnlyOther, "", "9", 11, 51),
+		recordedEvent(PlanSourcePgStatMonitor, captureIndexOnlyOther, "9", 11, 51, 100, "100% of calls, 4.64 ms mean"),
 	}, events)
 }
 
@@ -934,13 +953,13 @@ func TestPlanCapture_MultiplePlansInUse(t *testing.T) {
 			assert.Equal(t, PlanEventObserved, events[0].Event)
 			assert.Empty(t, events[0].PreviousFingerprint)
 
-			// After a mixed interval, a new single plan still has no unambiguous predecessor.
+			// The mixed interval's plan is the one with the most calls, which a new single plan replaces.
 			third := capturePlan{id: "9", calls: 1, totalTime: 6, seen: a.seen.Add(captureRound), text: captureBitmap, withText: true}
 			pt.expectPgsmCapture(stmt, []string{"7", "8"}, third)
 			_, events = log.run(t, capture, captureAt.Add(2*captureRound), captureJoinID)
 			require.Len(t, events, 1)
-			assert.Equal(t, PlanEventObserved, events[0].Event)
-			assert.Empty(t, events[0].PreviousFingerprint)
+			assert.Equal(t, PlanEventChanged, events[0].Event)
+			assert.Equal(t, explain.Fingerprint(explain.ParseText(captureIndexOnly)), events[0].PreviousFingerprint)
 		})
 	}
 }
@@ -1018,6 +1037,171 @@ func TestPlanCapture_BucketActivity(t *testing.T) {
 			require.Len(t, events, 1)
 			assert.Equal(t, PlanEventObserved, events[0].Event)
 			assert.Equal(t, tt.calls, events[0].Calls)
+		})
+	}
+}
+
+// A statement whose plan depends on its literal values uses several shapes in most intervals. Its plan is the shape
+// with the most calls, and each shape gets at most one observed and one changed event a day.
+func TestPlanCapture_RecordedMainShape(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	capture := pt.router.NewPlanCapture()
+	var log eventLog
+	stmt := pgsmCaptureStatement()
+	seen := func(n int) time.Time { return seenAt.Add(time.Duration(n) * time.Minute) }
+	at := func(n int) time.Time { return captureAt.Add(time.Duration(n) * captureRound) }
+	known := []string{"7", "8"}
+
+	steps := []struct {
+		name  string
+		at    time.Time
+		known []string
+		plans []capturePlan // ranked by total time, as the read returns them
+		want  []PlanEvent
+	}{
+		{
+			name:  "the first read: both shapes in use",
+			at:    at(0),
+			known: []string{},
+			plans: []capturePlan{
+				{id: "7", calls: 100, totalTime: 100, seen: seen(0), text: captureIndexOnly, withText: true},
+				{id: "8", calls: 10, totalTime: 50, seen: seen(0), text: captureSeqScan, withText: true},
+			},
+			want: []PlanEvent{
+				recordedEvent(PlanSourcePgStatMonitor, captureIndexOnly, "7", 100, 100, 90.9, "91% of calls, 1.00 ms mean"),
+				recordedEvent(PlanSourcePgStatMonitor, captureSeqScan, "8", 10, 50, 9.1, "9% of calls, 5.00 ms mean"),
+			},
+		},
+		{
+			name:  "the other shape takes most calls",
+			at:    at(1),
+			known: known,
+			plans: []capturePlan{
+				{id: "8", calls: 300, totalTime: 1500, seen: seen(5)},
+				{id: "7", calls: 110, totalTime: 110, seen: seen(5)},
+			},
+			want: []PlanEvent{changedFrom(
+				recordedEvent(PlanSourcePgStatMonitor, captureSeqScan, "8", 300, 1500, 73.2, ""),
+				captureIndexOnly, "27% of calls", "73% of calls",
+			)},
+		},
+		{
+			name:  "the first shape takes most calls again",
+			at:    at(2),
+			known: known,
+			plans: []capturePlan{
+				{id: "8", calls: 310, totalTime: 1550, seen: seen(10)},
+				{id: "7", calls: 500, totalTime: 500, seen: seen(10)},
+			},
+			want: []PlanEvent{changedFrom(
+				recordedEvent(PlanSourcePgStatMonitor, captureIndexOnly, "7", 500, 500, 61.7, ""),
+				captureSeqScan, "38% of calls", "62% of calls",
+			)},
+		},
+		{
+			name:  "a change to a shape with a changed event less than a day old",
+			at:    at(3),
+			known: known,
+			plans: []capturePlan{
+				{id: "8", calls: 900, totalTime: 4500, seen: seen(15)},
+				{id: "7", calls: 520, totalTime: 520, seen: seen(15)},
+			},
+		},
+	}
+	for _, s := range steps {
+		pt.expectPgsmCapture(stmt, s.known, s.plans...)
+		round, events := log.run(t, capture, s.at, captureJoinID)
+		assert.Equal(t, CaptureRound{}, round, s.name)
+		assert.Equal(t, s.want, events, s.name)
+	}
+}
+
+// Aurora keeps statistics until a reset: its calls since the previous read, not its totals, choose the main shape.
+func TestPlanCapture_AuroraMainShapeByRecentCalls(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	capture := pt.router.NewPlanCapture()
+	var log eventLog
+	stmt := charted(
+		shopStatement(`[16384, 10, -42, true]`, "SELECT count(*) FROM p3_orders WHERE customer = $1"),
+		captureJoinID,
+	)
+	stmt.recordedPlans = 2
+	round := func(at time.Time, known []string, plans ...capturePlan) []PlanEvent {
+		pt.expectVersion("170002")
+		pt.expectVerifiedView(pgssSource, pgssColumns111)
+		pt.expectAuroraPlans(&auroraPlans{
+			canExecute: true,
+			setting:    "on",
+			columns:    auroraPlanFunctionColumns,
+		})
+		pt.expectCaptureStatements([]CaptureStatement{captureJoinID}, stmt)
+		pt.expectCapturePlans(auroraRecorder, captureJoinID, known, plans...)
+		pt.mock.ExpectRollback()
+		_, events := log.run(t, capture, at, captureJoinID)
+		return events
+	}
+	known := []string{"-2054628807", "1602979607"}
+
+	events := round(captureAt, []string{},
+		capturePlan{id: "1602979607", calls: 100, totalTime: 900, seen: seenAt, text: captureIndexOnly, withText: true},
+		capturePlan{id: "-2054628807", calls: 50, totalTime: 300, seen: seenAt, text: captureSeqScan, withText: true},
+	)
+	require.Empty(t, events, "the first read is the baseline")
+
+	events = round(captureAt.Add(captureRound), known,
+		capturePlan{id: "1602979607", calls: 100, totalTime: 900, seen: seenAt},
+		capturePlan{id: "-2054628807", calls: 60, totalTime: 350, seen: seenAt},
+	)
+	require.Len(t, events, 1)
+	require.Equal(t, PlanEventObserved, events[0].Event)
+
+	// The index-only shape has more calls in total, the sequential scan more since the previous read: the main shape
+	// stays the sequential scan, and the index-only shape is observed.
+	events = round(captureAt.Add(2*captureRound), known,
+		capturePlan{id: "1602979607", calls: 101, totalTime: 905, seen: seenAt},
+		capturePlan{id: "-2054628807", calls: 70, totalTime: 400, seen: seenAt},
+	)
+	want := recordedEvent(PlanSourceAurora, captureIndexOnly, "1602979607", 101, 905, 9.1, "9% of calls, 8.96 ms mean")
+	assert.Equal(t, []PlanEvent{want}, events)
+}
+
+func TestPlanEventMessage(t *testing.T) {
+	long := "SELECT o.id,\n       o.total\n  FROM orders o\n WHERE o.customer_id = $1 AND o.created > now() - " +
+		"interval '7 days' ORDER BY o.created"
+	tests := map[string]struct {
+		ev     PlanEvent
+		now    messagePlan
+		before *messagePlan
+		want   string
+	}{
+		"estimated plan change": {
+			ev: PlanEvent{
+				Event:     PlanEventChanged,
+				Source:    PlanSourceGeneric,
+				Statement: long,
+				Database:  "shop",
+				User:      "app",
+			},
+			now:    messagePlan{summary: "Parallel Seq Scan on app.orders", detail: "estimated cost 5827.00"},
+			before: &messagePlan{summary: "Index Scan using orders_customer_id_idx on app.orders", detail: "estimated cost 234.00"},
+			want: "Estimated generic plan changed: SELECT o.id, o.total FROM orders o WHERE o.customer_id = $1 AND " +
+				"o.created > n... (shop · app): Index Scan using orders_customer_id_idx on app.orders (estimated cost " +
+				"234.00) → Parallel Seq Scan on app.orders (estimated cost 5827.00)",
+		},
+		"recorded plan of a dropped role": {
+			ev: PlanEvent{
+				Event:     PlanEventObserved,
+				Source:    PlanSourcePgStatMonitor,
+				Statement: "SELECT 1",
+				Database:  "shop",
+			},
+			now:  messagePlan{summary: "Result", detail: "100% of calls, 0.010 ms mean"},
+			want: "Recorded plan observed: SELECT 1 (shop · unknown): Result (100% of calls, 0.010 ms mean)",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, planEventMessage(&tc.ev, tc.now, tc.before))
 		})
 	}
 }

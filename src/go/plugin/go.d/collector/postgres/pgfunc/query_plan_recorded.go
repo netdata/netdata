@@ -3,12 +3,15 @@
 package pgfunc
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
@@ -32,14 +35,18 @@ func parsePlanChoice(params funcapi.RawParams) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if choice == planChoiceAuto || choice == planChoiceGeneric {
+	if choice == planChoiceAuto || choice == planChoiceGeneric || fingerprintChoice.MatchString(choice) {
 		return choice, nil
 	}
 	if id, err := strconv.ParseInt(choice, 10, 64); err == nil && strconv.FormatInt(id, 10) == choice {
 		return choice, nil
 	}
-	return "", errors.New("not auto, generic or a recorded plan ID")
+	return "", errors.New("not auto, generic or a recorded plan")
 }
+
+// fingerprintChoice matches a plan fingerprint, the ID of a recorded plan choice. A plan with nothing complete to
+// fingerprint keeps its engine plan ID, an integer.
+var fingerprintChoice = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
 // choosePlan reads the statement's recorded plans and resolves the plan choice. With no recorded plan to show, the
 // selection explains the statement.
@@ -52,15 +59,11 @@ func (s *statsViewReader) choosePlan(
 	stmt := request.statement
 	request.choice = choice
 	if stmt.recordedPlans > 0 {
-		requested := ""
-		if choice != planChoiceAuto && choice != planChoiceGeneric {
-			requested = choice
-		}
-		plans, err := s.readStatementPlans(ctx, stmt.rowID, requested, limit)
+		plans, err := s.readStatementPlans(ctx, stmt.rowID, limit)
 		if err != nil {
 			return s.readError(ctx, err, "failed to read recorded plans")
 		}
-		request.plans = plans
+		request.plans = groupRecordedPlans(s.recorded, plans)
 	}
 
 	switch choice {
@@ -94,8 +97,8 @@ func (s *statsViewReader) choosePlan(
 		i := slices.IndexFunc(request.plans, func(p recordedPlanSummary) bool { return p.id == choice })
 		if i < 0 {
 			return funcapi.ErrorResponse(404, "plan %s is not among the recorded plans of this statement in %s: "+
-				"it may belong to another statement or have left the view. Choose auto, or request info again to "+
-				"refresh the plan choices.", choice, s.recorded.name())
+				"it may belong to another statement, have left the view or rank below functions.top_queries.limit. "+
+				"Choose auto, or request info again to refresh the plan choices.", choice, s.recorded.name())
 		}
 		request.recorded = &request.plans[i]
 	}
@@ -106,11 +109,11 @@ func planParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 	return funcapi.ParamConfig{
 		ID:   paramPlan,
 		Name: "Plan",
-		Help: "auto (the default) shows the recorded plan with the most total execution time, or the estimated generic plan " +
-			"when the statement has no recorded plan. generic asks PostgreSQL for the estimated generic plan. " +
-			"The other choices are plans pg_stat_monitor or Aurora PostgreSQL recorded for the statement's executions, " +
-			"ranked by total execution time, up to functions.top_queries.limit. A requested plan that ranks lower is " +
-			"added as one extra choice.",
+		Help: "auto (the default) shows the recorded plan with the most execution time, or the estimated generic plan " +
+			"when the statement has no recorded plan. generic asks PostgreSQL for the estimated generic plan now. " +
+			"The other choices are the plans executions used, as pg_stat_monitor or Aurora PostgreSQL recorded them, " +
+			"one per plan shape, ranked by execution time; plans that differ only in their literal values are one " +
+			"shape. The choice ID is the plan's fingerprint, the one Plan History events carry.",
 		Selection:  funcapi.ParamSelect,
 		Options:    options,
 		UniqueView: true,
@@ -134,21 +137,21 @@ func (req *queryPlanRequest) planOptions() []funcapi.ParamOption {
 		Name: "Automatic: estimated generic plan (no recorded plan)",
 	}
 	if len(req.plans) > 0 {
-		auto.Name = "Automatic: recorded plan " + req.plans[0].id + " (the most time)"
+		auto.Name = "Automatic: the recorded plan with the most time"
 	}
 	generic := funcapi.ParamOption{
 		ID:   planChoiceGeneric,
 		Name: "Estimated generic plan",
 	}
 	if reason := req.notExplained(); reason != "" {
-		generic.Name += " (not explained: " + reason + ")"
+		generic.Name += " (" + selectorReason(reason) + ")"
 		generic.Disabled = true
 	}
 	options := []funcapi.ParamOption{auto, generic}
 	for _, plan := range req.plans {
 		options = append(options, funcapi.ParamOption{
 			ID:   plan.id,
-			Name: plan.label(req.recorder.kind),
+			Name: plan.label(),
 		})
 	}
 	for i := range options {
@@ -157,28 +160,71 @@ func (req *queryPlanRequest) planOptions() []funcapi.ParamOption {
 	return options
 }
 
-const maxPlanRootLabelLength = 64
+// recordedPlanSummary is one plan shape the provider recorded for the selected statement: its plan IDs with one
+// fingerprint, the summed statistics of their executions, and the text of the plan ID with the most time.
+type recordedPlanSummary struct {
+	// id is the fingerprint, which Plan History events carry, or the engine plan ID of a plan with nothing
+	// complete to fingerprint.
+	id        string
+	planID    string // the engine plan ID of text
+	planIDs   int    // engine plan IDs with this shape: pg_stat_monitor records one per literal value
+	calls     int64
+	totalTime float64 // milliseconds
+	rows      int64
+	seen      time.Time // the latest of the plan IDs: pg_stat_monitor bucket start, Aurora capture time
+	text      string
+	textBytes int64
+	allTime   float64 // total time of all recorded plans of the statement
+}
 
-// label includes the latest bucket start for pg_stat_monitor or the capture time for Aurora.
-// pg_stat_monitor can list one plan per literal value; the first node and the time share tell them apart.
-func (p recordedPlanSummary) label(kind recordedPlanKind) string {
-	var b strings.Builder
-	root := strmutil.TruncateText(explain.TextRootLabel(p.firstLine), maxPlanRootLabelLength)
-	fmt.Fprintf(&b, "Plan %s: %s · %s", p.id, root, countCalls(p.calls))
-	if p.calls > 0 {
-		fmt.Fprintf(&b, " · %s mean", formatMillis(p.totalTime/float64(p.calls)))
-	}
-	if p.allTime > 0 {
-		fmt.Fprintf(&b, " · %s of recorded time", formatShare(p.totalTime/p.allTime))
-	}
-	if !p.seen.IsZero() {
-		seen := "latest bucket started"
-		if kind == auroraRecorder {
-			seen = "captured"
+// groupRecordedPlans groups plan IDs, ranked by total time, into plan shapes ranked by total time.
+func groupRecordedPlans(recorder planRecorder, plans []recordedPlan) []recordedPlanSummary {
+	var shapes []recordedPlanSummary
+	index := make(map[string]int)
+	for _, plan := range plans {
+		id, _ := recorder.fingerprint(plan.text, plan.textBytes)
+		if id == "" {
+			id = plan.id
 		}
-		fmt.Fprintf(&b, " · %s %s", seen, p.seen.UTC().Format("2006-01-02 15:04 UTC"))
+		i, ok := index[id]
+		if !ok {
+			i = len(shapes)
+			index[id] = i
+			shapes = append(shapes, recordedPlanSummary{
+				id:        id,
+				planID:    plan.id,
+				text:      plan.text,
+				textBytes: plan.textBytes,
+				allTime:   plan.allTime,
+			})
+		}
+		shape := &shapes[i]
+		shape.planIDs++
+		shape.calls += plan.calls
+		shape.totalTime += plan.totalTime
+		shape.rows += plan.rows
+		if plan.seen.After(shape.seen) {
+			shape.seen = plan.seen
+		}
 	}
-	return b.String()
+	slices.SortStableFunc(shapes, func(a, b recordedPlanSummary) int { return cmp.Compare(b.totalTime, a.totalTime) })
+	return shapes
+}
+
+// label leads with what ranks the plan, then names the tables and indexes it reads.
+func (p recordedPlanSummary) label() string {
+	var parts []string
+	if p.allTime > 0 {
+		parts = append(parts, formatShare(p.totalTime/p.allTime)+" of time")
+	}
+	if p.calls > 0 {
+		parts = append(parts, formatMillis(p.totalTime/float64(p.calls))+" mean")
+	}
+	parts = append(parts, countCalls(p.calls), planSummary(explain.ParseText(p.text)))
+	if p.planIDs > 1 {
+		parts = append(parts, fmt.Sprintf("%d plan IDs", p.planIDs))
+	}
+	return strings.Join(parts, " · ")
 }
 
 func countCalls(n int64) string {
@@ -209,6 +255,10 @@ func formatMillis(ms float64) string {
 	}
 }
 
+func formatSeen(t time.Time) string {
+	return t.UTC().Format("2006-01-02 15:04 UTC")
+}
+
 // recordedPlanResponse shows the selected recorded plan. No planner runs and no target connection opens.
 func recordedPlanResponse(request *queryPlanRequest) *funcapi.FunctionResponse {
 	plan := request.recorded
@@ -224,47 +274,42 @@ func recordedPlanResponse(request *queryPlanRequest) *funcapi.FunctionResponse {
 	return planTableResponse(recordedPlanHelp(request, rows, truncated), rows)
 }
 
-// recordedPlanHelp describes the recorded plan: where it comes from, its statistics, its limits and the statement.
+// recordedPlanHelp leads with what the recorded plan is and its statistics, then its source's limits and the
+// statement.
 func recordedPlanHelp(request *queryPlanRequest, rows []explain.Row, truncated bool) string {
 	plan, stmt, recorder := request.recorded, request.statement, request.recorder
 	var b strings.Builder
-	fmt.Fprintf(
-		&b,
-		"Recorded plan %s from %s: a plan PostgreSQL used for executions of this statement, as recorded then. "+
-			"It is not an estimate made now.\n\n",
-		plan.id,
-		recorder.name(),
-	)
-	switch recorder.kind {
-	case pgStatMonitorRecorder:
-		b.WriteString(
-			"pg_stat_monitor records the plan text without costs, so the cost, row and width columns are empty. " +
-				"Its plan ID changes with the literal values in the plan, so one statement can have many similar plans.\n",
-		)
-	case auroraRecorder:
-		fmt.Fprintf(
-			&b,
-			"Aurora captured this plan %s. Aurora normalizes the statement text, but the plan text keeps the "+
-				"literal values of the execution it captured.\n",
-			auroraCaptureContent(rows),
-		)
-	}
-	fmt.Fprintf(&b, "Plan statistics: %s, %s total, %d rows", countCalls(plan.calls), formatMillis(plan.totalTime), plan.rows)
+	fmt.Fprintf(&b, "Recorded plan %s: a plan executions of this statement used, as %s recorded it, not an estimate "+
+		"made now. %s, %s total", plan.id, recorder.name(), countCalls(plan.calls), formatMillis(plan.totalTime))
 	if plan.calls > 0 {
 		fmt.Fprintf(&b, ", %s mean", formatMillis(plan.totalTime/float64(plan.calls)))
 	}
+	fmt.Fprintf(&b, ", %d rows", plan.rows)
 	if plan.allTime > 0 {
-		fmt.Fprintf(&b, "; %s of the time of all recorded plans of this statement", formatShare(plan.totalTime/plan.allTime))
+		fmt.Fprintf(&b, "; %s of the time of the statement's recorded plans", formatShare(plan.totalTime/plan.allTime))
 	}
 	b.WriteString(".\n")
-	b.WriteString("Plan text can hold literal values from one execution, such as the values compared in conditions.\n")
+	switch recorder.kind {
+	case pgStatMonitorRecorder:
+		if !plan.seen.IsZero() {
+			fmt.Fprintf(&b, "Its latest pg_stat_monitor bucket started %s. ", formatSeen(plan.seen))
+		}
+		if plan.planIDs > 1 {
+			fmt.Fprintf(&b, "pg_stat_monitor records one plan ID per set of literal values; this plan groups %d plan IDs "+
+				"with the same shape. ", plan.planIDs)
+		}
+		fmt.Fprintf(&b, "The text shown is plan ID %s, with the literal values of one execution. pg_stat_monitor "+
+			"records no costs, so the table has no cost columns.\n", plan.planID)
+	case auroraRecorder:
+		if !plan.seen.IsZero() {
+			fmt.Fprintf(&b, "Aurora last captured it %s. ", formatSeen(plan.seen))
+		}
+		fmt.Fprintf(&b, "The text shown is plan ID %s, which Aurora captured with the literal values of one execution, "+
+			"%s.\n", plan.planID, auroraCaptureContent(rows))
+	}
 	if truncated {
-		fmt.Fprintf(
-			&b,
-			"pg_stat_monitor keeps at most %d bytes of plan text. This plan reached that limit, so its last "+
-				"lines are missing and the last node line may be cut.\n",
-			explain.PgsmPlanTextLimit,
-		)
+		fmt.Fprintf(&b, "pg_stat_monitor keeps at most %d bytes of plan text. This plan reached that limit, so its last "+
+			"lines are missing and the last node line may be cut.\n", explain.PgsmPlanTextLimit)
 	}
 	fmt.Fprintf(&b, "Database: %s. Recorded role: %s.\n", orUnknown(stmt.database), orUnknown(stmt.roleName))
 	fmt.Fprintf(&b, "\nStatement: %s", strmutil.TruncateText(stmt.text, maxQueryTextLength))
@@ -278,14 +323,13 @@ func auroraCaptureContent(rows []explain.Row) string {
 	measured := slices.ContainsFunc(rows, explain.Row.Measured)
 	switch {
 	case estimated && measured:
-		return "with estimated costs and the EXPLAIN ANALYZE measurements of one execution"
+		return "with estimated costs and EXPLAIN ANALYZE measurements (in the Details column)"
 	case measured:
-		return "with the EXPLAIN ANALYZE measurements of one execution and without costs, so the cost, row and " +
-			"width columns are empty"
+		return "with EXPLAIN ANALYZE measurements (in the Details column) and no costs, so the table has no cost columns"
 	case estimated:
 		return "with estimated costs"
 	default:
-		return "without costs, so the cost, row and width columns are empty"
+		return "without costs, so the table has no cost columns"
 	}
 }
 

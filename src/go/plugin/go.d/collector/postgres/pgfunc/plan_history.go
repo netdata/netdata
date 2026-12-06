@@ -19,12 +19,15 @@ const (
 	planHistoryFunction  = "postgres:" + PlanHistoryMethodID
 )
 
-const planHistoryHelp = "Plans that postgres jobs with functions.query_plan.history captured for their charted " +
-	"statements. A change is reported when two successive nonempty captures from the same source each find one plan " +
-	"and the plan changes. With pg_stat_monitor, bucket expiry can occasionally hide a late call to the previous plan. " +
-	"Generic plans are estimates and can change between executions. Restarting the job or " +
-	"the Agent resets the 24-hour limit on repeat events for each plan and source. " +
-	"Plan and statement text can hold literal values."
+const planHistoryHelp = "The plans of the statements postgres jobs chart, captured every five minutes by jobs with " +
+	"functions.query_plan.history: an observed event when a plan is in use, at most once a day per plan, and a " +
+	"changed event when a statement's plan differs from the previous capture's, naming both plans. " +
+	"Estimated generic plans are the plans PostgreSQL chooses now for unknown parameter values; executions can use " +
+	"others. Recorded plans are plans executions used, as pg_stat_monitor or Aurora PostgreSQL recorded them; when " +
+	"several are in use, the statement's plan is the one with the most calls (pg_stat_monitor's in its retained " +
+	"buckets, Aurora's since the previous capture), and a recorded plan gets at most one observed and one changed " +
+	"event a day. Restarting the job or the Agent resets the daily limits. Plan and statement text can hold literal " +
+	"values."
 
 // Journal fields of a plan history event.
 const (
@@ -40,8 +43,11 @@ const (
 	fieldPlanTruncated       = "PGPLAN_PLAN_TRUNCATED"
 	fieldPlan                = "PGPLAN_PLAN"
 	fieldStatement           = "PGPLAN_STATEMENT"
+	fieldPreviousPlan        = "PGPLAN_PREVIOUS_PLAN"
 	fieldCalls               = "PGPLAN_CALLS"
-	fieldTotalTime           = "PGPLAN_TOTAL_TIME"
+	fieldCallsPercent        = "PGPLAN_CALLS_PERCENT"
+	fieldTotalTime           = "PGPLAN_TOTAL_TIME_MS"
+	fieldMeanTime            = "PGPLAN_MEAN_TIME_MS"
 )
 
 // Journal priorities: notice for a changed plan, info otherwise.
@@ -74,6 +80,7 @@ func NewPlanHistoryHandler(root string) *eventjournal.LogsHandler {
 		FunctionName:       planHistoryFunction,
 		SourceSelectorName: "Plan History Sources",
 		SourceSelectorHelp: "Select the plan history streams to query",
+		Help:               planHistoryHelp,
 		DefaultFacets: []string{
 			fieldJob,
 			fieldDatabase,
@@ -95,10 +102,13 @@ func NewPlanHistoryHandler(root string) *eventjournal.LogsHandler {
 			fieldPreviousFingerprint,
 			fieldEnginePlanID,
 			fieldCalls,
+			fieldCallsPercent,
 			fieldTotalTime,
+			fieldMeanTime,
 			fieldPlanTruncated,
 			fieldStatement,
 			fieldPlan,
+			fieldPreviousPlan,
 		},
 		DefaultHistogram: fieldEvent,
 		VisibleColumns:   []string{fieldEvent},
@@ -136,10 +146,15 @@ func (PlanEventEncoder) Encode(ev *PlanEvent, fields *eventjournal.Fields) error
 	fields.AddString(fieldPlanTruncated, strconv.FormatBool(ev.PlanTruncated))
 	if ev.HasStats {
 		fields.AddInt(fieldCalls, ev.Calls)
+		fields.AddString(fieldCallsPercent, strconv.FormatFloat(ev.CallsPercent, 'f', 1, 64))
 		fields.AddString(fieldTotalTime, strconv.FormatFloat(ev.TotalTime, 'f', 3, 64))
+		if ev.Calls > 0 {
+			fields.AddString(fieldMeanTime, strconv.FormatFloat(ev.TotalTime/float64(ev.Calls), 'f', 3, 64))
+		}
 	}
 	addOptional(fields, fieldStatement, ev.Statement)
 	addOptional(fields, fieldPlan, ev.Plan)
+	addOptional(fields, fieldPreviousPlan, ev.PreviousPlan)
 	return nil
 }
 
@@ -152,7 +167,7 @@ func addOptional(fields *eventjournal.Fields, name, value string) {
 // Plan history events.
 const (
 	PlanEventObserved = "observed" // a plan in use, first seen or confirmed
-	PlanEventChanged  = "changed"  // a plan in use that replaced another
+	PlanEventChanged  = "changed"  // the statement's plan, which replaced another
 )
 
 // Plan sources of plan history events. Fingerprints compare only within one source.
@@ -162,8 +177,8 @@ const (
 	PlanSourceAurora        = "aurora"
 )
 
-// PlanEvent is one plan history event: a plan a statement used, when capture first saw it, saw it replace another
-// or confirmed it.
+// PlanEvent is one plan history event: a plan a statement used, when capture first saw it, saw it replace the
+// statement's previous plan or confirmed it.
 type PlanEvent struct {
 	// Time is when the event was written: the plan history writer sets it, and with it Job and MonotonicUsec.
 	Time                time.Time
@@ -180,12 +195,18 @@ type PlanEvent struct {
 	// limit did.
 	PlanTruncated bool
 	Plan          string
-	Statement     string
-	// Recorded plans carry the provider's statistics for the plans with this fingerprint.
+	// PreviousPlan is the text of the plan a changed event's plan replaced, cut like Plan.
+	PreviousPlan string
+	Statement    string
+	// Recorded plans carry the provider's statistics for the plans with this fingerprint: pg_stat_monitor's in its
+	// retained buckets, Aurora's since its last statistics reset.
 	HasStats  bool
 	Calls     int64
 	TotalTime float64 // milliseconds
-	Message   string
+	// CallsPercent is the plan's share of the statement's calls among the plans in use: pg_stat_monitor's calls in
+	// its retained buckets, Aurora's calls since the previous capture.
+	CallsPercent float64
+	Message      string
 	// MonotonicUsec is the boot-time clock in microseconds when the event was written.
 	MonotonicUsec int64
 }

@@ -82,7 +82,7 @@ func TestPlanHistory_WriteAndQuery(t *testing.T) {
 		Fingerprint: "0123456789abcdef",
 		Plan:        "Limit  (cost=1.00..2.00 rows=1 width=8)\n  ->  Seq Scan on orders o  (cost=0.00..1.00 rows=1 width=8)",
 		Statement:   "SELECT * FROM orders o WHERE o.id = $1 LIMIT 1",
-		Message:     "Generic plan in use Limit (fingerprint 0123456789abcdef) for query ID -42 in database shop as app",
+		Message:     "Estimated generic plan observed: SELECT * FROM orders o WHERE o.id = $1 LIMIT 1 (shop · app): Limit → Seq Scan on orders (estimated cost 2.00)",
 	}))
 	h.now = func() time.Time { return at.Add(time.Minute) }
 	require.NoError(t, h.Write(ctx, "replica", pgfunc.PlanEvent{
@@ -94,10 +94,12 @@ func TestPlanHistory_WriteAndQuery(t *testing.T) {
 		EnginePlanID:        "1602979607",
 		PlanTruncated:       true,
 		Plan:                "Aggregate\n  ->  Index Only Scan using p3_orders_customer on p3_orders",
+		PreviousPlan:        "Aggregate\n  ->  Seq Scan on p3_orders",
 		HasStats:            true,
 		Calls:               12,
 		TotalTime:           3.25,
-		Message:             "Recorded plan changed to Aggregate",
+		CallsPercent:        75,
+		Message:             "Recorded plan changed: SELECT count(*) FROM p3_orders WHERE customer = $1 (unknown · unknown): Aggregate → Seq Scan on p3_orders (25% of calls) → Aggregate → Index Only Scan using p3_orders_customer on p3_orders (75% of calls)",
 	}))
 	require.NoError(t, h.Finalize(ctx))
 	assert.True(t, h.Available())
@@ -106,7 +108,7 @@ func TestPlanHistory_WriteAndQuery(t *testing.T) {
 	assert.Equal(t, []map[string]any{
 		{
 			"timestamp":                   uint64(at.Add(time.Minute).UnixMicro()),
-			"MESSAGE":                     "Recorded plan changed to Aggregate",
+			"MESSAGE":                     "Recorded plan changed: SELECT count(*) FROM p3_orders WHERE customer = $1 (unknown · unknown): Aggregate → Seq Scan on p3_orders (25% of calls) → Aggregate → Index Only Scan using p3_orders_customer on p3_orders (75% of calls)",
 			"PRIORITY":                    "notice",
 			"PGPLAN_JOB":                  "replica",
 			"PGPLAN_QUERYID":              "7",
@@ -117,12 +119,15 @@ func TestPlanHistory_WriteAndQuery(t *testing.T) {
 			"PGPLAN_ENGINE_PLAN_ID":       "1602979607",
 			"PGPLAN_PLAN_TRUNCATED":       "true",
 			"PGPLAN_PLAN":                 "Aggregate\n  ->  Index Only Scan using p3_orders_customer on p3_orders",
+			"PGPLAN_PREVIOUS_PLAN":        "Aggregate\n  ->  Seq Scan on p3_orders",
 			"PGPLAN_CALLS":                "12",
-			"PGPLAN_TOTAL_TIME":           "3.250",
+			"PGPLAN_CALLS_PERCENT":        "75.0",
+			"PGPLAN_TOTAL_TIME_MS":        "3.250",
+			"PGPLAN_MEAN_TIME_MS":         "0.271",
 		},
 		{
 			"timestamp":             uint64(at.UnixMicro()),
-			"MESSAGE":               "Generic plan in use Limit (fingerprint 0123456789abcdef) for query ID -42 in database shop as app",
+			"MESSAGE":               "Estimated generic plan observed: SELECT * FROM orders o WHERE o.id = $1 LIMIT 1 (shop · app): Limit → Seq Scan on orders (estimated cost 2.00)",
 			"PRIORITY":              "info",
 			"PGPLAN_JOB":            "local",
 			"PGPLAN_DATABASE":       "shop",

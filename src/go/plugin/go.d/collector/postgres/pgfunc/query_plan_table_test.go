@@ -129,9 +129,12 @@ var joinPlanRows = []explain.Row{
 
 func TestPlanRows_JoinFixtures(t *testing.T) {
 	columns := []string{
-		"rowId", "node", "nodeType", "relation", "index", "startupCost", "totalCost", "rows", "width",
-		"conditions", "details", "output", "depth", "parent", "relationship",
+		"Order", "Node", "Cost %", "Self Cost", "Est. Total Cost", "Est. Rows", "Conditions", "Relation", "Index",
+		"Node Type", "Est. Startup Cost", "Est. Width", "Details", "Output", "Depth", "Parent", "Relationship",
 	}
+	// Each node's total cost minus its children's, never below zero: the Limit costs less than its Sort input.
+	selfCosts := []float64{0, 0.02, 62.52, 46.92, 620.09, 209.29, 0, 31}
+	const highestTotalCost = 969.84 // the Sort's
 	for fixture, version := range map[string]string{
 		"pg17_generic_join.json": "170002",
 		"pg13_prepare_join.json": "130016",
@@ -156,17 +159,74 @@ func TestPlanRows_JoinFixtures(t *testing.T) {
 				if row.Parent != 0 {
 					parent = row.Parent
 				}
-				want := []any{
-					row.ID, row.Node, row.NodeType, row.Relation, row.Index, row.StartupCost, row.TotalCost,
-					row.PlanRows, row.Width, row.Conditions, row.Details, row.Output, row.Depth, parent, row.Relationship,
+				want := map[string]any{
+					"Order":             row.ID,
+					"Node":              row.Node,
+					"Est. Total Cost":   row.TotalCost,
+					"Est. Rows":         row.PlanRows,
+					"Conditions":        row.Conditions,
+					"Relation":          row.Relation,
+					"Index":             row.Index,
+					"Node Type":         row.NodeType,
+					"Est. Startup Cost": row.StartupCost,
+					"Est. Width":        row.Width,
+					"Details":           row.Details,
+					"Output":            row.Output,
+					"Depth":             row.Depth,
+					"Parent":            parent,
+					"Relationship":      row.Relationship,
 				}
-				require.Len(t, wire.Data[rowIndex], len(want))
-				for colIndex, cell := range want {
-					expected, err := json.Marshal(cell)
-					require.NoError(t, err)
-					assert.Equal(t, string(expected), string(wire.Data[rowIndex][colIndex]),
-						"row %d, column %s", row.ID, columns[colIndex])
+				require.Len(t, wire.Data[rowIndex], len(columns))
+				for colIndex, name := range columns {
+					cell := wire.Data[rowIndex][colIndex]
+					switch name {
+					case "Self Cost":
+						assert.InDelta(t, selfCosts[rowIndex], wireFloat(t, cell), 1e-9, "row %d", row.ID)
+					case "Cost %":
+						assert.InDelta(t, 100*selfCosts[rowIndex]/highestTotalCost, wireFloat(t, cell), 1e-9, "row %d", row.ID)
+					default:
+						expected, err := json.Marshal(want[name])
+						require.NoError(t, err)
+						assert.Equal(t, string(expected), string(cell), "row %d, column %s", row.ID, name)
+					}
 				}
+			}
+		})
+	}
+}
+
+func wireFloat(t *testing.T, cell json.RawMessage) float64 {
+	t.Helper()
+	var f float64
+	require.NoError(t, json.Unmarshal(cell, &f))
+	return f
+}
+
+// A plan without estimates, such as one pg_stat_monitor recorded, has no cost or estimate columns. Cost % is a bar
+// on a fixed 0-100 scale.
+func TestPlanTableResponse_Columns(t *testing.T) {
+	estimateColumns := []string{"Cost %", "Self Cost", "Est. Total Cost", "Est. Rows", "Est. Startup Cost", "Est. Width"}
+	tests := map[string]struct {
+		plan          string
+		wantEstimates bool
+	}{
+		"plan with estimates":    {plan: "Seq Scan on orders  (cost=0.00..1.00 rows=1 width=4)\n", wantEstimates: true},
+		"plan without estimates": {plan: "Seq Scan on orders\n  Filter: (status = 'new'::text)\n"},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			resp := planTableResponse("help", explain.ParseText(tc.plan))
+			columns := resp.Columns
+			for _, col := range estimateColumns {
+				assert.Equal(t, tc.wantEstimates, columns[col] != nil, col)
+			}
+			assert.Contains(t, columns, "Node")
+			assert.Equal(t, planColOrder, resp.DefaultSortColumn)
+			if tc.wantEstimates {
+				share, ok := columns[planColCostPct].(map[string]any)
+				require.True(t, ok)
+				assert.Equal(t, maxCostShare, share["max"])
+				assert.Equal(t, "bar", share["visualization"])
 			}
 		})
 	}
@@ -183,9 +243,9 @@ func TestPlanRows_ExactJSONNumbers(t *testing.T) {
 	pt.expectStatements(stmtJoin)
 
 	wire := readPlanWire(t, pt.handle(funcapi.RawMethodRequest{}))
-	require.Contains(t, wire.Columns, "rows")
+	require.Contains(t, wire.Columns, "Est. Rows")
 	require.Len(t, wire.Data, 3)
-	col := wire.Columns["rows"].Index
+	col := wire.Columns["Est. Rows"].Index
 	assert.Equal(t, "9223372036854775808", string(wire.Data[0][col]))
 	assert.Equal(t, "9007199254740993", string(wire.Data[1][col]))
 	assert.Equal(t, "0", string(wire.Data[2][col]))
@@ -207,4 +267,9 @@ func readPlanWire(t *testing.T, resp *funcapi.FunctionResponse) planWire {
 	var wire planWire
 	require.NoError(t, json.Unmarshal(data, &wire))
 	return wire
+}
+
+// wantPlanData is the response data of plan rows, with the columns their estimates call for.
+func wantPlanData(rows []explain.Row) [][]any {
+	return planData(planTableColumns(rows), planRows(rows))
 }

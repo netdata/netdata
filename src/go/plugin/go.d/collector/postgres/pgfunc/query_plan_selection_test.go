@@ -17,9 +17,18 @@ import (
 )
 
 func TestFuncQueryPlan_Info(t *testing.T) {
+	// The listed statements take 1000 ms in all.
+	hidden := withTime(stmtHidden, 4, 400)
+	update := withTime(stmtUpdate, 100, 300)
+	join := withTime(stmtJoin, 200, 200)
+	denied := withTime(shopStatement(`[16384, 12, "3", true]`, "SELECT * FROM orders WHERE id = $1"), 50000, 50)
+	denied.roleName, denied.roleOID, denied.roleDecision = new("report"), new(12), "denied"
+	noDB := withTime(stmtNoDB, 1, 30)
+	utility := withTime(stmtUtility, 1, 20)
+
 	pt := newPlanTest(t, Config{})
 	pt.expectVersion("170002")
-	pt.expectStatements(stmtHidden, stmtUpdate, stmtJoin, stmtNoDB, stmtUtility)
+	pt.expectStatements(hidden, update, join, denied, noDB, utility)
 
 	resp := pt.handle(funcapi.RawMethodRequest{
 		Info: true,
@@ -30,31 +39,61 @@ func TestFuncQueryPlan_Info(t *testing.T) {
 	assert.Empty(t, pt.databases, "an info request opens no plan connection")
 	assert.Zero(t, pt.db.Stats().InUse, "an info request returns the pool connection")
 
-	joinLabel := "shop · app · SELECT c.region, count(*), sum(o.total) FROM orders o JOIN customers c ON c.id = " +
-		"o.customer_id WHERE o.status = $1 AND o.customer_id > $2 GROUP BY c.region O..."
+	// The data change, the statement of a dropped database and the utility statement can never show a plan.
+	joinLabel := "20% of time · 1.00 ms mean · shop · app · SELECT c.region, count(*), sum(o.total) FROM orders o " +
+		"JOIN customers c ON c.id = o.customer_id WHERE o.status = $1 AND o.customer_id > $2 GROUP BY c.region O..."
 	assert.Equal(t, []funcapi.ParamOption{
 		{
-			ID:       "WzE2Mzg0LCAxMSwgIjgiLCB0cnVlXQ",
-			Name:     "shop · other · statement (not explained: " + reasonHiddenText + ")",
+			ID:       statementOptionID(hidden.rowID),
+			Name:     "40% of time · 100 ms mean · shop · other · text hidden (grant the monitoring user pg_read_all_stats)",
 			Disabled: true,
 		},
+		{ID: statementOptionID(join.rowID), Name: joinLabel},
 		{
-			ID:       "WzE2Mzg0LCAxMCwgIjciLCB0cnVlXQ",
-			Name:     "shop · app · UPDATE (not explained: " + reasonModifiesData + ")",
-			Disabled: true,
-		},
-		{ID: "WzE2Mzg0LCAxMCwgIi00MiIsIHRydWVd", Name: joinLabel},
-		{
-			ID:       "WzEsIDEwLCAiOSIsIHRydWVd",
-			Name:     "unknown · app · statement (not explained: " + reasonNoDatabase + ")",
-			Disabled: true,
-		},
-		{
-			ID:       "WzE2Mzg0LCAxMCwgIjUiLCB0cnVlXQ",
-			Name:     "shop · app · CREATE (not explained: " + reasonNotRead + ")",
+			ID: statementOptionID(denied.rowID),
+			Name: "5% of time · 0.001 ms mean · shop · report · SELECT * FROM orders WHERE id = $1 " +
+				"(not explained: needs plan_all_statements)",
 			Disabled: true,
 		},
 	}, selectorOptions(t, resp))
+}
+
+func withTime(stmt providerStatement, calls int64, totalTime float64) providerStatement {
+	stmt.calls, stmt.totalTime = calls, totalTime
+	return stmt
+}
+
+// The automatic choice skips Netdata's own statements while another statement has a plan to show.
+func TestFuncQueryPlan_AutomaticSelectionSkipsOwnStatements(t *testing.T) {
+	own := stmtJoin
+	own.own = true
+	other := shopStatement(`[16384, 10, "11", true]`, "SELECT count(*) FROM orders")
+	tests := map[string]struct {
+		listed []providerStatement
+		want   providerStatement
+	}{
+		"another statement has a plan":  {listed: []providerStatement{own, stmtUpdate, other}, want: other},
+		"only an own statement has one": {listed: []providerStatement{own, stmtUpdate}, want: own},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+			pt.expectStatements(tc.listed...)
+
+			resp := pt.handle(funcapi.RawMethodRequest{})
+			require.Equal(t, 200, resp.Status, resp.Message)
+			assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " +
+				strings.TrimSuffix(*tc.want.text, ";")})
+			var defaults []string
+			for _, opt := range selectorOptions(t, resp) {
+				if opt.Default {
+					defaults = append(defaults, opt.ID)
+				}
+			}
+			assert.Equal(t, []string{statementOptionID(tc.want.rowID)}, defaults)
+		})
+	}
 }
 
 func TestFuncQueryPlan_SelectStatement(t *testing.T) {
@@ -148,7 +187,8 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			assert.Contains(t, resp.Message, tc.wantMsg)
 			assert.Zero(t, pt.db.Stats().InUse)
 			if tc.wantStatus == 200 {
-				assert.Len(t, selectorOptions(t, resp), 4)
+				// The data change and the statement of a dropped database can never show a plan.
+				assert.Len(t, selectorOptions(t, resp), 2)
 				assert.Equal(t, []int{0}, pt.poolInUse, "the listing transaction releases its connection before the target dial")
 			} else {
 				assert.Empty(t, resp.RequiredParams)
@@ -302,9 +342,8 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 			switch {
 			case tc.info:
 				opt := selectorOptions(t, resp)[0]
-				assert.False(t, opt.Disabled)
-				assert.Contains(t, opt.Name, "full text checked before explaining")
-				assert.Contains(t, opt.Name, id)
+				// A preview shows its text, here only the command, not the Row ID.
+				assert.Equal(t, funcapi.ParamOption{ID: statementOptionID(id), Name: "shop · app · SELECT"}, opt)
 				assert.Empty(t, pt.databases)
 			case tc.wantStatus != 200:
 				assert.Empty(t, pt.databases)
@@ -315,17 +354,11 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 				expectedText := prefix + tc.suffix
 				if tc.auto {
 					expectedText = strings.TrimSuffix(*stmtJoin.text, ";")
+					// The candidate found gone or locking rows can never show a plan and leaves the selector.
 					options := resp.RequiredParams[0].RequiredParam()["options"].([]map[string]any)
-					require.Len(t, options, 2)
-					assert.Equal(t, true, options[0]["disabled"])
-					assert.NotContains(t, options[0], "defaultSelected")
-					if tc.suffix == "" {
-						assert.Contains(t, options[0]["name"], "no longer in the statistics view")
-					} else {
-						assert.Contains(t, options[0]["name"], reasonLocksRows)
-					}
-					assert.Equal(t, statementOptionID(stmtJoin.rowID), options[1]["id"])
-					assert.Equal(t, true, options[1]["defaultSelected"])
+					require.Len(t, options, 1)
+					assert.Equal(t, statementOptionID(stmtJoin.rowID), options[0]["id"])
+					assert.Equal(t, true, options[0]["defaultSelected"])
 				} else {
 					assert.Equal(t, funcapi.ParamOption{
 						ID: statementOptionID(id), Name: "shop · app · SELECT ...", Default: true,
@@ -397,12 +430,10 @@ func TestFuncQueryPlan_AutomaticSelectionRoundTrips(t *testing.T) {
 
 	resp := pt.handle(funcapi.RawMethodRequest{})
 	require.Equal(t, 200, resp.Status, resp.Message)
-	options := selectorOptions(t, resp)
-	require.Len(t, options, len(ranked))
-	for _, option := range options[:len(ranked)-1] {
-		require.True(t, option.Disabled)
-	}
-	assert.Equal(t, statementOptionID(winner.rowID), options[len(ranked)-1].ID)
+	// The candidates that lock rows can never show a plan.
+	assert.Equal(t, []funcapi.ParamOption{
+		{ID: statementOptionID(winner.rowID), Name: "shop · app · SELECT id FROM orders", Default: true},
+	}, selectorOptions(t, resp))
 	assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + *winner.text})
 }
 
@@ -439,18 +470,25 @@ func TestFuncQueryPlan_AutomaticSelectionRankOrder(t *testing.T) {
 			resp := pt.handle(funcapi.RawMethodRequest{})
 			require.Equal(t, 200, resp.Status, resp.Message)
 			assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + *winner.text})
-			options := resp.RequiredParams[0].RequiredParam()["options"].([]map[string]any)
-			require.Len(t, options, len(ranked))
-			if firstWins {
-				assert.Equal(t, true, options[0]["defaultSelected"])
-				assert.Contains(t, options[1]["name"], "full text checked before explaining")
-			} else {
-				assert.Contains(t, options[1]["name"], "no longer in the statistics view")
-				assert.Equal(t, true, options[3]["defaultSelected"])
-				assert.NotContains(t, options[4]["name"], "full text checked before explaining")
-				assert.Contains(t, options[5]["name"], reasonLocksRows)
-				assert.Contains(t, options[7]["name"], "full text checked before explaining")
+			// The data change and the statements found gone or locking rows can never show a plan. A preview
+			// shows its text, here only the command.
+			var ids, names, defaults []string
+			for _, opt := range selectorOptions(t, resp) {
+				ids, names = append(ids, opt.ID), append(names, opt.Name)
+				if opt.Default {
+					defaults = append(defaults, opt.ID)
+				}
 			}
+			wantIDs := []string{"[1]", "[2]", "[4]", "[5]", "[6]", "[7]", "[8]"}
+			if !firstWins {
+				wantIDs = []string{"[4]", "[5]", "[7]", "[8]"}
+			}
+			for i, id := range wantIDs {
+				wantIDs[i] = statementOptionID(id)
+			}
+			assert.Equal(t, wantIDs, ids)
+			assert.Equal(t, []string{statementOptionID(winner.rowID)}, defaults)
+			assert.Equal(t, "shop · app · SELECT", names[len(names)-1])
 		})
 	}
 }

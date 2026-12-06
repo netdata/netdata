@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -21,10 +22,14 @@ const (
 	maxEventStatementBytes = 16 << 10
 )
 
-// planConfirmInterval bounds the events of a statement's plan: at most one per interval, so events stay bounded by the
-// distinct plans a statement uses in a day even when plans alternate. A plan still in use gets an event again after
-// it, so that every plan in use within the history's retention has an event.
+// planConfirmInterval bounds the events of a statement's plan per interval: one for an estimated generic plan, one
+// observed and one changed for a recorded plan, so events stay bounded by the distinct plans a statement uses in a day
+// even when plans alternate. A plan still in use gets an event again after it, so that every plan in use within the
+// history's retention has an event.
 const planConfirmInterval = 24 * time.Hour
+
+// maxMessageStatementLength bounds the statement excerpt of an event message; the event carries the statement text.
+const maxMessageStatementLength = 80
 
 // A failed statement skips at most one day of rankings. A round follows each statement ranking, every five minutes
 // (statementRankEvery in the collector package).
@@ -63,14 +68,14 @@ func (r *Router) NewPlanCapture() *PlanCapture {
 }
 
 // statementCapture is what capture remembers about one statement between rounds. A statement out of the charts keeps
-// its last comparison and recent event times while an event younger than planConfirmInterval holds back another. A
+// its last plan and recent event times while an event younger than planConfirmInterval holds back another. A
 // statement back in the charts gets no event its plans already had.
 type statementCapture struct {
 	source string // the plan source this state belongs to
 	retry  retry
 
-	written    map[planEventKey]time.Time // journal events within the confirmation interval
-	lastSingle string                     // sole fingerprint in the previous nonempty interval, empty if there were several
+	written map[planEventKey]time.Time // journal events within the confirmation interval
+	last    *shapeSeen                 // the plan of the previous nonempty interval, nil before the first
 
 	// Recorded plans.
 	plans map[string]knownPlan       // by engine plan ID, as the last read returned them; nil before the first
@@ -78,22 +83,25 @@ type statementCapture struct {
 }
 
 type planEventKey struct {
-	source, fingerprint string
+	source, fingerprint, event string
 }
 
-// observe advances the comparison once for the whole nonempty interval. A mixed interval has no sole plan.
-func (st *statementCapture) observe(single string) (event, previous string) {
-	previous = st.lastSingle
-	st.lastSingle = single
-	if previous != "" && single != "" && previous != single {
-		return PlanEventChanged, previous
-	}
-	return PlanEventObserved, ""
+// shapeSeen is the plan a statement used in a capture interval: its estimated generic plan, or its main recorded
+// shape, the one with the most calls. A changed event names the previous one.
+type shapeSeen struct {
+	fingerprint string
+	text        string  // capped at maxEventPlanBytes
+	summary     string  // the tables and indexes the plan reads
+	cost        float64 // the estimated total cost of a generic plan's top node
 }
 
 // wrote reports whether the fingerprint has an event within the confirmation interval.
 func (st *statementCapture) wrote(fingerprint string) bool {
-	_, ok := st.written[planEventKey{st.source, fingerprint}]
+	return st.wroteEvent(fingerprint, PlanEventObserved) || st.wroteEvent(fingerprint, PlanEventChanged)
+}
+
+func (st *statementCapture) wroteEvent(fingerprint, event string) bool {
+	_, ok := st.written[planEventKey{st.source, fingerprint, event}]
 	return ok
 }
 
@@ -332,7 +340,7 @@ func (r *captureRun) captureOne(ctx context.Context, item captureCandidate) (sta
 	}
 	if st.source != source {
 		st.resetReads()
-		st.source, st.lastSingle = source, ""
+		st.source, st.last = source, nil
 	}
 
 	switch {
@@ -358,7 +366,8 @@ func (r *captureRun) captureOne(ctx context.Context, item captureCandidate) (sta
 	return status, false
 }
 
-// genericEvent plans the statement and records its sole fingerprint for this interval.
+// genericEvent plans the statement and writes an event for its plan: a plan other than the previous interval's is a
+// change. A plan with an event of either kind within the confirmation interval gets none.
 func (r *captureRun) genericEvent(ctx context.Context, st *statementCapture, item captureCandidate) int {
 	timeout := r.capture.router.cfg.queryPlanTimeout()
 	ctx, cancel := context.WithTimeout(ctx, timeout.duration)
@@ -369,57 +378,118 @@ func (r *captureRun) genericEvent(ctx context.Context, st *statementCapture, ite
 	if resp != nil {
 		return resp.Status
 	}
-	fingerprint := explain.Fingerprint(generic.plan.Rows())
-	event, previous := st.observe(fingerprint)
-	if st.wrote(fingerprint) {
+	rows := generic.plan.Rows()
+	text, truncated := capText(generic.plan.Text(), maxEventPlanBytes)
+	current := shapeSeen{
+		fingerprint: explain.Fingerprint(rows),
+		text:        text,
+		summary:     planSummary(rows),
+	}
+	if len(rows) > 0 && rows[0].Estimated {
+		current.cost = rows[0].TotalCost
+	}
+	previous := st.last
+	st.last = &current
+	if st.wrote(current.fingerprint) {
 		return 0
 	}
 	ev := PlanEvent{
-		Event:               event,
-		Source:              PlanSourceGeneric,
-		Fingerprint:         fingerprint,
-		PreviousFingerprint: previous,
+		Event:         PlanEventObserved,
+		Source:        PlanSourceGeneric,
+		Fingerprint:   current.fingerprint,
+		Plan:          text,
+		PlanTruncated: truncated,
 	}
-	ev.Plan, ev.PlanTruncated = capText(generic.plan.Text(), maxEventPlanBytes)
-	r.emit(st, &stmt, ev, generic.plan.RootLabel())
+	now := messagePlan{summary: current.summary, detail: estimatedCost(current.cost)}
+	var before *messagePlan
+	if previous != nil && previous.fingerprint != current.fingerprint {
+		ev.Event, ev.PreviousFingerprint, ev.PreviousPlan = PlanEventChanged, previous.fingerprint, previous.text
+		before = &messagePlan{summary: previous.summary, detail: estimatedCost(previous.cost)}
+	}
+	r.emit(st, &stmt, ev, now, before)
 	return 0
 }
 
-// recordedEvents classifies the recorded plans used since the previous round and writes their events.
+func estimatedCost(cost float64) string {
+	return fmt.Sprintf("estimated cost %.2f", cost)
+}
+
+// recordedEvents classifies the recorded plans used since the previous round and writes their events. The shape with
+// the most calls is the statement's main plan, and a main plan other than the previous interval's is a change. Each
+// shape gets at most one observed and one changed event within the confirmation interval.
 func (r *captureRun) recordedEvents(st *statementCapture, item captureCandidate) {
 	inUse := r.foldRecorded(st, item.recorded)
 	if len(inUse) == 0 {
 		return
 	}
-	var single string
-	if len(inUse) == 1 {
-		single = inUse[0].fingerprint
-	}
-	event, previous := st.observe(single)
-	for _, u := range inUse {
-		f := u.fingerprint
-		if st.wrote(f) {
-			continue
+	main := 0 // ties go to the shape with more time, ranked first
+	var allCalls int64
+	shapes := make([]shapeSeen, len(inUse))
+	planIDs := make([]string, len(inUse))
+	for i, u := range inUse {
+		allCalls += u.recentCalls
+		if u.recentCalls > inUse[main].recentCalls {
+			main = i
 		}
-		// The event shows the text of the plan in use when this read returned it, else the text kept for f, and the
-		// ID of the plan that text belongs to.
-		text := st.texts[f]
+		// The event shows the text of the plan in use when this read returned it, else the text kept for the
+		// fingerprint, and the ID of the plan that text belongs to.
+		text := st.texts[u.fingerprint]
 		if u.text != nil {
 			text = *u.text
 		}
-		ev := PlanEvent{
-			Event:               event,
-			Source:              st.source,
-			Fingerprint:         f,
-			PreviousFingerprint: previous,
-			EnginePlanID:        text.planID,
-			HasStats:            true,
-			Calls:               u.calls,
-			TotalTime:           u.totalTime,
+		capped, cut := capText(text.text, maxEventPlanBytes)
+		planIDs[i] = text.planID
+		shapes[i] = shapeSeen{
+			fingerprint: u.fingerprint,
+			text:        capped,
+			summary:     planSummary(explain.ParseText(capped)),
 		}
-		plan, cut := capText(text.text, maxEventPlanBytes)
-		ev.Plan, ev.PlanTruncated = plan, cut || text.truncated
-		r.emit(st, &item.stmt, ev, explain.TextRootLabel(text.text))
+		inUse[i].truncated = cut || text.truncated
+	}
+	share := func(i int) float64 {
+		if allCalls == 0 {
+			return 0
+		}
+		return float64(inUse[i].recentCalls) / float64(allCalls)
+	}
+
+	previous := st.last
+	mainShape := shapes[main] // a copy: the state keeps no other shape's text
+	st.last = &mainShape
+	changed := previous != nil && previous.fingerprint != shapes[main].fingerprint
+	for i, u := range inUse {
+		event := PlanEventObserved
+		switch {
+		case i == main && changed && !st.wroteEvent(u.fingerprint, PlanEventChanged):
+			event = PlanEventChanged
+		case st.wrote(u.fingerprint):
+			continue
+		}
+		ev := PlanEvent{
+			Event:         event,
+			Source:        st.source,
+			Fingerprint:   u.fingerprint,
+			EnginePlanID:  planIDs[i],
+			Plan:          shapes[i].text,
+			PlanTruncated: u.truncated,
+			HasStats:      true,
+			Calls:         u.calls,
+			TotalTime:     u.totalTime,
+			CallsPercent:  math.Round(1000*share(i)) / 10, // one decimal, as the journal field shows it
+		}
+		now := messagePlan{summary: shapes[i].summary, detail: formatShare(share(i)) + " of calls"}
+		var before *messagePlan
+		if event == PlanEventChanged {
+			ev.PreviousFingerprint, ev.PreviousPlan = previous.fingerprint, previous.text
+			before = &messagePlan{summary: previous.summary, detail: "no calls since the previous capture"}
+			isPrevious := func(u recordedUse) bool { return u.fingerprint == previous.fingerprint }
+			if j := slices.IndexFunc(inUse, isPrevious); j >= 0 {
+				before.detail = formatShare(share(j)) + " of calls"
+			}
+		} else if u.calls > 0 {
+			now.detail += ", " + formatMillis(u.totalTime/float64(u.calls)) + " mean"
+		}
+		r.emit(st, &item.stmt, ev, now, before)
 	}
 }
 
@@ -427,9 +497,13 @@ func (r *captureRun) recordedEvents(st *statementCapture, item captureCandidate)
 type recordedUse struct {
 	fingerprint string
 	text        *fingerprintText // of the plan with the most time among those in use, when read now
+	truncated   bool             // the event's plan text misses its end
 	// The statistics of all plans read now with this fingerprint.
 	calls     int64
 	totalTime float64
+	// recentCalls rank the shapes in use for the main plan: pg_stat_monitor's calls in its retained buckets, Aurora's
+	// calls since the previous read, as Aurora keeps statistics until a reset.
+	recentCalls int64
 }
 
 // foldRecorded updates the statement's known plans and texts with the plans read now, and returns the fingerprints in
@@ -442,8 +516,9 @@ func (r *captureRun) foldRecorded(st *statementCapture, recorded []recordedPlanS
 	used := make(map[string]bool) // the fingerprints in inUse
 	plans := make(map[string]knownPlan, len(recorded))
 	type planStats struct {
-		calls     int64
-		totalTime float64
+		calls       int64
+		totalTime   float64
+		recentCalls int64
 	}
 	stats := make(map[string]planStats) // of all plans with a fingerprint
 
@@ -465,6 +540,10 @@ func (r *captureRun) foldRecorded(st *statementCapture, recorded []recordedPlanS
 			}
 			state.fingerprint = fingerprint
 		}
+		recentCalls := plan.activity.calls
+		if r.recorder.kind == auroraRecorder && known {
+			recentCalls = max(0, plan.activity.calls-state.activity.calls)
+		}
 		inUseNow := false
 		switch {
 		case first && r.recorder.kind == auroraRecorder:
@@ -485,8 +564,9 @@ func (r *captureRun) foldRecorded(st *statementCapture, recorded []recordedPlanS
 		}
 		s := stats[state.fingerprint]
 		stats[state.fingerprint] = planStats{
-			calls:     s.calls + plan.activity.calls,
-			totalTime: s.totalTime + plan.totalTime,
+			calls:       s.calls + plan.activity.calls,
+			totalTime:   s.totalTime + plan.totalTime,
+			recentCalls: s.recentCalls + recentCalls,
 		}
 		if inUseNow && !used[state.fingerprint] {
 			used[state.fingerprint] = true
@@ -500,49 +580,44 @@ func (r *captureRun) foldRecorded(st *statementCapture, recorded []recordedPlanS
 
 	for i := range inUse {
 		s := stats[inUse[i].fingerprint]
-		inUse[i].calls, inUse[i].totalTime = s.calls, s.totalTime
+		inUse[i].calls, inUse[i].totalTime, inUse[i].recentCalls = s.calls, s.totalTime, s.recentCalls
 	}
 	return inUse
 }
 
-// emit writes the event and marks its fingerprint written when write accepts it.
-func (r *captureRun) emit(st *statementCapture, stmt *viewStatement, ev PlanEvent, root string) {
-	if r.write(newPlanEvent(stmt, ev, root)) == nil {
-		st.written[planEventKey{st.source, ev.Fingerprint}] = r.now
-	}
+// messagePlan is how an event message names a plan: the tables and indexes it reads, then its estimated cost or
+// share of calls.
+type messagePlan struct {
+	summary, detail string
 }
 
-// newPlanEvent completes an event with the statement and a message that names the event, the root node and the
-// fingerprint.
-func newPlanEvent(stmt *viewStatement, ev PlanEvent, root string) PlanEvent {
+// emit completes the event with the statement and its message, writes it and marks it written when write accepts it.
+func (r *captureRun) emit(st *statementCapture, stmt *viewStatement, ev PlanEvent, now messagePlan, before *messagePlan) {
 	ev.Database = stmt.database
 	ev.User = stmt.roleName
 	ev.QueryID = stmt.identity.QueryID
 	ev.Statement, _ = capText(stmt.text, maxEventStatementBytes)
-
-	kind := "Generic plan"
-	if ev.Source != PlanSourceGeneric {
-		kind = "Recorded plan"
+	ev.Message = planEventMessage(&ev, now, before)
+	if r.write(ev) == nil {
+		st.written[planEventKey{st.source, ev.Fingerprint, ev.Event}] = r.now
 	}
-	verb := "in use"
-	if ev.Event == PlanEventChanged {
-		verb = "changed to"
+}
+
+// planEventMessage leads with what happened and the statement, then where it ran and the plan: "Recorded plan
+// changed: SELECT ... (shop · app): Index Scan using i on t (20% of calls) → Seq Scan on t (80% of calls)".
+func planEventMessage(ev *PlanEvent, now messagePlan, before *messagePlan) string {
+	kind := "Recorded plan"
+	if ev.Source == PlanSourceGeneric {
+		kind = "Estimated generic plan"
 	}
 	var b strings.Builder
-	fmt.Fprintf(
-		&b,
-		"%s %s %s (fingerprint %s",
-		kind,
-		verb,
-		strmutil.TruncateText(root, maxPlanRootLabelLength),
-		ev.Fingerprint,
-	)
-	if ev.PreviousFingerprint != "" {
-		fmt.Fprintf(&b, ", was %s", ev.PreviousFingerprint)
+	fmt.Fprintf(&b, "%s %s: %s (%s · %s): ", kind, ev.Event, oneLine(ev.Statement, maxMessageStatementLength),
+		orUnknown(ev.Database), orUnknown(ev.User))
+	if before != nil {
+		fmt.Fprintf(&b, "%s (%s) → ", before.summary, before.detail)
 	}
-	fmt.Fprintf(&b, ") for query ID %d in database %s as %s", ev.QueryID, orUnknown(ev.Database), orUnknown(ev.User))
-	ev.Message = b.String()
-	return ev
+	fmt.Fprintf(&b, "%s (%s)", now.summary, now.detail)
+	return b.String()
 }
 
 // capText cuts text to at most limit bytes on a character boundary and reports whether it did.

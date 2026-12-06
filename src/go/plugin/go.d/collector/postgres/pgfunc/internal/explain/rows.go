@@ -89,7 +89,7 @@ func planRows(root *planNode) []Row {
 			ID:           len(rows) + 1,
 			Parent:       parent,
 			Depth:        depth,
-			Node:         strings.Repeat(" ", max(0, 6*(depth-1))) + arrowPrefix(depth) + display,
+			Node:         nodeLine(depth, n.text("Subplan Name"), display),
 			NodeType:     n.text("Node Type"),
 			identity:     identity,
 			Relationship: n.text("Subplan Name"),
@@ -115,6 +115,30 @@ func planRows(root *planNode) []Row {
 	walk(root, 0, 0)
 
 	return rows
+}
+
+// nodeLine indents a node label under its parent, as psql does, and starts it with the name of the subplan the node
+// heads, such as "CTE recent" or "InitPlan 1", which psql prints on a line of its own.
+func nodeLine(depth int, subplan, label string) string {
+	if subplan != "" {
+		label = subplan + ": " + label
+	}
+	return strings.Repeat(" ", max(0, 6*(depth-1))) + arrowPrefix(depth) + label
+}
+
+// AccessPaths names the tables and indexes the plan reads, in plan order and each once, such as "Index Scan using
+// orders_customer_id_idx on orders". A plan that reads no table, such as a bare Result, has none.
+func AccessPaths(rows []Row) []string {
+	var paths []string
+	for _, r := range rows {
+		if r.Relation == "" && r.Index == "" {
+			continue
+		}
+		if path := r.identity.physicalText(); !slices.Contains(paths, path) {
+			paths = append(paths, path)
+		}
+	}
+	return paths
 }
 
 func arrowPrefix(depth int) string {

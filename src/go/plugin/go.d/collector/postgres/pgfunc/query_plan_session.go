@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -218,6 +219,8 @@ const (
 	sqlStateCharacterNotInRepertoire     = "22021"
 	sqlStateUntranslatableCharacter      = "22P05"
 	sqlStateObjectNotInPrerequisiteState = "55000"
+	sqlStateSyntaxError                  = "42601"
+	sqlStateIndeterminateDatatype        = "42P18"
 )
 
 // readPlan asks PostgreSQL for one generic plan and checks it before any rows are rendered.
@@ -323,6 +326,9 @@ func planError(
 	if ctx.Err() != nil || !errors.As(err, &pgErr) {
 		return timeout.queryError(ctx, err, format, args...)
 	}
+	if resp := placeholderPlanError(pgErr); resp != nil {
+		return resp
+	}
 	switch {
 	case errors.Is(err, errLegacyPlanConstraint):
 		return funcapi.ErrorResponse(400, "%s: %s", errLegacyPlanConstraint, pgErr.Message)
@@ -333,6 +339,28 @@ func planError(
 		return funcapi.ErrorResponse(400, "PostgreSQL cannot plan the statement from its text: %s", pgErr.Message)
 	}
 	return timeout.queryError(ctx, err, format, args...)
+}
+
+// placeholderRef matches a placeholder PostgreSQL names in an error, such as $1.
+var placeholderRef = regexp.MustCompile(`\$[0-9]+`)
+
+// placeholderPlanError explains a planning error at a placeholder the statistics view recorded in place of a
+// constant, or returns nil for other errors. The executions used the constant, so their text planned.
+func placeholderPlanError(pgErr *pgconn.PgError) *funcapi.FunctionResponse {
+	placeholder := placeholderRef.FindString(pgErr.Message)
+	if placeholder == "" {
+		return nil
+	}
+	const prefix = "PostgreSQL cannot plan the statement from its recorded text: "
+	switch pgErr.Code {
+	case sqlStateSyntaxError:
+		return funcapi.ErrorResponse(400, prefix+"the statistics view recorded %s in place of a constant, and "+
+			"PostgreSQL accepts no placeholder there, as in interval '7 days' (%s)", placeholder, pgErr.Message)
+	case sqlStateIndeterminateDatatype:
+		return funcapi.ErrorResponse(400, prefix+"PostgreSQL cannot tell the type of %s, which the statistics view "+
+			"recorded in place of a constant (%s)", placeholder, pgErr.Message)
+	}
+	return nil
 }
 
 // StartupMessage uses the catalog bytes of datname, even when the client reads SQL results in UTF8.

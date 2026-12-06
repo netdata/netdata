@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
@@ -28,7 +29,7 @@ func queryPlanFunctionConfig() funcapi.FunctionConfig {
 	return funcapi.FunctionConfig{
 		ID:             queryPlanMethodID,
 		Name:           "Query Plan",
-		UpdateEvery:    60,
+		UpdateEvery:    300, // a plan seldom changes, and each refresh re-reads the view and plans again
 		Help:           queryPlanHelp,
 		RequireCloud:   true,
 		RawRequest:     true,
@@ -112,7 +113,8 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 
 // queryPlanRequest holds the ranked previews and, for a data request, the statement and the plan to show.
 type queryPlanRequest struct {
-	options           []funcapi.ParamOption
+	listed            []viewStatement
+	listedTime        float64 // total time of the listed statements, for their shares
 	statement         *viewStatement
 	sharedMetricsConn bool
 
@@ -147,12 +149,12 @@ func (f *funcQueryPlan) resolveRequest(
 		return nil, reader.readError(ctx, err, "failed to list statements")
 	}
 	request := &queryPlanRequest{
-		options:           make([]funcapi.ParamOption, len(listed)),
+		listed:            listed,
 		sharedMetricsConn: reader.sharedMetricsConn,
 		recorder:          reader.recorded,
 	}
-	for i, stmt := range listed {
-		request.options[i] = stmt.option(stmt.refusalReason())
+	for _, stmt := range listed {
+		request.listedTime += stmt.totalTime
 	}
 	if info {
 		return request, nil
@@ -161,7 +163,7 @@ func (f *funcQueryPlan) resolveRequest(
 	if rowID != "" {
 		request.statement, resp = reader.requestedStatement(ctx, listed, rowID)
 	} else {
-		request.statement, resp = reader.firstEligibleStatement(ctx, listed, request.options, rule)
+		request.statement, resp = reader.firstEligibleStatement(ctx, listed, rule)
 	}
 	if resp != nil {
 		return nil, resp
@@ -202,9 +204,11 @@ func (g *genericPlan) help(stmt *viewStatement) string {
 		route = "PREPARE with plan_cache_mode = force_generic_plan"
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s For placeholders such as $1, PostgreSQL infers the type from the recorded SQL. "+
+	fmt.Fprintf(&b, "%s Plan History events name this plan by its fingerprint, %s.\n", genericPlanHelp,
+		explain.Fingerprint(g.plan.Rows()))
+	fmt.Fprintf(&b, "For placeholders such as $1, PostgreSQL infers the type from the recorded SQL. "+
 		"A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index. "+
-		"Planned with %s on PostgreSQL %d.\n\n", genericPlanHelp, route, version/10000)
+		"Planned with %s on PostgreSQL %d.\n\n", route, version/10000)
 	value := g.path.value
 	if value == "" {
 		value = "(empty)"

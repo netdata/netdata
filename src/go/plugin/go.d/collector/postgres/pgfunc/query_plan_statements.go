@@ -3,6 +3,7 @@
 package pgfunc
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -37,6 +38,9 @@ type viewStatement struct {
 	// recordedPlans counts the plan IDs the provider recorded for the statement, 0 when its text is unavailable.
 	recordedPlans int64
 	identity      CaptureStatement
+	calls         int64
+	totalTime     float64 // milliseconds
+	own           bool    // recorded for the monitoring login: Netdata's own statement
 }
 
 // A provider row is a Top Queries row. A chart combines applications and clients of one statement.
@@ -48,7 +52,7 @@ const (
 )
 
 // These public columns share their SQL definitions with Top Queries.
-var sharedStatementColumns = []string{"rowId", "query", "database", "user", "totalTime"}
+var sharedStatementColumns = []string{"rowId", "query", "database", "user", "calls", "totalTime"}
 
 // rankedStatements returns the statements with the largest total execution time.
 func (s *statsViewReader) rankedStatements(ctx context.Context, limit int) ([]viewStatement, error) {
@@ -119,7 +123,7 @@ func (s *statsViewReader) verifiedStatementsSQL(inner, textExpr, previewOnly str
 	return verifiedStatsReadSQL + ", " + monitorRolesCTE + plansCTE + ` SELECT s."rowId", p.text, s."database", s."user", pg_catalog.octet_length(s."query"),
 		` + planRoleDecisionSQL(s.version, s.planAll) + `,
 		s."roleOID", s."databaseOID", s."startupName", verified.ok, s."unsupportedEncoding", ` + previewOnly + `, ` + plansCount + `,
-		s."statementDBID", s."queryID"
+		s."statementDBID", s."queryID", s."calls", s."totalTime", COALESCE(s."roleOID" = m.login_oid, false)
 		FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true` + plansJoin + `
 		CROSS JOIN LATERAL (SELECT CASE WHEN s."databaseOID" IS NOT NULL AND s."unsupportedEncoding" IS NULL THEN ` + textExpr + ` END AS text) p`
 }
@@ -140,9 +144,11 @@ func (s *statsViewReader) readStatements(ctx context.Context, query string, look
 		var sourceBytes, recordedPlans sql.NullInt64
 		var decision planRoleDecision
 		var roleOID, databaseOID, statementDBID sql.Null[uint32]
-		var queryID sql.NullInt64
+		var queryID, calls sql.NullInt64
+		var totalTime sql.NullFloat64
+		var own sql.NullBool
 		err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &databaseOID, &startupName,
-			&verified, &unsupportedEncoding, &partial, &recordedPlans, &statementDBID, &queryID)
+			&verified, &unsupportedEncoding, &partial, &recordedPlans, &statementDBID, &queryID, &calls, &totalTime, &own)
 		if err != nil {
 			return nil, err
 		}
@@ -168,6 +174,9 @@ func (s *statsViewReader) readStatements(ctx context.Context, query string, look
 			rolePreview: decision,
 			previewOnly: partial.Bool,
 			sourceBytes: sourceBytes.Int64,
+			calls:       calls.Int64,
+			totalTime:   totalTime.Float64,
+			own:         own.Bool,
 		}
 		if reason := unusableTextReason(&stmt, unsupportedEncoding); reason != "" {
 			stmt.refusal = reason
@@ -204,9 +213,12 @@ func (s *statsViewReader) classifyText(ctx context.Context, stmt *viewStatement)
 	var err error
 	switch {
 	case s.maxTextLen > 0 && stmt.sourceBytes > int64(s.maxTextLen-utf8.UTFMax):
-		// pg_stat_monitor cuts text on a character boundary.
-		stmt.refusal = reasonTruncated
-		return nil
+		// pg_stat_monitor cuts text on a character boundary. The kept prefix can still show that Netdata never
+		// explains the statement, which is the more lasting reason.
+		var refusal sqlcheck.Refusal
+		stmt.command, refusal, err = sqlcheck.CheckPrefix(ctx, stmt.text)
+		stmt.refusal = cmp.Or(statementRefusalReason(refusal), reasonTruncated)
+		return err
 	case stmt.previewOnly:
 		var refusal sqlcheck.Refusal
 		stmt.command, refusal, err = sqlcheck.CheckPrefix(ctx, stmt.text)

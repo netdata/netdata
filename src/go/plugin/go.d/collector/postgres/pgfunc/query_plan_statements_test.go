@@ -206,7 +206,29 @@ func TestFuncQueryPlan_PgStatMonitorTruncation(t *testing.T) {
 
 	var truncated []bool
 	for _, opt := range selectorOptions(t, resp) {
-		truncated = append(truncated, strings.Contains(opt.Name, reasonTruncated))
+		truncated = append(truncated, strings.Contains(opt.Name, selectorReason(reasonTruncated)))
 	}
 	assert.Equal(t, []bool{true, true, false, false}, truncated)
+}
+
+// The prefix pg_stat_monitor keeps can show that Netdata never explains a statement: that reason wins, and the
+// statement leaves the selector.
+func TestFuncQueryPlan_PgStatMonitorTruncatedUtility(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.expectVersion("170002")
+	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
+	pt.mock.ExpectQuery(`SELECT setting FROM pg_catalog\.pg_settings WHERE name = 'pg_stat_monitor\.pgsm_query_max_len'`).
+		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("40"))
+	utility := shopStatement("[1]", "CREATE ROLE r PASSWORD 'secret-and-more'")
+	read := shopStatement("[2]", "SELECT "+strings.Repeat("x", 33))
+	pt.expectRankedRead(500).WillReturnRows(statementRows(utility, read))
+	pt.mock.ExpectRollback()
+
+	resp := pt.handle(funcapi.RawMethodRequest{Info: true})
+	require.Equal(t, 200, resp.Status, resp.Message)
+	assert.Equal(t, []funcapi.ParamOption{{
+		ID:       statementOptionID("[2]"),
+		Name:     "shop · app · SELECT " + strings.Repeat("x", 33) + " (" + selectorReason(reasonTruncated) + ")",
+		Disabled: true,
+	}}, selectorOptions(t, resp))
 }

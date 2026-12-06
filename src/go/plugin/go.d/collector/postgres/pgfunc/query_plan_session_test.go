@@ -80,16 +80,19 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			assert.Equal(t, []int{0}, pt.poolInUse, "the pool connection is released before the plan connection opens")
 
 			assert.Len(t, resp.Data, len(joinPlanRows))
-			assert.Contains(t, resp.Columns, "totalCost")
-			assert.NotContains(t, resp.Columns, "selfCost")
-			assert.NotContains(t, resp.Columns, "selfCostPct")
-			assert.Equal(t, "rowId", resp.DefaultSortColumn)
+			assert.Contains(t, resp.Columns, "Est. Total Cost")
+			assert.Contains(t, resp.Columns, "Self Cost")
+			assert.Contains(t, resp.Columns, "Cost %")
+			assert.Equal(t, "Order", resp.DefaultSortColumn)
 			assert.Contains(t, resp.Help, tc.wantHelp)
 			assert.Contains(t, resp.Help, "unknown parameter values")
+			assert.Regexp(t, `^Estimated generic plan .* Plan History events name this plan by its fingerprint, `+
+				`[0-9a-f]{16}\.\n`, resp.Help)
 			assert.Contains(t, resp.Help, "For placeholders such as $1, PostgreSQL infers the type from the recorded SQL. "+
 				"A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index.")
 			assert.Contains(t, resp.Help, `Database: shop. Recorded role: app. Planning role: netdata. search_path: "app", public.`)
-			assert.Len(t, selectorOptions(t, resp), 2)
+			// The data change can never show a plan.
+			assert.Len(t, selectorOptions(t, resp), 1)
 		})
 	}
 }
@@ -477,6 +480,23 @@ func TestFuncQueryPlan_Errors(t *testing.T) {
 			}},
 			wantStatus: 400,
 			wantMsg:    "cannot insert multiple commands into a prepared statement",
+		},
+		"placeholder for a typed constant": {
+			fail: map[string]error{"PREPARE": &pgconn.PgError{
+				Code:    "42601",
+				Message: `syntax error at or near "$1"`,
+			}},
+			wantStatus: 400,
+			wantMsg: "the statistics view recorded $1 in place of a constant, and PostgreSQL accepts no placeholder " +
+				"there, as in interval '7 days'",
+		},
+		"placeholder of unknown type": {
+			fail: map[string]error{"PREPARE": &pgconn.PgError{
+				Code:    "42P18",
+				Message: "could not determine data type of parameter $2",
+			}},
+			wantStatus: 400,
+			wantMsg:    "PostgreSQL cannot tell the type of $2, which the statistics view recorded in place of a constant",
 		},
 		"missing privilege": {
 			fail: map[string]error{"EXPLAIN": &pgconn.PgError{

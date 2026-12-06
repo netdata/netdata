@@ -206,7 +206,9 @@ const planStatementReadVerificationPattern = `^WITH verified AS MATERIALIZED \(.
 	`.*p\.oid = \$1 AND p\.view_oid = \$2 AND p\.can_select.*AS ok`
 
 // The statement columns end with the recorded plan count of the provider.
-const planStatementDataJoinPattern = `, (?:0|s\."recordedPlans"|COALESCE\(ap\.n, 0\)),\s+s\."statementDBID", s\."queryID" FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
+const planStatementDataJoinPattern = `, (?:0|s\."recordedPlans"|COALESCE\(ap\.n, 0\)),\s+s\."statementDBID", s\."queryID", ` +
+	`s\."calls", s\."totalTime", COALESCE\(s\."roleOID" = m\.login_oid, false\)\s+` +
+	`FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
 
 const planStatementListPattern = `pg_catalog\.octet_length\(p\.text\) < pg_catalog\.octet_length\(s\."query"\)` + planStatementDataJoinPattern +
 	`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT `
@@ -308,11 +310,11 @@ func (pt *planTest) expectStatements(stmts ...providerStatement) {
 }
 
 func newStatementRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "startupName", "verified", "unsupportedEncoding", "previewOnly", "recordedPlans", "statementDBID", "queryID"})
+	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "startupName", "verified", "unsupportedEncoding", "previewOnly", "recordedPlans", "statementDBID", "queryID", "calls", "totalTime", "own"})
 }
 
 func emptyStatementRows(verified bool) *sqlmock.Rows {
-	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, nil, verified, nil, nil, 0, nil, nil)
+	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, nil, verified, nil, nil, 0, nil, nil, nil, nil, nil)
 }
 
 // providerStatement describes one verified row from the statistics view.
@@ -331,6 +333,9 @@ type providerStatement struct {
 	recordedPlans       int
 	statementDBID       *int
 	queryID             *int64
+	calls               int64
+	totalTime           float64 // milliseconds
+	own                 bool    // recorded for the monitoring login
 }
 
 func shopStatement(rowID, text string) providerStatement {
@@ -356,7 +361,7 @@ func statementRows(stmts ...providerStatement) *sqlmock.Rows {
 	for _, stmt := range stmts {
 		rows.AddRow(stmt.rowID, stmt.text, stmt.database, stmt.roleName, stmt.sourceBytes, stmt.roleDecision,
 			stmt.roleOID, stmt.databaseOID, stmt.startupName, true, stmt.unsupportedEncoding, stmt.previewOnly, stmt.recordedPlans,
-			stmt.statementDBID, stmt.queryID)
+			stmt.statementDBID, stmt.queryID, stmt.calls, stmt.totalTime, stmt.own)
 	}
 	return rows
 }

@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
-	"fmt"
 	"slices"
 	"strings"
 
@@ -23,23 +22,30 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 	return funcapi.ParamConfig{
 		ID:   paramStatement,
 		Name: "Statement",
-		Help: "Supply a nonempty statement ID, or omit the statement field to select the first statement in the ranked " +
-			"list, ordered by total execution time, that has a plan to show: a recorded plan, or a read statement " +
-			"Netdata can explain. The selector lists up to functions.top_queries.limit ranked statements, plus the " +
-			"displayed statement if it falls outside that list.",
+		Help: "The statements of the query statistics view with the most execution time, up to " +
+			"functions.top_queries.limit, each labelled with its share of their time, its mean time, database, user and " +
+			"text. Statements that can never show a plan, such as utility commands and data changes without a recorded " +
+			"plan, are left out. A statement Netdata does not explain says why: for example, statements of roles that " +
+			"cannot assume the monitoring role need functions.query_plan.plan_all_statements. Without a choice, the " +
+			"first statement with a plan to show is displayed, skipping Netdata's own statements when another has one.",
 		Selection:  funcapi.ParamSelect,
 		Options:    options,
 		UniqueView: true,
 	}
 }
 
-// The dashboard replaces its options on every successful response and needs the displayed ID for its next refresh.
+// selector offers the listed statements that can show a plan, with the displayed one as the default: the first
+// enabled option can be another statement that has recorded plans. The dashboard replaces its options on every
+// successful response and needs the displayed ID for its next refresh.
 func (req *queryPlanRequest) selector() []funcapi.ParamConfig {
-	options := req.options
+	var options []funcapi.ParamOption
+	for _, stmt := range req.listed {
+		if !stmt.neverPlanned() {
+			options = append(options, stmt.option(stmt.refusalReason(), req.listedTime))
+		}
+	}
 	if req.statement != nil {
-		// The displayed statement is the default: the first enabled option can be another statement that has
-		// recorded plans.
-		displayed := req.statement.option(req.notExplained())
+		displayed := req.statement.option(req.notExplained(), req.listedTime)
 		displayed.Default = true
 		i := slices.IndexFunc(options, func(opt funcapi.ParamOption) bool { return opt.ID == displayed.ID })
 		if i >= 0 {
@@ -61,11 +67,14 @@ func (req *queryPlanRequest) notExplained() string {
 }
 
 // option is the statement's selector choice. A statement Netdata does not explain stays selectable when it has
-// recorded plans.
-func (s viewStatement) option(reason string) funcapi.ParamOption {
-	name := s.label(reason)
-	if reason != "" && s.recordedPlans > 0 {
-		name, reason = s.label("")+" (recorded plans only; not explained: "+reason+")", ""
+// recorded plans. listedTime is the total time of the listed statements.
+func (s viewStatement) option(reason string, listedTime float64) funcapi.ParamOption {
+	name := s.label(listedTime) + " (" + selectorReason(reason) + ")"
+	switch {
+	case reason == "":
+		name = s.label(listedTime)
+	case s.recordedPlans > 0:
+		name, reason = s.label(listedTime)+" (recorded plans only; "+selectorReason(reason)+")", ""
 	}
 	return funcapi.ParamOption{
 		ID:       statementOptionID(s.rowID),
@@ -100,25 +109,71 @@ func (s viewStatement) refusalReason() string {
 	return s.rolePreview.reason()
 }
 
-// The label reads "database · user · statement", with the statement on one line and shortened. A statement
-// Netdata does not explain shows its command keyword and the reason instead.
-func (s viewStatement) label(reason string) string {
-	prefix := orUnknown(s.database) + " · " + orUnknown(s.roleName) + " · "
-	command := s.command
-	if command == "" {
-		command = "statement"
+// label reads "share of time · mean · database · user · text", with the text on one line and shortened. A statement
+// whose text may hold literals Netdata cannot recognize, such as a utility command, shows its command keyword instead.
+func (s viewStatement) label(listedTime float64) string {
+	var parts []string
+	if listedTime > 0 && s.totalTime > 0 {
+		parts = append(parts, formatShare(s.totalTime/listedTime)+" of time")
 	}
-	if reason != "" {
-		// Utility statements may retain literals. Show only the command and refusal.
-		return fmt.Sprintf("%s%s (not explained: %s)", prefix, command, reason)
+	if s.calls > 0 {
+		parts = append(parts, formatMillis(s.totalTime/float64(s.calls))+" mean")
 	}
-	if s.previewOnly {
-		return fmt.Sprintf("%s%s · %s (full text checked before explaining)", prefix, command, s.rowID)
+	parts = append(parts, orUnknown(s.database), orUnknown(s.roleName), s.labelText())
+	return strings.Join(parts, " · ")
+}
+
+func (s viewStatement) labelText() string {
+	switch s.refusal {
+	case reasonNotRead, reasonCreatesTable, reasonUnreadable, reasonStructure, reasonMultiple,
+		reasonSQLASCII, reasonNoDatabase:
+		if s.command != "" {
+			return s.command
+		}
+		return "statement"
+	case reasonHiddenText:
+		return "text hidden"
 	}
-	// A direct lookup can return the full statement. Bound the text before normalizing whitespace.
-	preview := strmutil.TruncateText(s.text, maxQueryTextLength)
-	text := strmutil.TruncateText(strings.Join(strings.Fields(preview), " "), maxStatementLabelLength)
-	return prefix + text
+	if strings.HasPrefix(s.refusal, reasonEncodingPrefix) {
+		return "statement"
+	}
+	return oneLine(s.text, maxStatementLabelLength)
+}
+
+// oneLine returns the text on one line, shortened to limit bytes. A direct lookup can return the full statement, so
+// the text is bounded before its whitespace is normalized.
+func oneLine(text string, limit int) string {
+	preview := strmutil.TruncateText(text, maxQueryTextLength)
+	return strmutil.TruncateText(strings.Join(strings.Fields(preview), " "), limit)
+}
+
+// neverPlanned reports a statement that can never show a plan: Netdata does not explain statements of its kind, its
+// text cannot be used, or its database or row is gone, and the provider recorded no plan for it. The selector leaves
+// it out.
+func (s viewStatement) neverPlanned() bool {
+	if s.recordedPlans > 0 {
+		return false
+	}
+	switch s.refusal {
+	case reasonNotRead, reasonCreatesTable, reasonModifiesData, reasonLocksRows, reasonUnreadable, reasonStructure,
+		reasonMultiple, reasonNoDatabase, reasonSQLASCII, reasonGone:
+		return true
+	}
+	return strings.HasPrefix(s.refusal, reasonEncodingPrefix)
+}
+
+// selectorReason shortens a reason for a selector label; the error response of a request gives it in full.
+func selectorReason(reason string) string {
+	switch reason {
+	case reasonRoleCannotAssume:
+		return "not explained: needs plan_all_statements"
+	case reasonHiddenText:
+		return "grant the monitoring user pg_read_all_stats"
+	case reasonTruncated:
+		return "not explained: pg_stat_monitor shortened its text"
+	default:
+		return "not explained: " + reason
+	}
 }
 
 func orUnknown(name string) string {
@@ -129,9 +184,10 @@ func orUnknown(name string) string {
 }
 
 // selectionRule says which statements a request can show: with acceptRecorded, a statement with recorded plans
-// needs neither an explainable text nor its complete text.
+// needs neither an explainable text nor its complete text; with skipOwn, Netdata's own statements are not shown.
 type selectionRule struct {
 	acceptRecorded bool
+	skipOwn        bool
 }
 
 func (rule selectionRule) recorded(s *viewStatement) bool {
@@ -139,18 +195,30 @@ func (rule selectionRule) recorded(s *viewStatement) bool {
 }
 
 func (rule selectionRule) excludes(s *viewStatement) bool {
-	return s.refusalReason() != "" && !rule.recorded(s)
+	return rule.skipOwn && s.own || s.refusalReason() != "" && !rule.recorded(s)
 }
 
 func (rule selectionRule) eligibleWithoutFullText(s *viewStatement) bool {
 	return !s.previewOnly || rule.recorded(s)
 }
 
-// firstEligibleStatement updates the ranked options as it checks their complete text.
+// firstEligibleStatement returns the first listed statement with a plan to show, skipping Netdata's own statements
+// when another has one. It updates the listed statements whose complete text it reads.
 func (s *statsViewReader) firstEligibleStatement(
 	ctx context.Context,
 	listed []viewStatement,
-	options []funcapi.ParamOption,
+	rule selectionRule,
+) (*viewStatement, *funcapi.FunctionResponse) {
+	stmt, resp := s.firstEligible(ctx, listed, selectionRule{acceptRecorded: rule.acceptRecorded, skipOwn: true})
+	if resp != nil && resp.Status == 404 {
+		return s.firstEligible(ctx, listed, rule)
+	}
+	return stmt, resp
+}
+
+func (s *statsViewReader) firstEligible(
+	ctx context.Context,
+	listed []viewStatement,
 	rule selectionRule,
 ) (*viewStatement, *funcapi.FunctionResponse) {
 	// Fetch the first provisional row alone so a successful lookup needs no speculative reads.
@@ -175,14 +243,12 @@ func (s *statsViewReader) firstEligibleStatement(
 			}
 			stmt, ok := full[listed[i].rowID]
 			if !ok {
-				gone := listed[i]
-				gone.recordedPlans = 0
-				options[i] = gone.option(reasonGone)
+				listed[i].recordedPlans, listed[i].refusal = 0, reasonGone
 				continue
 			}
-			options[i] = stmt.option(stmt.refusalReason())
-			if winner == nil && !rule.excludes(&stmt) {
-				winner = &stmt
+			listed[i] = stmt
+			if winner == nil && !rule.excludes(&listed[i]) {
+				winner = &listed[i]
 			}
 		}
 		if winner != nil {

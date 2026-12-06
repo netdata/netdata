@@ -102,7 +102,7 @@ func TestQueryPlanSearchPathPostgreSQL(t *testing.T) {
 		resp := raw.HandleRaw(ctx, request(query))
 		rows := functionRows(t, resp)
 		require.NotEmpty(t, rows)
-		assert.Equal(t, relation, rows[0]["relation"])
+		assert.Equal(t, relation, rows[0]["Relation"])
 		list, err := json.Marshal(schemas)
 		require.NoError(t, err)
 		assert.Contains(t, resp.Help, "search_path: "+path+".")
