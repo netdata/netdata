@@ -244,6 +244,14 @@ pub(crate) trait Projector {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self::Value, Self::Error>;
+    #[cfg(any(test, feature = "qualification"))]
+    fn project_unchecked(
+        &mut self,
+        value: SampleValueRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<Self::Value, Self::Error> {
+        self.project(value, &Control::default(), row.account)
+    }
 }
 impl<P: Projector> Projector for &mut P {
     const ACCESS_UNSELECTED: bool = P::ACCESS_UNSELECTED;
@@ -265,6 +273,14 @@ impl<P: Projector> Projector for &mut P {
         account: &QueryAccounting,
     ) -> Result<Self::Value, Self::Error> {
         (**self).project(value, control, account)
+    }
+    #[cfg(any(test, feature = "qualification"))]
+    fn project_unchecked(
+        &mut self,
+        value: SampleValueRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<Self::Value, Self::Error> {
+        (**self).project_unchecked(value, row)
     }
 }
 struct Plain<F>(F);
@@ -299,6 +315,13 @@ impl<T> Point<T> {
             account.samples_read(self.units);
         }
     }
+    #[cfg(any(test, feature = "qualification"))]
+    fn admit_unchecked(&self, row: &crate::streaming::Row) {
+        if !self.admitted.replace(true) {
+            row.samples_read(self.units);
+        }
+    }
+
     fn valid_ref(&self, lookup_ms: i64, window: InstantWindow) -> Option<&Self> {
         let lookback_ms = window.lookback_ms.max(self.interval_ms);
         (self.time_ms != i64::MIN
@@ -337,6 +360,110 @@ fn access<P: Projector>(
         interval_ms,
         admitted: std::cell::Cell::new(admitted),
     })
+}
+
+#[cfg(any(test, feature = "qualification"))]
+fn access_unchecked<P: Projector>(
+    projector: &mut P,
+    sample: SampleRef<'_>,
+    interval_ms: i64,
+    row: &crate::streaming::Row,
+    unit_weight: bool,
+    admitted: bool,
+) -> Result<Point<P::Value>, P::Error> {
+    let value = projector.project_unchecked(sample.value, row)?;
+    let units = if unit_weight {
+        1
+    } else {
+        projector.sample_units(&value, sample.value)
+    };
+    Ok(Point {
+        time_ms: sample.time_ms,
+        start_time_ms: sample.start_time_ms,
+        stale: sample.value.is_stale(),
+        value,
+        units,
+        interval_ms,
+        admitted: std::cell::Cell::new(admitted),
+    })
+}
+
+trait ScheduleRow {
+    fn check(&self, control: &Control, cancellation_only: bool) -> Result<(), Interrupted>;
+    fn work(&self, account: &QueryAccounting, amount: u64);
+    fn admit<T>(&self, point: &Point<T>, account: &QueryAccounting);
+    fn access<P: Projector>(
+        &self,
+        projector: &mut P,
+        sample: SampleRef<'_>,
+        interval_ms: i64,
+        control: &Control,
+        account: &QueryAccounting,
+        unit_weight: bool,
+        admitted: bool,
+    ) -> Result<Point<P::Value>, P::Error>;
+}
+
+struct CheckedScheduleRow;
+impl ScheduleRow for CheckedScheduleRow {
+    fn check(&self, control: &Control, cancellation_only: bool) -> Result<(), Interrupted> {
+        if cancellation_only {
+            control.check_cancelled()
+        } else {
+            control.check()
+        }
+    }
+    fn work(&self, account: &QueryAccounting, amount: u64) {
+        account.work(amount);
+    }
+    fn admit<T>(&self, point: &Point<T>, account: &QueryAccounting) {
+        point.admit(account);
+    }
+    fn access<P: Projector>(
+        &self,
+        projector: &mut P,
+        sample: SampleRef<'_>,
+        interval_ms: i64,
+        control: &Control,
+        account: &QueryAccounting,
+        unit_weight: bool,
+        admitted: bool,
+    ) -> Result<Point<P::Value>, P::Error> {
+        access(
+            projector,
+            sample,
+            interval_ms,
+            control,
+            account,
+            unit_weight,
+            admitted,
+        )
+    }
+}
+
+#[cfg(any(test, feature = "qualification"))]
+impl ScheduleRow for crate::streaming::Row<'_> {
+    fn check(&self, _control: &Control, _cancellation_only: bool) -> Result<(), Interrupted> {
+        Ok(())
+    }
+    fn work(&self, _account: &QueryAccounting, amount: u64) {
+        self.work(amount);
+    }
+    fn admit<T>(&self, point: &Point<T>, _account: &QueryAccounting) {
+        point.admit_unchecked(self);
+    }
+    fn access<P: Projector>(
+        &self,
+        projector: &mut P,
+        sample: SampleRef<'_>,
+        interval_ms: i64,
+        _control: &Control,
+        _account: &QueryAccounting,
+        unit_weight: bool,
+        admitted: bool,
+    ) -> Result<Point<P::Value>, P::Error> {
+        access_unchecked(projector, sample, interval_ms, self, unit_weight, admitted)
+    }
 }
 
 pub(crate) fn select<S: Series, T, E: From<StorageError> + From<Interrupted>>(
@@ -584,6 +711,7 @@ fn scheduled_values<P: Projector>(
         window,
         control,
         account,
+        &CheckedScheduleRow,
         projector,
         next_lookup,
         visit,
@@ -609,6 +737,37 @@ pub(crate) fn visit_once<P: Projector>(
         window,
         control,
         account,
+        &CheckedScheduleRow,
+        projector,
+        || Ok(None),
+        |_, _| Ok(false),
+        seed.map(|(lookup_ms, seed)| Seed {
+            lookup_ms,
+            value: SeedValue::Projected(seed),
+        }),
+    )
+    .map(|outcome| ProjectedSeed {
+        point: outcome.selected.map(ResumePoint::from_selected),
+        last_time_ms: outcome.last_time_ms,
+        seek_on_resume: outcome.seek_on_resume,
+    })
+}
+
+#[cfg(any(test, feature = "qualification"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn visit_once_unchecked<P: Projector>(
+    series: impl ScheduledInput<P::Error>,
+    window: InstantWindow,
+    row: &crate::streaming::Row,
+    projector: &mut P,
+    seed: Option<(i64, ProjectedSeed<P::Value>)>,
+) -> Result<ProjectedSeed<P::Value>, P::Error> {
+    scheduled(
+        series,
+        window,
+        row.control,
+        row.account,
+        row,
         projector,
         || Ok(None),
         |_, _| Ok(false),
@@ -625,11 +784,12 @@ pub(crate) fn visit_once<P: Projector>(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn scheduled<P: Projector>(
+fn scheduled<P: Projector, R: ScheduleRow>(
     series: impl ScheduledInput<P::Error>,
     window: InstantWindow,
     control: &Control,
     account: &QueryAccounting,
+    schedule_row: &R,
     mut projector: P,
     mut next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
     mut visit: impl FnMut(i64, Option<(i64, i64, &P::Value)>) -> Result<bool, P::Error>,
@@ -642,7 +802,7 @@ fn scheduled<P: Projector>(
     let mut initial = true;
     let mut initial_seek = None;
     let bounds = if let Some(seed) = seed {
-        control.check()?;
+        schedule_row.check(control, false)?;
         let bounds = match &seed.value {
             SeedValue::Float(_) => window.bounds_after(seed.lookup_ms),
             SeedValue::Projected(_) => {
@@ -668,8 +828,8 @@ fn scheduled<P: Projector>(
                 if state.seek_on_resume {
                     let lower = lookup_ms.wrapping_sub(window.delta_ms);
                     if lower > last_time {
-                        control.check()?;
-                        account.work(1);
+                        schedule_row.check(control, false)?;
+                        schedule_row.work(account, 1);
                         initial_seek = Some(lower);
                     }
                 }
@@ -679,7 +839,7 @@ fn scheduled<P: Projector>(
         previous = match seed.value {
             SeedValue::Float(point) => point
                 .map(|(time_ms, start_time_ms, value)| {
-                    access(
+                    schedule_row.access(
                         &mut projector,
                         SampleRef {
                             time_ms,
@@ -719,12 +879,8 @@ fn scheduled<P: Projector>(
             let mut stepped = false;
             loop {
                 // Later iterations advance output steps without new samples and own the deadline.
-                if stepped {
-                    control.check()?;
-                } else {
-                    control.check_cancelled()?;
-                }
-                account.work(1);
+                schedule_row.check(control, !stepped)?;
+                schedule_row.work(account, 1);
                 let lower = lookup_ms.wrapping_sub(window.delta_ms);
                 if lower > last_time {
                     previous = None;
@@ -737,7 +893,7 @@ fn scheduled<P: Projector>(
                 if last_time < lookup_ms {
                     // Release the old buffer before projecting its replacement.
                     previous = None;
-                    previous = Some(access(
+                    previous = Some(schedule_row.access(
                         &mut projector,
                         sample,
                         interval_ms,
@@ -756,7 +912,7 @@ fn scheduled<P: Projector>(
                         // This point supersedes the predecessor at every remaining lookup.
                         drop(previous.take());
                     }
-                    Some(access(
+                    Some(schedule_row.access(
                         &mut projector,
                         sample,
                         interval_ms,
@@ -774,7 +930,7 @@ fn scheduled<P: Projector>(
                     current.as_ref().filter(|point| !point.stale)
                 };
                 if let Some(point) = offered {
-                    point.admit(account);
+                    schedule_row.admit(point, account);
                 }
                 if visit(
                     lookup_ms,
@@ -804,13 +960,13 @@ fn scheduled<P: Projector>(
     if outcome.is_continue() {
         // Successful EOF preserves the memoized predecessor; errors never reach fallback.
         loop {
-            control.check()?;
-            account.work(1);
+            schedule_row.check(control, false)?;
+            schedule_row.work(account, 1);
             let offered = previous
                 .as_ref()
                 .and_then(|point| point.valid_ref(lookup_ms, window));
             if let Some(point) = offered {
-                point.admit(account);
+                schedule_row.admit(point, account);
             }
             if visit(
                 lookup_ms,

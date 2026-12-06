@@ -50,6 +50,15 @@ impl Projector for StatisticsDecoder {
         StatisticsDecoder::project(self, value, control, account)
             .map(|value| OwnedProjection::new(value, account))
     }
+    #[cfg(any(test, feature = "qualification"))]
+    fn project_unchecked(
+        &mut self,
+        value: SampleValueRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<OwnedProjection, StorageError> {
+        StatisticsDecoder::project_unchecked(self, value, row)
+            .map(|value| OwnedProjection::new(value, row.account))
+    }
 }
 
 pub(crate) struct ScheduledProjection<E>(StatisticsDecoder, std::marker::PhantomData<E>);
@@ -79,6 +88,17 @@ impl<E: From<StorageError> + From<Interrupted>> Projector for ScheduledProjectio
         self.0
             .project(value, control, account)
             .map(|value| OwnedProjection::new(value, account))
+            .map_err(Into::into)
+    }
+    #[cfg(any(test, feature = "qualification"))]
+    fn project_unchecked(
+        &mut self,
+        value: SampleValueRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<OwnedProjection, E> {
+        self.0
+            .project_unchecked(value, row)
+            .map(|value| OwnedProjection::new(value, row.account))
             .map_err(Into::into)
     }
 }

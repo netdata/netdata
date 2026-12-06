@@ -118,6 +118,8 @@ impl MatrixPlan {
             }
         };
         let progress = PrimaryProgress::new(account, 0, true);
+        let mut source_row = crate::streaming::Row::new(control, account);
+        source_row.begin()?;
         for ordinal in 0..catalog.len(self.selector) {
             catalog
                 .with_series(
@@ -144,8 +146,7 @@ impl MatrixPlan {
                                 series,
                                 self,
                                 scope,
-                                control,
-                                account,
+                                &mut source_row,
                                 check_statistics,
                                 |time, value| {
                                     emit_point(
@@ -168,15 +169,14 @@ impl MatrixPlan {
                             scope.data_bounds,
                             self.lower_ms,
                             self.end_ms,
-                            control,
-                            account,
+                            &source_row,
                             |sample| {
                                 if sample.value.is_stale() {
                                     return Ok(());
                                 }
                                 let value = window_value(sample.value, sample.time_ms, self.end_ms);
                                 let sample_units = weight(value);
-                                account.samples_read(sample_units);
+                                source_row.samples_read(sample_units);
                                 add_units(&mut units, sample_units, account);
                                 check_statistics()?;
                                 emit_point(
@@ -197,6 +197,7 @@ impl MatrixPlan {
                 )
                 .expect("expanded matrix series")?;
         }
+        source_row.end();
         *annotations = notes.finish();
         Ok(())
     }
@@ -209,11 +210,12 @@ impl ExtendedMatrix {
         series: &impl Series,
         plan: &MatrixPlan,
         scope: EvaluationScope<'_>,
-        control: &Control,
-        account: &QueryAccounting,
+        row: &mut crate::streaming::Row,
         mut check_statistics: impl FnMut() -> Result<(), ExecutionError>,
         mut emit: impl FnMut(i64, f64) -> Result<(), ExecutionError>,
     ) -> Result<u64, ExecutionError> {
+        let control = row.control;
+        let account = row.account;
         let input = RateInput {
             window: self.window,
             range_start_ms: plan.lower_ms,
@@ -228,10 +230,10 @@ impl ExtendedMatrix {
         };
         // Raw matrices interpolate gauges and never apply counter corrections.
         let mut range = ForwardRange::new(input, RateKind::Delta, self.smoothed, account);
-        reader.visit(Read::Forward, control, account, |sample| {
+        reader.visit(Read::Forward, row, |sample| {
             if !sample.value.is_stale() {
                 let value = window_value(sample.value, sample.time_ms, self.window.end_ms);
-                account.samples_read(weight(value));
+                row.samples_read(weight(value));
             }
             range.receive_matrix(sample);
             Ok(())
@@ -244,20 +246,15 @@ impl ExtendedMatrix {
             emit(plan.lower_ms, points.left)?;
             let expected = points.interior.end - points.interior.start;
             if expected > 0
-                && reader.replay_floats_between(
-                    plan.lower_ms,
-                    plan.end_ms,
-                    control,
-                    account,
-                    &mut emit,
-                )? != expected
+                && reader.replay_floats_between(plan.lower_ms, plan.end_ms, row, &mut emit)?
+                    != expected
             {
                 return Err(StorageError::Invalid("provider replay changed sample count").into());
             }
             emit(plan.end_ms, points.right)?;
             logical = expected + 2;
         }
-        reader.release(control, account)?;
+        reader.release(row)?;
         Ok(logical)
     }
 }

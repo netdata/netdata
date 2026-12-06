@@ -490,6 +490,8 @@ impl SelectionPlan {
             return output.finish(query, catalog, labels, scope.prepared, notes);
         }
         let input = smoothed_input.expect("remaining selection is fixed smoothing");
+        let mut source_row = crate::streaming::Row::new(control, account);
+        source_row.begin()?;
         for ordinal in 0..catalog.len(self.selector) {
             control.check()?;
             account.work(1);
@@ -506,8 +508,7 @@ impl SelectionPlan {
                         series,
                         input,
                         self.statistics_only,
-                        control,
-                        account,
+                        &mut source_row,
                     )?;
                     let kinds = result.annotations;
                     if kinds.iter().any(Option::is_some) {
@@ -542,6 +543,7 @@ impl SelectionPlan {
                 })
                 .expect("expanded selector series")?;
         }
+        source_row.end();
         output.finish(query, catalog, labels, scope.prepared, notes)
     }
 
@@ -596,13 +598,14 @@ impl SelectionPlan {
                 members.push((ordinal, labels, member));
             }
             if fixed {
+                let mut row = crate::streaming::Row::new(control, account);
+                row.begin()?;
                 for (ordinal, labels, member) in members {
                     let series = &roster[ordinal].value;
                     if let Some(point) = member.fixed_point(
                         schedule.start_ms,
                         series.native_selector_span(),
-                        control,
-                        account,
+                        &mut row,
                     )? {
                         output.emit(
                             ordinal,
@@ -614,6 +617,7 @@ impl SelectionPlan {
                         )?;
                     }
                 }
+                row.end();
                 return Ok(());
             }
             if members.is_empty() {
@@ -626,28 +630,37 @@ impl SelectionPlan {
             };
             let mut clock = Traversal::new(grid, true);
             while let Some((tick, _)) = clock.current() {
-                control.check()?;
-                account.work(1);
-                for (ordinal, labels, member) in &mut *members {
-                    let series = &roster[*ordinal].value;
-                    member.visit(tick, control, account, |time_ms, point, units| {
-                        // Each public callback carries the full row. Share its lifetime with this point.
-                        let rewritten = std::cell::OnceCell::new();
-                        let views = std::cell::OnceCell::new();
-                        output.emit(
-                            *ordinal,
-                            series,
-                            || match series_labels {
-                                SeriesLabels::Projected(_) => Ok(&labels[..]),
-                                SeriesLabels::Rewritten(_) => series_labels
-                                    .cached_views(series, &rewritten, &views, control, account),
-                            },
-                            time_ms,
-                            point.into(),
-                            units,
-                        )
-                    })?;
+                let mut row = crate::streaming::Row::new(control, account);
+                row.begin()?;
+                row.work(1);
+                let tick_result: Result<(), ExecutionError> = (|| {
+                    for (ordinal, labels, member) in &mut *members {
+                        let series = &roster[*ordinal].value;
+                        member.visit(tick, &mut row, |time_ms, point, units| {
+                            // Each public callback carries the full row. Share its lifetime with this point.
+                            let rewritten = std::cell::OnceCell::new();
+                            let views = std::cell::OnceCell::new();
+                            output.emit(
+                                *ordinal,
+                                series,
+                                || match series_labels {
+                                    SeriesLabels::Projected(_) => Ok(&labels[..]),
+                                    SeriesLabels::Rewritten(_) => series_labels
+                                        .cached_views(series, &rewritten, &views, control, account),
+                                },
+                                time_ms,
+                                point.into(),
+                                units,
+                            )
+                        })?;
+                    }
+                    Ok(())
+                })();
+                for (_, _, member) in &mut *members {
+                    member.sync_resources();
                 }
+                row.end();
+                tick_result?;
                 clock.advance();
             }
             Ok(())

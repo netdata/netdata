@@ -299,6 +299,44 @@ impl NumericStep {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn receive_unchecked(
+        &mut self,
+        sample: SampleRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(), StorageError> {
+        if sample.value.is_stale() {
+            return Ok(());
+        }
+        self.present = true;
+        if self.invalid_factor.is_some() {
+            return Ok(());
+        }
+        if let SampleValueRef::Float(value) = sample.value {
+            row.work(1);
+            match &mut self.accumulator {
+                Accumulator::Smoothing(smoothing) => {
+                    smoothing.add(value, self.parameters[0], self.parameters[1])
+                }
+                Accumulator::Regression(regression) => regression.add(
+                    sample.time_ms,
+                    value,
+                    (self.function == NumericRangeFunction::PredictLinear).then_some(self.time_ms),
+                ),
+            }
+            let units = match &self.accumulator {
+                Accumulator::Smoothing(state) => state.count.min(2),
+                Accumulator::Regression(_) => 1,
+            };
+            self.state_samples
+                .get_or_insert_with(|| crate::statistics::OwnedSamples::new(row.account, 0))
+                .resize(units);
+        } else {
+            self.histograms = true;
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish(
         mut self,
         account: &QueryAccounting,

@@ -81,6 +81,31 @@ impl Step {
         }
         Ok(())
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn receive_unchecked(
+        &mut self,
+        sample: SampleRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(), StorageError> {
+        if sample.value.is_stale() {
+            return Ok(());
+        }
+        if let Some(median) = &mut self.median {
+            if let SampleValueRef::Float(value) = sample.value {
+                median.selector.receive_unchecked(value, row);
+            }
+        } else {
+            row.work(1);
+            if let SampleValueRef::Float(value) = sample.value {
+                self.count += 1;
+                self.raw_nan |= value.is_nan();
+            } else {
+                self.histograms = true;
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn finish_pass(
         &mut self,
         control: &Control,

@@ -183,6 +183,51 @@ impl Step {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn receive_unchecked(
+        &mut self,
+        sample: SampleRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(), StorageError> {
+        if sample.value.is_stale() {
+            return Ok(());
+        }
+        row.work(1);
+        if let SampleValueRef::Float(value) = sample.value {
+            match &mut self.phase {
+                Phase::Membership => self.membership.receive(value, row.account)?,
+                Phase::Rank(selector) => selector.receive_unchecked(value, row),
+                Phase::Fetch {
+                    selections,
+                    next,
+                    seen,
+                    values,
+                    samples,
+                } => {
+                    for lane in 0..2 {
+                        if let Some(selection) = selections[lane]
+                            && selection.key.is_none_or(|key| key == ordered_key(value))
+                        {
+                            if seen[lane] == selection.ordinal {
+                                values[lane] = Some(value);
+                                samples[lane].get_or_insert_with(|| {
+                                    crate::statistics::OwnedSamples::new(row.account, 1)
+                                });
+                            }
+                            seen[lane] += 1;
+                        }
+                    }
+                    *next = next
+                        .checked_add(1)
+                        .ok_or(StorageError::Invalid("quantile replay count overflow"))?;
+                }
+            }
+        } else if matches!(self.phase, Phase::Membership) {
+            self.membership.histograms = true;
+        }
+        Ok(())
+    }
+
     fn output(&self, value: Option<f64>, account: &QueryAccounting) -> NumericRangeOutput {
         NumericRangeOutput {
             float_samples: value.map(|_| crate::statistics::OwnedSamples::new(account, 1)),

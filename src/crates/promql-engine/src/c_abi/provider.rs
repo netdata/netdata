@@ -1068,6 +1068,26 @@ impl storage::SampleCursor for Cursor<'_> {
         control: &Control,
         snapshot: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
+        self.next_impl(control, snapshot, None)
+    }
+    #[cfg(any(test, feature = "qualification"))]
+    fn next_unchecked(
+        &mut self,
+        row: &mut crate::streaming::Row,
+        snapshot: &mut ProviderResources,
+    ) -> Result<Option<SamplePage<'_>>, StorageError> {
+        let mut charge = |amount| row.work(amount);
+        self.next_impl(row.control, snapshot, Some(&mut charge))
+    }
+}
+
+impl Cursor<'_> {
+    fn next_impl(
+        &mut self,
+        control: &Control,
+        snapshot: &mut ProviderResources,
+        work: Option<&mut dyn FnMut(u64)>,
+    ) -> Result<Option<SamplePage<'_>>, StorageError> {
         self.invalidate();
         let provider = self.owner.provider;
         let mut page = types::Page::default();
@@ -1097,18 +1117,27 @@ impl storage::SampleCursor for Cursor<'_> {
             .forward_range
             .and_then(|native| native.page_interval)
             .map_or(0, |get| unsafe { get(self.owner.handle) });
-        self.validated_page(page, interval, control, *snapshot)
+        self.validated_page_inner(page, interval, control, *snapshot, work)
             .map(Some)
     }
-}
 
-impl Cursor<'_> {
     fn validated_page(
         &mut self,
         page: types::Page,
         rollup_interval_s: u32,
         control: &Control,
         snapshot: ProviderResources,
+    ) -> Result<SamplePage<'_>, StorageError> {
+        self.validated_page_inner(page, rollup_interval_s, control, snapshot, None)
+    }
+
+    fn validated_page_inner(
+        &mut self,
+        page: types::Page,
+        rollup_interval_s: u32,
+        control: &Control,
+        snapshot: ProviderResources,
+        mut work: Option<&mut dyn FnMut(u64)>,
     ) -> Result<SamplePage<'_>, StorageError> {
         let provider = self.owner.provider;
         let raw = unsafe { checked::slice(page.samples.data, page.samples.len) }?;
@@ -1120,7 +1149,11 @@ impl Cursor<'_> {
         let mut footprint = Footprint::new(provider.account);
         footprint.add(page.samples.data, page.samples.len)?;
         for sample in raw {
-            provider.account.work(1);
+            if let Some(work) = work.as_deref_mut() {
+                work(1);
+            } else {
+                provider.account.work(1);
+            }
             if sample.value.reserved != 0 {
                 return Err(Invalid("nonzero reserved value field").into());
             }
@@ -1134,7 +1167,9 @@ impl Cursor<'_> {
             .checked_mul(size_of::<SampleRef<'_>>())
             .filter(|bytes| *bytes <= isize::MAX as usize)
             .ok_or(Invalid("adapter descriptor size overflow"))?;
-        control.check()?;
+        if work.is_none() {
+            control.check()?;
+        }
         self.samples = ValidatedPage {
             data: raw.as_ptr(),
             length: raw.len(),

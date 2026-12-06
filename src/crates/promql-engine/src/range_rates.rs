@@ -154,6 +154,19 @@ impl Step {
             Self::Instant(step) => step.receive(sample, control, account),
         }
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn receive_unchecked(
+        &mut self,
+        sample: SampleRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(), StorageError> {
+        match self {
+            Self::Float { step, .. } => step.receive_unchecked(sample, row),
+            Self::Native(step) => step.receive_unchecked(sample, row),
+            Self::Instant(step) => step.receive_unchecked(sample, row),
+        }
+    }
+
     pub(crate) fn finish_pass(
         &mut self,
         control: &Control,
@@ -231,6 +244,21 @@ fn own_histogram(
     Ok(value)
 }
 
+#[cfg(any(test, feature = "qualification"))]
+fn own_histogram_unchecked(
+    value: SampleValueRef<'_>,
+    row: &crate::streaming::Row,
+) -> Result<OwnedHistogram, StorageError> {
+    let OwnedValue::Histogram(value) =
+        OwnedValue::from_sample_streaming(value, row, MemoryKind::Workspace)?
+    else {
+        return Err(StorageError::Invalid(
+            "provider replay changed sample kinds",
+        ));
+    };
+    Ok(value)
+}
+
 struct HistogramPoint {
     time: i64,
     start: i64,
@@ -251,6 +279,22 @@ impl HistogramPoint {
                 0
             },
             value: own_histogram(sample.value, control, account)?,
+        })
+    }
+    #[cfg(any(test, feature = "qualification"))]
+    fn copy_unchecked(
+        sample: SampleRef<'_>,
+        window: RateWindow,
+        row: &crate::streaming::Row,
+    ) -> Result<Self, StorageError> {
+        Ok(Self {
+            time: sample.time_ms,
+            start: if window.start_timestamps {
+                sample.start_time_ms
+            } else {
+                0
+            },
+            value: own_histogram_unchecked(sample.value, row)?,
         })
     }
 }
@@ -462,6 +506,148 @@ impl NativeStep {
         }
         Ok(())
     }
+    #[cfg(any(test, feature = "qualification"))]
+    fn receive_unchecked(
+        &mut self,
+        sample: SampleRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(), StorageError> {
+        if sample.value.is_stale() {
+            return Ok(());
+        }
+        match self.phase {
+            NativePass::Endpoints => {
+                self.count += 1;
+                match self.count {
+                    1 => {
+                        self.first = Some(HistogramPoint::copy_unchecked(
+                            sample,
+                            self.input.window,
+                            row,
+                        )?);
+                    }
+                    2 => {
+                        self.second = Some(HistogramPoint::copy_unchecked(
+                            sample,
+                            self.input.window,
+                            row,
+                        )?);
+                    }
+                    _ => {
+                        if let Some(last) = &mut self.last {
+                            last.time = sample.time_ms;
+                            last.start = if self.input.window.start_timestamps {
+                                sample.start_time_ms
+                            } else {
+                                0
+                            };
+                            last.value.retain_from_sample_streaming(sample.value, row)?;
+                        } else {
+                            self.last = Some(HistogramPoint::copy_unchecked(
+                                sample,
+                                self.input.window,
+                                row,
+                            )?);
+                        }
+                    }
+                }
+            }
+            NativePass::Schemas => {
+                let interior = self.index > 0 && self.index < self.count - 1;
+                self.index += 1;
+                if !interior || self.mismatch {
+                    return Ok(());
+                }
+                let (schema, hint) = match sample.value {
+                    SampleValueRef::FloatHistogram(h) => (h.schema, h.reset_hint),
+                    SampleValueRef::IntegerHistogram(h) => (h.schema, h.reset_hint),
+                    SampleValueRef::Float(_) => {
+                        return Err(StorageError::Invalid(
+                            "provider replay changed sample kinds",
+                        ));
+                    }
+                };
+                if hint == GAUGE {
+                    self.output.note(AnnotationKind::NativeHistogramNotCounter);
+                }
+                self.schema = self.schema.min(schema);
+                self.mismatch = (schema == CUSTOM_BUCKETS_SCHEMA) != self.custom;
+            }
+            NativePass::Resets => {
+                self.index += 1;
+                if self.index == 1 || self.mismatch {
+                    return Ok(());
+                }
+                let start = if self.input.window.start_timestamps {
+                    sample.start_time_ms
+                } else {
+                    0
+                };
+                if start_time_overlap(self.previous_start, self.previous_time, start) {
+                    self.output.note(AnnotationKind::StartTimeOverlap);
+                }
+                let mut converted = None;
+                let current = match sample.value {
+                    SampleValueRef::FloatHistogram(h) => h,
+                    SampleValueRef::IntegerHistogram(_) => {
+                        converted = Some(own_histogram_unchecked(sample.value, row)?);
+                        converted.as_ref().unwrap().as_ref()
+                    }
+                    SampleValueRef::Float(_) => {
+                        return Err(StorageError::Invalid(
+                            "provider replay changed sample kinds",
+                        ));
+                    }
+                };
+                let effective_first = self
+                    .zero
+                    .as_ref()
+                    .unwrap_or(&self.first.as_ref().expect("native first").value);
+                let prior = self.previous.as_ref().unwrap_or(effective_first).as_ref();
+                if start_timestamp_reset(
+                    self.previous_start,
+                    self.previous_time,
+                    start,
+                    sample.time_ms,
+                ) || detect_reset_with(current, prior, HistogramWork::streaming(row))?
+                {
+                    match self
+                        .value
+                        .as_mut()
+                        .expect("native accumulator")
+                        .arithmetic_streaming(prior, false, row)
+                    {
+                        Ok(flags) => {
+                            if flags.nhcb_bounds_reconciled {
+                                self.output.note(AnnotationKind::MismatchedCustomBuckets(
+                                    HistogramOperation::Addition,
+                                ));
+                            }
+                        }
+                        Err(HistogramEvaluationError::Arithmetic(
+                            HistogramError::IncompatibleSchema,
+                        )) => {
+                            self.mismatch = true;
+                        }
+                        Err(error) => {
+                            return Err(arithmetic_error(error, row.control, row.account));
+                        }
+                    }
+                }
+                if let Some(converted) = converted {
+                    self.previous = Some(converted);
+                } else if let Some(previous) = &mut self.previous {
+                    previous.retain_from_sample_streaming(sample.value, row)?;
+                } else {
+                    self.previous = Some(own_histogram_unchecked(sample.value, row)?);
+                }
+                self.previous_time = sample.time_ms;
+                self.previous_start = start;
+            }
+        }
+        Ok(())
+    }
+
     fn prepare_endpoints(
         &mut self,
         control: &Control,
@@ -770,6 +956,48 @@ impl InstantStep {
         });
         Ok(())
     }
+    #[cfg(any(test, feature = "qualification"))]
+    fn receive_unchecked(
+        &mut self,
+        sample: SampleRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(), StorageError> {
+        if sample.value.is_stale() {
+            return Ok(());
+        }
+        let account = row.account;
+        let points = if matches!(sample.value, SampleValueRef::Float(_)) {
+            &mut self.floats
+        } else {
+            &mut self.histograms
+        };
+        let mut expired = points[0].take();
+        let mut float_samples = expired.as_mut().and_then(|point| {
+            point
+                .float_samples
+                .take_if(|samples| samples.accounting().same_query(account))
+        });
+        if let Some(samples) = &mut float_samples {
+            samples.resize(0);
+        }
+        points[0] = points[1].take();
+        let point = InstantPoint::capture_unchecked(
+            sample,
+            self.start_timestamps,
+            expired.map(|p| p.point),
+            row,
+        )?;
+        if let Some(samples) = &mut float_samples {
+            samples.resize(1);
+        } else {
+            float_samples = crate::statistics::hold_float(account, point.value.as_ref());
+        }
+        points[1] = Some(HeldInstantPoint {
+            point,
+            float_samples,
+        });
+        Ok(())
+    }
     fn finish(
         &mut self,
         control: &Control,
@@ -838,6 +1066,31 @@ impl InstantPoint {
                     account,
                     MemoryKind::Workspace,
                 )?
+            }
+        };
+        Ok(Self {
+            time: sample.time_ms,
+            start: if use_start { sample.start_time_ms } else { 0 },
+            value,
+        })
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn capture_unchecked(
+        sample: SampleRef<'_>,
+        use_start: bool,
+        expired: Option<Self>,
+        row: &crate::streaming::Row,
+    ) -> Result<Self, StorageError> {
+        let value = match (expired.map(|point| point.value), sample.value) {
+            (Some(OwnedValue::Histogram(value)), SampleValueRef::FloatHistogram(source))
+                if value.can_replace_expired(source, row.account) =>
+            {
+                OwnedValue::Histogram(value.replace_expired_streaming(source, row)?)
+            }
+            (expired, _) => {
+                drop(expired);
+                OwnedValue::from_sample_streaming(sample.value, row, MemoryKind::Workspace)?
             }
         };
         Ok(Self {

@@ -114,8 +114,9 @@ impl Plan {
         emit: &mut impl FnMut(i64, Output, u64, Option<f64>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let mut tick = self.first;
+        let mut row = Row::new(control, account);
         loop {
-            control.check()?;
+            row.begin()?;
             let range = TimeBounds {
                 start_ms: (tick - self.schedule.width + 1).max(bounds.start_ms),
                 end_ms: tick.min(bounds.end_ms),
@@ -134,6 +135,7 @@ impl Plan {
                     query,
                     grid,
                     range,
+                    &mut row,
                     control,
                     account,
                     work,
@@ -149,6 +151,7 @@ impl Plan {
                     reader.release_through(through, control, account)?;
                 }
             }
+            row.end();
             let Some(t) = next else {
                 break;
             };
@@ -212,96 +215,106 @@ impl Plan {
                 }
             }
             let mut tick = self.first;
+            let mut row = Row::new(control, account);
             loop {
-                let at = at_time(window, tick, range_operands, control, account)?;
-                let quantile = at.parameters[0];
-                let range = TimeBounds {
-                    start_ms: (tick - self.schedule.width + 1).max(bounds.start_ms),
-                    end_ms: tick.min(bounds.end_ms),
-                };
-                for member in &mut *members {
-                    if range.start_ms > range.end_ms {
-                        continue;
-                    }
-                    let grid = Grid {
-                        start_ms: self.first,
-                        end_ms: tick,
-                        interval_ms: self.schedule.step_ms,
+                row.begin()?;
+                let tick_result: Result<(), ExecutionError> = (|| {
+                    let at = at_time(window, tick, range_operands, control, account)?;
+                    let quantile = at.parameters[0];
+                    let range = TimeBounds {
+                        start_ms: (tick - self.schedule.width + 1).max(bounds.start_ms),
+                        end_ms: tick.min(bounds.end_ms),
                     };
-                    let (mut result, units) = ranked_window(
-                        at,
-                        &mut member.reader,
-                        catalog.query(),
-                        grid,
-                        range,
-                        control,
-                        account,
-                        &mut run.work,
-                    )?;
-                    run.annotations(&result, Some(quantile), member.name)?;
-                    if result.nonempty {
-                        let series = &roster[member.ordinal].value;
-                        let produced = run.value(
-                            member.ordinal,
-                            tick,
-                            result.value.as_ref().map(|value| value.as_ref()),
-                            units,
-                            member.name,
-                            member.first_label,
-                            |vector| series_labels.metric_at(series, vector, control, account),
+                    for member in &mut *members {
+                        if range.start_ms > range.end_ms {
+                            continue;
+                        }
+                        let grid = Grid {
+                            start_ms: self.first,
+                            end_ms: tick,
+                            interval_ms: self.schedule.step_ms,
+                        };
+                        let (mut result, units) = ranked_window(
+                            at,
+                            &mut member.reader,
+                            catalog.query(),
+                            grid,
+                            range,
+                            &mut row,
+                            control,
+                            account,
+                            &mut run.work,
                         )?;
-                        if let Some(value) = produced {
-                            if let Some(absence) = missing.as_mut() {
-                                absence.present(tick, control, account)?;
-                            } else {
-                                let _sample = result.float_samples.take().or_else(|| {
-                                    crate::statistics::hold_float(account, value.as_ref())
-                                });
-                                let owned_views;
-                                let labels = if let Some(views) = &member.views {
-                                    views
+                        run.annotations(&result, Some(quantile), member.name)?;
+                        if result.nonempty {
+                            let series = &roster[member.ordinal].value;
+                            let produced = run.value(
+                                member.ordinal,
+                                tick,
+                                result.value.as_ref().map(|value| value.as_ref()),
+                                units,
+                                member.name,
+                                member.first_label,
+                                |vector| series_labels.metric_at(series, vector, control, account),
+                            )?;
+                            if let Some(value) = produced {
+                                if let Some(absence) = missing.as_mut() {
+                                    absence.present(tick, control, account)?;
                                 } else {
-                                    owned_views = series_labels.views(
-                                        series,
-                                        &member.rewritten,
+                                    let _sample = result.float_samples.take().or_else(|| {
+                                        crate::statistics::hold_float(account, value.as_ref())
+                                    });
+                                    let owned_views;
+                                    let labels = if let Some(views) = &member.views {
+                                        views
+                                    } else {
+                                        owned_views = series_labels.views(
+                                            series,
+                                            &member.rewritten,
+                                            control,
+                                            account,
+                                        )?;
+                                        &owned_views
+                                    };
+                                    scheduled_output::emit_point(
+                                        sink,
+                                        member.ordinal,
+                                        labels,
+                                        SampleRef {
+                                            time_ms: tick,
+                                            start_time_ms: 0,
+                                            value: value.as_ref(),
+                                        },
                                         control,
                                         account,
                                     )?;
-                                    &owned_views
-                                };
-                                scheduled_output::emit_point(
-                                    sink,
-                                    member.ordinal,
-                                    labels,
-                                    SampleRef {
-                                        time_ms: tick,
-                                        start_time_ms: 0,
-                                        value: value.as_ref(),
-                                    },
-                                    control,
-                                    account,
-                                )?;
-                                account.output(1);
+                                    account.output(1);
+                                }
+                            }
+                        }
+                        let next = tick.checked_add(self.schedule.step_ms);
+                        if let Some(scanned) = member.reader.scanned_to() {
+                            let through = next
+                                .map_or(scanned, |next| (next - self.schedule.width).min(scanned));
+                            if member
+                                .reader
+                                .keep_from()
+                                .is_some_and(|first| first <= through)
+                            {
+                                member.reader.release(through.saturating_add(1), &mut row)?;
                             }
                         }
                     }
-                    let next = tick.checked_add(self.schedule.step_ms);
-                    if let Some(scanned) = member.reader.scanned_to() {
-                        let through =
-                            next.map_or(scanned, |next| (next - self.schedule.width).min(scanned));
-                        if member
-                            .reader
-                            .keep_from()
-                            .is_some_and(|first| first <= through)
-                        {
-                            let mut row = Row::new(control, account);
-                            member.reader.release(through.saturating_add(1), &mut row)?;
-                        }
+                    if let Some(absence) = missing.as_mut() {
+                        absence.publish_tick(tick, run.compiled, false, sink, control, account)?;
                     }
+                    Ok(())
+                })();
+                for member in &mut *members {
+                    member.reader.sync_resources();
                 }
-                if let Some(absence) = missing.as_mut() {
-                    absence.publish_tick(tick, run.compiled, false, sink, control, account)?;
-                }
+                row.end();
+                tick_result?;
                 let Some(next) = tick
                     .checked_add(self.schedule.step_ms)
                     .filter(|next| *next <= self.last)
@@ -343,6 +356,7 @@ pub(super) fn ranked_window(
     query: &impl QueryProvider,
     grid: Grid,
     range: TimeBounds,
+    row: &mut Row,
     control: &Control,
     account: &QueryAccounting,
     work: &mut WindowWork,
@@ -351,36 +365,47 @@ pub(super) fn ranked_window(
     let mut step = Kernel::numeric(window.kind, window.parameters, tick, account);
     let mut units = 0;
     let mut distinct = 0;
-    let mut row = Row::new(control, account);
-    while reader.scanned_to().is_none_or(|last| last < range.end_ms) {
-        let Some(point) = reader.next_until(range.end_ms, &mut row)? else {
-            break;
-        };
-        let sample = first_window_view(point.sample, grid);
-        if !sample.value.is_stale() {
-            add_units(&mut distinct, weight(sample.value), account);
+    let arithmetic = Row::new(control, account);
+    let outcome = (|| -> Result<(Output, u64), ExecutionError> {
+        while reader.scanned_to().is_none_or(|last| last < range.end_ms) {
+            let Some(point) = reader.next_until(range.end_ms, row)? else {
+                break;
+            };
+            let sample = first_window_view(point.sample, grid);
+            if !sample.value.is_stale() {
+                add_units(&mut distinct, weight(sample.value), account);
+            }
         }
-    }
-    let mut member = |point: Point<'_>| -> Result<ControlFlow<()>, ExecutionError> {
-        let sample = first_window_view(point.sample, grid);
-        if !sample.value.is_stale() {
-            add_units(&mut units, weight(sample.value), account);
-            work.max_windows = work.max_windows.max(1);
-            work.folds = work.folds.saturating_add(1);
-        }
-        step.receive(sample, control, account)?;
-        Ok(ControlFlow::Continue(()))
-    };
-    reader.window(range.start_ms, &mut row, &mut member)?;
-    account.samples_read(distinct);
-    let output = finish_window(&mut step, query, control, account, work, |visit| {
-        let mut row = Row::new(control, account);
-        reader.window(range.start_ms, &mut row, &mut |point| {
-            visit(first_window_view(point.sample, grid))?;
+        let mut member = |point: Point<'_>| -> Result<ControlFlow<()>, ExecutionError> {
+            let sample = first_window_view(point.sample, grid);
+            if !sample.value.is_stale() {
+                add_units(&mut units, weight(sample.value), account);
+                work.max_windows = work.max_windows.max(1);
+                work.folds = work.folds.saturating_add(1);
+            }
+            step.receive_unchecked(sample, &arithmetic)?;
             Ok(ControlFlow::Continue(()))
-        })
-    })?;
-    Ok((output, units))
+        };
+        reader.window(range.start_ms, row, &mut member)?;
+        row.samples_read(distinct);
+        let output = finish_window(
+            &mut step,
+            query,
+            control,
+            account,
+            work,
+            &arithmetic,
+            |visit| {
+                reader.window(range.start_ms, row, &mut |point| {
+                    visit(first_window_view(point.sample, grid))?;
+                    Ok(ControlFlow::Continue(()))
+                })
+            },
+        )?;
+        Ok((output, units))
+    })();
+    row.absorb(&arithmetic);
+    outcome
 }
 
 /// A kernel can request another visit to its own window, including a pass for exact float bits.
@@ -390,6 +415,7 @@ pub(super) fn finish_window(
     control: &Control,
     account: &QueryAccounting,
     work: &mut WindowWork,
+    row: &Row,
     mut replay: impl FnMut(
         &mut dyn FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError>,
@@ -401,7 +427,7 @@ pub(super) fn finish_window(
                 work.folds = work
                     .folds
                     .saturating_add(u64::from(!sample.value.is_stale()));
-                Ok(step.receive(sample, control, account)?)
+                Ok(step.receive_unchecked(sample, row)?)
             })?,
             Pass::Backing(backing) => {
                 let value = crate::temporary_float_bits::quantile(
@@ -415,7 +441,7 @@ pub(super) fn finish_window(
                             if let SampleValueRef::Float(value) = sample.value
                                 && !sample.value.is_stale()
                             {
-                                writer.push(value.to_bits())?;
+                                writer.push_unchecked(value.to_bits(), row)?;
                             }
                             Ok(())
                         })
@@ -816,6 +842,7 @@ mod tests {
                 &account,
             )
             .unwrap();
+            let mut row = Row::new(&control, &account);
             let result = ranked_window(
                 MEDIAN,
                 &mut reader,
@@ -826,6 +853,7 @@ mod tests {
                     interval_ms: 1,
                 },
                 bounds,
+                &mut row,
                 &control,
                 &account,
                 &mut WindowWork::default(),
@@ -869,6 +897,7 @@ mod tests {
             }
         });
         let mut reader = crate::streaming::open_cursor(&input, bounds, &control, &account).unwrap();
+        let mut row = Row::new(&control, &account);
         let result = ranked_window(
             MEDIAN,
             &mut reader,
@@ -879,6 +908,7 @@ mod tests {
                 interval_ms: 1,
             },
             bounds,
+            &mut row,
             &control,
             &account,
             &mut WindowWork::default(),

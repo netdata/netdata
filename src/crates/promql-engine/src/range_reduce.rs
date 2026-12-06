@@ -155,6 +155,18 @@ impl NativeFold {
             .add(value, self.count as f64, control, account)
             .map(|_| ())
     }
+    #[cfg(any(test, feature = "qualification"))]
+    fn add_unchecked(
+        &mut self,
+        value: FloatHistogramRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(), HistogramEvaluationError> {
+        self.count += 1;
+        self.accumulator
+            .add_unchecked(value, self.count as f64, row)
+            .map(|_| ())
+    }
+
     fn finish(
         self,
         control: &Control,
@@ -191,6 +203,19 @@ fn retain_histogram(
 ) -> Result<OwnedHistogram, Interrupted> {
     let OwnedValue::Histogram(value) =
         OwnedValue::copy_from_checked(value, control, account, MemoryKind::Workspace)?
+    else {
+        unreachable!("classified histogram window")
+    };
+    Ok(value)
+}
+
+#[cfg(any(test, feature = "qualification"))]
+fn retain_histogram_unchecked(
+    value: SampleValueRef<'_>,
+    row: &crate::streaming::Row,
+) -> Result<OwnedHistogram, Interrupted> {
+    let OwnedValue::Histogram(value) =
+        OwnedValue::copy_from_streaming(value, row, MemoryKind::Workspace)?
     else {
         unreachable!("classified histogram window")
     };
@@ -443,6 +468,95 @@ impl Previous {
             start_time_ms: if use_start { sample.start_time_ms } else { 0 },
         })
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn advance_unchecked(
+        slot: &mut Option<Self>,
+        sample: SampleRef<'_>,
+        kind: FoldKind,
+        start_timestamps: bool,
+        row: &crate::streaming::Row,
+    ) -> Result<bool, FoldError> {
+        let current = Self::copy_unchecked(
+            sample,
+            kind == FoldKind::Resets && start_timestamps,
+            row,
+            slot.as_mut(),
+        )?;
+        let changed = if let Some(previous) = slot.as_ref() {
+            let work = HistogramWork::streaming(row);
+            match (current.value.as_ref(), previous.value.as_ref()) {
+                (SampleValueRef::Float(value), SampleValueRef::Float(old)) => kind
+                    .float_transition(
+                        Point {
+                            time: previous.time_ms,
+                            start: previous.start_time_ms,
+                            value: old,
+                        },
+                        Point {
+                            time: current.time_ms,
+                            start: current.start_time_ms,
+                            value,
+                        },
+                    ),
+                (SampleValueRef::FloatHistogram(value), SampleValueRef::FloatHistogram(old)) => {
+                    if kind == FoldKind::Changes {
+                        !value.equals_with(old, work)?
+                    } else {
+                        start_timestamp_reset(
+                            previous.start_time_ms,
+                            previous.time_ms,
+                            current.start_time_ms,
+                            current.time_ms,
+                        ) || detect_reset_with(value, old, work)?
+                    }
+                }
+                _ => true,
+            }
+        } else {
+            false
+        };
+        let retained = slot.insert(current);
+        if let Some(samples) = &mut retained.float_samples {
+            samples.resize(1);
+        }
+        Ok(changed)
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    fn copy_unchecked(
+        sample: SampleRef<'_>,
+        use_start: bool,
+        row: &crate::streaming::Row,
+        previous: Option<&mut Self>,
+    ) -> Result<Self, Interrupted> {
+        let account = row.account;
+        let value = OwnedValue::from_sample_streaming(sample.value, row, MemoryKind::Workspace)?;
+        let reused_samples = previous
+            .filter(|previous| {
+                matches!(value, OwnedValue::Float(_))
+                    && matches!(previous.value, OwnedValue::Float(_))
+            })
+            .and_then(|previous| {
+                previous.float_samples.take_if(|samples| {
+                    samples.units() == 1 && samples.accounting().same_query(account)
+                })
+            });
+        let value = if let Some(mut samples) = reused_samples {
+            samples.resize(2);
+            crate::statistics::ValueParts {
+                value,
+                float_samples: Some(samples),
+            }
+        } else {
+            crate::statistics::ValueParts::new(value, account)
+        };
+        Ok(Self {
+            float_samples: value.float_samples,
+            value: value.value,
+            time_ms: sample.time_ms,
+            start_time_ms: if use_start { sample.start_time_ms } else { 0 },
+        })
+    }
 }
 
 pub(crate) struct FoldOptions {
@@ -537,6 +651,41 @@ impl SelectedEndpoint {
         }
         Ok(())
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn update_unchecked(
+        &mut self,
+        kind: FoldKind,
+        sample: SampleRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(), Interrupted> {
+        let account = row.account;
+        let is_float = matches!(sample.value, SampleValueRef::Float(_));
+        let was_float = matches!(self.value, Some(OwnedValue::Float(_)));
+        let same_time = self.time == Some(sample.time_ms);
+        let replace = match kind {
+            FoldKind::First => self.time.is_none() || (same_time && !is_float && was_float),
+            FoldKind::Last => !same_time || !is_float || was_float,
+            _ => unreachable!("first or last endpoint"),
+        };
+        if replace {
+            let value = OwnedValue::copy_from_streaming(sample.value, row, MemoryKind::Workspace)?;
+            if let Some(samples) = self
+                .samples
+                .as_mut()
+                .filter(|s| is_float && was_float && s.accounting().same_query(account))
+            {
+                samples.resize(2);
+                self.value = Some(value);
+                samples.resize(1);
+            } else {
+                let parts = crate::statistics::ValueParts::new(value, account);
+                self.value = Some(parts.value);
+                self.samples = parts.float_samples;
+            }
+            self.time = Some(sample.time_ms);
+        }
+        Ok(())
+    }
 }
 
 /// One owned window accumulator; None from finish_pass requests native replay.
@@ -595,6 +744,88 @@ impl FoldStep {
             account,
             None,
         )?);
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn replace_transition_anchor_unchecked(
+        &mut self,
+        sample: SampleRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(), Interrupted> {
+        debug_assert!(self.kind.previous() && self.count == 0);
+        self.previous = None;
+        self.previous = Some(Previous::copy_unchecked(
+            sample,
+            self.kind == FoldKind::Resets && self.start_timestamps,
+            row,
+            None,
+        )?);
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn receive_unchecked(
+        &mut self,
+        sample: SampleRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(), FoldError> {
+        use FoldKind::*;
+        if sample.value.is_stale() {
+            return Ok(());
+        }
+        if self.native_pass {
+            return self.receive_native_unchecked(sample.value, row);
+        }
+        let kind = self.kind;
+        let is_float = matches!(sample.value, SampleValueRef::Float(_));
+        let other_last = if is_float {
+            self.histogram_last
+        } else {
+            self.float_last
+        };
+        if kind.previous() && other_last == Some(sample.time_ms) {
+            return Err(FoldError::NonAdvancingMerge {
+                kind,
+                time_ms: sample.time_ms,
+            });
+        }
+        self.count += 1;
+        self.first_time.get_or_insert(sample.time_ms);
+        if let SampleValueRef::Float(value) = sample.value {
+            self.float_last = Some(sample.time_ms);
+            if let Some(numerical) = &mut self.numerical {
+                numerical.add(value);
+            }
+            if kind.extrema() {
+                let replace = self
+                    .float
+                    .is_none_or(|(old, _)| kind.replaces_extremum(old, value));
+                if replace {
+                    self.float = Some((value, sample.time_ms));
+                    if self.extrema_samples.is_none() {
+                        self.extrema_samples =
+                            crate::statistics::hold_float(row.account, sample.value);
+                    }
+                }
+            }
+        } else {
+            self.histogram_last = Some(sample.time_ms);
+        }
+        if matches!(kind, First | Last) {
+            self.selected.update_unchecked(kind, sample, row)?;
+        }
+        if kind.previous()
+            && Previous::advance_unchecked(
+                &mut self.previous,
+                sample,
+                kind,
+                self.start_timestamps,
+                row,
+            )?
+        {
+            self.changes = self.changes.wrapping_add(1);
+        }
         Ok(())
     }
 
@@ -663,6 +894,42 @@ impl FoldStep {
             self.changes = self.changes.wrapping_add(1);
         }
         Ok(())
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    fn receive_native_unchecked(
+        &mut self,
+        value: SampleValueRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(), FoldError> {
+        if self.native_error.is_some() {
+            return Ok(());
+        }
+        let Some(native) = &mut self.native else {
+            self.native = Some(NativeFold::new(
+                self.kind,
+                retain_histogram_unchecked(value, row)?,
+            ));
+            return Ok(());
+        };
+        let converted;
+        let value = match value {
+            SampleValueRef::FloatHistogram(value) => value,
+            SampleValueRef::IntegerHistogram(_) => {
+                converted = retain_histogram_unchecked(value, row)?;
+                converted.as_ref()
+            }
+            SampleValueRef::Float(_) => unreachable!("classified histogram window"),
+        };
+        match native.add_unchecked(value, row) {
+            Ok(()) => Ok(()),
+            Err(HistogramEvaluationError::Arithmetic(error)) => {
+                self.native_error = Some(error);
+                Ok(())
+            }
+            Err(HistogramEvaluationError::Interrupted(error)) => Err(error.into()),
+            Err(HistogramEvaluationError::Source(error)) => Err(FoldError::Storage(error)),
+        }
     }
 
     fn receive_native(

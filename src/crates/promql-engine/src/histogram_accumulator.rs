@@ -113,6 +113,72 @@ impl NativeAccumulator {
         control.check()?;
         Ok(reconciled)
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn add_unchecked(
+        &mut self,
+        value: FloatHistogramRef<'_>,
+        count: f64,
+        row: &crate::streaming::Row,
+    ) -> Result<bool, HistogramEvaluationError> {
+        row.work(1);
+        self.reset_seen |= value.reset_hint == COUNTER_RESET;
+        self.not_reset_seen |= value.reset_hint == NOT_RESET;
+        let reconciled = if !self.average {
+            self.sum
+                .kahan_add_streaming(value, &mut self.compensation, row)?
+                .nhcb_bounds_reconciled
+        } else {
+            let mut reconciled = false;
+            if !self.incremental {
+                let mut trial_sum = self.sum.copy_streaming(row)?;
+                let mut trial_compensation = self
+                    .compensation
+                    .as_ref()
+                    .map(|value| value.copy_streaming(row))
+                    .transpose()?;
+                reconciled |= trial_sum
+                    .kahan_add_streaming(value, &mut trial_compensation, row)?
+                    .nhcb_bounds_reconciled;
+                if !trial_sum.has_overflow_streaming(row)? {
+                    self.sum = trial_sum;
+                    self.compensation = trial_compensation;
+                    self.reconciled |= reconciled;
+                    return Ok(reconciled);
+                }
+                drop(trial_sum);
+                drop(trial_compensation);
+                self.incremental = true;
+                let mut mean = self.sum.copy_streaming(row)?;
+                mean.div_streaming(count - 1.0, row)?;
+                self.sum = mean;
+                if let Some(compensation) = &mut self.compensation {
+                    compensation.div_streaming(count - 1.0, row)?;
+                }
+            }
+            let q = (count - 1.0) / count;
+            if let Some(compensation) = &mut self.compensation {
+                compensation.mul_streaming(q, row)?;
+            }
+            let OwnedValue::Histogram(mut to_add) = OwnedValue::copy_from_streaming(
+                SampleValueRef::FloatHistogram(value),
+                row,
+                MemoryKind::Workspace,
+            )?
+            else {
+                unreachable!()
+            };
+            to_add.div_streaming(count, row)?;
+            self.sum.mul_streaming(q, row)?;
+            reconciled |= self
+                .sum
+                .kahan_add_streaming(to_add.as_ref(), &mut self.compensation, row)?
+                .nhcb_bounds_reconciled;
+            reconciled
+        };
+        self.reconciled |= reconciled;
+        Ok(reconciled)
+    }
+
     pub(crate) fn finish(
         mut self,
         count: f64,

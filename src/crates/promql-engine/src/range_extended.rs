@@ -62,6 +62,8 @@ impl<S: Series> Reader<'_, S> {
             input: self.input,
             control: self.control,
             account: self.account,
+            #[cfg(any(test, feature = "qualification"))]
+            row: None,
             visit: |emit: &mut Visit<'_>| self.walk::<StorageError>(emit).map(drop),
         }
     }
@@ -73,27 +75,51 @@ struct Operands<'a, V> {
     input: RateInput,
     control: &'a Control,
     account: &'a QueryAccounting,
+    #[cfg(any(test, feature = "qualification"))]
+    row: Option<&'a crate::streaming::Row<'a>>,
     visit: V,
 }
 
-impl<E, V> Operands<'_, V>
+impl<'a, E, V> Operands<'a, V>
 where
     E: From<StorageError> + From<Interrupted>,
     V: FnMut(&mut Visit<'_>) -> Result<(), E>,
 {
+    fn work(&self) -> HistogramWork<'a> {
+        #[cfg(any(test, feature = "qualification"))]
+        if let Some(row) = self.row {
+            return HistogramWork::streaming(row);
+        }
+        HistogramWork::new(self.control, self.account)
+    }
+
     fn point(&mut self, index: u64) -> Result<Point, E> {
         let mut point = None;
         (self.visit)(&mut |position, sample| {
             if position == index {
-                let value = crate::statistics::ValueParts::new(
-                    OwnedValue::from_sample_checked(
-                        sample.value,
-                        self.control,
-                        self.account,
-                        MemoryKind::Workspace,
-                    )?,
-                    self.account,
-                );
+                let owned = {
+                    #[cfg(any(test, feature = "qualification"))]
+                    if let Some(row) = self.row {
+                        OwnedValue::from_sample_streaming(sample.value, row, MemoryKind::Workspace)?
+                    } else {
+                        OwnedValue::from_sample_checked(
+                            sample.value,
+                            self.control,
+                            self.account,
+                            MemoryKind::Workspace,
+                        )?
+                    }
+                    #[cfg(not(any(test, feature = "qualification")))]
+                    {
+                        OwnedValue::from_sample_checked(
+                            sample.value,
+                            self.control,
+                            self.account,
+                            MemoryKind::Workspace,
+                        )?
+                    }
+                };
+                let value = crate::statistics::ValueParts::new(owned, self.account);
                 point = Some(Point {
                     time: sample.time_ms,
                     value: value.value,
@@ -203,34 +229,28 @@ where
             }
             (OwnedValue::Histogram(first), OwnedValue::Histogram(mut second)) => {
                 let fraction = source_div(elapsed, interval);
-                let reset = counter
-                    && detect_reset_with(
-                        second.as_ref(),
-                        first.as_ref(),
-                        HistogramWork::new(self.control, self.account),
-                    )?;
+                let reset =
+                    counter && detect_reset_with(second.as_ref(), first.as_ref(), self.work())?;
                 second.normalize_copy_fields();
                 if !reset
-                    && !arithmetic(
+                    && !arithmetic_with_work(
                         &mut second,
                         first.as_ref(),
                         true,
                         output,
-                        self.control,
-                        self.account,
+                        self.work(),
                     )?
                 {
                     return Ok(None);
                 }
-                second.mul_checked(fraction, self.control, self.account)?;
+                second.mul_with_work(fraction, self.work())?;
                 if !reset
-                    && !arithmetic(
+                    && !arithmetic_with_work(
                         &mut second,
                         first.as_ref(),
                         false,
                         output,
-                        self.control,
-                        self.account,
+                        self.work(),
                     )?
                 {
                     return Ok(None);
@@ -282,13 +302,7 @@ where
             let (OwnedValue::Histogram(a), OwnedValue::Histogram(b)) = (a.value, b.value) else {
                 return Err(changed_kind().into());
             };
-            if detect_reset_with(
-                b.as_ref(),
-                a.as_ref(),
-                HistogramWork::new(self.control, self.account),
-            )
-            .map_err(StorageError::from)?
-            {
+            if detect_reset_with(b.as_ref(), a.as_ref(), self.work()).map_err(StorageError::from)? {
                 first += 1;
                 previous = Some(b);
             }
@@ -298,6 +312,8 @@ where
         }
         let mut correction = None;
         let mut valid = true;
+        let account = self.account;
+        let work = self.work();
         (self.visit)(&mut |index, sample| {
             if !valid || index < first || index >= selected.last {
                 return Ok(());
@@ -306,18 +322,14 @@ where
             let current = match sample.value {
                 SampleValueRef::FloatHistogram(value) => value,
                 SampleValueRef::IntegerHistogram(_) => {
-                    converted = Some(retain_histogram(sample.value, self.control, self.account)?);
+                    converted = Some(retain_histogram_with(sample.value, account, work)?);
                     converted.as_ref().unwrap().as_ref()
                 }
                 SampleValueRef::Float(_) => return Err(changed_kind()),
             };
             let prior = previous.as_ref().unwrap_or(left).as_ref();
-            if detect_reset_with(
-                current,
-                prior,
-                HistogramWork::new(self.control, self.account),
-            )? {
-                valid = add_correction(&mut correction, prior, output, self.control, self.account)?;
+            if detect_reset_with(current, prior, work)? {
+                valid = add_correction_with(&mut correction, prior, output, account, work)?;
             }
             if !valid {
                 return Ok(());
@@ -326,20 +338,14 @@ where
                 previous = Some(converted);
             } else {
                 // Pointer retention must not apply the source's separate Copy normalization.
-                previous = Some(retain_histogram(sample.value, self.control, self.account)?);
+                previous = Some(retain_histogram_with(sample.value, account, work)?);
             }
             Ok(())
         })?;
         if valid {
             let prior = previous.as_ref().unwrap_or(left).as_ref();
-            if detect_reset_with(
-                right.as_ref(),
-                prior,
-                HistogramWork::new(self.control, self.account),
-            )
-            .map_err(StorageError::from)?
-            {
-                valid = add_correction(&mut correction, prior, output, self.control, self.account)?;
+            if detect_reset_with(right.as_ref(), prior, work).map_err(StorageError::from)? {
+                valid = add_correction_with(&mut correction, prior, output, account, work)?;
             }
         }
         if !valid {
@@ -557,6 +563,28 @@ impl ForwardRange {
             input: self.input,
             control,
             account,
+            #[cfg(any(test, feature = "qualification"))]
+            row: None,
+            visit,
+        }
+        .rate(self.description, self.kind, self.smoothed, float)
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn finish_unchecked<E>(
+        self,
+        row: &crate::streaming::Row,
+        visit: impl FnMut(&mut Visit<'_>) -> Result<(), E>,
+    ) -> Result<RateOutput, E>
+    where
+        E: From<StorageError> + From<Interrupted>,
+    {
+        let float = self.floats.boundaries();
+        Operands {
+            input: self.input,
+            control: row.control,
+            account: row.account,
+            row: Some(row),
             visit,
         }
         .rate(self.description, self.kind, self.smoothed, float)
@@ -677,17 +705,69 @@ fn changed_kind() -> StorageError {
     StorageError::Invalid("provider replay changed sample kinds")
 }
 
-fn retain_histogram(
+fn retain_histogram_with(
     value: SampleValueRef<'_>,
-    control: &Control,
     account: &QueryAccounting,
+    work: HistogramWork<'_>,
 ) -> Result<OwnedHistogram, StorageError> {
     let OwnedValue::Histogram(value) =
-        OwnedValue::from_sample_checked(value, control, account, MemoryKind::Workspace)?
+        OwnedValue::from_sample_with(value, account, MemoryKind::Workspace, work)?
     else {
         return Err(changed_kind());
     };
     Ok(value)
+}
+
+fn arithmetic_with_work(
+    base: &mut OwnedHistogram,
+    other: FloatHistogramRef<'_>,
+    subtract: bool,
+    output: &mut RateOutput,
+    work: HistogramWork<'_>,
+) -> Result<bool, StorageError> {
+    match base.arithmetic_with(other, subtract, work) {
+        Ok(flags) => {
+            if flags.nhcb_bounds_reconciled {
+                output.note(AnnotationKind::MismatchedCustomBuckets(if subtract {
+                    HistogramOperation::Subtraction
+                } else {
+                    HistogramOperation::Addition
+                }));
+            }
+            Ok(true)
+        }
+        Err(HistogramEvaluationError::Interrupted(error)) => Err(error.into()),
+        Err(HistogramEvaluationError::Source(error)) => Err(error),
+        Err(HistogramEvaluationError::Arithmetic(error)) => {
+            if error == HistogramError::IncompatibleSchema {
+                output.note(AnnotationKind::MixedExponentialCustomHistograms);
+            }
+            Ok(false)
+        }
+    }
+}
+
+fn add_correction_with(
+    correction: &mut Option<OwnedHistogram>,
+    prior: FloatHistogramRef<'_>,
+    output: &mut RateOutput,
+    account: &QueryAccounting,
+    work: HistogramWork<'_>,
+) -> Result<bool, StorageError> {
+    if let Some(correction) = correction {
+        return arithmetic_with_work(correction, prior, false, output, work);
+    }
+    let OwnedValue::Histogram(value) = OwnedValue::copy_from_with(
+        SampleValueRef::FloatHistogram(prior),
+        account,
+        MemoryKind::Workspace,
+        work,
+    )?
+    else {
+        unreachable!();
+    };
+    *correction = Some(value);
+    Ok(true)
 }
 
 fn arithmetic(
@@ -718,29 +798,6 @@ fn arithmetic(
             Ok(false)
         }
     }
-}
-
-fn add_correction(
-    correction: &mut Option<OwnedHistogram>,
-    prior: FloatHistogramRef<'_>,
-    output: &mut RateOutput,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<bool, StorageError> {
-    if let Some(correction) = correction {
-        return arithmetic(correction, prior, false, output, control, account);
-    }
-    let OwnedValue::Histogram(value) = OwnedValue::copy_from_checked(
-        SampleValueRef::FloatHistogram(prior),
-        control,
-        account,
-        MemoryKind::Workspace,
-    )?
-    else {
-        unreachable!();
-    };
-    *correction = Some(value);
-    Ok(true)
 }
 
 pub(crate) struct MatrixPoints {
@@ -995,6 +1052,26 @@ impl ForwardSmooth {
             input: self.input,
             control,
             account,
+            #[cfg(any(test, feature = "qualification"))]
+            row: None,
+            visit,
+        }
+        .smooth(self.description, self.float.map(|(_, value)| value))
+    }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn finish_unchecked<E>(
+        self,
+        row: &crate::streaming::Row,
+        visit: impl FnMut(&mut Visit<'_>) -> Result<(), E>,
+    ) -> Result<RateOutput, E>
+    where
+        E: From<StorageError> + From<Interrupted>,
+    {
+        Operands {
+            input: self.input,
+            control: row.control,
+            account: row.account,
+            row: Some(row),
             visit,
         }
         .smooth(self.description, self.float.map(|(_, value)| value))

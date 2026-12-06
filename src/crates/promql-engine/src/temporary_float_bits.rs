@@ -27,6 +27,20 @@ impl Writer<'_> {
     pub(crate) fn push(&mut self, bits: u64) -> Result<(), StorageError> {
         self.control.check()?;
         self.account.work(1);
+        self.push_inner(bits)
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn push_unchecked(
+        &mut self,
+        bits: u64,
+        row: &crate::streaming::Row,
+    ) -> Result<(), StorageError> {
+        row.work(1);
+        self.push_inner(bits)
+    }
+
+    fn push_inner(&mut self, bits: u64) -> Result<(), StorageError> {
         if self.written + self.len as u64 >= self.count {
             return Err(StorageError::Invalid(
                 "temporary float replay membership changed",

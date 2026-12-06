@@ -127,6 +127,8 @@ impl Plan {
             )?;
             return run.map_effects.finish(run.notes);
         }
+        let mut source_row = crate::streaming::Row::new(control, account);
+        source_row.begin()?;
         for ordinal in 0..catalog.len(self.selector) {
             control.check()?;
             catalog
@@ -159,6 +161,7 @@ impl Plan {
                             series,
                             catalog.query(),
                             &mut range_operands,
+                            &mut source_row,
                         )? {
                             consume(&mut run.map_effects, window.value_time_ms, value)?;
                         }
@@ -167,15 +170,16 @@ impl Plan {
                 )
                 .expect("expanded range-function roster")?;
         }
-        run.map_effects.finish(run.notes)?;
         if window.invariant {
             let copies = window
                 .output
                 .steps()
                 .expect("prepared invariant output grid");
             account.queryable_samples(repeated_units(progress.units(), copies, account));
-            account.samples_read(progress.units());
+            source_row.samples_read(progress.units());
         }
+        source_row.end();
+        run.map_effects.finish(run.notes)?;
         if let Some(missing) = missing {
             return missing.publish(
                 compiled,
@@ -210,13 +214,14 @@ impl FoldRun<'_> {
         series: &impl Series,
         query: &impl QueryProvider,
         range_operands: &mut RangeOperands,
+        row: &mut crate::streaming::Row,
     ) -> Result<Option<ValueParts>, ExecutionError> {
         let bounds = self.scope.data_bounds;
         let Some(reader) = open_matrix(series, bounds, window.matrix, self.control, self.account)?
         else {
             return Ok(None);
         };
-        self.evaluate_stored(window, physical, series, query, range_operands, reader)
+        self.evaluate_stored(window, physical, series, query, range_operands, reader, row)
     }
 
     fn evaluate_stored(
@@ -227,13 +232,14 @@ impl FoldRun<'_> {
         query: &impl QueryProvider,
         range_operands: &mut RangeOperands,
         reader: MatrixStream<impl SeriesSource>,
+        row: &mut crate::streaming::Row,
     ) -> Result<Option<ValueParts>, ExecutionError> {
         let (control, account) = (self.control, self.account);
         let window = at_time(window, range_operands, control, account)?;
         let mut reader = reader.with_statistics(self.plan.statistics_only);
         let (result, units) =
-            self.reduce_stored(window, physical, query, &mut reader, Read::Forward)?;
-        reader.release(control, account)?;
+            self.reduce_stored(window, physical, query, &mut reader, Read::Forward, row)?;
+        reader.release(row)?;
         self.stored_output(window, series, result, units)
     }
 
@@ -244,82 +250,91 @@ impl FoldRun<'_> {
         query: &impl QueryProvider,
         reader: &mut MatrixStream<impl SeriesSource>,
         read: Read,
+        row: &mut crate::streaming::Row,
     ) -> Result<(Output, u64), ExecutionError> {
         let (control, account) = (self.control, self.account);
-        enum Reducer {
-            Window(Kernel),
-            Extended(ForwardRange),
-        }
-        let mut reducer = match window.extended_rate {
-            Some((kind, smoothed)) => {
-                Reducer::Extended(ForwardRange::new(physical.into(), kind, smoothed, account))
+        let arithmetic = crate::streaming::Row::new(control, account);
+        let outcome = (|| -> Result<(Output, u64), ExecutionError> {
+            enum Reducer {
+                Window(Kernel),
+                Extended(ForwardRange),
             }
-            None => Reducer::Window(Kernel::new(
-                window.function,
-                window.parameters,
-                window.value_time_ms,
-                physical.into(),
-                account,
-            )),
-        };
-        let mut units = 0;
-        let mut kernel_error = None;
-        // The matrix iterator finishes this member before its function can fail.
-        reader.visit_members(read, control, account, |_, sample| {
-            add_units(&mut units, weight(sample.value), account);
-            if kernel_error.is_none() {
-                match &mut reducer {
-                    Reducer::Extended(rate) => rate.receive(sample),
-                    Reducer::Window(Kernel::Fold(step)) if sample.time_ms <= physical.start_ms => {
-                        kernel_error = step
-                            .replace_transition_anchor(sample, control, account)
-                            .err()
-                            .map(Into::into);
-                    }
-                    Reducer::Window(kernel) => {
-                        kernel_error = kernel.receive(sample, control, account).err()
+            let mut reducer = match window.extended_rate {
+                Some((kind, smoothed)) => {
+                    Reducer::Extended(ForwardRange::new(physical.into(), kind, smoothed, account))
+                }
+                None => Reducer::Window(Kernel::new(
+                    window.function,
+                    window.parameters,
+                    window.value_time_ms,
+                    physical.into(),
+                    account,
+                )),
+            };
+            let mut units = 0;
+            let mut kernel_error = None;
+            // The matrix iterator finishes this member before its function can fail.
+            reader.visit_members(read, row, |_, sample| {
+                add_units(&mut units, weight(sample.value), account);
+                if kernel_error.is_none() {
+                    match &mut reducer {
+                        Reducer::Extended(rate) => rate.receive(sample),
+                        Reducer::Window(Kernel::Fold(step))
+                            if sample.time_ms <= physical.start_ms =>
+                        {
+                            kernel_error = step
+                                .replace_transition_anchor_unchecked(sample, &arithmetic)
+                                .err()
+                                .map(Into::into);
+                        }
+                        Reducer::Window(kernel) => {
+                            kernel_error = kernel.receive_unchecked(sample, &arithmetic).err()
+                        }
                     }
                 }
+                Ok(())
+            })?;
+            if read == Read::Forward && !window.invariant {
+                row.samples_read(units);
             }
-            Ok(())
-        })?;
-        if read == Read::Forward && !window.invariant {
-            account.samples_read(units);
-        }
-        if let Some(error) = kernel_error {
-            return Err(error.into());
-        }
-        if units == 0 {
-            return Ok((Output::default(), 0));
-        }
-        self.scope.prepared.sample_statistics_time(
-            self.plan.fold,
-            window.value_time_ms,
-            control,
-            account,
-        )?;
-        let result = match reducer {
-            Reducer::Extended(rate) => rate
-                .finish(control, account, |consume| {
-                    reader.visit_members(Read::Replay, control, account, |index, sample| {
-                        Ok(consume(index, sample)?)
-                    })
-                })?
-                .into(),
-            Reducer::Window(mut kernel) => numeric::finish_window(
-                &mut kernel,
-                query,
+            if let Some(error) = kernel_error {
+                return Err(error.into());
+            }
+            if units == 0 {
+                return Ok((Output::default(), 0));
+            }
+            self.scope.prepared.sample_statistics_time(
+                self.plan.fold,
+                window.value_time_ms,
                 control,
                 account,
-                &mut self.work,
-                |consume| {
-                    reader.visit(Read::Replay, control, account, |sample| {
-                        consume(numeric::at_tick(sample, window.matrix.end_ms))
-                    })
-                },
-            )?,
-        };
-        Ok((result, units))
+            )?;
+            let result = match reducer {
+                Reducer::Extended(rate) => rate
+                    .finish_unchecked(&arithmetic, |consume| {
+                        reader.visit_members(Read::Replay, row, |index, sample| {
+                            Ok(consume(index, sample)?)
+                        })
+                    })?
+                    .into(),
+                Reducer::Window(mut kernel) => numeric::finish_window(
+                    &mut kernel,
+                    query,
+                    control,
+                    account,
+                    &mut self.work,
+                    &arithmetic,
+                    |consume| {
+                        reader.visit(Read::Replay, row, |sample| {
+                            consume(numeric::at_tick(sample, window.matrix.end_ms))
+                        })
+                    },
+                )?,
+            };
+            Ok((result, units))
+        })();
+        row.absorb(&arithmetic);
+        outcome
     }
 
     fn stored_output(

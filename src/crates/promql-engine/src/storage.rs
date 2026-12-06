@@ -673,6 +673,14 @@ pub trait SampleCursor {
         control: &Control,
         resources: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError>;
+    #[cfg(any(test, feature = "qualification"))]
+    fn next_unchecked(
+        &mut self,
+        row: &mut crate::streaming::Row,
+        resources: &mut ProviderResources,
+    ) -> Result<Option<SamplePage<'_>>, StorageError> {
+        self.next(row.control, resources)
+    }
 }
 pub fn validate_labels(labels: LabelsRef<'_>) -> Result<(), StorageError> {
     validate_labels_with(labels, None)
@@ -1265,16 +1273,13 @@ pub(crate) fn walk_scheduled_pages<S: Series, E: From<StorageError> + From<Inter
     )
 }
 
-pub(crate) fn validate_walk_sample<E: From<StorageError> + From<Interrupted>>(
+pub(crate) fn validate_sample_fields<E: From<StorageError>>(
     sample: SampleRef<'_>,
     bounds: TimeBounds,
     minimum: i64,
     initial_floor: Option<i64>,
     previous: &mut Option<i64>,
-    stride: &mut ControlStride<'_>,
-    account: &QueryAccounting,
 ) -> Result<(), E> {
-    stride.tick()?;
     if sample.time_ms < bounds.start_ms || sample.time_ms > bounds.end_ms {
         return Err(StorageError::Invalid("sample outside cursor bounds").into());
     }
@@ -1288,7 +1293,36 @@ pub(crate) fn validate_walk_sample<E: From<StorageError> + From<Interrupted>>(
         return Err(StorageError::Invalid("sample timestamps are not strictly increasing").into());
     }
     *previous = Some(sample.time_ms);
+    Ok(())
+}
+
+pub(crate) fn validate_walk_sample<E: From<StorageError> + From<Interrupted>>(
+    sample: SampleRef<'_>,
+    bounds: TimeBounds,
+    minimum: i64,
+    initial_floor: Option<i64>,
+    previous: &mut Option<i64>,
+    stride: &mut ControlStride<'_>,
+    account: &QueryAccounting,
+) -> Result<(), E> {
+    stride.tick()?;
+    validate_sample_fields::<E>(sample, bounds, minimum, initial_floor, previous)?;
     account.work(1);
+    Ok(())
+}
+
+#[cfg(any(test, feature = "qualification"))]
+pub(crate) fn validate_stream_sample(
+    sample: SampleRef<'_>,
+    bounds: TimeBounds,
+    minimum: i64,
+    previous: &mut Option<i64>,
+    row: &mut crate::streaming::Row,
+) -> Result<(), crate::execution::ExecutionError> {
+    validate_sample_fields::<crate::execution::ExecutionError>(
+        sample, bounds, minimum, None, previous,
+    )?;
+    row.work(1);
     Ok(())
 }
 

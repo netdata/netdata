@@ -90,75 +90,84 @@ impl SelectionPlan {
                 });
             }
             let mut tick = schedule.start_ms;
+            let mut row = crate::streaming::Row::new(control, account);
             loop {
-                control.check()?;
-                account.work(1);
-                for member in &mut *members {
-                    let series = &roster[member.ordinal].value;
-                    let seed = member
-                        .seed
-                        .take()
-                        .map(|seed| (member.through.expect("seeded selector tick"), seed));
-                    let window = crate::instant_select::InstantWindow::for_selector(
-                        tick,
-                        tick,
-                        schedule.step_ms,
-                        schedule.lookback_ms,
-                        member.span,
-                        TimeBounds {
-                            start_ms: member.reader.bounds().start_ms,
-                            end_ms: tick,
-                        },
-                        false,
-                    );
-                    let state = crate::instant_select::visit_once(
-                        &mut member.reader,
-                        window,
-                        control,
-                        account,
-                        &mut member.projector,
-                        seed,
-                    )?;
-                    if let Some(point) = state.selected() {
-                        let (time_ms, start_time_ms, value) = point.parts();
-                        let units = point.units();
-                        let rewritten = std::cell::OnceCell::new();
-                        let cached = std::cell::OnceCell::new();
-                        output.emit(
-                            member.ordinal,
-                            series,
-                            || {
-                                if let Some(views) = &member.views {
-                                    Ok(views)
-                                } else {
-                                    labels
-                                        .cached_views(series, &rewritten, &cached, control, account)
-                                }
-                            },
+                row.begin()?;
+                row.work(1);
+                let tick_result: Result<(), ExecutionError> = (|| {
+                    for member in &mut *members {
+                        let series = &roster[member.ordinal].value;
+                        let seed = member
+                            .seed
+                            .take()
+                            .map(|seed| (member.through.expect("seeded selector tick"), seed));
+                        let window = crate::instant_select::InstantWindow::for_selector(
                             tick,
-                            SelectorPoint {
-                                time_ms,
-                                start_time_ms,
-                                value: SelectorValue::Borrowed(value.sample()),
+                            tick,
+                            schedule.step_ms,
+                            schedule.lookback_ms,
+                            member.span,
+                            TimeBounds {
+                                start_ms: member.reader.bounds().start_ms,
+                                end_ms: tick,
                             },
-                            units,
+                            false,
+                        );
+                        let state = crate::streaming::visit_once_row(
+                            &mut member.reader,
+                            window,
+                            &mut row,
+                            &mut member.projector,
+                            seed,
+                        )?;
+                        if let Some(point) = state.selected() {
+                            let (time_ms, start_time_ms, value) = point.parts();
+                            let units = point.units();
+                            let rewritten = std::cell::OnceCell::new();
+                            let cached = std::cell::OnceCell::new();
+                            output.emit(
+                                member.ordinal,
+                                series,
+                                || {
+                                    if let Some(views) = &member.views {
+                                        Ok(views)
+                                    } else {
+                                        labels.cached_views(
+                                            series, &rewritten, &cached, control, account,
+                                        )
+                                    }
+                                },
+                                tick,
+                                SelectorPoint {
+                                    time_ms,
+                                    start_time_ms,
+                                    value: SelectorValue::Borrowed(value.sample()),
+                                },
+                                units,
+                            )?;
+                        }
+                        member.seed = Some(state);
+                        member.through = Some(tick);
+                    }
+                    if self.invariant_output.is_none()
+                        && let SelectionTarget::Missing(absence) = &mut output.target
+                    {
+                        absence.publish_tick(
+                            tick + self.offset_ms,
+                            query,
+                            false,
+                            output.sink,
+                            control,
+                            account,
                         )?;
                     }
-                    member.seed = Some(state);
-                    member.through = Some(tick);
+                    Ok(())
+                })();
+                for member in &mut *members {
+                    member.reader.sync_resources();
                 }
-                if self.invariant_output.is_none()
-                    && let SelectionTarget::Missing(absence) = &mut output.target
-                {
-                    absence.publish_tick(
-                        tick + self.offset_ms,
-                        query,
-                        false,
-                        output.sink,
-                        control,
-                        account,
-                    )?;
-                }
+                row.end();
+                tick_result?;
                 let Some(next) = tick
                     .checked_add(schedule.step_ms)
                     .filter(|next| *next <= schedule.end_ms)
@@ -185,7 +194,6 @@ impl SelectionPlan {
             ordinal: usize,
             reader: crate::streaming::SeriesReader<S>,
             decoder: Option<crate::histogram_stats::StatisticsDecoder>,
-            read_units: u64,
             views: Option<AccountedVec<crate::storage::LabelRef<'a>>>,
         }
         let labels = output.labels;
@@ -219,100 +227,107 @@ impl SelectionPlan {
                     decoder: scan
                         .statistics_only
                         .then(crate::histogram_stats::StatisticsDecoder::default),
-                    read_units: 0,
                     views,
                 });
             }
             let mut work = WindowWork::default();
             let result = (|| {
                 let mut tick = scan.ticks.start_ms;
+                let mut row = crate::streaming::Row::new(control, account);
                 loop {
-                    for member in &mut *members {
-                        let series = &roster[member.ordinal].value;
-                        let mut row = crate::streaming::Row::new(control, account);
-                        scan.advance_tick(
-                            &mut member.reader,
-                            tick,
-                            data_bounds,
-                            &mut member.decoder,
-                            &mut member.read_units,
-                            &mut row,
-                            control,
-                            account,
-                        )?;
-                        let (result, _) = scan.evaluate_tick(
-                            WindowOperator::SmoothedSelector,
-                            &mut member.reader,
-                            tick,
-                            control,
-                            account,
-                            &mut work,
-                        )?;
-                        let lookup = tick - self.schedule.lookback_ms;
-                        if result.annotations.iter().any(Option::is_some) {
-                            let name = maps::series_label(series, b"__name__", control, account)?
-                                .unwrap_or_default();
-                            for kind in result.annotations.iter().copied().flatten() {
-                                notes.add(
-                                    kind,
-                                    name,
-                                    query.expression.arena[self.selector].span,
-                                    &query.expression.source,
-                                    control,
-                                    account,
+                    row.begin()?;
+                    let tick_result: Result<(), ExecutionError> = (|| {
+                        for member in &mut *members {
+                            let series = &roster[member.ordinal].value;
+                            scan.advance_tick(
+                                &mut member.reader,
+                                tick,
+                                data_bounds,
+                                &mut member.decoder,
+                                &mut row,
+                            )?;
+                            let (result, _) = scan.evaluate_tick(
+                                WindowOperator::SmoothedSelector,
+                                &mut member.reader,
+                                tick,
+                                &mut row,
+                                control,
+                                account,
+                                &mut work,
+                            )?;
+                            let lookup = tick - self.schedule.lookback_ms;
+                            if result.annotations.iter().any(Option::is_some) {
+                                let name =
+                                    maps::series_label(series, b"__name__", control, account)?
+                                        .unwrap_or_default();
+                                for kind in result.annotations.iter().copied().flatten() {
+                                    notes.add(
+                                        kind,
+                                        name,
+                                        query.expression.arena[self.selector].span,
+                                        &query.expression.source,
+                                        control,
+                                        account,
+                                    )?;
+                                }
+                            }
+                            if let Some(value) = &result.value {
+                                let rewritten = std::cell::OnceCell::new();
+                                let cached = std::cell::OnceCell::new();
+                                output.emit(
+                                    member.ordinal,
+                                    series,
+                                    || {
+                                        if let Some(views) = &member.views {
+                                            Ok(views)
+                                        } else {
+                                            labels.cached_views(
+                                                series, &rewritten, &cached, control, account,
+                                            )
+                                        }
+                                    },
+                                    lookup,
+                                    SelectorPoint {
+                                        time_ms: lookup,
+                                        start_time_ms: 0,
+                                        value: SelectorValue::Borrowed(value.as_ref()),
+                                    },
+                                    0,
                                 )?;
                             }
-                        }
-                        if let Some(value) = &result.value {
-                            let rewritten = std::cell::OnceCell::new();
-                            let cached = std::cell::OnceCell::new();
-                            output.emit(
-                                member.ordinal,
-                                series,
-                                || {
-                                    if let Some(views) = &member.views {
-                                        Ok(views)
-                                    } else {
-                                        labels.cached_views(
-                                            series, &rewritten, &cached, control, account,
-                                        )
-                                    }
-                                },
-                                lookup,
-                                SelectorPoint {
-                                    time_ms: lookup,
-                                    start_time_ms: 0,
-                                    value: SelectorValue::Borrowed(value.as_ref()),
-                                },
-                                0,
-                            )?;
-                        }
-                        if let (Some(next), Some(scanned)) = (
-                            tick.checked_add(scan.schedule.step_ms),
-                            member.reader.scanned_to(),
-                        ) {
-                            let released = (next - scan.schedule.width).min(scanned);
-                            if member
-                                .reader
-                                .keep_from()
-                                .is_some_and(|first| first <= released)
-                            {
-                                member
+                            if let (Some(next), Some(scanned)) = (
+                                tick.checked_add(scan.schedule.step_ms),
+                                member.reader.scanned_to(),
+                            ) {
+                                let released = (next - scan.schedule.width).min(scanned);
+                                if member
                                     .reader
-                                    .release(released.saturating_add(1), &mut row)?;
+                                    .keep_from()
+                                    .is_some_and(|first| first <= released)
+                                {
+                                    member
+                                        .reader
+                                        .release(released.saturating_add(1), &mut row)?;
+                                }
                             }
                         }
+                        if let SelectionTarget::Missing(absence) = &mut output.target {
+                            absence.publish_tick(
+                                tick - self.schedule.lookback_ms + self.offset_ms,
+                                query,
+                                false,
+                                output.sink,
+                                control,
+                                account,
+                            )?;
+                        }
+                        Ok(())
+                    })();
+                    for member in &mut *members {
+                        member.reader.sync_resources();
                     }
-                    if let SelectionTarget::Missing(absence) = &mut output.target {
-                        absence.publish_tick(
-                            tick - self.schedule.lookback_ms + self.offset_ms,
-                            query,
-                            false,
-                            output.sink,
-                            control,
-                            account,
-                        )?;
-                    }
+                    row.end();
+                    tick_result?;
                     let Some(next) = tick
                         .checked_add(scan.schedule.step_ms)
                         .filter(|next| *next <= scan.ticks.end_ms)
@@ -323,9 +338,6 @@ impl SelectionPlan {
                 }
                 Ok::<(), ExecutionError>(())
             })();
-            for member in &members {
-                account.samples_read(member.read_units);
-            }
             catalog
                 .query()
                 .forward_range_work(work.folds, work.max_windows, work.max_resets);

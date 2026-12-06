@@ -134,6 +134,89 @@ impl StatisticsDecoder {
         self.last = None;
         self.last_is_current = false;
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn next_unchecked(
+        &mut self,
+        value: SampleValueRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(Projection, crate::statistics::OwnedSamples), StorageError> {
+        self.moved();
+        let value = self.project_unchecked(value, row)?;
+        let samples = crate::statistics::OwnedSamples::new(
+            row.account,
+            crate::statistics::weight(value.as_ref()),
+        );
+        Ok((value, samples))
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn project_unchecked(
+        &mut self,
+        value: SampleValueRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<Projection, StorageError> {
+        row.work(1);
+        if let SampleValueRef::Float(value) = value {
+            return Ok(Projection::Float(value));
+        }
+        if self.last_is_current {
+            let histogram = self
+                .last
+                .as_ref()
+                .expect("cached current histogram")
+                .as_ref();
+            return Ok(Projection::histogram(histogram, histogram.reset_hint));
+        }
+        let converted;
+        let histogram = match value {
+            SampleValueRef::FloatHistogram(histogram) => histogram,
+            SampleValueRef::IntegerHistogram(_) => {
+                let OwnedValue::Histogram(histogram) =
+                    OwnedValue::copy_from_streaming(value, row, MemoryKind::Workspace)?
+                else {
+                    unreachable!()
+                };
+                converted = histogram;
+                converted.as_ref()
+            }
+            SampleValueRef::Float(_) => unreachable!(),
+        };
+        let mut hint = histogram.reset_hint;
+        if !value.is_stale() {
+            if hint == 0
+                && let Some(previous) = &self.last
+            {
+                hint = if detect_reset_with(
+                    histogram,
+                    previous.as_ref(),
+                    HistogramWork::streaming(row),
+                )? {
+                    COUNTER_RESET
+                } else {
+                    NOT_RESET
+                };
+            }
+            if let Some(previous) = &mut self.last {
+                previous
+                    .copy_from_sample_streaming(SampleValueRef::FloatHistogram(histogram), row)?;
+                previous.set_reset_hint(hint);
+            } else {
+                let OwnedValue::Histogram(mut histogram) = OwnedValue::copy_from_streaming(
+                    SampleValueRef::FloatHistogram(histogram),
+                    row,
+                    MemoryKind::Workspace,
+                )?
+                else {
+                    unreachable!()
+                };
+                histogram.set_reset_hint(hint);
+                self.last = Some(histogram);
+            }
+            self.last_is_current = true;
+        }
+        Ok(Projection::histogram(histogram, hint))
+    }
+
     pub(crate) fn project(
         &mut self,
         value: SampleValueRef<'_>,

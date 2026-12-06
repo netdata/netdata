@@ -15,10 +15,7 @@ impl MovingScan {
         tick: i64,
         bounds: TimeBounds,
         decoder: &mut Option<crate::histogram_stats::StatisticsDecoder>,
-        read_units: &mut u64,
         row: &mut Row,
-        control: &Control,
-        account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         let through = tick.min(bounds.end_ms);
         if through < bounds.start_ms {
@@ -31,7 +28,7 @@ impl MovingScan {
             let sample = point.sample;
             let projected = decoder
                 .as_mut()
-                .map(|decoder| decoder.next_accounted(sample.value, control, account))
+                .map(|decoder| decoder.next_unchecked(sample.value, row))
                 .transpose()?;
             let sample = projected.as_ref().map_or(sample, |(value, _)| SampleRef {
                 value: value.as_ref(),
@@ -44,7 +41,7 @@ impl MovingScan {
             };
             let sample = numeric::first_window_view(sample, grid);
             if sample.time_ms > tick - self.schedule.width && !sample.value.is_stale() {
-                add_units(read_units, weight(sample.value), account);
+                row.samples_read(weight(sample.value));
             }
         }
         Ok(())
@@ -55,6 +52,7 @@ impl MovingScan {
         operator: WindowOperator,
         reader: &mut SeriesReader<S>,
         tick: i64,
+        row: &mut Row,
         control: &Control,
         account: &QueryAccounting,
         work: &mut WindowWork,
@@ -70,6 +68,7 @@ impl MovingScan {
         };
         let mut units = 0;
         let mut measure = true;
+        let arithmetic = Row::new(control, account);
         let mut visit = |consume: &mut dyn FnMut(
             u64,
             SampleRef<'_>,
@@ -79,13 +78,12 @@ impl MovingScan {
             let mut decoder = self
                 .statistics_only
                 .then(crate::histogram_stats::StatisticsDecoder::default);
-            let mut row = Row::new(control, account);
             let mut index = 0;
-            reader.window(start, &mut row, &mut |point| {
+            reader.window(start, row, &mut |point| {
                 let sample = point.sample;
                 let projected = decoder
                     .as_mut()
-                    .map(|decoder| decoder.next_accounted(sample.value, control, account))
+                    .map(|decoder| decoder.next_unchecked(sample.value, &arithmetic))
                     .transpose()?;
                 let sample = projected.as_ref().map_or(sample, |(value, _)| SampleRef {
                     value: value.as_ref(),
@@ -162,32 +160,16 @@ impl MovingScan {
             }
         };
         work.max_windows = work.max_windows.max(1);
-        let result = match reducer {
-            Reducer::Extended(mut rate) => {
-                visit(&mut |_, sample, member| {
-                    debug_assert!(member);
-                    work.folds = work.folds.saturating_add(1);
-                    rate.receive(sample);
-                    Ok(())
-                })?;
-                rate.finish(control, account, |consume| {
-                    visit(&mut |index, sample, member| {
+        let outcome = (|| -> Result<Output, ExecutionError> {
+            let result = match reducer {
+                Reducer::Extended(mut rate) => {
+                    visit(&mut |_, sample, member| {
                         debug_assert!(member);
                         work.folds = work.folds.saturating_add(1);
-                        Ok(consume(index, sample)?)
-                    })
-                })?
-                .into()
-            }
-            Reducer::Smooth(mut smooth) => {
-                visit(&mut |_, sample, member| {
-                    debug_assert!(member);
-                    work.folds = work.folds.saturating_add(1);
-                    smooth.receive(sample);
-                    Ok(())
-                })?;
-                smooth
-                    .finish(control, account, |consume| {
+                        rate.receive(sample);
+                        Ok(())
+                    })?;
+                    rate.finish_unchecked(&arithmetic, |consume| {
                         visit(&mut |index, sample, member| {
                             debug_assert!(member);
                             work.folds = work.folds.saturating_add(1);
@@ -195,26 +177,47 @@ impl MovingScan {
                         })
                     })?
                     .into()
-            }
-            Reducer::Kernel(mut kernel) => loop {
-                visit(&mut |_, sample, member| {
-                    if member {
-                        work.folds = work.folds.saturating_add(1);
-                        kernel.receive(sample, control, account)?;
-                    } else if let Kernel::Fold(step) = &mut kernel {
-                        step.replace_transition_anchor(sample, control, account)?;
-                    }
-                    Ok(())
-                })?;
-                match kernel.finish_pass(control, account)? {
-                    Pass::Complete(result) => break result,
-                    Pass::Replay => {}
-                    Pass::Backing(_) => {
-                        unreachable!("ordinary range folds and rates need no backing store")
-                    }
                 }
-            },
-        };
+                Reducer::Smooth(mut smooth) => {
+                    visit(&mut |_, sample, member| {
+                        debug_assert!(member);
+                        work.folds = work.folds.saturating_add(1);
+                        smooth.receive(sample);
+                        Ok(())
+                    })?;
+                    smooth
+                        .finish_unchecked(&arithmetic, |consume| {
+                            visit(&mut |index, sample, member| {
+                                debug_assert!(member);
+                                work.folds = work.folds.saturating_add(1);
+                                Ok(consume(index, sample)?)
+                            })
+                        })?
+                        .into()
+                }
+                Reducer::Kernel(mut kernel) => loop {
+                    visit(&mut |_, sample, member| {
+                        if member {
+                            work.folds = work.folds.saturating_add(1);
+                            kernel.receive_unchecked(sample, &arithmetic)?;
+                        } else if let Kernel::Fold(step) = &mut kernel {
+                            step.replace_transition_anchor_unchecked(sample, &arithmetic)?;
+                        }
+                        Ok(())
+                    })?;
+                    match kernel.finish_pass(control, account)? {
+                        Pass::Complete(result) => break result,
+                        Pass::Replay => {}
+                        Pass::Backing(_) => {
+                            unreachable!("ordinary range folds and rates need no backing store")
+                        }
+                    }
+                },
+            };
+            Ok(result)
+        })();
+        row.absorb(&arithmetic);
+        let result = outcome?;
         Ok((result, units))
     }
 }

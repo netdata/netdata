@@ -87,10 +87,19 @@ impl Selector {
     }
 
     pub(crate) fn receive(&mut self, value: f64, account: &QueryAccounting) {
+        self.receive_inner(value, || account.work(3));
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn receive_unchecked(&mut self, value: f64, row: &crate::streaming::Row) {
+        self.receive_inner(value, || row.work(3));
+    }
+
+    fn receive_inner(&mut self, value: f64, work: impl FnOnce()) {
         let shift = 60 - 4 * self.nibble;
         let mask = self.mask();
         // No control or fallible operation separates these three work units.
-        account.work(3);
+        work();
         let key = ordered_key(value);
         let digit = ((key >> shift) & 15) as usize;
         for lane in 0..2 {

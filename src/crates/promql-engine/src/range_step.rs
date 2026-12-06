@@ -129,6 +129,25 @@ impl Kernel {
             Self::Quantile(step) => step.receive(sample, control, account).map_err(Into::into),
         }
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn receive_unchecked(
+        &mut self,
+        sample: SampleRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<(), EvaluationError> {
+        match self {
+            Self::Fold(step) => step.receive_unchecked(sample, row).map_err(fold_error),
+            Self::Rate(step) => step.receive_unchecked(sample, row).map_err(Into::into),
+            Self::Numeric(step) => step
+                .as_mut()
+                .expect("numeric pass")
+                .receive_unchecked(sample, row)
+                .map_err(Into::into),
+            Self::Mad(step) => step.receive_unchecked(sample, row).map_err(Into::into),
+            Self::Quantile(step) => step.receive_unchecked(sample, row).map_err(Into::into),
+        }
+    }
+
     pub(crate) fn finish_pass(
         &mut self,
         control: &Control,

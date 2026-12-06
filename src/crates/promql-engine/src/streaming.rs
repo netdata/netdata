@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Qualification interface for one independent consumer of a stored or computed series.
+#[cfg(test)]
+use crate::storage::{ControlStride, validate_walk_sample};
 use crate::{
     accounting::{MemoryKind, QueryAccounting},
     execution::ExecutionError,
     storage::{
-        Control, ControlStride, PageSamples, ProviderResources, ResourceOwner, ResourcePolicy,
-        SamplePage, StorageError, TimeBounds, page_bytes, validate_walk_sample,
+        Control, PageSamples, ProviderResources, ResourceOwner, ResourcePolicy, SamplePage,
+        StorageError, TimeBounds, page_bytes, validate_stream_sample,
     },
     value::SampleRef,
 };
@@ -19,6 +21,7 @@ pub(crate) use cursor::{
 mod computed;
 pub(crate) use computed::computed_floats;
 mod scheduled;
+pub(crate) use scheduled::visit_once_row;
 pub(crate) mod selector;
 mod vector;
 pub(crate) use vector::{Point, Row, Vector, checked_point};
@@ -41,6 +44,7 @@ pub struct CurrentPage<'a> {
     range: std::ops::Range<usize>,
 }
 
+#[cfg(test)]
 #[derive(Clone, Copy, PartialEq)]
 enum Stop {
     Exhaust,
@@ -61,6 +65,7 @@ pub(crate) trait SeriesSource {
     #[doc(hidden)]
     type Owner: ResourcePolicy;
     fn resources(&self) -> ProviderResources;
+    fn sync_resources(&mut self) {}
     /// True when the current position has reached the end of the opening bounds.
     fn exhausted(&self) -> bool {
         false
@@ -92,15 +97,27 @@ pub(crate) trait SeriesSource {
         account: &QueryAccounting,
         emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError>;
+    fn visit_row(
+        &mut self,
+        read: Read,
+        bounds: TimeBounds,
+        row: &mut Row,
+        emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
+    ) -> Result<(), ExecutionError> {
+        self.visit(read, bounds, row.control, row.account, emit)
+    }
     /// Honor an explicit forward seek between released batches. A producer can start
     /// its next interval directly. Cursor-backed sources own any resulting seek error.
     fn seek_consuming(
         &mut self,
         _time_ms: i64,
-        control: &Control,
+        _control: &Control,
         _account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        control.check().map_err(Into::into)
+        Ok(())
+    }
+    fn seek_consuming_row(&mut self, time_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
+        self.seek_consuming(time_ms, row.control, row.account)
     }
     /// The consumer permanently releases positions through this timestamp, inclusively.
     fn release_through(
@@ -146,6 +163,14 @@ impl<S: SeriesSource> SeriesReader<S> {
     /// None means that even the first timestamp has yet to be examined.
     pub fn scanned_to(&self) -> Option<i64> {
         self.scanned_to
+    }
+
+    pub(crate) fn sync_resources(&mut self) {
+        let Some(source) = self.source.as_mut() else {
+            return;
+        };
+        source.value.sync_resources();
+        source.lease.update(source.value.resources());
     }
 
     pub(crate) fn bounds(&self) -> TimeBounds {
@@ -309,6 +334,7 @@ impl<S: SeriesSource> SeriesReader<S> {
             .map(|_| ())
     }
 
+    #[cfg(test)]
     pub fn release_through(
         &mut self,
         time_ms: i64,
@@ -332,6 +358,28 @@ impl<S: SeriesSource> SeriesReader<S> {
         Ok(())
     }
 
+    fn release_row(&mut self, time_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
+        self.check_stream()?;
+        if time_ms < self.bounds.start_ms
+            || self.scanned_to.is_none_or(|last| time_ms > last)
+            || self.released_through.is_some_and(|old| time_ms < old)
+        {
+            return Err(StorageError::Invalid("release outside examined stream interval").into());
+        }
+        if self.released_through != Some(time_ms) {
+            let source = self.source.as_mut().expect("checked stream");
+            if let Err(error) = source
+                .value
+                .release_through(time_ms, row.control, row.account)
+            {
+                self.failed = true;
+                return Err(error);
+            }
+            self.released_through = Some(time_ms);
+        }
+        Ok(())
+    }
+
     #[cfg(test)]
     fn visit(
         &mut self,
@@ -348,6 +396,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         })
     }
 
+    #[cfg(test)]
     fn visit_until(
         &mut self,
         read: Read,
@@ -469,12 +518,106 @@ impl<S: SeriesSource> SeriesReader<S> {
         ))
     }
 
+    fn window_row(
+        &mut self,
+        first_ms: i64,
+        row: &mut Row,
+        visit: &mut impl FnMut(Point<'_>) -> Result<ControlFlow<()>, ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        self.check_stream()?;
+        if self.keep_from().is_none_or(|first| first_ms < first) {
+            return Err(StorageError::Invalid("replay outside retained stream interval").into());
+        }
+        let Some(to) = self.scanned_to else {
+            return Ok(());
+        };
+        if first_ms > to {
+            return Ok(());
+        }
+        let bounds = TimeBounds {
+            start_ms: first_ms,
+            end_ms: to,
+        };
+        let physical = TimeBounds {
+            start_ms: first_ms,
+            end_ms: self.bounds.end_ms,
+        };
+        let control = row.control;
+        let account = row.account;
+        let mut source_row = Row::new(control, account);
+        let source = self.source.as_mut().expect("checked stream");
+        let maximum = source.value.max_page_samples();
+        let mut previous = None;
+        let mut failure = None;
+        let mut stopped = false;
+        let mut dispatch = |batch: Batch<'_>| -> ControlFlow<()> {
+            if failure.is_some() || stopped {
+                return ControlFlow::Break(());
+            }
+            let result = (|| -> Result<(), ExecutionError> {
+                let (samples, range) = match batch {
+                    Batch::Computed(sample) => {
+                        validate_stream_sample(sample, bounds, first_ms, &mut previous, row)?;
+                        let flow = visit(checked_point(sample, 0)?)?;
+                        stopped = flow.is_break();
+                        return Ok(());
+                    }
+                    Batch::Page(page) => {
+                        if page.samples.is_empty() || page.samples.len() > maximum {
+                            return Err(StorageError::Invalid("invalid stream page size").into());
+                        }
+                        if !matches!(page.samples, PageSamples::Adapted(_)) {
+                            account.page(page.samples.len());
+                        }
+                        (page.samples, 0..page.samples.len())
+                    }
+                    Batch::CurrentPage(page) => (page.samples, page.range),
+                };
+                let mut borrow = account.hold(MemoryKind::BorrowedView, 0);
+                page_bytes(samples, account, &mut borrow)?;
+                let interval_ms = samples.rollup_interval_ms();
+                for index in range {
+                    let sample = samples.sample(index);
+                    validate_stream_sample(sample, physical, first_ms, &mut previous, row)?;
+                    if sample.time_ms <= to {
+                        let flow = visit(checked_point(sample, interval_ms)?)?;
+                        if flow.is_break() {
+                            stopped = true;
+                            break;
+                        }
+                    }
+                }
+                Ok(())
+            })();
+            if let Err(error) = result {
+                failure = Some(error);
+            }
+            if failure.is_some() || stopped {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        };
+        let result = source
+            .value
+            .visit_row(Read::Replay, bounds, &mut source_row, &mut dispatch);
+        source.value.finish_replay();
+        row.absorb(&source_row);
+        if let Err(error) = failure.map_or(result, Err) {
+            source.value.sync_resources();
+            source.lease.update(source.value.resources());
+            self.failed = true;
+            return Err(error);
+        }
+        Ok(())
+    }
+
     pub(crate) fn next_until(
         &mut self,
         end_ms: i64,
         row: &mut Row,
     ) -> Result<Option<Point<'_>>, ExecutionError> {
-        self.check(row.control, row.account)?;
+        self.check_stream()?;
         if end_ms < self.bounds.start_ms
             || end_ms > self.bounds.end_ms
             || self.scanned_to.is_some_and(|last| end_ms < last)
@@ -504,26 +647,18 @@ impl<S: SeriesSource> SeriesReader<S> {
                 return Err(error);
             }
         };
-        if let Err(error) = row.control.check().map_err(ExecutionError::from) {
-            drop(result);
-            self.failed = true;
-            return Err(error);
-        }
         match result {
             Some(point) => {
                 let time_ms = point.sample.time_ms;
-                let mut stride = ControlStride::new(row.control);
-                let validation = validate_walk_sample::<ExecutionError>(
+                let validation = validate_stream_sample(
                     point.sample,
                     TimeBounds {
                         start_ms: start.min(end_ms),
                         end_ms: self.bounds.end_ms,
                     },
                     start.min(end_ms),
-                    None,
                     &mut self.previous,
-                    &mut stride,
-                    row.account,
+                    row,
                 );
                 if let Err(error) = validation {
                     drop(point);
@@ -543,7 +678,7 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     fn seek_to(&mut self, target: i64, row: &mut Row) -> Result<(), ExecutionError> {
-        self.check(row.control, row.account)?;
+        self.check_stream()?;
         if target < self.bounds.start_ms || self.scanned_to.is_some_and(|last| target <= last) {
             return Err(StorageError::Invalid("invalid scheduled seek").into());
         }
@@ -552,18 +687,18 @@ impl<S: SeriesSource> SeriesReader<S> {
             .checked_sub(1)
             .filter(|time| *time >= self.bounds.start_ms)
         {
-            self.release_through(through, row.control, row.account)?;
+            self.release_row(through, row)?;
         }
         self.seek_storage(target, row)
     }
 
     fn seek_storage(&mut self, target: i64, row: &mut Row) -> Result<(), ExecutionError> {
         let source = self.source.as_mut().expect("checked stream");
-        let result = source
-            .value
-            .seek_consuming(target, row.control, row.account);
-        source.lease.update(source.value.resources());
-        self.finish(result, row.control, row.account)?;
+        let result = source.value.seek_consuming_row(target, row);
+        if let Err(error) = result {
+            self.failed = true;
+            return Err(error);
+        }
         self.eof = self
             .source
             .as_ref()
@@ -581,12 +716,26 @@ impl<S: SeriesSource> SeriesReader<S> {
         }
     }
 
+    fn check_stream(&mut self) -> Result<(), ExecutionError> {
+        if self.failed {
+            self.sync_resources();
+            self.source.take();
+            return Err(StorageError::Invalid("stream closed after failure").into());
+        }
+        if self.source.is_none() {
+            return Err(StorageError::Invalid("stream closed after failure").into());
+        }
+        Ok(())
+    }
+
+    #[cfg(test)]
     fn check(
         &mut self,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         if self.failed {
+            self.sync_resources();
             self.source.take();
             return Err(StorageError::Invalid("stream closed after failure").into());
         }
@@ -598,6 +747,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         self.finish(Ok(()), control, account)
     }
 
+    #[cfg(test)]
     fn finish(
         &mut self,
         result: Result<(), ExecutionError>,
@@ -618,6 +768,12 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 }
 
+impl<S: SeriesSource> Drop for SeriesReader<S> {
+    fn drop(&mut self) {
+        self.sync_resources();
+    }
+}
+
 impl<S: SeriesSource> Vector for SeriesReader<S> {
     fn bounds(&self) -> TimeBounds {
         self.bounds
@@ -628,7 +784,7 @@ impl<S: SeriesSource> Vector for SeriesReader<S> {
     }
 
     fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
-        self.check(row.control, row.account)?;
+        self.check_stream()?;
         if from_ms <= self.bounds.start_ms {
             return Ok(());
         }
@@ -636,7 +792,7 @@ impl<S: SeriesSource> Vector for SeriesReader<S> {
         if self.scanned_to.is_none_or(|last| last < through) {
             return self.seek_to(from_ms, row);
         }
-        self.release_through(through, row.control, row.account)
+        self.release_row(through, row)
     }
 
     fn window(
@@ -645,34 +801,7 @@ impl<S: SeriesSource> Vector for SeriesReader<S> {
         row: &mut Row,
         visit: &mut impl FnMut(Point<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        self.check(row.control, row.account)?;
-        if self.keep_from().is_none_or(|first| first_ms < first) {
-            return Err(StorageError::Invalid("replay outside retained stream interval").into());
-        }
-        let Some(to) = self.scanned_to else {
-            return Ok(());
-        };
-        if first_ms > to {
-            return Ok(());
-        }
-        self.visit_until(
-            Read::Replay,
-            TimeBounds {
-                start_ms: first_ms,
-                end_ms: to,
-            },
-            row.control,
-            row.account,
-            Stop::Exhaust,
-            |sample, interval_ms| {
-                let flow = visit(checked_point(*sample, interval_ms)?)?;
-                Ok(match flow {
-                    ControlFlow::Continue(()) => ControlFlow::Continue(()),
-                    ControlFlow::Break(()) => ControlFlow::Break(sample.time_ms),
-                })
-            },
-        )
-        .map(|_| ())
+        self.window_row(first_ms, row, visit)
     }
 }
 

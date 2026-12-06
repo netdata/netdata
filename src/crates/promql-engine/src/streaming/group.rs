@@ -8,7 +8,7 @@ use crate::{
     result::{OwnedLabels, OwnedValue},
     statistics::ValueParts,
     storage::{LabelRef, SelectorSpan},
-    streaming::{SeriesReader, SeriesSource, Vector},
+    streaming::{Row, SeriesReader, SeriesSource, Vector},
 };
 
 struct RawSelector {
@@ -19,7 +19,6 @@ struct RawSelector {
 struct WindowInput {
     operator: WindowOperator,
     decoder: Option<crate::histogram_stats::StatisticsDecoder>,
-    read_units: u64,
 }
 
 struct FloatPending {
@@ -55,6 +54,7 @@ trait MemberInput: Sized {
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
+        row: &mut Row,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError>;
     fn before_examined(
@@ -72,10 +72,8 @@ trait MemberInput: Sized {
         operator: TokenKind,
         group: &mut Group<'_>,
         drop_name: bool,
-        control: &Control,
-        account: &QueryAccounting,
+        row: &mut Row,
     ) -> Result<Contribution, StorageError>;
-    fn account_reads(&self, _account: &QueryAccounting) {}
 }
 
 struct Member<'a, I: MemberInput> {
@@ -103,7 +101,6 @@ impl MemberInput for WindowInput {
                 decoder: plan
                     .statistics_only
                     .then(crate::histogram_stats::StatisticsDecoder::default),
-                read_units: 0,
             },
             WindowState {
                 pending: FloatPending {
@@ -124,9 +121,10 @@ impl MemberInput for WindowInput {
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
+        row: &mut Row,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
-        plan.advance_window_member(ordinal, member, reader, time, discard_pending, run)
+        plan.advance_window_member(ordinal, member, reader, time, discard_pending, row, run)
     }
     fn contribute(
         member: &mut Member<'_, Self>,
@@ -134,22 +132,17 @@ impl MemberInput for WindowInput {
         operator: TokenKind,
         group: &mut Group<'_>,
         drop_name: bool,
-        control: &Control,
-        account: &QueryAccounting,
+        row: &mut Row,
     ) -> Result<Contribution, StorageError> {
         let Some(value) = member.state.pending.take(time) else {
             return Ok(Contribution::Missing);
         };
-        Ok(Contribution::Added(group.add(
+        Ok(Contribution::Added(group.add_unchecked(
             operator,
             &OwnedValue::Float(value),
             drop_name,
-            control,
-            account,
+            row,
         )?))
-    }
-    fn account_reads(&self, account: &QueryAccounting) {
-        account.samples_read(self.read_units);
     }
 }
 
@@ -180,9 +173,10 @@ impl MemberInput for RawSelector {
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
+        row: &mut Row,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
-        plan.advance_raw_member(ordinal, member, reader, time, discard_pending, run)
+        plan.advance_raw_member(ordinal, member, reader, time, discard_pending, row, run)
     }
     fn contribute(
         member: &mut Member<'_, Self>,
@@ -190,15 +184,14 @@ impl MemberInput for RawSelector {
         operator: TokenKind,
         group: &mut Group<'_>,
         drop_name: bool,
-        control: &Control,
-        account: &QueryAccounting,
+        row: &mut Row,
     ) -> Result<Contribution, StorageError> {
         let Some(point) = member.input.seed.as_ref().and_then(ProjectedSeed::selected) else {
             return Ok(Contribution::Missing);
         };
         let (_, _, value) = point.parts();
         Ok(Contribution::Added(
-            group.add(operator, value, drop_name, control, account)?,
+            group.add_unchecked(operator, value, drop_name, row)?,
         ))
     }
 }
@@ -260,6 +253,7 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
     fn ready<I: MemberInput, S: OutputSink>(
         &mut self,
         members: &mut [Member<'_, I>],
+        row: &mut Row,
         run: &mut FoldRun<'_>,
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
@@ -272,7 +266,6 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
             }
             // Storage can return pages in extent order. Floating addition uses provider roster order.
             for member in members.iter_mut() {
-                run.control.check()?;
                 let drop_name = run.plan.projection != LabelProjection::All;
                 let contribution = I::contribute(
                     member,
@@ -280,8 +273,7 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
                     self.operator,
                     &mut self.groups[member.group],
                     drop_name,
-                    run.control,
-                    run.account,
+                    row,
                 )?;
                 let Contribution::Added(annotation) = contribution else {
                     continue;
@@ -293,12 +285,12 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
                 }
             }
             if let Some(outer) = &mut self.outer {
-                outer.finish_before(time, sink)?;
+                outer.finish_before(time, row, sink)?;
             }
             for (i, group) in self.groups.iter_mut().enumerate() {
                 if !group.seen {
                     if let Some(outer) = &mut self.outer {
-                        outer.receive(i, time, None)?;
+                        outer.receive(i, time, None, row)?;
                     }
                     continue;
                 }
@@ -312,7 +304,7 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
                 }
                 let Some(sample) = sample else {
                     if let Some(outer) = &mut self.outer {
-                        outer.receive(i, time, None)?;
+                        outer.receive(i, time, None, row)?;
                     }
                     continue;
                 };
@@ -320,7 +312,7 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
                     let OwnedValue::Float(value) = sample.value else {
                         unreachable!("float group")
                     };
-                    outer.receive(i, time, Some(value))?;
+                    outer.receive(i, time, Some(value), row)?;
                     continue;
                 }
                 let labels = sample
@@ -342,7 +334,7 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
                 run.account.output(1);
             }
             if let Some(outer) = &mut self.outer {
-                outer.finish_before(time + 1, sink)?;
+                outer.finish_before(time + 1, row, sink)?;
             }
             self.waiting = 0;
             self.next_tick = time
@@ -371,6 +363,7 @@ impl Plan {
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
+        row: &mut Row,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         while member.through.is_none_or(|old| old < time) {
@@ -405,11 +398,10 @@ impl Plan {
                 },
                 false,
             );
-            let state = crate::instant_select::visit_once(
-                &mut *reader,
+            let state = crate::streaming::visit_once_row(
+                reader,
                 window,
-                run.control,
-                run.account,
+                row,
                 &mut crate::streaming::selector::FullValue,
                 seed,
             )?;
@@ -448,9 +440,19 @@ impl Plan {
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
+        row: &mut Row,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
-        I::advance(self, ordinal, member, reader, time, discard_pending, run)
+        I::advance(
+            self,
+            ordinal,
+            member,
+            reader,
+            time,
+            discard_pending,
+            row,
+            run,
+        )
     }
 
     fn advance_window_member<S: SeriesSource>(
@@ -460,11 +462,11 @@ impl Plan {
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
+        row: &mut Row,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         let bounds = reader.bounds();
         let scan = self.series_scan();
-        let mut row = crate::streaming::Row::new(run.control, run.account);
         while member.through.is_none_or(|t| t < time) {
             let tick = match member.through {
                 None => self.first,
@@ -473,20 +475,12 @@ impl Plan {
                     .filter(|tick| *tick <= time)
                     .ok_or(StorageError::Invalid("invalid group window schedule"))?,
             };
-            scan.advance_tick(
-                reader,
-                tick,
-                bounds,
-                &mut member.input.decoder,
-                &mut member.input.read_units,
-                &mut row,
-                run.control,
-                run.account,
-            )?;
+            scan.advance_tick(reader, tick, bounds, &mut member.input.decoder, row)?;
             let (result, units) = scan.evaluate_tick(
                 member.input.operator,
                 reader,
                 tick,
+                row,
                 run.control,
                 run.account,
                 &mut run.work,
@@ -521,7 +515,7 @@ impl Plan {
             {
                 let released = (next - self.schedule.width).min(scanned);
                 if reader.keep_from().is_some_and(|first| first <= released) {
-                    reader.release(released.saturating_add(1), &mut row)?;
+                    reader.release(released.saturating_add(1), row)?;
                 }
             }
         }
@@ -541,15 +535,42 @@ impl Plan {
         }
         let mut winner = ordinal;
         for earlier in 0..ordinal {
-            // Only an existing failure permits this work; never publish or retain its new rows.
-            if let Err(earlier_error) = self.advance_group_member(
-                earlier,
-                &mut members[earlier],
-                &mut readers[earlier],
-                self.last,
-                true,
-                run,
-            ) {
+            let mut failure = None;
+            while members[earlier].through.is_none_or(|time| time < self.last) {
+                let tick = match members[earlier].through {
+                    None => Ok(self.first),
+                    Some(previous) => previous
+                        .checked_add(self.schedule.step_ms)
+                        .filter(|tick| *tick <= self.last)
+                        .ok_or(StorageError::Invalid("invalid group drain schedule")),
+                };
+                let tick = match tick {
+                    Ok(tick) => tick,
+                    Err(error) => {
+                        failure = Some(error.into());
+                        break;
+                    }
+                };
+                let mut drain_row = Row::new(run.control, run.account);
+                let result = drain_row.begin().and_then(|()| {
+                    self.advance_group_member(
+                        earlier,
+                        &mut members[earlier],
+                        &mut readers[earlier],
+                        tick,
+                        true,
+                        &mut drain_row,
+                        run,
+                    )
+                });
+                readers[earlier].sync_resources();
+                drain_row.end();
+                if let Err(earlier_error) = result {
+                    failure = Some(earlier_error);
+                    break;
+                }
+            }
+            if let Some(earlier_error) = failure {
                 winner = earlier;
                 error = earlier_error;
                 break;
@@ -748,31 +769,42 @@ impl Plan {
                     }
                 }
                 while let Some(time) = reduction.next_tick {
-                    for ordinal in 0..members.len() {
-                        if let Err(error) = self.advance_group_member(
-                            ordinal,
-                            &mut members[ordinal],
-                            &mut readers[ordinal],
-                            time,
-                            false,
-                            run,
-                        ) {
-                            return Err(self.arbitrate_group_failure(
-                                error,
+                    let mut row = Row::new(control, account);
+                    row.begin()?;
+                    let tick_result: Result<(), ExecutionError> = (|| {
+                        for ordinal in 0..members.len() {
+                            if let Err(error) = self.advance_group_member(
                                 ordinal,
-                                &mut members,
-                                &mut readers,
+                                &mut members[ordinal],
+                                &mut readers[ordinal],
+                                time,
+                                false,
+                                &mut row,
                                 run,
-                            ));
+                            ) {
+                                return Err(self.arbitrate_group_failure(
+                                    error,
+                                    ordinal,
+                                    &mut members,
+                                    &mut readers,
+                                    run,
+                                ));
+                            }
                         }
+                        reduction.ready(&mut members, &mut row, run, sink)?;
+                        Ok(())
+                    })();
+                    for reader in &mut *readers {
+                        reader.sync_resources();
                     }
-                    reduction.ready(&mut members, run, sink)?;
+                    if let Some(outer) = &mut reduction.outer {
+                        outer.sync_resources();
+                    }
+                    row.end();
+                    tick_result?;
                 }
                 Ok(())
             })();
-            for member in members.iter() {
-                member.input.account_reads(account);
-            }
             catalog.query().forward_range_work(
                 run.work.folds,
                 run.work.max_windows,
@@ -781,7 +813,9 @@ impl Plan {
             result?;
             if let Some(outer) = &mut reduction.outer {
                 let last = self.outer.expect("computed group consumer").last;
-                outer.finish_before(last + 1, sink)?;
+                let mut final_row = Row::new(control, account);
+                outer.finish_before(last + 1, &mut final_row, sink)?;
+                outer.sync_resources();
                 catalog.query().forward_range_work(
                     outer.work.folds,
                     outer.work.max_windows,

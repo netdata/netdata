@@ -23,9 +23,10 @@ pub(crate) fn smooth_once(
     series: &impl Series,
     input: crate::range_float::RateInput,
     statistics_only: bool,
-    control: &Control,
-    account: &QueryAccounting,
+    row: &mut Row,
 ) -> Result<crate::range_rates::RateOutput, ExecutionError> {
+    let control = row.control;
+    let account = row.account;
     let interval = super::MatrixInterval::new(input.window.start_ms, input.window.end_ms);
     let bounds = input
         .data_bounds
@@ -35,17 +36,17 @@ pub(crate) fn smooth_once(
     };
     let mut reader = reader.with_statistics(statistics_only);
     let mut smooth = crate::range_extended::ForwardSmooth::new(input, account);
-    reader.visit_members(super::Read::Forward, control, account, |_, sample| {
-        account.samples_read(statistics::weight(sample.value));
+    reader.visit_members(super::Read::Forward, row, |_, sample| {
+        row.samples_read(statistics::weight(sample.value));
         smooth.receive(sample);
         Ok(())
     })?;
-    let result = smooth.finish(control, account, |consume| {
-        reader.visit_members(super::Read::Replay, control, account, |index, sample| {
+    let result = smooth.finish_unchecked(row, |consume| {
+        reader.visit_members(super::Read::Replay, row, |index, sample| {
             Ok(consume(index, sample)?)
         })
     })?;
-    reader.release(control, account)?;
+    reader.release(row)?;
     Ok(result)
 }
 
@@ -108,6 +109,17 @@ impl crate::instant_select::Projector for FullValue {
         Ok(ValueParts::new(
             OwnedValue::from_sample_checked(value, control, account, MemoryKind::Workspace)?,
             account,
+        ))
+    }
+    #[cfg(any(test, feature = "qualification"))]
+    fn project_unchecked(
+        &mut self,
+        value: crate::value::SampleValueRef<'_>,
+        row: &crate::streaming::Row,
+    ) -> Result<ValueParts, ExecutionError> {
+        Ok(ValueParts::new(
+            OwnedValue::from_sample_streaming(value, row, MemoryKind::Workspace)?,
+            row.account,
         ))
     }
 }
@@ -272,16 +284,32 @@ fn clock_sample(time_ms: i64, start_time_ms: i64) -> SampleRef<'static> {
     }
 }
 
+#[derive(Default)]
+struct ClockProjection;
+impl crate::instant_select::Projector for ClockProjection {
+    type Value = ();
+    type Error = ExecutionError;
+    fn project(
+        &mut self,
+        _value: crate::value::SampleValueRef<'_>,
+        _control: &Control,
+        _account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        Ok(())
+    }
+}
+
 impl<S: SeriesSource> ClockMember<S> {
     /// A fixed lookup can fall outside its offset storage span. Its scheduled seek still observes
     /// the initial page and needs EOF when the lookup lies past the stored endpoint.
     pub(crate) fn fixed_point(
-        self,
+        mut self,
         tick: i64,
         span: SelectorSpan,
-        control: &Control,
-        account: &QueryAccounting,
+        row: &mut Row,
     ) -> Result<Option<SampleRef<'static>>, ExecutionError> {
+        let control = row.control;
+        let account = row.account;
         let _observation = control.observe(account);
         let window = crate::instant_select::InstantWindow::for_selector(
             tick,
@@ -292,35 +320,39 @@ impl<S: SeriesSource> ClockMember<S> {
             self.reader.bounds,
             true,
         );
-        let point = crate::instant_select::visit_mapped(
-            self.reader,
+        let state = crate::streaming::visit_once_row(
+            &mut self.reader,
             window,
-            control,
-            account,
-            |_| Ok(()),
-            || Ok(None),
-            |_, _| Ok::<_, ExecutionError>(false),
+            row,
+            &mut ClockProjection,
+            None,
         )?;
-        Ok(point.map(|(time, start, ())| clock_sample(time, start)))
+        Ok(state.selected().map(|point| {
+            let (time, start, _) = point.parts();
+            clock_sample(time, start)
+        }))
+    }
+
+    pub(crate) fn sync_resources(&mut self) {
+        self.reader.sync_resources();
     }
 
     pub(crate) fn visit(
         &mut self,
         tick: i64,
-        control: &Control,
-        account: &QueryAccounting,
+        row: &mut Row,
         mut emit: impl FnMut(i64, SampleRef<'_>, u64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
+        let control = row.control;
+        let account = row.account;
         let _observation = control.observe(account);
-        control.check()?;
         let bounds = self.reader.bounds;
         if tick >= bounds.start_ms
             && !self.exhausted
             && self.next_sample_ms.is_none_or(|next| tick >= next)
         {
             let through = tick.min(bounds.end_ms);
-            let mut row = Row::new(control, account);
-            while let Some(point) = self.reader.next_until(through, &mut row)? {
+            while let Some(point) = self.reader.next_until(through, row)? {
                 let sample = point.sample;
                 self.latest = None;
                 let lookback_ms = self
@@ -340,14 +372,13 @@ impl<S: SeriesSource> ClockMember<S> {
             let endpoint = self.reader.endpoint();
             self.next_sample_ms = endpoint.next_sample_ms;
             self.exhausted = endpoint.exhausted;
-            self.reader.release(through.saturating_add(1), &mut row)?;
+            self.reader.release(through.saturating_add(1), row)?;
         }
-        control.check()?;
-        account.work(1);
+        row.work(1);
         if let Some(point) = &mut self.latest {
             if within_lookback(point.time_ms, tick, point.lookback_ms) {
                 if !point.used {
-                    account.samples_read(1);
+                    row.samples_read(1);
                     point.used = true;
                 }
                 emit(tick, clock_sample(point.time_ms, point.start_time_ms), 1)?;

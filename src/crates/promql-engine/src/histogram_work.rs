@@ -9,16 +9,33 @@ use crate::{
 pub(crate) struct HistogramWork<'a> {
     control: Option<&'a Control>,
     account: Option<&'a QueryAccounting>,
+    #[cfg(any(test, feature = "qualification"))]
+    row: Option<&'a crate::streaming::Row<'a>>,
 }
 impl<'a> HistogramWork<'a> {
     pub(crate) fn new(control: &'a Control, account: &'a QueryAccounting) -> Self {
         Self {
             control: Some(control),
             account: Some(account),
+            #[cfg(any(test, feature = "qualification"))]
+            row: None,
+        }
+    }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn streaming(row: &'a crate::streaming::Row<'a>) -> Self {
+        Self {
+            control: Some(row.control),
+            account: Some(row.account),
+            row: Some(row),
         }
     }
     /// Cancellation-only variant for constant-time work inside loops that own deadline checks.
     pub(crate) fn step_cancellable(self, units: usize) -> Result<(), Interrupted> {
+        #[cfg(any(test, feature = "qualification"))]
+        if let Some(row) = self.row {
+            row.work(units as u64);
+            return Ok(());
+        }
         if let Some(control) = self.control {
             control.check_cancelled()?;
         }
@@ -29,6 +46,11 @@ impl<'a> HistogramWork<'a> {
     }
     #[cfg_attr(test, track_caller)]
     pub(crate) fn step(self, units: usize) -> Result<(), Interrupted> {
+        #[cfg(any(test, feature = "qualification"))]
+        if let Some(row) = self.row {
+            row.work(units as u64);
+            return Ok(());
+        }
         if let Some(control) = self.control {
             control.check()?;
         }

@@ -110,92 +110,107 @@ impl<S: SeriesSource> Consumer<'_, S> {
         index: usize,
         time: i64,
         value: Option<f64>,
+        vector_row: &mut crate::streaming::Row,
     ) -> Result<(), ExecutionError> {
         let row = &mut self.rows[index];
         self.slot.set(value);
-        let mut vector_row = crate::streaming::Row::new(self.control, self.account);
         while row.input.scanned_to() != Some(time) {
-            if row.input.next_until(time, &mut vector_row)?.is_none() {
+            if row.input.next_until(time, vector_row)?.is_none() {
                 break;
             }
         }
         Ok(())
     }
 
+    pub(super) fn sync_resources(&mut self) {
+        for row in &mut self.rows {
+            row.input.sync_resources();
+        }
+    }
+
     pub(super) fn finish_before(
         &mut self,
         until: i64,
+        _parent_row: &mut crate::streaming::Row,
         sink: &mut impl OutputSink,
     ) -> Result<(), ExecutionError> {
         while let Some(tick) = self.next.filter(|t| *t < until) {
-            for (id, row) in self.rows.iter_mut().enumerate() {
-                self.control.check()?;
-                let lower = tick - self.spec.schedule.width + 1;
-                let start = lower.max(row.input.bounds().start_ms);
-                let mut fold = crate::range_reduce::NumericalFold::new(FoldKind::Avg)
-                    .expect("average numerical fold");
-                let mut count = 0_u64;
-                let mut vector_row = crate::streaming::Row::new(self.control, self.account);
-                crate::streaming::Vector::window(
-                    &mut row.input,
-                    start,
-                    &mut vector_row,
-                    &mut |point| {
-                        let SampleValueRef::Float(value) = point.sample.value else {
-                            unreachable!("computed group is a float")
-                        };
-                        fold.add(value);
-                        count = count.saturating_add(1);
-                        self.work.folds = self.work.folds.saturating_add(1);
-                        Ok(std::ops::ControlFlow::Continue(()))
-                    },
-                )?;
-                self.work.max_windows = self.work.max_windows.max(1);
-                if count != 0 {
-                    let value = fold.finish(FoldKind::Avg);
-                    self.progress.add(count);
-                    self.prepared.sample_statistics_time(
-                        self.spec.node,
-                        tick,
-                        self.control,
-                        self.account,
-                    )?;
-                    if !row.projected {
-                        row.labels
-                            .drop_reserved(false, self.account, self.control)?;
-                        row.projected = true;
-                    }
-                    let labels = row
-                        .labels
-                        .as_ref()
-                        .views_checked(self.account, self.control)?;
-                    let _sample = OwnedSamples::new(self.account, 1);
-                    scheduled_output::emit_point(
-                        sink,
-                        id,
-                        &labels,
-                        SampleRef {
-                            time_ms: tick,
-                            start_time_ms: 0,
-                            value: SampleValueRef::Float(value),
+            let mut vector_row = crate::streaming::Row::new(self.control, self.account);
+            vector_row.begin()?;
+            let tick_result: Result<(), ExecutionError> = (|| {
+                for (id, row) in self.rows.iter_mut().enumerate() {
+                    let lower = tick - self.spec.schedule.width + 1;
+                    let start = lower.max(row.input.bounds().start_ms);
+                    let mut fold = crate::range_reduce::NumericalFold::new(FoldKind::Avg)
+                        .expect("average numerical fold");
+                    let mut count = 0_u64;
+                    crate::streaming::Vector::window(
+                        &mut row.input,
+                        start,
+                        &mut vector_row,
+                        &mut |point| {
+                            let SampleValueRef::Float(value) = point.sample.value else {
+                                unreachable!("computed group is a float")
+                            };
+                            fold.add(value);
+                            count = count.saturating_add(1);
+                            self.work.folds = self.work.folds.saturating_add(1);
+                            Ok(std::ops::ControlFlow::Continue(()))
                         },
-                        self.control,
-                        self.account,
                     )?;
-                    self.account.output(1);
-                }
-                let next = tick.checked_add(self.spec.schedule.step_ms);
-                if let (Some(next), Some(scanned)) = (next, row.input.scanned_to()) {
-                    let released = (next - self.spec.schedule.width).min(scanned);
-                    if row.input.keep_from().is_some_and(|first| first <= released) {
-                        crate::streaming::Vector::release(
-                            &mut row.input,
-                            released.saturating_add(1),
-                            &mut vector_row,
+                    self.work.max_windows = self.work.max_windows.max(1);
+                    if count != 0 {
+                        let value = fold.finish(FoldKind::Avg);
+                        self.progress.add(count);
+                        self.prepared.sample_statistics_time(
+                            self.spec.node,
+                            tick,
+                            self.control,
+                            self.account,
                         )?;
+                        if !row.projected {
+                            row.labels
+                                .drop_reserved(false, self.account, self.control)?;
+                            row.projected = true;
+                        }
+                        let labels = row
+                            .labels
+                            .as_ref()
+                            .views_checked(self.account, self.control)?;
+                        let _sample = OwnedSamples::new(self.account, 1);
+                        scheduled_output::emit_point(
+                            sink,
+                            id,
+                            &labels,
+                            SampleRef {
+                                time_ms: tick,
+                                start_time_ms: 0,
+                                value: SampleValueRef::Float(value),
+                            },
+                            self.control,
+                            self.account,
+                        )?;
+                        self.account.output(1);
+                    }
+                    let next = tick.checked_add(self.spec.schedule.step_ms);
+                    if let (Some(next), Some(scanned)) = (next, row.input.scanned_to()) {
+                        let released = (next - self.spec.schedule.width).min(scanned);
+                        if row.input.keep_from().is_some_and(|first| first <= released) {
+                            crate::streaming::Vector::release(
+                                &mut row.input,
+                                released.saturating_add(1),
+                                &mut vector_row,
+                            )?;
+                        }
                     }
                 }
+                Ok(())
+            })();
+            for row in &mut self.rows {
+                row.input.sync_resources();
             }
+            vector_row.end();
+            tick_result?;
             self.next = tick
                 .checked_add(self.spec.schedule.step_ms)
                 .filter(|t| *t <= self.spec.last);
