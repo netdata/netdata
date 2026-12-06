@@ -34,7 +34,8 @@ and `accepts_unlisted`: which selectors' values a selector's choices belong to, 
 received value that no longer exists, and that it accepts values its options do not list. They describe the producer
 and change neither `ResolveParam` nor request parsing. `UnsetOnNotFound` and `AcceptsUnlisted` are for `RawRequest`
 methods only: a structured request is validated against the options before `Handle` runs, so the Function controller
-rejects both flags on structured methods. `ValidateParamDependencies` rejects a dependency on an unknown
+rejects both flags in the declarations and managed responses of structured methods (a `RawResponse` passes through
+unchanged). `ValidateParamDependencies` rejects a dependency on an unknown
 selector, on the selector itself or through a cycle; `JobParamID` is accepted even where the framework adds no job
 selector. Managed Function publication and responses reject invalid declarations.
 

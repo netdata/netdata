@@ -984,8 +984,8 @@ that fails this check fails Function registration.
 
 `UnsetOnNotFound` and `AcceptsUnlisted` require `RawRequest`. The framework validates a structured request against the
 selector options before `Handle` runs, so an unlisted value, or one no longer listed, gets 400 there and never reaches
-the handler. A structured method that declares either flag fails Function registration, or its response fails with
-500.
+the handler. A structured method that declares either flag fails Function registration, or its managed response fails
+with 500. A `RawResponse` envelope passes through unchecked, as for every other field.
 
 ### Topology Focus Controls
 
