@@ -207,7 +207,7 @@ const planStatementReadVerificationPattern = `^WITH verified AS MATERIALIZED \(.
 
 // The statement columns end with the recorded plan count of the provider.
 const planStatementDataJoinPattern = `, (?:0|s\."recordedPlans"|COALESCE\(ap\.n, 0\)),\s+s\."statementDBID", s\."queryID", ` +
-	`s\."calls", s\."totalTime", COALESCE\(s\."roleOID" = m\.login_oid, false\)\s+` +
+	`s\."calls", s\."totalTime", COALESCE\(pg_catalog\.left\(s\."query", 13\) = '/\* netdata \*/', false\)\s+` +
 	`FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
 
 const planStatementListPattern = `pg_catalog\.octet_length\(p\.text\) < pg_catalog\.octet_length\(s\."query"\)` + planStatementDataJoinPattern +
@@ -335,7 +335,7 @@ type providerStatement struct {
 	queryID             *int64
 	calls               int64
 	totalTime           float64 // milliseconds
-	own                 bool    // recorded for the monitoring login
+	own                 bool    // its text starts with the marker
 }
 
 func shopStatement(rowID, text string) providerStatement {

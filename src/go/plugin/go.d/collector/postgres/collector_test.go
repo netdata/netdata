@@ -812,6 +812,7 @@ func TestCollector_ChartCoverage(t *testing.T) {
 		expect(t, mock)
 		expectStatementFixtureRead(t, mock, fx, src, i, i == 0)
 		if i == 1 {
+			expectOwnStatements(t, mock, src)
 			mockExpect(t, mock, queryStatementNames([]uint32{13845}, []uint32{10}),
 				[]byte(" kind | oid | name\n---\n database | 13845 | postgres\n user | 10 | postgres\n"))
 		}

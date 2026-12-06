@@ -40,7 +40,7 @@ type viewStatement struct {
 	identity      CaptureStatement
 	calls         int64
 	totalTime     float64 // milliseconds
-	own           bool    // recorded for the monitoring login: Netdata's own statement
+	own           bool    // its text starts with StatementMarker: Netdata's own statement
 }
 
 // A provider row is a Top Queries row. A chart combines applications and clients of one statement.
@@ -123,7 +123,7 @@ func (s *statsViewReader) verifiedStatementsSQL(inner, textExpr, previewOnly str
 	return verifiedStatsReadSQL + ", " + monitorRolesCTE + plansCTE + ` SELECT s."rowId", p.text, s."database", s."user", pg_catalog.octet_length(s."query"),
 		` + planRoleDecisionSQL(s.version, s.planAll) + `,
 		s."roleOID", s."databaseOID", s."startupName", verified.ok, s."unsupportedEncoding", ` + previewOnly + `, ` + plansCount + `,
-		s."statementDBID", s."queryID", s."calls", s."totalTime", COALESCE(s."roleOID" = m.login_oid, false)
+		s."statementDBID", s."queryID", s."calls", s."totalTime", COALESCE(` + OwnStatementSQL(`s."query"`) + `, false)
 		FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true` + plansJoin + `
 		CROSS JOIN LATERAL (SELECT CASE WHEN s."databaseOID" IS NOT NULL AND s."unsupportedEncoding" IS NULL THEN ` + textExpr + ` END AS text) p`
 }

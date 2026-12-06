@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
@@ -15,16 +16,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// ownStatementsTestApp is what an application sharing the monitoring role runs: no constant for pg_stat_statements
-// to replace, and a plan to show.
-const ownStatementsTestApp = "SELECT current_user AS application"
-
-// ownStatementsTest is a monitoring login with pg_monitor that has run ownStatementsTestApp on a connection of its own,
-// as an application sharing the role does.
+// ownStatementsTest is a monitoring login with pg_monitor, and a connection of the login that does not mark its
+// statements, as an application sharing the role.
 type ownStatementsTest struct {
 	cluster  testCluster
 	login    string
 	loginDSN string
+	app      *sql.DB
 }
 
 func newOwnStatementsTest(t *testing.T) ownStatementsTest {
@@ -42,9 +40,13 @@ func newOwnStatementsTest(t *testing.T) ownStatementsTest {
 	_, err := cluster.admin.ExecContext(ctx, "GRANT pg_monitor TO "+loginIdent)
 	require.NoError(t, err)
 	loginDSN := testRoleDSN(t, cluster.dsn, "", login, password)
-	_, err = openTestDB(t, loginDSN, "").ExecContext(ctx, ownStatementsTestApp)
-	require.NoError(t, err)
-	return ownStatementsTest{cluster: cluster, login: login, loginDSN: loginDSN}
+	return ownStatementsTest{cluster: cluster, login: login, loginDSN: loginDSN, app: openTestDB(t, loginDSN, "")}
+}
+
+func (o ownStatementsTest) runApp(t *testing.T, query string) {
+	t.Helper()
+	_, err := o.app.ExecContext(context.Background(), query)
+	require.NoError(t, err, query)
 }
 
 // recordedTexts returns the texts pg_stat_statements recorded for the login, split by the marker.
@@ -74,7 +76,10 @@ ORDER BY query`, o.login)
 // Every statement the collector and its Functions send, over the pools and the plan connections, starts with the
 // marker; the application's statement under the same role does not.
 func TestOwnStatementMarkerPostgreSQL(t *testing.T) {
+	// No constant for pg_stat_statements to replace, and a plan to show.
+	const appStatement = "SELECT current_user AS application"
 	o := newOwnStatementsTest(t)
+	o.runApp(t, appStatement)
 	c := newTestCollector(t, o.loginDSN)
 	require.NoError(t, c.Check(context.Background()))
 	require.NoError(t, collectCycle(t, c))
@@ -87,8 +92,67 @@ func TestOwnStatementMarkerPostgreSQL(t *testing.T) {
 	require.Equal(t, 200, resp.Status, "the displayed statement is explained on a plan connection: %s", resp.Message)
 
 	own, other := o.recordedTexts(t)
-	assert.Equal(t, []string{ownStatementsTestApp}, other, "statements recorded for the login without the marker")
+	assert.Equal(t, []string{appStatement}, other, "statements recorded for the login without the marker")
 	assert.NotEmpty(t, own, "the collector's statements")
+}
+
+// The per-statement charts, and with them Plan History capture, leave Netdata's own statements out; Top Queries keeps
+// them; Query Plan's automatic choice skips them for an application's statement under the same role.
+func TestOwnStatementsLeftOutPostgreSQL(t *testing.T) {
+	o := newOwnStatementsTest(t)
+	ctx := context.Background()
+	admin := o.cluster.admin
+	// Earlier tests' statements of roles that can assume the login, such as the superuser's, would compete for
+	// Query Plan's automatic choice.
+	_, err := admin.ExecContext(ctx, "SELECT pg_stat_statements_reset()")
+	require.NoError(t, err)
+
+	c := New()
+	c.DSN, c.UpdateEvery, c.MaxStatements = o.loginDSN, 1, 1000
+	now := time.Now()
+	c.now = func() time.Time { return now }
+	require.NoError(t, c.Init(ctx))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	require.NoError(t, c.Check(ctx))
+	require.NoError(t, collectCycle(t, c)) // the baseline snapshot
+
+	// Between the baseline and the ranking: the application's statement, and one with the marker and more time.
+	o.runApp(t, "SELECT pg_sleep(0.05)")
+	o.runApp(t, pgfunc.StatementMarker+" SELECT pg_sleep(0.1), 1")
+	now = now.Add(10 * time.Second)
+	require.NoError(t, collectCycle(t, c)) // the ranking snapshot
+
+	var loginOID uint32
+	var appID int64
+	require.NoError(t, admin.QueryRowContext(ctx, `
+SELECT userid, queryid FROM pg_stat_statements
+WHERE userid = (SELECT oid FROM pg_roles WHERE rolname = $1) AND query = 'SELECT pg_sleep($1)'`, o.login).
+		Scan(&loginOID, &appID))
+	var charted []int64
+	for key := range c.stmts.selected {
+		if key.userid == loginOID {
+			charted = append(charted, key.queryid)
+		}
+	}
+	assert.Equal(t, []int64{appID}, charted, "the login's statements with their own charts")
+
+	var listed int
+	for _, row := range functionRows(t, callTopQueries(t, c, "totalTime")) {
+		if text, _ := row["query"].(string); row["user"] == o.login && strings.HasPrefix(text, pgfunc.StatementMarker) {
+			listed++
+		}
+	}
+	assert.Positive(t, listed, "Top Queries lists Netdata's statements")
+
+	resp := automaticQueryPlan(t, c)
+	require.Equal(t, 200, resp.Status, resp.Message)
+	var displayed string
+	for _, option := range queryPlanStatementOptions(t, resp) {
+		if option.Default {
+			displayed = option.Name
+		}
+	}
+	assert.Contains(t, displayed, " · "+o.login+" · SELECT pg_sleep($1)", "Query Plan's automatic choice")
 }
 
 // automaticQueryPlan requests Query Plan without a statement, so it shows its automatic choice.

@@ -252,6 +252,7 @@ func TestCollector_StatementColumnSets(t *testing.T) {
 			}, publishStatements(t, c), "first snapshot: a baseline")
 
 			expectStatementFixtureRead(t, mock, fx, &test.source, 1, false)
+			expectOwnStatements(t, mock, &test.source)
 			mockExpect(t, mock, queryStatementNames([]uint32{uint32(parseInt(dbid))}, []uint32{10}),
 				[]byte(" kind | oid | name\n------+-----+------\n database | "+dbid+" | postgres\n user | 10 | postgres\n"))
 			c.collectStatements(now.Add(10 * time.Second))
@@ -388,6 +389,16 @@ func statementMockRows(rows []stmtRow) *sqlmock.Rows {
 			r.rows, r.sharedHit, r.sharedRead, r.tempRead, r.tempWritten, r.statementCounters.since)
 	}
 	return out
+}
+
+// expectOwnStatements expects the ranking's read of Netdata's own statements, which returns the given entries.
+func expectOwnStatements(t *testing.T, mock sqlmock.Sqlmock, src *statementSource, own ...statementKey) {
+	t.Helper()
+	table := " userid | dbid | queryid\n---\n"
+	for _, k := range own {
+		table += fmt.Sprintf(" %d | %d | %d\n", k.userid, k.dbid, k.queryid)
+	}
+	mockExpect(t, mock, queryOwnStatements(src), []byte(table))
 }
 
 // cycle runs one update interval at the harness clock, returns the committed series and advances the clock.
@@ -611,6 +622,7 @@ func TestStatementReadFailures(t *testing.T) {
 		h.expectRead(entry(1, 10), entry(2, 10))
 		h.cycle(10 * time.Second)
 		h.expectRead(entry(1, 30), entry(2, 20))
+		expectOwnStatements(t, h.mock, h.c.stmts.source)
 		mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}), names)
 		h.cycle(10 * time.Second) // the first ranking selects entry 1
 
@@ -624,6 +636,7 @@ func TestStatementReadFailures(t *testing.T) {
 		// 30 ms are counted twice.
 		h.c.stmts.rankedAt = h.now.Add(-statementRankEvery)
 		h.expectRead(entry(1, 55), entry(2, 50))
+		expectOwnStatements(t, h.mock, h.c.stmts.source)
 		mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}), names)
 		h.cycle(10 * time.Second)
 		assert.Equal(t, []statementKey{{userid: 10, dbid: 5, queryid: 1}}, slices.Collect(maps.Keys(h.c.stmts.selected)))
@@ -636,6 +649,7 @@ func TestStatementReadFailures(t *testing.T) {
 		h.expectRead(entry(1, 10), entry(2, 10))
 		h.cycle(10 * time.Second)
 		h.expectRead(entry(1, 20), entry(2, 10))
+		expectOwnStatements(t, h.mock, h.c.stmts.source)
 		mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}), names)
 		h.cycle(10 * time.Second) // the first ranking selects entry 1, which then goes idle
 		for range 29 {
@@ -649,7 +663,26 @@ func TestStatementReadFailures(t *testing.T) {
 		// The retry ranks: entry 2's 1 ms over the 301 s since the last ranking stays below the floor that keeps
 		// idle entry 1; over the 1 s since the failure it would replace it.
 		h.expectRead(entry(1, 20), entry(2, 11))
+		expectOwnStatements(t, h.mock, h.c.stmts.source)
 		mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}), names)
+		h.cycle(10 * time.Second)
+		assert.Equal(t, []statementKey{{userid: 10, dbid: 5, queryid: 1}}, slices.Collect(maps.Keys(h.c.stmts.selected)))
+	})
+
+	t.Run("a failed read of Netdata's own statements defers the ranking to the next snapshot", func(t *testing.T) {
+		h := newStatementHarness(t, statementSourceV17)
+		h.c.MaxStatements = 1
+		h.expectRead(entry(1, 10))
+		h.cycle(10 * time.Second)
+		h.expectRead(entry(1, 20))
+		h.mock.ExpectQuery(queryOwnStatements(h.c.stmts.source)).WillReturnError(errors.New("timeout"))
+		assertStatementSeries(t, serverValues(1, 1), h.cycle(10*time.Second), "the snapshot counts without a ranking")
+		assert.Empty(t, h.c.stmts.selected)
+
+		h.expectRead(entry(1, 30))
+		expectOwnStatements(t, h.mock, h.c.stmts.source)
+		mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}),
+			[]byte(" kind | oid | name\n---\n database | 5 | app\n user | 10 | alice\n"))
 		h.cycle(10 * time.Second)
 		assert.Equal(t, []statementKey{{userid: 10, dbid: 5, queryid: 1}}, slices.Collect(maps.Keys(h.c.stmts.selected)))
 	})
@@ -834,6 +867,7 @@ func TestStatementTrackSettings(t *testing.T) {
 		h.expectRead(entry(1, 10))
 		h.cycle(10 * time.Second)
 		h.expectRead(entry(1, 20))
+		expectOwnStatements(t, h.mock, h.c.stmts.source)
 		mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}),
 			[]byte(" kind | oid | name\n---\n database | 5 | app\n user | 10 | alice\n"))
 		got := h.cycle(10 * time.Second)
@@ -920,6 +954,7 @@ func TestStatementRanking(t *testing.T) {
 		limit    int64
 		scores   map[int64]float64 // milliseconds in the 100 s since the last ranking
 		absent   []int64           // entries no longer in pg_stat_statements
+		own      []int64           // Netdata's own statements
 		selected []int64
 		want     []int64
 	}{
@@ -940,6 +975,12 @@ func TestStatementRanking(t *testing.T) {
 		},
 		"a selected statement gone from pg_stat_statements drops": {
 			limit: 1, scores: map[int64]float64{2: 1}, selected: []int64{1}, absent: []int64{1}, want: []int64{2},
+		},
+		"Netdata's own statements take no slot": {
+			limit: 2, scores: map[int64]float64{1: 300, 2: 100, 3: 50}, own: []int64{1}, want: []int64{2, 3},
+		},
+		"a selected statement that is Netdata's own drops": {
+			limit: 1, scores: map[int64]float64{1: 100, 2: 1}, selected: []int64{1}, own: []int64{1}, want: []int64{2},
 		},
 	}
 
@@ -964,7 +1005,11 @@ func TestStatementRanking(t *testing.T) {
 				mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}), names)
 			}
 
-			h.c.rankStatements(h.now)
+			own := make(map[statementKey]bool)
+			for _, q := range test.own {
+				own[key(q)] = true
+			}
+			h.c.rankStatements(h.now, own)
 			got := slices.SortedFunc(maps.Keys(s.selected), func(a, b statementKey) int {
 				return cmp.Compare(a.queryid, b.queryid)
 			})
@@ -992,7 +1037,7 @@ func TestStatementNames(t *testing.T) {
 			mockExpect(t, h.mock, q, names)
 		}
 		s.scores[key] = 1
-		h.c.rankStatements(h.now)
+		h.c.rankStatements(h.now, nil)
 		return s.selected[key]
 	}
 
@@ -1012,6 +1057,7 @@ func TestStatementCharts(t *testing.T) {
 	h.expectRead(entry(1, 10))
 	h.cycle(10 * time.Second)
 	h.expectRead(entry(1, 20), entry(2, 30))
+	expectOwnStatements(t, h.mock, h.c.stmts.source)
 	mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}),
 		[]byte(" kind | oid | name\n---\n database | 5 | app\n user | 10 | alice\n"))
 	h.cycle(time.Second)

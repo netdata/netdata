@@ -103,6 +103,29 @@ modules:
             names, so renaming either keeps the chart history.
 
           </details>
+
+          <details><summary>Netdata's own statements</summary>
+
+          Every statement Netdata sends starts with the comment `/* netdata */`, which shows in `pg_stat_activity`, the
+          server log and the statement texts the statistics extensions record. It tells Netdata's statements apart from
+          those of applications that share the monitoring role:
+
+          - They get no per-statement charts and no Plan History plans. Query Plan opens on one of them only when no
+            other statement can show a plan.
+          - Top Queries lists them, and the server-wide query charts count them.
+
+          A statistics entry keeps the text of its first run, so entries recorded by an earlier Netdata version lack the
+          comment and count as an application's until they are evicted or reset. To clear only the monitoring role's
+          entries, run this in the database where `pg_stat_statements` is installed, as a superuser or a role granted
+          `EXECUTE` on the function, replacing `netdata` with the monitoring role:
+
+          ```sql
+          SELECT pg_stat_statements_reset('netdata'::regrole);
+          ```
+
+          `pg_stat_monitor` entries age out with its buckets.
+
+          </details>
       default_behavior:
         auto_detection:
           description: |
@@ -159,7 +182,7 @@ modules:
             | Metrics queries | Every update interval | Statistics views and size functions for the server, every database, and the selected tables and indexes. |
             | Table and index selection | At startup and about every five minutes, while a limit is set | Statistics of every accessible table and the size of every accessible index. |
             | Bloat and null-column checks | Every five minutes | Estimates for the selected tables and indexes. |
-            | Query statistics | About every 10 seconds | One scan of `pg_stat_statements` without query text. The scan holds the extension's shared lock, so a statement that needs a new entry waits. |
+            | Query statistics | About every 10 seconds | One scan of `pg_stat_statements` without query text. The scan holds the extension's shared lock, so a statement that needs a new entry waits. About every five minutes, while `max_statements` is above 0, one more scan reads the query texts on the server to find Netdata's own statements. |
             | Plan history | Every five minutes, when `functions.query_plan.history` is on | Reads the statement statistics view and estimates a plan for each charted statement without a recorded plan. |
             | Functions | On request | One statistics query per request; Running Queries reads the server version first. Query Plan also reads every plan the server recorded for the selected statement (with `pg_stat_monitor`, one plan text of up to 1023 bytes per set of literal values) and plans the statement. |
 
@@ -344,8 +367,8 @@ modules:
               group: Limits
               detailed_description: |
                 The collector charts the statements that spent the most execution and planning time, chosen again about
-                every five minutes. Unlike the table and index limits, 0 does not mean unlimited. Plan History records
-                the plans of these statements.
+                every five minutes. Netdata's own statements, which start with `/* netdata */`, take no slot. Unlike the
+                table and index limits, 0 does not mean unlimited. Plan History records the plans of these statements.
             - name: transaction_time_histogram
               description: "Upper bounds in seconds for the running time of transactions. An empty list counts all observations in a single `+Inf` bucket."
               default_value: "[0.1,0.5,1,2.5,5,10]"
@@ -1202,7 +1225,7 @@ modules:
               options: []
             - id: statement
               name: Statement
-              description: The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its share of the listed statements' time, mean time, database, user and text, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements when another has one.
+              description: The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its share of the listed statements' time, mean time, database, user and text, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, which start with `/* netdata */`, when another has one.
               type: select
               required: true
               default: ""

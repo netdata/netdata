@@ -28,6 +28,7 @@ func TestStatementChartIdentitySurvivesNameChanges(t *testing.T) {
 	h.cycle(readInterval)
 	renderer.plan(t, h.c)
 	expectRead(101, 110)
+	expectOwnStatements(t, h.mock, h.c.stmts.source)
 	mockExpect(t, h.mock, namesQuery, []byte(` kind | oid | name
 ---
  database | 5 | app
@@ -49,6 +50,7 @@ func TestStatementChartIdentitySurvivesNameChanges(t *testing.T) {
 	for i := int64(1); i <= 30; i++ {
 		expectRead(101, 110+i*10)
 		if i == 30 {
+			expectOwnStatements(t, h.mock, h.c.stmts.source)
 			mockExpect(t, h.mock, namesQuery, []byte(` kind | oid | name
 ---
  database | 5 | renamed_app

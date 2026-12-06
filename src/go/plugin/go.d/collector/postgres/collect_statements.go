@@ -14,6 +14,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/sqlquery"
 )
 
@@ -281,6 +282,43 @@ func (c *Collector) readStatementEntries(src *statementSource, facts statementFa
 		return 0, err
 	}
 	return entries, nil
+}
+
+// queryOwnStatements selects the top-level entries of Netdata's own statements: their recorded text starts with the
+// marker. Reading texts loads the query-text file, so this runs only when the statements are ranked.
+func queryOwnStatements(src *statementSource) string {
+	toplevel := ""
+	if src.toplevel {
+		toplevel = "toplevel AND "
+	}
+	return `
+SELECT userid::int8, dbid::int8, queryid
+FROM ` + src.function + `(true)
+WHERE ` + toplevel + pgfunc.OwnStatementSQL("query") + `;
+`
+}
+
+// readOwnStatements returns the top-level entries of Netdata's own statements.
+func (c *Collector) readOwnStatements(src *statementSource) (map[statementKey]bool, error) {
+	own := make(map[statementKey]bool)
+	var key statementKey
+	err := c.queryRows(queryOwnStatements(src), func(column, value string, end bool) {
+		switch column {
+		case "userid":
+			key.userid = uint32(parseInt(value))
+		case "dbid":
+			key.dbid = uint32(parseInt(value))
+		case "queryid":
+			key.queryid = parseInt(value)
+		}
+		if end {
+			own[key] = true
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return own, nil
 }
 
 // queryStatementNames resolves the given database and role OIDs; both lists are sorted and non-empty.
