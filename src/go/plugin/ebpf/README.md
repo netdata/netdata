@@ -405,11 +405,15 @@ With `collect_pids: true`, each of the `process` and `shm` jobs publishes
 `ebpf.scope_capture_failures`. It reports two rates.
 
 - `activity` counts failures to capture scoped lifecycle events or SHM calls.
-  For `process`, it includes failed deferred-release publications.
+  For `process`, it includes failed identity or cgroup reads, failures to save
+  the exit identity for a later release, and failed ring writes, including
+  deferred releases. Several failures can occur on one event, and a partial
+  event can still reach the ring. For `shm`, this dimension counts failed
+  writes of syscall events to the ring.
 - `app_identity` counts failures to capture the observations used to verify
   apps.plugin classifications. One such failure can affect attribution for
-  multiple events. Children that exit between classification scans can also
-  go unattributed when this counter is zero.
+  multiple events. The counter can stay at zero if the optional witness hook
+  is inactive or if children exit between classification scans.
 
 Both dimensions are cumulative kernel counters since probe attachment. The
 chart shows their rates in events/s. For the totals, query the Agent's

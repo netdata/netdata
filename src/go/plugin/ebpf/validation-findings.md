@@ -425,6 +425,23 @@ The ordinary charts show how much work the collector counted. In run 1's unpaced
 
 For every window, adding the per-job warning increments through drain reproduced the kernel totals for both activity and app identity failures. Process activity includes lost deferred releases. Identity failures are separate and do not add to the missing cgroup events. Host charts counted all generated events, and each cgroup shortfall equalled that job's kernel activity loss. Short-lived children could exit before app classification even in the loss-free control. After drain, each guest ran 32 classified children in the existing scopes and 32 in fresh scopes. Host, app and cgroup charts counted all 32 starts, exits, deferred releases and calls to each SHM syscall in each cohort. No new loss appeared in either recovery cohort or the final four idle seconds. [Scoped warning implementation](workload/scoped_runtime.go) · [Process loss counters](internal/process/scope_reader.h)
 
+#### Verifying the process and SHM capture failure metrics
+
+Two fresh Debian 13 amd64 guests on Linux 6.12.111 repeated the four-lane, ten-second windows with the writer limited to 0.5% of one CPU. The only installed binary that changed from the preceding check was `ebpf-dev.plugin`. It was built from master `37ec6ca9f3` with the loss-metric change from `9737034c92`. The embedded process and SHM BPF objects matched the baseline byte for byte.
+
+Both jobs exposed `ebpf.scope_capture_failures` with incremental `activity` and `app_identity` dimensions in events/s. The table gives **cumulative counts since attachment**, read from the Agent with `source=as-collected`. At each checkpoint, two separately timestamped Agent samples matched independent, stable per-CPU kernel sums for all four series. At startup and after both 200 children/s controls, all four totals were zero.
+
+| Run and completed workload | Children/s | Process activity | Process app identity | SHM activity | SHM app identity |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1, paced | 982 | 5,629 | 560 | 8,684 | 787 |
+| 1, unpaced | 2,081 | 30,967 | 1,688 | 38,391 | 1,633 |
+| 2, paced | 991 | 0 | 0 | 7,155 | 286 |
+| 2, unpaced | 2,259 | 26,073 | 1,153 | 43,911 | 1,439 |
+
+Seven combinations of job and workload recorded kernel loss. The one-second scrapes caught increases during the workload in five of those seven, including both dimensions for both jobs in each unpaced burst. In run 1's paced burst, both jobs lost events, but none of the ten scrapes completed during the burst showed an increase. In run 2's paced burst the scrapes showed SHM loss, and both the kernel and Agent process counters stayed at zero. Throttling can still delay publication until the job gets CPU to collect.
+
+In these workloads, each cgroup's shortfall matched the increase in that job's activity counter. For example, in the first paced burst the process total of 5,629 included 3,754 ordinary activity failures and 1,875 lost deferred releases. Warning increments matched both counter increases through drain. The host charts counted all generated events. In each guest, the host, app and cgroup charts counted all 32 children and their SHM calls on both the existing and fresh scopes. All four loss counters held their final totals through these cohorts and the four-second idle check. [Metric definitions](README.md#scope-capture-failures)
+
 ## Swap ownership and OOM victim accounting under cgroup memory pressure
 
 Seven fresh Debian 13 amd64 guests on Linux 6.12.111 ran the Agent and plugins from master `2662e4f14e`. Each guest had eight vCPUs and a private 256 MiB swap device with zswap disabled. The Agent and apps plugin ran in all three modes. Tracing off disabled the Go eBPF plugin. Host-only enabled `swap` and `oomkill` together. Scoped also enabled `collect_pids` on both jobs. The jobs used one-second updates for this check. Both default to ten seconds.
