@@ -61,6 +61,7 @@ static bool status_file_io_distinct_dirs(const char *a, const char *b) {
     // IMPORTANT: NO LOCKS OR ALLOCATIONS HERE, THIS FUNCTION IS CALLED FROM SIGNAL HANDLERS
     // THIS FUNCTION MUST USE ONLY ASYNC-SIGNAL-SAFE OPERATIONS
 
+    // stat() is async-signal-safe on Linux (signal-safety(7)) and macOS (sigaction(2)).
     // Checked at every call: the paths may be relative, and the working directory changes after startup.
     // When in doubt, report them as the same directory, so that a just-saved file is never removed.
     if(!a || !*a || !b || !*b || strcmp(a, b) == 0)
@@ -71,6 +72,43 @@ static bool status_file_io_distinct_dirs(const char *a, const char *b) {
         return false;
 
     return sa.st_dev != sb.st_dev || sa.st_ino != sb.st_ino;
+}
+
+static bool status_file_io_sync_dir(const char *directory) {
+    // IMPORTANT: NO LOCKS OR ALLOCATIONS HERE, THIS FUNCTION IS CALLED FROM SIGNAL HANDLERS
+    // THIS FUNCTION MUST USE ONLY ASYNC-SIGNAL-SAFE OPERATIONS
+
+    int flags = O_RDONLY;
+#ifdef O_DIRECTORY
+    flags |= O_DIRECTORY;
+#endif
+    int fd = open(directory, flags);
+    if(fd == -1)
+        return false;
+
+    bool ok = fsync(fd) == 0;
+    close(fd);
+    return ok;
+}
+
+static void status_file_io_remove_stale_cache_copy(const char *filename, bool sync_file) {
+    // IMPORTANT: NO LOCKS OR ALLOCATIONS HERE, THIS FUNCTION IS CALLED FROM SIGNAL HANDLERS
+    // THIS FUNCTION MUST USE ONLY ASYNC-SIGNAL-SAFE OPERATIONS
+
+    // A copy in the cache directory exists only after a save to the lib directory failed; the lib copy just saved
+    // replaces it. For synced saves, remove it only once the rename of the lib copy is on disk: the cache copy may
+    // be the only backup of the machine GUID, and on separate filesystems the unlink could otherwise reach the disk
+    // first. Where a directory cannot be synced, the stale copy stays; the newer lib copy wins the next load.
+    if(!status_file_io_distinct_dirs(netdata_configured_varlib_dir, netdata_configured_cache_dir))
+        return;
+
+    char path[FILENAME_MAX];
+    struct stat st;
+    if(!status_file_io_path(netdata_configured_cache_dir, filename, path, sizeof(path)) || lstat(path, &st) != 0)
+        return;
+
+    if(!sync_file || status_file_io_sync_dir(netdata_configured_varlib_dir))
+        unlink(path);
 }
 
 void status_file_io_remove(const char *filename) {
@@ -235,9 +273,7 @@ bool status_file_io_save(const char *filename, const void *data, size_t size, bo
 
     bool saved = false;
     if (status_file_io_save_this(netdata_configured_varlib_dir, filename, data, size, sync_file)) {
-        // a copy left in the cache directory by an earlier failed save is now stale
-        if(status_file_io_distinct_dirs(netdata_configured_varlib_dir, netdata_configured_cache_dir))
-            status_file_io_unlink(netdata_configured_cache_dir, filename);
+        status_file_io_remove_stale_cache_copy(filename, sync_file);
 
         errno_clear();
         saved = true;

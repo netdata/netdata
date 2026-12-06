@@ -49,7 +49,8 @@ The Machine GUID is also stored in status files for crash recovery:
 Netdata reads and writes status files only in these two directories (the configured `lib` and `cache` directories).
 Older Agent versions also used `/tmp`, `/run`, `/var/run` and the working directory; copies left there are no
 longer read. If the primary GUID file is missing or invalid and the only status file backup is in one of those old
-locations, the Agent generates a new Machine GUID.
+locations, the Agent generates a new Machine GUID. Leftover copies in those locations can contain the Machine GUID and
+crash details: after checking which installation created them, remove them, especially before downgrading.
 
 :::note
 

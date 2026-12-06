@@ -162,7 +162,8 @@ static void test_save_falls_back_to_cache_and_recovers(void) {
     use_dirs(missing, cache);
     CHECK(status_file_io_save(filename, "third", 5, false, true), "saving a second filename to the cache failed");
     use_dirs(lib, cache);
-    CHECK(status_file_io_save(filename, "fourth", 6, false, true), "saving a second filename to lib failed");
+    // unsynced save (the shutdown progress file): the stale cache copy goes too
+    CHECK(status_file_io_save(filename, "fourth", 6, false, false), "saving a second filename to lib failed");
     CHECK(!exists(cache), "the stale cache copy of a second filename was not removed");
     reset();
     strncpyz(filename, first_name, sizeof(filename) - 1);
