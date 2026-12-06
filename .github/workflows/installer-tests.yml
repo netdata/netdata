@@ -198,6 +198,7 @@ jobs:
           for untrusted in /tmp /run /var/run; do
             for name in status-netdata.json status-netdata-progress.json; do
               printf '{"cause":"UNTRUSTED-STATUS-SENTINEL"}\n' | sudo tee "$untrusted/$name" >/dev/null
+              sudo touch -d '2099-01-01' "$untrusted/$name" # newer than the lib copy
             done
           done
           printf '{"cause":"LIB-STATUS-SENTINEL"}\n' | sudo tee /var/lib/netdata/status-netdata.json >/dev/null

@@ -167,6 +167,23 @@ static void test_save_falls_back_to_cache_and_recovers(void) {
     CHECK(!exists(cache), "the stale cache copy of a second filename was not removed");
     reset();
     strncpyz(filename, first_name, sizeof(filename) - 1);
+
+    // when the lib directory cannot be synced (here: it cannot be opened for reading), a synced save keeps the
+    // cache copy: it may be the only durable copy until the lib directory reaches the disk
+    reset();
+    use_dirs(missing, cache);
+    CHECK(status_file_io_save(filename, "fifth", 5, false, true), "saving to the cache fallback failed");
+    use_dirs(lib, cache);
+    if(chmod(lib, 0300) != 0) {
+        fprintf(stderr, "cannot change the mode of '%s': %s\n", lib, strerror(errno));
+        exit(2);
+    }
+    if(geteuid() != 0) {
+        CHECK(status_file_io_save(filename, "sixth", 5, false, true), "saving to lib failed");
+        CHECK(exists(cache), "the cache copy was removed although the lib directory was not synced");
+    }
+    chmod(lib, 0700);
+    reset();
 }
 
 static void test_save_never_writes_shared_dirs(void) {
