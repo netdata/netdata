@@ -1,0 +1,40 @@
+---
+# Re-runs jobs that failed only because their runner could not run their target platform. Some GitHub-hosted arm64
+# runners cannot run 32-bit ARM code; native lanes fail fast there (packaging/ensure-container-platform.sh), and another
+# attempt usually gets a runner that can. .github/scripts/rerun-unsupported-runners.py decides when to re-run.
+name: Re-run jobs on unsupported runners
+on:
+  workflow_run:
+    workflows:
+      - Build
+      - Docker
+      - Packages
+    types:
+      - completed
+permissions:
+  actions: write # Re-run the failed jobs.
+  checks: read # Read the failed jobs' annotations.
+  contents: read
+jobs:
+  rerun:
+    name: Re-run jobs that ran on unsupported runners
+    if: github.event.workflow_run.conclusion == 'failure'
+    # The script waits for each re-run and decides again. Later events for the same run, such as an attempt started by
+    # a person, queue behind it and exit when their attempt is stale.
+    concurrency:
+      group: rerun-unsupported-runners-${{ github.event.workflow_run.id }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - name: Re-run failed jobs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: python3 .github/scripts/rerun-unsupported-runners.py "${GITHUB_REPOSITORY}" "${RUN_ID}" "${RUN_ATTEMPT}"

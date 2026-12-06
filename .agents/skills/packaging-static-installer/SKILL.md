@@ -70,13 +70,16 @@ For debug builds: `./packaging/makeself/build-static.sh x86_64 debug`.
 The orchestrator is `packaging/makeself/build-static.sh`, which:
 
 1. Translates the architecture name (`x86_64`, `aarch64`, `armv6l`, `armv7l`) to a docker `--platform` value via `packaging/makeself/uname2platform.sh`.
-2. Sets per-arch tuning flags (`packaging/makeself/build-static.sh:27-56`):
+2. Sets per-arch tuning flags (`packaging/makeself/build-static.sh:27-55`):
    - `x86_64` → `-march=x86-64` baseline (distinct from the `Nehalem-v2` QEMU CPU choice), `GOAMD64=v1`.
    - `aarch64` → `-march=armv8-a`, Cortex-A53, `GOARM64=v8.0`.
    - `armv7l` → `-march=armv7-a`, Cortex-A7, `GOARM=7`.
    - `armv6l` → `-march=armv6zk -mtune=arm1176jzf-s`, ARM1176, `GOARM=6`.
-3. Registers `binfmt`/QEMU on the container host using a privileged container when cross-arch emulation is needed.
-   Existing registration or `SKIP_EMULATION` skips that operation.
+3. Runs `packaging/ensure-container-platform.sh <platform>`. The engine's own architecture passes without a check, except
+   32-bit ARM: engines report it as `arm` without the variant, and ARMv6 cannot run ARMv7 code.
+   For other targets it runs Docker Hub's `hello-world` for the platform (natively or through a registered emulator).
+   If that fails it registers QEMU through a privileged `tonistiigi/binfmt` container, or, with `SKIP_EMULATION` set,
+   fails at once. CI sets `SKIP_EMULATION` for lanes whose matrix entry has `qemu: false`.
 4. Pulls `netdata/static-builder:v1` if missing locally; removes a mismatched-platform image first.
 5. Bind-mounts `$(pwd)` into the container at `/netdata` and runs `/netdata/packaging/makeself/build.sh` inside it.
 
@@ -243,13 +246,15 @@ Implications:
 ./packaging/makeself/build-static.sh armv6l
 ```
 
-The script auto-installs QEMU binfmt handlers via `tonistiigi/binfmt:master` if not already registered (`packaging/makeself/build-static.sh:60-62`). Cross-arch builds:
+Emulation is decided by what the host can execute, not by the architecture name (step 3 of "What you actually run").
+An arm64 host with 32-bit ARM support builds `armv7l`/`armv6l` natively. Some arm64 CPUs cannot run 32-bit ARM code,
+including part of the GitHub-hosted `ubuntu-24.04-arm` pool. CI does not emulate there: the lane fails fast and is
+re-run on another runner (`packaging-component-releases`, "Runners and native distribution"). Emulated builds:
 
-- Run all C/Rust/Go compilation under QEMU emulation — expect 4-8× slowdown vs native.
+- Run all C/Rust/Go compilation under QEMU emulation. A compile benchmark (32-bit ARM on arm64) ran about 11× slower
+  than native, so a build that takes 25 minutes natively takes hours.
 - Are CPU-bound, not network-bound — the source download is one-time.
-- Can fail in ways native builds do not (e.g. Rust LTO under QEMU has historically OOMed; libbpf BPF skeleton generation has hit qemu syscall edge cases). When you see a failure that isn't on x86_64 native, suspect QEMU first.
-
-`SKIP_EMULATION=1` is set automatically when the host already has a `binfmt_misc` entry for the target arch (e.g. on a CI runner with persistent qemu).
+- Can fail in ways native builds do not (e.g. Rust LTO under QEMU has historically OOMed; libbpf BPF skeleton generation has hit qemu syscall edge cases; 32-bit programs on a 64-bit host can get `Value too large for defined data type` reading directories, seen with cargo's git cache in an `armhf` package build). When you see a failure that isn't on x86_64 native, suspect QEMU first.
 
 ## Debug builds
 
@@ -269,6 +274,8 @@ slower runtime useful for valgrind/gdb. The `README.md` in `packaging/makeself/`
 | `sha256sum: unrecognized option: c` then `expected: X, got X` | 11 / 20 / 30 / 40 | Image checksum utility lacks the required option; stale image is one observed cause | For a normal build, refresh the intended platform image under Gotcha #2; retain pinned reproduction inputs |
 | `No cached copy of build directory for X found, fetching sources instead.` (every run) | any third-party | `artifacts/cache/` removed or arch dir missing | Normal on first build; persists for the next run |
 | `Could not find a usable OCI runtime` | n/a | Neither docker nor podman in `$PATH` | Install one |
+| `This <arch> host cannot run linux/arm/vN containers, and SKIP_EMULATION is set` | n/a | Host cannot run the target natively and emulation is off (CI native lanes) | In CI the job is re-run automatically; locally, unset `SKIP_EMULATION` to emulate |
+| `Still cannot run linux/arm/vN containers after registering QEMU emulation` | n/a | Host cannot run the target and registration failed or was refused: rootless Podman, no `binfmt_misc`, or an existing handler without the `F` flag (binfmt reports "already registered") | Use a rootful engine, or fix the host's binfmt handler |
 | Runtime check times out waiting for localhost:19999 | 81 | Agent did not become reachable within the bounded wait; cause is not yet established | Inspect the job log and `netdata.log`, then diagnose startup |
 | `Ooops. <path> is not a statically linked binary!` | 80 (static check) | An installed executable ELF has a `PT_INTERP` header (dynamically linked) | See "Dynamic binary in job 80" below |
 | OOM kill mid-Rust compile under QEMU | 70 | QEMU + Rust LTO is memory-hungry | Use a suitably provisioned native builder or investigate actual job parallelism; the launcher exposes no `PROCESSORS` knob |
@@ -379,4 +386,6 @@ Keep `SKILL.md` focused on the workflow and route detailed recipes through the c
 - `packaging/makeself/jobs/*.sh` — the ordered build steps.
 - `packaging/makeself/bundled-packages.version` — pinned versions of openssl, curl, bash, libunwind, libnetfilter_acct.
 - `packaging/makeself/uname2platform.sh` — arch → docker `--platform` translation.
+- `packaging/ensure-container-platform.sh` — probes the target platform, then registers QEMU or fails fast
+  (`SKIP_EMULATION`); shared with the Docker and native package workflows.
 - `packaging/makeself/makeself.sh`, `makeself-header.sh` — vendored makeself archive builder.

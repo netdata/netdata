@@ -440,13 +440,13 @@ jobs:
               echo "RELEASE_PIPELINE=Unknown" >> "${GITHUB_ENV}"
               echo "UPLOAD_SENTRY=false" >> "${GITHUB_ENV}"
           fi
-      - name: Setup QEMU
-        id: qemu
-        if: matrix.qemu
-        run: |
-          sudo apt-get update
-          sudo apt-get upgrade -y
-          sudo apt-get install -y qemu-user-static
+      # Native lanes fail fast on runners that cannot run their platform; rerun-unsupported-runners.yml re-runs them.
+      - name: Check the runner can run the target platform
+        id: platform
+        env:
+          PLATFORM: ${{ matrix.platform }}
+          SKIP_EMULATION: ${{ !matrix.qemu && '1' || '' }}
+        run: packaging/ensure-container-platform.sh "${PLATFORM}"
       - name: Fetch images
         id: fetch-images
         uses: nick-fields/retry@ad984534de44a9489a53aefd81eb77f87c70dc60 # v4.0.0
@@ -592,7 +592,7 @@ jobs:
           SLACK_MESSAGE: |-
               ${{ github.repository }}: ${{ matrix.repo_distro }} ${{ matrix.version }} package build for ${{ matrix.arch }} failed.
               Checkout: ${{ steps.checkout.outcome }}
-              Setup QEMU: ${{ steps.qemu.outcome }}
+              Platform check: ${{ steps.platform.outcome }}
               Fetch images: ${{ steps.fetch-images.outcome }}
               Fetch IBM MQ libs: ${{ steps.fetch-ibm-mq.outcome }}
               Fetch topology stock payload: ${{ steps.fetch-topology-stock.outcome }}
