@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/pipeline"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
@@ -31,6 +32,9 @@ type Config struct {
 	ConfDir        multipath.MultiPath
 	FnReg          dyncfg.PreparedRegistry
 	Discoverers    Registry
+	// Ownership shares pipelines that set the "ha" option; nil leaves every
+	// pipeline local.
+	Ownership discovery.PipelineOwnership
 }
 
 func NewServiceDiscovery(cfg Config) (*ServiceDiscovery, error) {
@@ -62,6 +66,8 @@ func NewServiceDiscovery(cfg Config) (*ServiceDiscovery, error) {
 		seen:           dyncfg.NewSeenCache[sdConfig](),
 		exposed:        dyncfg.NewExposedCache[sdConfig](),
 		actorCommands:  make(chan sdActorCommand),
+		ownership:      cfg.Ownership,
+		ownershipWake:  make(chan struct{}, 1),
 	}
 	d.newPipeline = func(config pipeline.Config) (sdPipeline, error) {
 		return pipeline.New(config, d.newDiscoverersFromRegistry)
@@ -115,6 +121,8 @@ type (
 		newPipeline    func(config pipeline.Config) (sdPipeline, error)
 		actorCommands  chan sdActorCommand
 		output         chan<- []*confgroup.Group
+		ownership      discovery.PipelineOwnership
+		ownershipWake  chan struct{}
 
 		ctx context.Context
 		mgr *PipelineManager
@@ -199,7 +207,19 @@ func (d *ServiceDiscovery) run(ctx context.Context) {
 			sent()
 		case <-grace.C:
 			d.mgr.processGracePeriodRemovals(ctx)
+		case <-d.ownershipWake:
+			d.mgr.reconcileOwnership()
 		}
+	}
+}
+
+// wakeOwnership asks the event loop to follow an ownership change. The
+// ownership gate's worker calls it; it never blocks, and changes that arrive
+// while a wake is pending are reconciled together.
+func (d *ServiceDiscovery) wakeOwnership() {
+	select {
+	case d.ownershipWake <- struct{}{}:
+	default:
 	}
 }
 
@@ -317,8 +337,9 @@ func (d *ServiceDiscovery) addConfig(ctx context.Context, scfg sdConfig) {
 	// Existing config found - apply priority rules
 	sp, ep := scfg.SourceTypePriority(), entry.Cfg.SourceTypePriority()
 
-	// Higher priority wins. If same priority and existing is running, keep existing (stability).
-	if ep > sp || (ep == sp && entry.Status == dyncfg.StatusRunning) {
+	// Higher priority wins. If same priority and existing is running, or on
+	// standby because another Agent runs it, keep existing (stability).
+	if ep > sp || (ep == sp && (entry.Status == dyncfg.StatusRunning || entry.Status == dyncfg.StatusStandby)) {
 		d.Debugf("config '%s': keeping existing (priority: existing=%d new=%d, status=%s)",
 			scfg.ExposedKey(), ep, sp, entry.Status)
 		return
@@ -327,7 +348,7 @@ func (d *ServiceDiscovery) addConfig(ctx context.Context, scfg sdConfig) {
 	// New config wins - stop existing if running
 	d.Infof("config '%s': replacing existing (priority: existing=%d new=%d)", scfg.ExposedKey(), ep, sp)
 
-	d.mgr.Stop(entry.Cfg.PipelineKey())
+	d.mgr.Supersede(entry.Cfg.PipelineKey())
 
 	// Replace in exposed cache
 	d.handler.AddDiscoveredConfig(scfg, dyncfg.StatusAccepted)

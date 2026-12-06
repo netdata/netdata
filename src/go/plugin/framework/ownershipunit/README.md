@@ -9,8 +9,8 @@ that has the same configuration, and MUST be known from configuration alone, bef
 
 ## The `ha` option
 
-The option is a mapping. It is accepted on a job, as a module default in a job configuration file, and on a configured
-vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
+The option is a mapping. It is accepted on a job, as a module default in a job configuration file, on a configured
+vnode definition, and on a go.d service discovery pipeline, with one grammar everywhere (`Option`, `ParseOption`).
 
 | Key | Value | Meaning |
 |---|---|---|
@@ -24,6 +24,9 @@ vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
   of its jobs, so jobs that write one node are one unit however they are marked.
 - A module default reaches the jobs of its own file that set no `ha` and reference no vnode. Jobs created through
   DynCfg and jobs from service discovery do not inherit it (`confgroup.Default.HA`).
+- A pipeline's option shares the pipeline, not the jobs it discovers: they are shared only by an `ha` their own
+  configuration sets. A shared pipeline runs only on the member that collects it
+  ([shared pipelines](../../agent/jobmgr/ARCHITECTURE.md#shared-pipelines)).
 
 A job with a unit collects only while this Agent's member of the group collects the unit; otherwise it waits in
 `standby`. The job manager's [ownership gate](../../agent/jobmgr/ARCHITECTURE.md#the-ownership-gate) owns that
@@ -38,6 +41,9 @@ behavior: collectors do nothing for it.
 3. `target:<plugin>:<module>:<hash>`: the collector declares a target input.
 4. `job:<plugin>:<module>:<job>`: otherwise. A job name too long for the identifier limit is an error asking for
    `ha.name`.
+
+A service discovery pipeline resolves by rules 1 and 4 only, with the module `sd.<type>` and the pipeline name as
+the job: `job:<plugin>:sd.<type>:<name>`, or `manual:<name>`. It has no node.
 
 - The plugin name comes from the executable name with `.exe` and `.plugin` trimmed (`pkg/executable`), so Linux and
   Windows Agents produce the same identifier.

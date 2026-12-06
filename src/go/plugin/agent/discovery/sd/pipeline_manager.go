@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
@@ -30,6 +31,7 @@ const (
 	pipelineCompleted
 	pipelineFailed
 	pipelineContained
+	pipelineStandby
 )
 
 type pipelineEvent struct {
@@ -49,9 +51,13 @@ type pipelineSlot struct {
 	prepared                      sdPipeline
 	current                       *pipelineRuntime
 	published, preparing, waiting bool
-	sources                       map[string]struct{}
-	pending                       map[string]struct{}
-	expires                       time.Time
+	// shared is set while the slot's configuration holds an ownership unit;
+	// standby while its prepared pipeline waits because the unit is not
+	// collected here.
+	shared, standby bool
+	sources         map[string]struct{}
+	pending         map[string]struct{}
+	expires         time.Time
 }
 type pipelineRuntime struct {
 	token  pipelineToken
@@ -81,6 +87,11 @@ type PipelineManager struct {
 	incumbents map[string]*pipelineSlot // live runtimes/snapshots, including retained old names
 	sequence   uint64
 	output     map[string][]pipelineOutput
+	// own holds the units of shared pipelines; nil without an ownership gate.
+	own discovery.PipelineOwnership
+	// wake asks the event loop to reconcile shared pipelines; it never blocks.
+	wake  func()
+	holds map[string]struct{} // exposed keys whose unit own holds
 }
 
 func NewPipelineManager(log *logger.Logger) *PipelineManager {
@@ -91,10 +102,12 @@ func NewPipelineManager(log *logger.Logger) *PipelineManager {
 		logical:    make(map[string]*pipelineSlot),
 		incumbents: make(map[string]*pipelineSlot),
 		output:     make(map[string][]pipelineOutput),
+		holds:      make(map[string]struct{}),
 	}
 }
 func (m *PipelineManager) bind(d *ServiceDiscovery) {
 	m.ctx, m.epoch, m.plugin, m.attempts, m.prepare = d.ctx, d.epoch, d.pluginName, d.attempts, d.preparePipeline
+	m.own, m.wake = d.ownership, d.wakeOwnership
 }
 
 func (m *PipelineManager) enable(cfg sdConfig, prepared sdPipeline, old sdConfig) (func(), error) {
@@ -134,8 +147,9 @@ func (m *PipelineManager) enable(cfg sdConfig, prepared sdPipeline, old sdConfig
 	if slot.cancel != nil {
 		slot.cancel()
 	}
-	if slot.token.exposed != "" {
-		delete(m.logical, slot.token.exposed)
+	previousExposed := slot.token.exposed
+	if previousExposed != "" {
+		delete(m.logical, previousExposed)
 	}
 	slot.token = pipelineToken{
 		epoch:      m.epoch,
@@ -154,8 +168,12 @@ func (m *PipelineManager) enable(cfg sdConfig, prepared sdPipeline, old sdConfig
 		cancelDesired(jobmgr.ErrProcessAttemptRetired)
 	}
 	slot.prepared = prepared
-	slot.preparing, slot.waiting, slot.published = false, false, false
+	slot.preparing, slot.waiting, slot.published, slot.standby = false, false, false, false
 	m.logical[cfg.ExposedKey()] = slot
+	slot.shared = m.holdLocked(cfg)
+	if previousExposed != "" && previousExposed != cfg.ExposedKey() && m.logical[previousExposed] == nil {
+		m.releaseLocked(previousExposed)
+	}
 	// A file rename keeps its incumbent until preparation succeeds. An UPDATE
 	// already owns a successful preflight, so adoption cuts the incumbent now.
 	if prepared != nil {
@@ -204,6 +222,21 @@ func (m *PipelineManager) advanceLocked(slot *pipelineSlot) {
 			return
 		}
 	}
+	if slot.shared && !m.collectsLocked(slot) {
+		// A shared pipeline runs only where its unit is collected. Its prepared
+		// pipeline waits, and its former sources, including those an update kept
+		// for the restart grace period, are removed now.
+		m.retireLocked(slot, false)
+		if !slot.standby {
+			slot.standby = true
+			m.postAsync(slot.ctx, pipelineEvent{
+				token: slot.token,
+				kind:  pipelineStandby,
+			})
+		}
+		return
+	}
+	slot.standby = false
 	p := slot.prepared
 	slot.prepared = nil
 	ownerCtx, cancel := context.WithCancel(m.ctx)
@@ -481,7 +514,14 @@ func (m *PipelineManager) handle(event pipelineEvent) (sdConfig, dyncfg.Status) 
 		m.advanceLocked(slot)
 	case pipelineStarted:
 		if slot.current == event.owner && event.owner.live {
+			if slot.shared {
+				m.own.Installed(holderKey(slot.token.exposed))
+			}
 			return slot.config, dyncfg.StatusRunning
+		}
+	case pipelineStandby:
+		if slot.standby && slot.current == nil {
+			return slot.config, dyncfg.StatusStandby
 		}
 	case pipelineFailed:
 		if event.owner != nil && slot.current != event.owner {
@@ -505,6 +545,9 @@ func (m *PipelineManager) retireLocked(slot *pipelineSlot, grace bool) {
 	if slot.current != nil {
 		if m.incumbents[slot.current.token.exposed] == slot {
 			delete(m.incumbents, slot.current.token.exposed)
+		}
+		if slot.current.live && slot.shared {
+			m.own.Stopped(holderKey(slot.current.token.exposed))
 		}
 		slot.current.live = false
 		slot.current.cancel()
@@ -530,7 +573,29 @@ func (m *PipelineManager) retireLocked(slot *pipelineSlot, grace bool) {
 	slot.sources = make(map[string]struct{})
 	slot.pending = make(map[string]struct{})
 }
-func (m *PipelineManager) Stop(key string) {
+
+// Stop retires the pipeline under key. A shared pipeline that owns its
+// logical entry releases its unit.
+func (m *PipelineManager) Stop(key string) { m.stop(key, true) }
+
+// Supersede retires the pipeline under key for a replacement of its logical
+// entry and keeps the entry's unit: the replacement holds it again when it
+// is enabled, and a disable or removal releases it.
+func (m *PipelineManager) Supersede(key string) { m.stop(key, false) }
+
+// StopConfig stops cfg's pipeline and releases the unit of its logical entry
+// when no other pipeline owns the entry, also after a replacement that was
+// never enabled.
+func (m *PipelineManager) StopConfig(cfg sdConfig) {
+	m.Stop(cfg.PipelineKey())
+	m.mux.Lock()
+	defer m.mux.Unlock()
+	if m.logical[cfg.ExposedKey()] == nil {
+		m.releaseLocked(cfg.ExposedKey())
+	}
+}
+
+func (m *PipelineManager) stop(key string, release bool) {
 	m.mux.Lock()
 	defer m.mux.Unlock()
 	slot := m.pipelines[key]
@@ -542,9 +607,17 @@ func (m *PipelineManager) Stop(key string) {
 	}
 	slot.prepared = nil
 	m.retireLocked(slot, false)
+	owner := m.logical[slot.token.exposed] == slot
 	delete(m.logical, slot.token.exposed)
+	if release && owner {
+		m.releaseLocked(slot.token.exposed)
+	}
 	delete(m.pipelines, key)
 }
+
+// StopAll retires every pipeline at the end of the run. Units stay held: the
+// ownership gate carries them to the next run, whose pipelines hold them
+// again.
 func (m *PipelineManager) StopAll() {
 	m.mux.Lock()
 	keys := make([]string, 0, len(m.pipelines))
@@ -553,8 +626,79 @@ func (m *PipelineManager) StopAll() {
 	}
 	m.mux.Unlock()
 	for _, key := range keys {
-		m.Stop(key)
+		m.stop(key, false)
 	}
+}
+
+// holderKey is the ownership gate key of a logical entry: "sd:<type>:<name>".
+func holderKey(exposed string) string { return "sd:" + exposed }
+
+// holdLocked registers the unit of cfg's logical entry and reports whether
+// the pipeline is shared. A configuration that is not shared releases a unit
+// the entry held. An invalid option is not shared here; preparation rejects
+// it before the pipeline can run.
+func (m *PipelineManager) holdLocked(cfg sdConfig) bool {
+	if m.own == nil {
+		return false
+	}
+	unit, shared, err := cfg.ownershipUnit(m.plugin)
+	if err != nil || !shared {
+		m.releaseLocked(cfg.ExposedKey())
+		return false
+	}
+	m.own.Hold(holderKey(cfg.ExposedKey()), unit, m.wake)
+	m.holds[cfg.ExposedKey()] = struct{}{}
+	return true
+}
+
+func (m *PipelineManager) releaseLocked(exposed string) {
+	if _, ok := m.holds[exposed]; !ok {
+		return
+	}
+	delete(m.holds, exposed)
+	m.own.Release(holderKey(exposed))
+}
+
+// collectsLocked reports whether this member collects the unit of the
+// slot's logical entry. A unit the gate does not hold collects, as an
+// unregistered job would.
+func (m *PipelineManager) collectsLocked(slot *pipelineSlot) bool {
+	collect, registered := m.own.Granted(holderKey(slot.token.exposed))
+	return collect || !registered
+}
+
+// reconcileOwnership starts every shared pipeline waiting in standby whose
+// unit this member now collects, and stops every other shared pipeline
+// whose unit it no longer collects.
+func (m *PipelineManager) reconcileOwnership() {
+	m.mux.Lock()
+	defer m.mux.Unlock()
+	for _, slot := range m.pipelines {
+		if !slot.shared || slot.ctx == nil || slot.ctx.Err() != nil || m.logical[slot.token.exposed] != slot {
+			continue
+		}
+		collect := m.collectsLocked(slot)
+		switch {
+		case collect && slot.standby:
+			m.advanceLocked(slot)
+		case !collect && !slot.standby:
+			running := slot.current != nil && slot.current.live
+			m.retireLocked(slot, false)
+			if running {
+				// Events of the cancelled runtime must not mark the entry failed.
+				m.renewTokenLocked(slot)
+			}
+			m.advanceLocked(slot)
+		}
+	}
+}
+
+// renewTokenLocked gives the slot a new generation, so events posted for the
+// previous one, including preparation and release waits, are dropped.
+func (m *PipelineManager) renewTokenLocked(slot *pipelineSlot) {
+	m.sequence++
+	slot.token.generation = m.sequence
+	slot.preparing, slot.waiting = false, false
 }
 func (m *PipelineManager) IsRunning(key string) bool {
 	m.mux.Lock()

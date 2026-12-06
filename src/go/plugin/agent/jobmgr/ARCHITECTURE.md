@@ -1007,6 +1007,13 @@ collects.
   mutex is released, so a stalled log sink cannot hold back the gate's loss checks. The consumer writes its own
   reports on its renewal goroutine, outside its locks: a sink stalled there delays its renewals and the answers they
   bring, as an unreachable provider does.
+- **Process holders share the consumer.** A component that is not a job registers a unit through the run's `Hold`,
+  under a key that contains `:` (a job ID never does, `confgroup` cleans it out), with a wake callback. Today the only
+  holder is a [shared service discovery pipeline](#shared-pipelines), key `sd:<type>:<name>`. A holder reuses
+  `Granted`, `Installed`, `Stopped` and `Release`; it is never a job dependency and never gets a job check. Every
+  change of its unit, and an installation report on a unit that does not collect, runs its wake on the gate worker,
+  after the gate's locks are released. A new run makes holders dormant like jobs: the run that holds the key again
+  keeps it, otherwise it ends at its deadline.
 
 `composition/ownership_gate_test.go` drives these rules through the real kernel; `ownershipgate/gate_provider_test.go`
 runs the gate's consumer against a provider over the platform transport.
@@ -1598,6 +1605,35 @@ it does not establish runtime health. Rejected preflight preserves the exact inc
 
 `plugin/agent/discovery/sd/materialization.go`, `plugin/agent/discovery/sd/dyncfg_handoff.go`,
 `plugin/agent/discovery/sd/pipeline_manager.go`, `composition/service_discovery.go`.
+
+### Shared pipelines
+
+A pipeline configuration MAY carry the [`ha` option](../../framework/ownershipunit/README.md#the-ha-option), on
+every pipeline type; it is not in any form or integration page yet. Its unit is `job:<plugin>:sd.<type>:<name>`, or
+`manual:<name>` when the option names it. The pipeline manager holds it through the
+[ownership gate](#the-ownership-gate) under the key `sd:<type>:<name>` while a slot owns the configuration.
+
+- **The whole pipeline is gated.** Before it starts a runtime, the manager asks the gate. On a member that does not
+  collect the unit, nothing starts: no discoverer runs, no target is probed, and the configuration shows `standby`.
+  The gate's wake makes the manager start the pipeline when ownership arrives, and stop it when ownership leaves.
+  Before an answer the pipeline stays on standby; the consumer's no-answer grace then lets it run, as a job does.
+- **Discovered jobs are absent on a standby member.** Stopping the pipeline removes its sources, so its discovered
+  jobs are removed, not left waiting. There is no cache-only mode.
+- **Takeover waits for the first scan unless the cache is fresh.** The new owner starts the pipeline at the grant.
+  A discoverer that keeps a cache can publish from it at start: SNMP does when its status file was written by the same
+  configuration within `rescan_interval`, otherwise it probes every address first. A standby member never scans, so
+  its cache is fresh only if it was the owner within that interval.
+- **A stopped runtime is fenced.** On loss the manager renews the slot's token before it starts again, so a terminal
+  event of the stopped runtime (a failure while stopping) cannot change the status of the next one.
+- **Releases.** DISABLE, REMOVE, deleting the configuration file, and a DynCfg ADD over an existing name release the
+  unit; the ADD can therefore move ownership once. A file of higher priority that replaces a configuration under the
+  same name keeps it, and run shutdown keeps every hold for the gate's reload carry.
+- **Commands on standby.** ENABLE answers `202` with `standby`, UPDATE `202` with `standby` or `running`, and a file
+  reread that changes nothing keeps the pipeline ([DynCfg](../../../../plugins.d/DYNCFG.md)).
+- **A partition runs it twice.** Members that cannot see each other each collect the unit, so both run the pipeline
+  and both discover the same jobs, as with any shared job.
+
+`plugin/agent/discovery/sd/ha_test.go` drives these rules behind the real gate.
 
 ## Functions
 

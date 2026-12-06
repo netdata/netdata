@@ -10,6 +10,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 )
 
 type (
@@ -31,6 +32,21 @@ type (
 		ReadPaths    []string
 		DummyNames   []string
 		FnReg        dyncfg.PreparedRegistry
+		// Ownership is the run's collection ownership; nil when the plugin
+		// has no ownership gate.
+		Ownership PipelineOwnership
+	}
+
+	// PipelineOwnership is the plugin's collection ownership as a service
+	// discovery pipeline sees it: a shared pipeline holds its unit under its
+	// own key and runs only while the unit is collected here. The ownership
+	// gate's per-run binding implements it.
+	PipelineOwnership interface {
+		Hold(key string, unit ownershipunit.Unit, wake func())
+		Release(key string)
+		Granted(key string) (collect, registered bool)
+		Installed(key string)
+		Stopped(key string)
 	}
 )
 

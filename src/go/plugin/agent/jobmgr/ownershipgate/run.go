@@ -86,6 +86,36 @@ func (r *Run) Reconcile(id string, unit ownershipunit.Unit, claimant string, dor
 		}
 		return
 	}
+	reg = g.holdLocked(id, reg, unit)
+	reg.claimant = claimant
+	g.mu.Unlock()
+}
+
+// Hold registers a process component, such as a service discovery pipeline,
+// as a candidate for unit under key, on the same consumer as the jobs. key
+// MUST contain ':', which no job ID does (job names replace it), so holders
+// and jobs never share a registration. wake is called by the gate worker,
+// never under a gate lock, when the key's decision may have changed; it MUST
+// NOT block. The component reads the decision with Granted, reports its
+// runtime with Installed and Stopped, and ends the registration with
+// Release. A registration the next run does not hold again is carried
+// dormant and released at its deadline, as a job's claim is.
+func (r *Run) Hold(key string, unit ownershipunit.Unit, wake func()) {
+	g := r.gate
+	g.mu.Lock()
+	if !r.currentLocked() {
+		g.mu.Unlock()
+		return
+	}
+	g.markHolder(key, true) // before the consumer can report the key
+	reg := g.holdLocked(key, g.jobs[key], unit)
+	reg.holder, reg.wake = r, wake
+	g.mu.Unlock()
+}
+
+// holdLocked registers or moves the unit of the registration under id and
+// clears any deadline.
+func (g *Gate) holdLocked(id string, reg *registration, unit ownershipunit.Unit) *registration {
 	if reg == nil || !sameUnit(reg.unit, unit) {
 		if reg == nil {
 			reg = &registration{}
@@ -97,12 +127,12 @@ func (r *Run) Reconcile(id string, unit ownershipunit.Unit, claimant string, dor
 	} else {
 		g.setNodeLocked(id, reg, unit)
 	}
-	reg.claimant, reg.deadline = claimant, time.Time{}
-	g.mu.Unlock()
+	reg.deadline = time.Time{}
+	return reg
 }
 
-// Release drops the job's registration; the unit is released when no other
-// job holds it.
+// Release drops the registration of a job or holder; the unit is released
+// when no other job or holder holds it.
 func (r *Run) Release(id string) {
 	g := r.gate
 	g.mu.Lock()
@@ -158,7 +188,7 @@ func (r *Run) wait(id string, unit ownershipunit.Unit) (collect bool, warning st
 	return decision.Collect, g.warningLocked(reg, decision)
 }
 
-// Granted reports the decision of the job's registered unit.
+// Granted reports the decision of the registered unit of a job or holder.
 func (r *Run) Granted(id string) (collect, registered bool) {
 	g := r.gate
 	g.mu.Lock()
@@ -231,9 +261,13 @@ func (g *Gate) setNodeLocked(id string, reg *registration, unit ownershipunit.Un
 }
 
 func (g *Gate) removeLocked(id string) {
-	if _, ok := g.jobs[id]; !ok {
+	reg, ok := g.jobs[id]
+	if !ok {
 		return
 	}
 	delete(g.jobs, id)
 	g.consumer.Remove(id)
+	if reg.holder != nil {
+		g.markHolder(id, false)
+	}
 }

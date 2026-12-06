@@ -60,6 +60,7 @@ func SD(registry sd.Registry) discovery.ProviderFactory {
 			ConfDir:        ctx.Paths.ServiceDiscoveryConfigDir,
 			FnReg:          ctx.FnReg,
 			Discoverers:    registry,
+			Ownership:      ctx.Ownership,
 		})
 		if err != nil {
 			return nil, false, err

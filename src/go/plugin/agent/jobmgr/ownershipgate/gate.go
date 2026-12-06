@@ -2,8 +2,9 @@
 
 // Package ownershipgate connects the job manager to the collection ownership
 // consumer of pkg/ownership. It owns the plugin's consumer, the registration
-// of every shared job, and one worker that turns ownership changes into job
-// checks. The job manager sees it through a per-run binding.
+// of every shared job and of every process holder, and one worker that turns
+// ownership changes into job checks and holder wakes. The job manager sees it
+// through a per-run binding.
 package ownershipgate
 
 import (
@@ -72,7 +73,7 @@ type Gate struct {
 	wake     chan struct{}
 
 	mu   sync.Mutex
-	jobs map[string]*registration // job ID → registration
+	jobs map[string]*registration // job ID or holder key → registration
 	run  *Run                     // current run
 	// checks holds job IDs queued by Recheck, checked whatever their decision.
 	checks map[string]struct{}
@@ -81,7 +82,8 @@ type Gate struct {
 	// never waits on registration work.
 	notifyMu sync.Mutex
 	notify   *subscription       // current run's dependency subscription
-	dirty    map[string]struct{} // job IDs whose decision may have changed
+	dirty    map[string]struct{} // job IDs and holder keys whose decision may have changed
+	holders  map[string]struct{} // registered holder keys; never job dependencies
 }
 
 type subscription struct {
@@ -94,6 +96,10 @@ type registration struct {
 	deadline  time.Time // zero while held; a dormant registration ends at it
 	installed bool
 	warned    ownership.Status // last uncoordinated answer reported at registration
+	// holder is the run whose process component holds the key, and wake its
+	// change notification; nil for a job.
+	holder *Run
+	wake   func()
 }
 
 // New returns a gate with its own consumer. The consumer opens no session
@@ -142,24 +148,39 @@ func newGate(cfg Config, consumer Consumer) *Gate {
 		wake:     make(chan struct{}, 1),
 		jobs:     make(map[string]*registration),
 		dirty:    make(map[string]struct{}),
+		holders:  make(map[string]struct{}),
 		checks:   make(map[string]struct{}),
 	}
 }
 
 // OnChange is the consumer's change callback. It never blocks: it wakes the
 // job's activation through the current run's dependency subscription and
-// queues the job for the worker.
+// queues the job or holder for the worker. It runs on the consumer's loop,
+// which also renews every lease, so a holder is woken by the worker instead.
 func (g *Gate) OnChange(key string) { g.onChange(key) }
 
 func (g *Gate) onChange(key string) {
 	g.notifyMu.Lock()
 	sub := g.notify
+	if _, holder := g.holders[key]; holder {
+		sub = nil
+	}
 	g.dirty[key] = struct{}{}
 	g.notifyMu.Unlock()
 	g.signal()
 	if sub != nil {
 		sub.notify(dependencyKind, key)
 	}
+}
+
+func (g *Gate) markHolder(key string, holder bool) {
+	g.notifyMu.Lock()
+	if holder {
+		g.holders[key] = struct{}{}
+	} else {
+		delete(g.holders, key)
+	}
+	g.notifyMu.Unlock()
 }
 
 // queueCheck queues the job's check for the worker, which submits it when
@@ -291,8 +312,7 @@ func (g *Gate) expire() {
 	now := g.now()
 	for id, r := range g.jobs {
 		if !r.deadline.IsZero() && !now.Before(r.deadline) {
-			delete(g.jobs, id)
-			g.consumer.Remove(id)
+			g.removeLocked(id)
 		}
 	}
 }
@@ -300,9 +320,11 @@ func (g *Gate) expire() {
 // drain checks every job whose decision may have changed, and every job
 // queued by Recheck. A job that does not collect is checked on its lane even
 // when no runtime is installed yet: an installation prepared before the
-// change may still apply. The worker writes no warnings: the consumer reports
-// each unit's uncoordinated answer. Its only line is a debug note for a check
-// that a stopping run rejects, written outside the gate mutex.
+// change may still apply. A holder of the current run is woken whatever its
+// decision; a holder carried from a previous run is not. The worker writes no
+// warnings: the consumer reports each unit's uncoordinated answer. Its only
+// line is a debug note for a check that a stopping run rejects, written
+// outside the gate mutex.
 func (g *Gate) drain(ctx context.Context) {
 	g.notifyMu.Lock()
 	dirty := g.dirty
@@ -312,9 +334,16 @@ func (g *Gate) drain(ctx context.Context) {
 	g.mu.Lock()
 	run := g.run
 	checks := slices.Collect(maps.Keys(g.checks))
+	var wakes []func()
 	for id := range dirty {
 		r := g.jobs[id]
 		if r == nil {
+			continue
+		}
+		if r.holder != nil {
+			if r.holder == run && r.wake != nil {
+				wakes = append(wakes, r.wake)
+			}
 			continue
 		}
 		decision, ok := g.consumer.Decision(id)
@@ -331,6 +360,9 @@ func (g *Gate) drain(ctx context.Context) {
 		checker = run.checker
 	}
 	g.mu.Unlock()
+	for _, wake := range wakes {
+		wake()
+	}
 	if checker == nil {
 		return
 	}

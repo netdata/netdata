@@ -12,6 +12,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/pipeline"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/internal/naming"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 
 	"github.com/gohugoio/hashstructure"
 	"gopkg.in/yaml.v2"
@@ -67,6 +68,32 @@ func (c sdConfig) UID() string {
 
 func (c sdConfig) SourceTypePriority() int {
 	return confgroup.SourceTypePriority(c.SourceType())
+}
+
+// ownershipUnit returns the ownership unit of a pipeline shared by its "ha"
+// option. ok is false when the pipeline is not shared. The unit is
+// job:<plugin>:sd.<discoverer type>:<name> unless the option names it, so
+// Agents share a pipeline by its name. Collector module names contain no
+// dot, so no collector job resolves to the same unit.
+func (c sdConfig) ownershipUnit(plugin string) (unit ownershipunit.Unit, ok bool, err error) {
+	raw := c[ownershipunit.OptionKey]
+	if raw == nil {
+		return ownershipunit.Unit{}, false, nil
+	}
+	data, err := json.Marshal(raw)
+	if err != nil {
+		return ownershipunit.Unit{}, false, err
+	}
+	var opt ownershipunit.Option
+	if err := json.Unmarshal(data, &opt); err != nil {
+		return ownershipunit.Unit{}, false, fmt.Errorf("%s: %w", ownershipunit.OptionKey, err)
+	}
+	return ownershipunit.Resolve(ownershipunit.Job{
+		Plugin: plugin,
+		Module: "sd." + c.DiscovererType(),
+		Name:   c.Name(),
+		Option: &opt,
+	}, nil)
 }
 
 // ToPipelineConfig converts sdConfig to pipeline.Config for actually running the pipeline.

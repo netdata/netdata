@@ -273,6 +273,7 @@ func newRunGeneration(
 	if config.Jobs.Ownership != nil {
 		ownershipRun = config.Jobs.Ownership.NewRun()
 		ownership = ownershipRun
+		config.Discovery.BuildContext.Ownership = ownershipRun
 		if config.Jobs.wrapOwnership != nil {
 			ownership = config.Jobs.wrapOwnership(ownership)
 		}

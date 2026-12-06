@@ -102,6 +102,11 @@ process. Without carry-over the active member would start `pending` and stop its
 A collection plugin reports every coordinated target as a unit (`pkg/ownership`): an identifier, the group, its job
 and the node its jobs report into. This member's answer for a unit decides whether the plugin collects it here.
 
+A shared go.d service discovery pipeline is a unit too
+([shared pipelines](../agent/jobmgr/ARCHITECTURE.md#shared-pipelines)): only the member that collects it runs the
+pipeline and has its discovered jobs. Members that cannot see each other each run it, and both discover the same
+jobs, as both collect any unit nobody else is seen to own.
+
 ### Endpoint
 
 - One `collection-ownership` endpoint (netipc, `COLLECTION_OWNERSHIP`) per process, in the Agent's run directory: a

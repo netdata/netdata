@@ -101,7 +101,7 @@ func (h *Handler[C]) Prepare(fn Function) (PreparedCommand, error) {
 		}
 	case CommandEnable:
 		switch expected.Status {
-		case StatusAccepted, StatusDisabled, StatusFailed, StatusRunning:
+		case StatusAccepted, StatusDisabled, StatusFailed, StatusRunning, StatusStandby:
 		default:
 			return reject(405, fmt.Sprintf("enabling is not allowed in '%s' state.", expected.Status))
 		}
@@ -165,6 +165,10 @@ func (h *Handler[C]) Prepare(fn Function) (PreparedCommand, error) {
 		case CommandEnable:
 			if expected.Status == StatusRunning {
 				return h.statusResult(fn, expected.Cfg, StatusRunning, 200), nil
+			}
+			if expected.Status == StatusStandby {
+				// Enabled already: another Agent runs it.
+				return h.statusResult(fn, expected.Cfg, StatusStandby, 202), nil
 			}
 			if expected.Status == StatusAccepted && expected.Enabled {
 				return h.statusResult(fn, expected.Cfg, StatusAccepted, 202), nil

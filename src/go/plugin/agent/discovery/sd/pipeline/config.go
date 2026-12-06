@@ -10,6 +10,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/model"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 )
 
 type Config struct {
@@ -20,6 +21,10 @@ type Config struct {
 	Disabled               bool   `yaml:"disabled,omitempty" json:"disabled,omitempty"`
 	Name                   string `yaml:"name" json:"name"`
 	TrustDiscoveredTargets bool   `yaml:"trust_discovered_targets,omitempty" json:"trust_discovered_targets,omitempty"`
+
+	// HA shares the pipeline between the Agents of a high availability
+	// group: it runs only on the Agent that collects its ownership unit.
+	HA *ownershipunit.Option `yaml:"ha,omitempty" json:"ha,omitempty"`
 
 	// Canonical format: discoverer: { <type>: <config> }
 	Discoverer DiscovererPayload `yaml:"discoverer,omitempty" json:"discoverer"`
@@ -306,11 +311,12 @@ func mergeJSONArrays(aRaw, bRaw json.RawMessage) (json.RawMessage, error) {
 // It only marshals the canonical format, not legacy fields.
 func (c Config) MarshalYAML() (any, error) {
 	type output struct {
-		Disabled               bool                `yaml:"disabled,omitempty"`
-		Name                   string              `yaml:"name,omitempty"`
-		Discoverer             DiscovererPayload   `yaml:"discoverer,omitempty"`
-		Services               []ServiceRuleConfig `yaml:"services,omitempty"`
-		TrustDiscoveredTargets bool                `yaml:"trust_discovered_targets,omitempty"`
+		Disabled               bool                  `yaml:"disabled,omitempty"`
+		Name                   string                `yaml:"name,omitempty"`
+		Discoverer             DiscovererPayload     `yaml:"discoverer,omitempty"`
+		Services               []ServiceRuleConfig   `yaml:"services,omitempty"`
+		TrustDiscoveredTargets bool                  `yaml:"trust_discovered_targets,omitempty"`
+		HA                     *ownershipunit.Option `yaml:"ha,omitempty"`
 	}
 	return output{
 		Disabled:               c.Disabled,
@@ -318,6 +324,7 @@ func (c Config) MarshalYAML() (any, error) {
 		Discoverer:             c.Discoverer,
 		Services:               c.Services,
 		TrustDiscoveredTargets: c.TrustDiscoveredTargets,
+		HA:                     c.HA,
 	}, nil
 }
 
@@ -364,6 +371,9 @@ func ValidateConfig(cfg Config) error {
 	}
 	if err := validateServicesConfig(cfg.Services); err != nil {
 		return fmt.Errorf("services rules: %v", err)
+	}
+	if err := cfg.HA.Validate(); err != nil {
+		return err
 	}
 	return nil
 }

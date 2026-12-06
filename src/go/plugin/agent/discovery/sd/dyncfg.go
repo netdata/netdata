@@ -133,7 +133,7 @@ func (p *sdPreparedActivation) Accept() (func(), error) {
 }
 func (p *sdPreparedActivation) Dispose() { p.pipeline = nil }
 
-func (cb *sdCallbacks) Stop(cfg sdConfig) { cb.sd.mgr.Stop(cfg.PipelineKey()) }
+func (cb *sdCallbacks) Stop(cfg sdConfig) { cb.sd.mgr.StopConfig(cfg) }
 
 func (cb *sdCallbacks) OnStatusChange(_ *dyncfg.Entry[sdConfig], _ dyncfg.Status, _ dyncfg.Function) {
 }

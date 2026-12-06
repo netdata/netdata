@@ -71,6 +71,13 @@ func parseDyncfgPayloadContent(payload []byte, discovererType, name string, conf
 		)
 	}
 
+	if err := cfg.HA.Validate(); err != nil {
+		return pipeline.Config{}, dyncfg.NewPublicError(
+			"high availability option is invalid",
+			err,
+		)
+	}
+
 	if validate {
 		// Perform full semantic validation (name, discoverer, services rules)
 		if err := pipeline.ValidateConfig(cfg); err != nil {
