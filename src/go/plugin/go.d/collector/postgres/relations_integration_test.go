@@ -34,20 +34,20 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 	dropTestDatabase(ctx, t, db, "netdata_top_secondary")
 	_, err = db.Exec(`DROP TABLE IF EXISTS a,b,c`)
 	require.NoError(t, err)
-	_, err = db.Exec(`CREATE DATABASE netdata_top_secondary`)
+	// The secondary database gets its tables from a template, so no session uses it before the first collection.
+	// Before PostgreSQL 15 its stats_reset then stays NULL until the statistics collector first records activity in
+	// it, and the timestamp the second collection reads must not count as a statistics reset.
+	dropTestDatabase(ctx, t, db, "netdata_top_template")
+	_, err = db.Exec(`CREATE DATABASE netdata_top_template`)
 	require.NoError(t, err)
-	seed, err := c.openSecondaryConnection("netdata_top_secondary")
+	seed, err := c.openSecondaryConnection("netdata_top_template")
 	require.NoError(t, err)
 	_, err = seed.Exec(`CREATE TABLE a(id int PRIMARY KEY); CREATE TABLE b(id int PRIMARY KEY); CREATE TABLE c(id int PRIMARY KEY)`)
 	_ = seed.Close()
 	require.NoError(t, err)
-	// Before PostgreSQL 15 a backend reuses a statistics file up to 500 ms old, which can predate the new database: the
-	// first collection would read no statistics reset time for it and the second a reset, which discards the baseline.
-	require.Eventually(t, func() bool {
-		var commits int64
-		err := db.QueryRow(`SELECT xact_commit FROM pg_stat_database WHERE datname = 'netdata_top_secondary'`).Scan(&commits)
-		return err == nil && commits > 0
-	}, 10*time.Second, 100*time.Millisecond)
+	_, err = db.Exec(`CREATE DATABASE netdata_top_secondary TEMPLATE netdata_top_template`)
+	require.NoError(t, err)
+	dropTestDatabase(ctx, t, db, "netdata_top_template")
 	_, err = db.Exec(`CREATE TABLE a(id int PRIMARY KEY, value text); CREATE TABLE b(id int PRIMARY KEY, value text); CREATE TABLE c(id int PRIMARY KEY, value text); INSERT INTO a SELECT n, repeat('x',100) FROM generate_series(1,1000) n; ANALYZE a`)
 	require.NoError(t, err)
 	if os.Getenv("NETDATA_POSTGRES_QUERY_PLAN_DIR") != "" {

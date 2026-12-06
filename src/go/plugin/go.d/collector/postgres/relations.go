@@ -98,23 +98,37 @@ func (c *Collector) refreshRelations(now time.Time) {
 				continue
 			}
 			// Only table activity carries the database statistics reset time; a reset invalidates table derivatives.
-			if !surface.indexes && !s.observed.IsZero() && s.reset != reset {
+			statsReset := !s.observed.IsZero() && statsWereReset(s.reset, reset, c.server.version)
+			if statsReset {
 				for _, m := range c.mx.tables {
 					if m.owner == db {
 						m.sampled, m.ioSampled = false, false
 					}
 				}
 			}
-			s.choose(rows, reset, now, surface.limit, surface.indexes)
+			s.choose(rows, statsReset, now, surface.limit, surface.indexes)
+			s.reset = reset
 			c.retireUnselected(db, surface.indexes)
 		}
 	})
 }
 
-// choose ranks tables by recent row activity, a rate that needs two observations, and indexes by size.
-// A selected object keeps its place unless another scores more than relationRetainFactor times higher;
-// a selected table also keeps it against tables below relationIdleRowsPerSecond.
-func (s *relationSelection) choose(rows map[uint32]relationActivity, reset string, now time.Time, limit int64, indexes bool) {
+// statsWereReset reports whether a database's statistics were reset between two reads of its stats_reset ("" for
+// NULL). Before PostgreSQL 15 stats_reset is NULL until the statistics collector first records activity in the
+// database; that first timestamp starts the counters from zero rather than resetting them. From PostgreSQL 15 on
+// stats_reset stays NULL until the first pg_stat_reset().
+func statsWereReset(prev, cur string, version int) bool {
+	if prev == cur {
+		return false
+	}
+	firstEntry := prev == "" && version < pgVersion15
+	return !firstEntry
+}
+
+// choose ranks tables by recent row activity, a rate that needs two observations with no statistics reset between
+// them, and indexes by size. A selected object keeps its place unless another scores more than relationRetainFactor
+// times higher; a selected table also keeps it against tables below relationIdleRowsPerSecond.
+func (s *relationSelection) choose(rows map[uint32]relationActivity, statsReset bool, now time.Time, limit int64, indexes bool) {
 	type scored struct {
 		relationActivity
 		score    float64
@@ -127,7 +141,7 @@ func (s *relationSelection) choose(rows map[uint32]relationActivity, reset strin
 		if indexes {
 			item.score = float64(row.size)
 		} else {
-			item.score = s.activityRate(oid, row, reset, seconds)
+			item.score = s.activityRate(oid, row, statsReset, seconds)
 		}
 		if selected, ok := s.selected[oid]; ok && sameRelation(selected, row) {
 			item.retained = true
@@ -169,13 +183,13 @@ func (s *relationSelection) choose(rows map[uint32]relationActivity, reset strin
 	if !indexes {
 		s.previous = rows
 	}
-	s.selected, s.reset, s.observed = selected, reset, now
+	s.selected, s.observed = selected, now
 }
 
 // activityRate is the summed row-counter rate since the previous observation, or 0 without a valid baseline.
-func (s *relationSelection) activityRate(oid uint32, row relationActivity, reset string, seconds float64) float64 {
+func (s *relationSelection) activityRate(oid uint32, row relationActivity, statsReset bool, seconds float64) float64 {
 	old, ok := s.previous[oid]
-	if !ok || !sameRelation(old, row) || reset != s.reset || seconds <= 0 {
+	if !ok || !sameRelation(old, row) || statsReset || seconds <= 0 {
 		return 0
 	}
 	var delta float64
