@@ -9,6 +9,154 @@ void mallocz_register_out_of_memory_cb(out_of_memory_cb cb) {
 
 static __thread bool out_of_memory_running = false;
 
+// ----------------------------------------------------------------------------
+// The limits that make an allocation fail while RAM is still available:
+// the commit limit (strict overcommit), RLIMIT_AS and RLIMIT_DATA.
+// This runs after an allocation failed: stack buffers only.
+
+// reserved values: a parsed or converted value is always below both
+#define OOM_KIB_UNKNOWN   UINT64_MAX
+#define OOM_KIB_UNLIMITED (UINT64_MAX - 1)
+
+typedef struct {
+    int overcommit;                 // vm.overcommit_memory, -1 when unknown
+    uint64_t committed_kib;
+    uint64_t commit_limit_kib;
+    uint64_t vm_size_kib;           // unknown on Windows: its process sampler has no virtual size
+    uint64_t vm_data_kib;           // read (Linux) and printed only when RLIMIT_DATA is finite
+    uint64_t rlimit_as_kib;
+    uint64_t rlimit_data_kib;
+} OOM_MEMORY_LIMITS;
+
+// Find "<key>: <digits> kB\n" at the start of a line of /proc/meminfo or /proc/<pid>/status.
+// A line cut short by the read, another unit, or a value that does not fit is rejected.
+static bool oom_proc_kib(const char *text, const char *key, uint64_t *kib) {
+    size_t key_len = strlen(key);
+
+    const char *s = text;
+    while(s && *s) {
+        if(strncmp(s, key, key_len) == 0 && s[key_len] == ':') {
+            s += key_len + 1;
+            while(*s == ' ' || *s == '\t')
+                s++;
+
+            if(*s < '0' || *s > '9')
+                return false;
+
+            uint64_t v = 0;
+            for(; *s >= '0' && *s <= '9'; s++) {
+                uint64_t digit = (uint64_t)(*s - '0');
+                if(v > (OOM_KIB_UNLIMITED - 1 - digit) / 10)
+                    return false;
+                v = v * 10 + digit;
+            }
+
+            if(strncmp(s, " kB\n", 4) != 0)
+                return false;
+
+            *kib = v;
+            return true;
+        }
+
+        s = strchr(s, '\n');
+        if(s)
+            s++;
+    }
+
+    return false;
+}
+
+#if defined(HAVE_SYS_RESOURCE_H) && !defined(OS_WINDOWS)
+static uint64_t oom_rlimit_kib(int resource) {
+    struct rlimit rl;
+    if(getrlimit(resource, &rl) != 0)
+        return OOM_KIB_UNKNOWN;
+
+    if(rl.rlim_cur == RLIM_INFINITY)
+        return OOM_KIB_UNLIMITED;
+
+    return (uint64_t)rl.rlim_cur / 1024;
+}
+#endif
+
+static void oom_memory_limits_read(OOM_MEMORY_LIMITS *ml, uint64_t vm_size_bytes) {
+    *ml = (OOM_MEMORY_LIMITS){
+        .overcommit = -1,
+        .committed_kib = OOM_KIB_UNKNOWN,
+        .commit_limit_kib = OOM_KIB_UNKNOWN,
+        .vm_size_kib = vm_size_bytes ? vm_size_bytes / 1024 : OOM_KIB_UNKNOWN,
+        .vm_data_kib = OOM_KIB_UNKNOWN,
+        .rlimit_as_kib = OOM_KIB_UNKNOWN,
+        .rlimit_data_kib = OOM_KIB_UNKNOWN,
+    };
+
+#if defined(HAVE_SYS_RESOURCE_H) && !defined(OS_WINDOWS)
+    ml->rlimit_as_kib = oom_rlimit_kib(RLIMIT_AS);
+    ml->rlimit_data_kib = oom_rlimit_kib(RLIMIT_DATA);
+#endif
+
+#if defined(OS_LINUX)
+    char buf[4096 + 1];
+
+    if(read_txt_file("/proc/sys/vm/overcommit_memory", buf, sizeof(buf)) == 0 &&
+        buf[0] >= '0' && buf[0] <= '2' && buf[1] == '\n')
+        ml->overcommit = buf[0] - '0';
+
+    if(read_txt_file("/proc/meminfo", buf, sizeof(buf)) == 0) {
+        if(!oom_proc_kib(buf, "Committed_AS", &ml->committed_kib))
+            ml->committed_kib = OOM_KIB_UNKNOWN;
+        if(!oom_proc_kib(buf, "CommitLimit", &ml->commit_limit_kib))
+            ml->commit_limit_kib = OOM_KIB_UNKNOWN;
+    }
+
+    // RLIMIT_DATA is checked against VmData, not VmSize
+    if(ml->rlimit_data_kib != OOM_KIB_UNLIMITED && ml->rlimit_data_kib != OOM_KIB_UNKNOWN &&
+        read_txt_file("/proc/self/status", buf, sizeof(buf)) == 0 &&
+        !oom_proc_kib(buf, "VmData", &ml->vm_data_kib))
+        ml->vm_data_kib = OOM_KIB_UNKNOWN;
+#endif
+}
+
+static const char *oom_kib_str(char *dst, size_t size, uint64_t kib) {
+    if(kib == OOM_KIB_UNKNOWN)
+        return "?";
+
+    if(kib == OOM_KIB_UNLIMITED)
+        return "unlimited";
+
+    snprintfz(dst, size, "%" PRIu64 "KiB", kib);
+    return dst;
+}
+
+static void oom_memory_limits_snprintf(char *dst, size_t size, const OOM_MEMORY_LIMITS *ml) {
+    char overcommit[16], committed[32], commit_limit[32], vm_size[32], as[32], data[32], vm_data[32];
+
+    if(ml->overcommit < 0)
+        snprintfz(overcommit, sizeof(overcommit), "?");
+    else
+        snprintfz(overcommit, sizeof(overcommit), "%d", ml->overcommit);
+
+    int n = snprintfz(dst, size,
+                      "overcommit=%s commit=%s/%s VmSize=%s RLIMIT_AS=%s RLIMIT_DATA=%s",
+                      overcommit,
+                      oom_kib_str(committed, sizeof(committed), ml->committed_kib),
+                      oom_kib_str(commit_limit, sizeof(commit_limit), ml->commit_limit_kib),
+                      oom_kib_str(vm_size, sizeof(vm_size), ml->vm_size_kib),
+                      oom_kib_str(as, sizeof(as), ml->rlimit_as_kib),
+                      oom_kib_str(data, sizeof(data), ml->rlimit_data_kib));
+
+    bool data_limited = ml->rlimit_data_kib != OOM_KIB_UNLIMITED && ml->rlimit_data_kib != OOM_KIB_UNKNOWN;
+    if(data_limited && n > 0 && (size_t)n < size)
+        snprintfz(dst + n, size - n, " VmData=%s", oom_kib_str(vm_data, sizeof(vm_data), ml->vm_data_kib));
+}
+
+#define OOM_MESSAGE_FORMAT                                          \
+    "Out of memory on %s(%zu bytes)!\n"                             \
+    "System memory available: %s, while our max RSS usage is: %s\n" \
+    "O/S mmap limit: %llu, while our mmap count is: %zu\n"          \
+    "Memory limits: %s\n"                                           \
+    "Additional details: %s"
+
 NEVER_INLINE_COLD NORETURN
 void out_of_memory(const char *call, size_t size, const char *details) {
     int errno_saved = errno;
@@ -38,19 +186,105 @@ void out_of_memory(const char *call, size_t size, const char *details) {
     size_snprintf(mem_available, sizeof(mem_available), sm.ram_available_bytes, "B", false);
     size_snprintf(rss_used, sizeof(rss_used), max_rss, "B", false);
 
-    // may read /proc and change errno, so call it before restoring errno
+    // these read /proc and may change errno, so call them before restoring errno
     unsigned long long mmap_limit = os_mmap_limit();
 
+    OOM_MEMORY_LIMITS ml;
+#if defined(OS_WINDOWS)
+    oom_memory_limits_read(&ml, 0);
+#else
+    oom_memory_limits_read(&ml, OS_PROCESS_MEMORY_OK(proc_mem) ? proc_mem.virtual_size : 0);
+#endif
+    char limits[256];
+    oom_memory_limits_snprintf(limits, sizeof(limits), &ml);
+
     errno = errno_saved;
-    fatal("Out of memory on %s(%zu bytes)!\n"
-          "System memory available: %s, while our max RSS usage is: %s\n"
-          "O/S mmap limit: %llu, while our mmap count is: %zu\n"
-          "Additional details: %s",
+    fatal(OOM_MESSAGE_FORMAT,
           call, size,
           mem_available, rss_used,
           mmap_limit, __atomic_load_n(&nd_mmap_count, __ATOMIC_RELAXED),
+          limits,
           details ? details : "none");
 }
+
+// ----------------------------------------------------------------------------
+// unit test of the memory limits line of the out of memory message
+
+#define OOM_CHECK(cond, what) do {                                         \
+        if(!(cond)) { errors++; fprintf(stderr, "  FAILED: %s\n", what); } \
+        else fprintf(stderr, "  OK: %s\n", what);                          \
+    } while(0)
+
+int mallocz_out_of_memory_unittest(void) {
+    int errors = 0;
+    fprintf(stderr, "\nTesting the out of memory message...\n");
+
+    const char *meminfo =
+        "MemTotal:        4009864 kB\n"
+        "CommitLimit:     2004932 kB\n"
+        "Committed_AS:    1985692 kB\n";
+
+    uint64_t kib = 0;
+    OOM_CHECK(oom_proc_kib(meminfo, "CommitLimit", &kib) && kib == 2004932, "CommitLimit is parsed");
+    OOM_CHECK(oom_proc_kib(meminfo, "Committed_AS", &kib) && kib == 1985692, "Committed_AS is parsed");
+    OOM_CHECK(!oom_proc_kib(meminfo, "Commit", &kib), "a key prefix does not match");
+    OOM_CHECK(!oom_proc_kib(meminfo, "VmData", &kib), "a missing key is not found");
+    OOM_CHECK(!oom_proc_kib("CommitLimit:     2004932", "CommitLimit", &kib), "a line cut by the read is rejected");
+    OOM_CHECK(!oom_proc_kib("CommitLimit:     2004932 MB\n", "CommitLimit", &kib), "another unit is rejected");
+    OOM_CHECK(!oom_proc_kib("CommitLimit: x kB\n", "CommitLimit", &kib), "a value without digits is rejected");
+    OOM_CHECK(!oom_proc_kib("CommitLimit:     2004932 kB", "CommitLimit", &kib), "a unit without its newline is rejected");
+    OOM_CHECK(oom_proc_kib("CommitLimit: 18446744073709551613 kB\n", "CommitLimit", &kib) && kib == UINT64_MAX - 2,
+              "the largest value below the reserved ones is parsed");
+    OOM_CHECK(!oom_proc_kib("CommitLimit: 18446744073709551614 kB\n", "CommitLimit", &kib), "the unlimited value is rejected");
+    OOM_CHECK(!oom_proc_kib("CommitLimit: 18446744073709551615 kB\n", "CommitLimit", &kib), "the unknown value is rejected");
+    OOM_CHECK(!oom_proc_kib("CommitLimit: 18446744073709551616 kB\n", "CommitLimit", &kib), "overflow is rejected");
+    OOM_CHECK(oom_proc_kib("Name:\tnetdata\nVmData:\t  123456 kB\n", "VmData", &kib) && kib == 123456,
+              "a /proc/self/status line is parsed");
+
+    char line[256];
+    OOM_MEMORY_LIMITS ml = {
+        .overcommit = 2, .committed_kib = 1985692, .commit_limit_kib = 2004932, .vm_size_kib = 589200,
+        .vm_data_kib = OOM_KIB_UNKNOWN, .rlimit_as_kib = OOM_KIB_UNLIMITED, .rlimit_data_kib = OOM_KIB_UNLIMITED,
+    };
+    oom_memory_limits_snprintf(line, sizeof(line), &ml);
+    OOM_CHECK(strcmp(line, "overcommit=2 commit=1985692KiB/2004932KiB VmSize=589200KiB "
+                           "RLIMIT_AS=unlimited RLIMIT_DATA=unlimited") == 0, "the strict overcommit line");
+
+    ml = (OOM_MEMORY_LIMITS){
+        .overcommit = -1, .committed_kib = OOM_KIB_UNKNOWN, .commit_limit_kib = OOM_KIB_UNKNOWN,
+        .vm_size_kib = OOM_KIB_UNKNOWN, .vm_data_kib = 1048000, .rlimit_as_kib = 1572864, .rlimit_data_kib = 1048576,
+    };
+    oom_memory_limits_snprintf(line, sizeof(line), &ml);
+    OOM_CHECK(strcmp(line, "overcommit=? commit=?/? VmSize=? RLIMIT_AS=1572864KiB RLIMIT_DATA=1048576KiB "
+                           "VmData=1048000KiB") == 0, "unknown values and finite rlimits");
+
+    ml.vm_data_kib = OOM_KIB_UNKNOWN;
+    oom_memory_limits_snprintf(line, sizeof(line), &ml);
+    OOM_CHECK(strcmp(line, "overcommit=? commit=?/? VmSize=? RLIMIT_AS=1572864KiB RLIMIT_DATA=1048576KiB "
+                           "VmData=?") == 0, "a finite RLIMIT_DATA without VmData shows it unknown");
+
+    // the daemon status file keeps 511 bytes of the message (fatal.message[512] in src/daemon/status-file.h):
+    // with the widest values, everything before the details must fit; long details are cut there (the log has them)
+    ml = (OOM_MEMORY_LIMITS){
+        .overcommit = 2, .committed_kib = OOM_KIB_UNLIMITED - 1, .commit_limit_kib = OOM_KIB_UNLIMITED - 1,
+        .vm_size_kib = OOM_KIB_UNLIMITED - 1, .vm_data_kib = OOM_KIB_UNLIMITED - 1,
+        .rlimit_as_kib = OOM_KIB_UNLIMITED - 1, .rlimit_data_kib = OOM_KIB_UNLIMITED - 1,
+    };
+    oom_memory_limits_snprintf(line, sizeof(line), &ml);
+    OOM_CHECK(strstr(line, " VmData=18446744073709551613KiB") != NULL, "the widest line is not truncated");
+
+    char msg[1024];
+    snprintfz(msg, sizeof(msg), OOM_MESSAGE_FORMAT,
+              "aral_create_page___no_lock_needed", (size_t)SIZE_MAX, "1023.99GiB", "1023.99GiB",
+              (unsigned long long)UINT64_MAX, (size_t)SIZE_MAX, line, "");
+    fprintf(stderr, "  the widest message without details is %zu bytes\n", strlen(msg));
+    OOM_CHECK(strlen(msg) <= 511, "the widest message without details fits the status file");
+
+    fprintf(stderr, "OUT OF MEMORY MESSAGE: %s\n", errors ? "FAILED" : "OK");
+    return errors;
+}
+
+#undef OOM_CHECK
 
 // ----------------------------------------------------------------------------
 // memory allocation functions that handle failures
@@ -749,8 +983,11 @@ ALWAYS_INLINE
 int posix_memalignz(void **memptr, size_t alignment, size_t size) {
     workers_memory_call(WORKERS_MEMORY_CALL_LIBC_POSIX_MEMALIGN);
     int rc = posix_memalign(memptr, alignment, size);
-    if(unlikely(rc))
+    if(unlikely(rc)) {
+        // posix_memalign() returns the error, it does not set errno
+        errno = rc;
         out_of_memory(__FUNCTION__, size, NULL);
+    }
 
     return rc;
 }
