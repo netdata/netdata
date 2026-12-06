@@ -41,13 +41,26 @@ On startup, Netdata determines the Machine GUID:
 
 The Machine GUID is also stored in status files for crash recovery:
 
-| Location                                 | Purpose        |
-|------------------------------------------|----------------|
-| `/var/lib/netdata/status-netdata.json`   | Primary backup |
-| `/var/cache/netdata/status-netdata.json` | Fallback 1     |
-| `/tmp/status-netdata.json`               | Fallback 2     |
-| `/run/status-netdata.json`               | Fallback 3     |
-| `/var/run/status-netdata.json`           | Fallback 4     |
+| Location                                 | Purpose                                               |
+|------------------------------------------|-------------------------------------------------------|
+| `/var/lib/netdata/status-netdata.json`   | Primary backup                                        |
+| `/var/cache/netdata/status-netdata.json` | Fallback, used when the primary cannot be written     |
+| `/tmp/status-netdata.json`               | Last resort (Linux), used when neither can be written |
+
+The Agent reads the newest of these copies. Other users can create files in `/tmp`, so the Agent uses a copy there
+only if no other user can have written it:
+
+- `/tmp` is a root-owned directory, writable by everyone with the sticky bit set, on tmpfs, ext2/3/4, XFS or Btrfs;
+- the file is owned by root or by the user the Agent runs as, has no group or other permissions (mode `0600`), and
+  has no other hard link.
+
+Another Netdata installation running as the same user on the same host uses the same `/tmp` copy.
+
+The Agent writes its `/tmp` copy with these properties. Once the `lib` or `cache` directory can be written again, it
+tries to empty its `/tmp` copy after the next save there (it does not delete it). Older Agent versions also used `/run`,
+`/var/run` and the working directory, and wrote `/tmp` copies with mode `0664`; those copies are no longer read.
+Leftover copies can contain the Machine GUID and crash details: after checking which installation created them,
+remove them, especially before downgrading.
 
 :::note
 
@@ -57,8 +70,6 @@ On Windows, the status file lives under the install directory (`C:\Program Files
 
 - Primary: `C:\Program Files\Netdata\var\lib\netdata\status-netdata.json`
 - Fallback: `C:\Program Files\Netdata\var\cache\netdata\status-netdata.json`
-
-The same additional fallback locations used on Linux (`/tmp`, `/run`, `/var/run`) also apply on Windows builds, but they resolve through the runtime's own path translation rather than a fixed path under the install directory. If duplicate identities persist after cleaning the two locations above, check those locations too.
 
 :::
 
