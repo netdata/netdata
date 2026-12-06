@@ -77,12 +77,20 @@ netdata was using).
 Use `AE_FATAL_ERRNO` as a clue, not a verdict. With `ENOMEM`,
 plenty of free memory and a small netdata RSS point to a limit
 rather than RAM: check the requested size and the commit and
-process limits below (Linux also returns `ENOMEM` at
-`vm.max_map_count`). Another errno, such as `EACCES`, points away
-from memory. A file-backed ARAL page whose file cannot be opened,
-sized or mapped also reports `out of memory`, with the path in
-`Additional details`; its errno can be overwritten by logging or
-cleanup, so read the Agent's preceding log lines for that path.
+process limits below. Those two fields come from the saved status
+snapshot (possibly refreshed during the fatal shutdown), not from
+the moment of failure; RSS is the peak, and an unavailable memory
+sample reads as 100% free. Another errno, such as `EACCES`, points
+away from memory.
+A file-backed ARAL page whose file cannot be opened, sized or
+mapped also reports `out of memory`, with the path in
+`Additional details`. The event keeps 511 message bytes, so the
+path can be cut short or missing; the Agent's own fatal log line
+has all of it. Open and sizing failures log an error naming the
+path first, which usually leaves errno at zero, so
+`AE_FATAL_ERRNO` is empty there (agents with PR #24642; older
+ones may show a stale errno). A failed `mmap()` logs nothing
+before the fatal and usually keeps its errno.
 On agents that have it, the
 `Memory limits:` line in `AE_FATAL_MESSAGE` can help identify
 commit or process limits:
