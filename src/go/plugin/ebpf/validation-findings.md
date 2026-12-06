@@ -304,6 +304,23 @@ The next publication arrived after 5.999 s and 6.000 s in the normal trials and 
 
 The regression checks distinct IPv4 and IPv6 counts at the exact expiry boundary, after a fresh publication with equal counts, when a PID joins after expiry, and when the socket interval falls back to the cgroup interval. Shared memory v6 timestamps the merged publication. Another module republishing a cached socket row can still extend its apparent lifetime. [Cgroup socket regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c)
 
+### Cgroup TCP and UDP call rates after a delayed publication
+
+On Debian 13 amd64 (Linux 6.12.111), master `38e53cd8d3` counted each TCP and UDP send and receive delta once in both normal trials and twice in both delayed trials. One worker exchanged data over persistent IPv4 loopback sockets with a peer outside its cgroup. In every trial the worker made 60 TCP sends, 96 TCP reads, 132 UDP sends and 168 UDP receives, then went idle. Both endpoints verified the byte counts and payload digests in each direction. The TCP receive chart counts process-owned calls to `tcp_cleanup_rbuf`. The 96 reads produced between 109 and 144 such calls per trial. [TCP receive probe](https://github.com/netdata/netdata/blob/38e53cd8d3699dbf47c57531038c7c06a6c04ab4/src/go/plugin/ebpf/bpf/socket.bpf.c#L278-L293)
+
+Each cell below shows the worker’s **kernel delta → stored chart total**, in calls. All sixteen kernel deltas matched the corresponding fields in the published PID row.
+
+| Trial | Gap to next publication | TCP send | TCP receive cleanup | UDP send | UDP receive |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Normal 1 | 6.000060 s | 60 → 60 | 109 → 109 | 132 → 132 | 168 → 168 |
+| Delayed 1 | 11.654074 s | 60 → 120 | 125 → 250 | 132 → 264 | 168 → 336 |
+| Delayed 2 | 11.653500 s | 60 → 120 | 144 → 288 | 132 → 264 | 168 → 336 |
+| Normal 2 | 6.000518 s | 60 → 60 | 114 → 114 | 132 → 132 | 168 → 168 |
+
+The socket collector was the sole publisher. It published a six-second row after each burst. In the delayed trials we paused the writer through its next deadline. On polls 7–12 the published row and timestamp stayed fixed, the endpoints were idle, and the worker’s kernel counters stayed fixed. All four charts continued to report the previous rate until the first poll after the replacement publication. Each chart had six positive one-second samples in the normal trials and twelve in the delayed trials, followed by zero. The reader sums the same four deltas on every cgroup poll and divides each by the socket interval. [PID row construction](https://github.com/netdata/netdata/blob/38e53cd8d3699dbf47c57531038c7c06a6c04ab4/src/go/plugin/ebpf/collector/socket/pids.go#L50-L58) · [Cgroup socket aggregation](https://github.com/netdata/netdata/blob/38e53cd8d3699dbf47c57531038c7c06a6c04ab4/src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c#L35-L49)
+
+Totals from the raw chart inputs matched the table exactly. Summing the one-second rates returned by the tier-0 API gave 109.00002 and 249.99996 TCP receive calls in the first two trials, shown rounded to whole calls above. The other fourteen stored totals were exact.
+
 ## Recovery, framing and configuration
 
 | Check | Workload and independent reference | Finding |
