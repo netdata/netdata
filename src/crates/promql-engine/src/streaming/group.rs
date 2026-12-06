@@ -12,7 +12,7 @@ use crate::{
 };
 
 struct RawSelector {
-    span: SelectorSpan,
+    widest_ms: i64,
     seed: Option<ProjectedSeed<ValueParts>>,
 }
 
@@ -212,7 +212,7 @@ impl MemberInput for RawSelector {
         _account: &QueryAccounting,
     ) -> (Self, Self::State<'a>) {
         let raw = Self {
-            span: series.native_selector_span(),
+            widest_ms: series.native_selector_span().widest_ms,
             seed: None,
         };
         let _ = (series.label_count() > 0).then(|| series.label(0).name);
@@ -495,13 +495,24 @@ impl Plan {
                     .filter(|tick| *tick <= time)
                     .ok_or(StorageError::Invalid("invalid raw selector drain schedule"))?,
             };
-            let (span, seed) = (member.input.span, member.input.seed.take());
+            let widest_ms = member.input.widest_ms;
+            let seed = member.input.seed.take().map(|seed| {
+                (
+                    member
+                        .through
+                        .expect("raw selector seed requires a completed tick"),
+                    seed,
+                )
+            });
             let window = crate::instant_select::InstantWindow::for_selector(
                 tick,
                 tick,
                 self.schedule.step_ms,
                 self.schedule.width,
-                span,
+                SelectorSpan {
+                    first_ms: 0,
+                    widest_ms,
+                },
                 TimeBounds {
                     start_ms: reader.bounds().start_ms,
                     end_ms: tick,
@@ -974,7 +985,17 @@ mod layout_tests {
         assert_eq!(std::mem::size_of::<WindowInput>(), 176);
         assert_eq!(std::mem::size_of::<FloatPending>(), 72);
         assert_eq!(std::mem::size_of::<WindowState<'static>>(), 88);
-        assert_eq!(std::mem::size_of::<Member<'static, RawSelector>>(), 160);
+        assert_eq!(std::mem::size_of::<RawSelector>(), 80);
+        assert_eq!(std::mem::size_of::<ProjectedSeed<ValueParts>>(), 72);
+        assert_eq!(
+            std::mem::size_of::<Option<ProjectedSeed<ValueParts>>>(),
+            std::mem::size_of::<ProjectedSeed<ValueParts>>()
+        );
+        assert_eq!(
+            std::mem::size_of::<crate::instant_select::ResumePoint<ValueParts>>(),
+            56
+        );
+        assert_eq!(std::mem::size_of::<Member<'static, RawSelector>>(), 128);
         assert_eq!(std::mem::size_of::<Member<'static, WindowInput>>(), 320);
         assert_eq!(std::mem::align_of::<Member<'static, WindowInput>>(), 16);
     }

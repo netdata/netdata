@@ -3734,34 +3734,37 @@ fn grouped_raw_selector_typed_sum_preserves_the_histogram() {
             &Control::default(),
         )
         .unwrap();
-    let mut provider = FixtureProvider::new(1, 1, 1);
-    provider.series[0].source.sample = |_| Sample {
-        time_ms: 1000,
-        start_time_ms: 0,
-        value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
-            count: 4.0,
-            sum: 12.0,
-            ..Default::default()
-        }),
-    };
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
-    assert_eq!(answer.series.len(), 1);
-    assert_eq!(answer.series[0].points.len(), 1);
-    let point = &answer.series[0].points[0];
-    let OwnedValue::Histogram(value) = &point.value else {
-        panic!("expected a native histogram")
-    };
-    let value = value.as_ref();
-    assert_eq!(
-        (value.count.to_bits(), value.sum.to_bits()),
-        (4f64.to_bits(), 12f64.to_bits())
-    );
-    observations.assert_memory_released();
+    for page in [1, 17, 1024] {
+        let mut provider = FixtureProvider::new(2, page, 1);
+        provider.series[0].source.sample = |index| Sample {
+            time_ms: if index == 0 { 1000 } else { 4000 },
+            start_time_ms: if index == 0 { 500 } else { 3500 },
+            value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+                count: (index + 1) as f64,
+                sum: (3 * (index + 1)) as f64,
+                ..Default::default()
+            }),
+        };
+        let (answer, observations) = collect(&query, &provider, range(1000, 5000, 1000), true);
+        assert_eq!(answer.series.len(), 1, "page {page}");
+        assert_eq!(answer.series[0].points.len(), 5, "page {page}");
+        for (index, point) in answer.series[0].points.iter().enumerate() {
+            let OwnedValue::Histogram(value) = &point.value else {
+                panic!("expected a native histogram")
+            };
+            let value = value.as_ref();
+            let selected = if index < 3 { 1 } else { 2 };
+            assert_eq!(
+                (value.count.to_bits(), value.sum.to_bits()),
+                (
+                    (selected as f64).to_bits(),
+                    ((3 * selected) as f64).to_bits()
+                ),
+                "page {page} tick {index}"
+            );
+        }
+        observations.assert_memory_released();
+    }
 }
 
 #[test]
@@ -3778,7 +3781,7 @@ fn grouped_raw_selector_resumes_sparse_future_pages() {
         for series in &mut provider.series {
             series.source.sample = |index| Sample {
                 time_ms: if index == 0 { 1000 } else { 4000 },
-                start_time_ms: 0,
+                start_time_ms: if index == 0 { 500 } else { 3500 },
                 value: SampleValue::Float((index + 1) as f64),
             };
         }
@@ -3794,6 +3797,14 @@ fn grouped_raw_selector_resumes_sparse_future_pages() {
                 (5000, 4f64.to_bits()),
                 (6000, 4f64.to_bits()),
             ],
+            "page {page}"
+        );
+        assert_eq!(
+            observations.statistics.samples.total_queryable_samples, 12,
+            "page {page}"
+        );
+        assert_eq!(
+            observations.statistics.samples.samples_read, 4,
             "page {page}"
         );
         observations.assert_memory_released();

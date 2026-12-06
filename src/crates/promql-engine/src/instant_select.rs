@@ -101,23 +101,55 @@ pub(crate) struct FloatSeed {
 }
 
 pub(crate) struct SelectedPoint<T>(Point<T>);
-impl<T> SelectedPoint<T> {
+
+pub(crate) struct ResumePoint<T> {
+    value: T,
+    time_ms: i64,
+    units: u64,
+    interval_ms: i64,
+}
+impl<T> ResumePoint<T> {
+    fn from_selected(point: SelectedPoint<T>) -> Self {
+        let Point {
+            time_ms,
+            value,
+            units,
+            interval_ms,
+            ..
+        } = point.0;
+        Self {
+            value,
+            time_ms,
+            units,
+            interval_ms,
+        }
+    }
+    fn into_point(self) -> Point<T> {
+        Point {
+            time_ms: self.time_ms,
+            start_time_ms: 0,
+            stale: false,
+            value: self.value,
+            units: self.units,
+            interval_ms: self.interval_ms,
+            admitted: std::cell::Cell::new(true),
+        }
+    }
     pub(crate) fn parts(&self) -> (i64, i64, &T) {
-        (self.0.time_ms, self.0.start_time_ms, &self.0.value)
+        (self.time_ms, 0, &self.value)
     }
     pub(crate) fn units(&self) -> u64 {
-        self.0.units
+        self.units
     }
 }
 
 pub(crate) struct ProjectedSeed<T> {
-    lookup_ms: i64,
-    point: Option<SelectedPoint<T>>,
+    point: Option<ResumePoint<T>>,
     last_time_ms: i64,
     seek_on_resume: bool,
 }
 impl<T> ProjectedSeed<T> {
-    pub(crate) fn selected(&self) -> Option<&SelectedPoint<T>> {
+    pub(crate) fn selected(&self) -> Option<&ResumePoint<T>> {
         self.point.as_ref()
     }
 }
@@ -548,9 +580,8 @@ pub(crate) fn visit_once<P: Projector>(
     control: &Control,
     account: &QueryAccounting,
     projector: P,
-    seed: Option<ProjectedSeed<P::Value>>,
+    seed: Option<(i64, ProjectedSeed<P::Value>)>,
 ) -> Result<ProjectedSeed<P::Value>, P::Error> {
-    let lookup_ms = window.lookup_ms;
     scheduled(
         series,
         window,
@@ -559,14 +590,13 @@ pub(crate) fn visit_once<P: Projector>(
         projector,
         || Ok(None),
         |_, _| Ok(false),
-        seed.map(|seed| Seed {
-            lookup_ms: seed.lookup_ms,
+        seed.map(|(lookup_ms, seed)| Seed {
+            lookup_ms,
             value: SeedValue::Projected(seed),
         }),
     )
     .map(|outcome| ProjectedSeed {
-        lookup_ms,
-        point: outcome.selected,
+        point: outcome.selected.map(ResumePoint::from_selected),
         last_time_ms: outcome.last_time_ms,
         seek_on_resume: outcome.seek_on_resume,
     })
@@ -642,7 +672,7 @@ fn scheduled<P: Projector>(
                     )
                 })
                 .transpose()?,
-            SeedValue::Projected(state) => state.point.map(|point| point.0),
+            SeedValue::Projected(state) => state.point.map(ResumePoint::into_point),
         };
         if initial_seek.is_some() {
             previous = None;
@@ -800,6 +830,31 @@ mod tests {
             start_ms: 0,
             end_ms,
         }
+    }
+
+    #[test]
+    fn grouped_resume_point_preserves_only_required_state() {
+        let point = Point {
+            time_ms: 17,
+            start_time_ms: 99,
+            stale: false,
+            value: 23_u64,
+            units: 3,
+            interval_ms: 500,
+            admitted: std::cell::Cell::new(true),
+        };
+        let resume = ResumePoint::from_selected(SelectedPoint(point));
+        assert_eq!(resume.parts(), (17, 0, &23));
+        assert_eq!(resume.units(), 3);
+        assert_eq!(resume.interval_ms, 500);
+        let restored = resume.into_point();
+        assert_eq!(restored.time_ms, 17);
+        assert_eq!(restored.start_time_ms, 0);
+        assert!(!restored.stale);
+        assert_eq!(restored.value, 23);
+        assert_eq!(restored.units, 3);
+        assert_eq!(restored.interval_ms, 500);
+        assert!(restored.admitted.get());
     }
     fn owned(
         series: &GeneratedSeries,
