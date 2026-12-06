@@ -303,12 +303,6 @@ bool uuidmap_uuid(UUIDMAP_ID id, nd_uuid_t out_uuid) {
     return true;
 }
 
-ND_UUID uuidmap_get(UUIDMAP_ID id) {
-    ND_UUID uuid;
-    uuidmap_uuid(id, uuid.uuid);
-    return uuid;
-}
-
 UUIDMAP_ID uuidmap_dup(UUIDMAP_ID id) {
     struct uuidmap_entry *ue = get_entry_by_id_and_acquire(id);
 
