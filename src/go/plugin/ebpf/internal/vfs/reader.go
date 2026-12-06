@@ -33,9 +33,48 @@ type Reader interface {
 	Close()
 }
 
-// ScopedReader adds observations of the issuer and its unified cgroup at return.
+// AppCounter identifies one executable generation of a thread group.
+type AppCounter struct {
+	Process     process.ProcessIdentity
+	ImageID     uint64
+	Counts      Snapshot
+	CountsValid bool
+	// LastNS is the latest accounted activity on CLOCK_MONOTONIC. Its
+	// maximum uint64 value means an upper time bound is unavailable.
+	LastNS uint64
+}
+
+type CgroupCounter struct {
+	ID          uint64
+	Counts      Snapshot
+	CountsValid bool
+}
+
+type ScopeFailures struct {
+	CgroupFailures uint64
+	AppFailures    uint64
+	UnstableApps   uint64
+}
+
+type Witness struct {
+	Event       process.Event
+	Counts      Snapshot
+	CountsValid bool
+}
+
+type WitnessBatch struct {
+	process.Batch // ring positions and witness loss
+	Witnesses     []Witness
+}
+
+// ScopedReader accumulates completions by issuer and unified cgroup at return.
+// Each counter map is bounded and retains keys until Close. A key sampled
+// during concurrent updates remains present with CountsValid unset.
 type ScopedReader interface {
 	Reader
-	Drain() (process.Batch, error)
+	ReadApps() ([]AppCounter, error)
+	ReadCgroups() ([]CgroupCounter, error)
+	ScopeFailures() (ScopeFailures, error)
+	Drain() (WitnessBatch, error)
 	SetWitnessReader(process.ProcReader) error
 }

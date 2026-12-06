@@ -277,39 +277,3 @@ func TestAppScanObservationLimit(t *testing.T) {
 	require.Empty(t, s.counts.witness)
 	require.EqualValues(t, 1, s.counts.cgroups[11].counts[0])
 }
-
-func TestVFSCompletionTotalsAcrossAppAndCgroups(t *testing.T) {
-	s := newScopedCounts()
-	reader := native.ProcReader{PIDNamespace: 1, TID: 9}
-	task := native.ProcessIdentity{TGID: 42, StartBootNS: 100}
-	s.setReader(reader)
-	s.setCgroups([]cgroupRow{{Cgroup: 7, ID: "first"}, {Cgroup: 8, ID: "second", Service: true}})
-	s.receive(native.Event{Kind: native.ProcWitness, TimeNS: 1, Reader: reader, SubjectPID: 42, Process: task})
-	s.receive(native.Event{Kind: native.ProcWitness, TimeNS: 2, Reader: reader, SubjectPID: 42, Process: task})
-	app := []appRow{{PID: 42, From: 1, To: 2, ID: "worker", Name: "worker"}}
-	s.setApps(app, 3)
-
-	for i, call := range []struct {
-		kind   native.EventKind
-		cgroup uint64
-		result int64
-	}{
-		{native.VFSRead, 7, 0}, // EOF
-		{native.VFSWrite, 7, 37},
-		{native.VFSWrite, 7, -28}, // ENOSPC
-		{native.VFSRead, 8, 3},    // short read after migration
-		{native.VFSOpen, 8, -13},  // EACCES
-		{native.VFSFsync, 8, 0},
-	} {
-		s.receive(native.Event{Kind: call.kind, Process: task, CgroupID: call.cgroup, TimeNS: uint64(4 + i), Result: call.result})
-	}
-	s.setApps(nil, 10)
-	first := eventTotals{native.VFSRead: 1, native.VFSWrite: 2, native.VFSWriteError: 1, native.VFSWriteBytes: 37}
-	second := eventTotals{native.VFSRead: 1, native.VFSReadBytes: 3, native.VFSOpen: 1, native.VFSOpenError: 1, native.VFSFsync: 1}
-	require.Equal(t, first, s.cgroups[7].counts)
-	require.Equal(t, second, s.cgroups[8].counts)
-	for i, v := range second {
-		first[i] += v
-	}
-	require.Equal(t, first, s.series[scopeKey{class: Application, id: "worker", name: "worker"}].counts)
-}

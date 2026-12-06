@@ -55,12 +55,18 @@ type sharedFeed struct {
 	appBoundary uint64
 }
 
+// Three consecutive app scans arrived together during the paced Debian replay.
+// Keep four complete scans per VFS subscriber, sharing their immutable rows.
+const vfsAppQueueCapacity = 4
+
 type Subscription struct {
 	service *Service
 	feed    *sharedFeed
 	ctx     context.Context
 	updates chan struct{}
 	runtime scopedRuntime
+
+	pendingApps []*appClassification // VFS only, protected by feed.mu
 
 	enrollment      *readerEnrollment
 	cgroupsInitial  *classification
@@ -73,6 +79,16 @@ type Subscription struct {
 // Subscribe registers a live reader. The job starts Run after publishing its
 // own readiness and closes the reader after Run returns.
 func (s *Service) Subscribe(ctx context.Context, reader Reader, warn func(string, ...any), job string) (*Subscription, error) {
+	return s.subscribe(ctx, reader, nil, warn, job)
+}
+
+// SubscribeVFS shares classification with the event-based jobs. VFS reads
+// scoped activity from cumulative maps and uses the ring for proc witnesses.
+func (s *Service) SubscribeVFS(ctx context.Context, reader vfsCounterReader, warn func(string, ...any)) (*Subscription, error) {
+	return s.subscribe(ctx, nil, newVFSScopes(reader), warn, "vfs")
+}
+
+func (s *Service) subscribe(ctx context.Context, reader Reader, vfs *vfsScopes, warn func(string, ...any), job string) (*Subscription, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -95,6 +111,7 @@ func (s *Service) Subscribe(ctx context.Context, reader Reader, warn func(string
 		updates: make(chan struct{}, 1),
 		runtime: scopedRuntime{
 			reader: reader,
+			vfs:    vfs,
 			counts: newScopedCounts(),
 			warn:   warn,
 			job:    job,
@@ -119,6 +136,7 @@ func (s *Subscription) remove() {
 	f := s.feed
 	f.mu.Lock()
 	delete(f.subscribers, s)
+	s.pendingApps = nil
 	f.pruneCgroupHistory()
 	if e := f.enrollment; e != nil {
 		delete(e.waiting, s)
@@ -135,6 +153,7 @@ func (s *Subscription) remove() {
 func (f *sharedFeed) publish(m classification) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	var scan *appClassification
 	switch {
 	case m.role == "cgroups":
 		f.cgroups.publish(m)
@@ -156,7 +175,7 @@ func (f *sharedFeed) publish(m classification) {
 		f.appBoundary = f.appScan
 	case f.enrollment != nil:
 		f.appScan++
-		scan := &appClassification{
+		scan = &appClassification{
 			message: m,
 			number:  f.appScan,
 		}
@@ -166,8 +185,15 @@ func (f *sharedFeed) publish(m classification) {
 		f.enrollment.latest = scan
 	}
 	for s := range f.subscribers {
-		// Each publisher sends complete snapshots. A slow reader can miss a
-		// snapshot without delaying delivery to another job or to the publisher.
+		if scan != nil && s.runtime.vfs != nil {
+			if len(s.pendingApps) == vfsAppQueueCapacity {
+				// The first retained sequence exposes the overflow to applyScan.
+				copy(s.pendingApps, s.pendingApps[1:])
+				s.pendingApps = s.pendingApps[:vfsAppQueueCapacity-1]
+			}
+			s.pendingApps = append(s.pendingApps, scan)
+		}
+		// Notifications can coalesce. Each reader claims its own pending work.
 		select {
 		case s.updates <- struct{}{}:
 		default:
@@ -225,6 +251,8 @@ func (s *Subscription) update() {
 		final = s.enrollment.latest
 	}
 	appScan, appBoundary, cgroups := f.appScan, f.appBoundary, f.cgroups
+	pending := s.pendingApps
+	s.pendingApps = nil
 	f.mu.Unlock()
 
 	if oldest := cgroups.oldestCursor(); s.cgroupsCursor < oldest {
@@ -232,11 +260,9 @@ func (s *Subscription) update() {
 		s.cgroupsCursor, s.cgroupsInitial = oldest, nil
 	}
 	changed := e != s.enrollment
-	if final != nil && final.number > s.appScan {
-		// Each reader's enrollment keeps its own last complete scan even
-		// if several replacement publishers have since published scans.
-		s.applyScan(final)
-	}
+	// Settle our old publisher before crossing the enrollment boundary. Its
+	// final scan remains available even if newer publishers filled the queue.
+	s.applyThrough(pending, final)
 	if appBoundary > s.appScan {
 		// The job may have missed entire intervening enrollments. Clear
 		// the unverified observations across those scans.
@@ -262,10 +288,25 @@ func (s *Subscription) update() {
 			s.skipUntil = max(appScan, f.armed(s, e, err))
 		}
 	}
-	if current != nil && current.number > s.appScan {
-		s.applyScan(current)
-	}
+	s.applyThrough(pending, current)
 	s.applyCgroups(cgroups)
+}
+
+func (s *Subscription) applyThrough(pending []*appClassification, latest *appClassification) {
+	if latest == nil || latest.number <= s.appScan {
+		return
+	}
+	for _, scan := range pending {
+		if scan.number >= latest.number || s.ctx.Err() != nil {
+			break
+		}
+		if scan.number > s.appScan {
+			s.applyScan(scan)
+		}
+	}
+	if s.ctx.Err() == nil {
+		s.applyScan(latest)
+	}
 }
 
 func (s *Subscription) applyScan(scan *appClassification) {

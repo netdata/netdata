@@ -166,17 +166,18 @@ both ordinary and path-only opens, uses `mknod` with `S_IFREG` to exercise
 `vfs_create`, and issues successful and failed calls for each measured
 operation. It syncs a whole file with `fsync` and
 `fdatasync`, syncs part of a mapped file with `msync(MS_SYNC)`, and tries to
-sync a FIFO. The test compares exact deltas from both host counter modes and
-matches the worker's signed completion results to its proc identity. It
-confirms a FIFO read has entered `vfs_read`, moves the blocked worker to a
-second cgroup, then releases the read. The completion must carry the second
-cgroup and the three bytes actually returned.
+sync a FIFO. The test compares the exact calls, errors and byte totals across
+both host modes, the process-image map and the cgroup map. Two proc reads
+bracket the workload and supply identity witnesses with counter snapshots.
+The test moves a worker blocked inside `vfs_read` to a second cgroup. The
+counters stay fixed while the read is pending, then the destination cgroup
+gains one read and the three bytes returned.
 
 On a guest where the reader cannot verify full-file sync coverage, such as
 Debian 7.4-rc4 amd64, add `NETDATA_EBPF_TEST_VFS_NO_FSYNC=1` to the test command.
 The same worker exercises full-file and partial syncs. The test requires an
 fsync startup diagnostic from each reader, zero sync calls and errors, and
-zero scoped sync completions. It also checks the other five operations and
+zero sync completions in each scoped map. It also checks the other five operations and
 completion-time cgroup attribution.
 
 ## Swap requests and workload ownership

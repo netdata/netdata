@@ -131,7 +131,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		if err != nil {
 			return fmt.Errorf("attach scoped VFS probes: %w", err)
 		}
-		sub, err := c.classifiers.Subscribe(ctx, reader, c.Warningf, "vfs")
+		sub, err := c.classifiers.SubscribeVFS(ctx, reader, c.Warningf)
 		if err != nil {
 			reader.Close()
 			return fmt.Errorf("start VFS classification: %w", err)

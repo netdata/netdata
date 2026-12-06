@@ -2,6 +2,8 @@
 //go:build linux && (amd64 || arm64) && cgo && netdata_ebpf_libbpf
 
 #define _GNU_SOURCE
+#include <stddef.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -50,13 +52,17 @@ struct nd_vfs_reader {
     struct bpf_object *object;
     struct bpf_map *counts;
     struct bpf_map *scoped_counts;
+    struct bpf_map *apps;
+    struct bpf_map *cgroups;
     struct bpf_map *filter;
     struct nd_vfs_counts *cpu_values;
     int cpu_count;
     struct nd_percpu_u64_array scope_scratch;
     struct bpf_link *links[ND_VFS_TARGET_COUNT];
     struct bpf_link *witness_link;
-    struct nd_scope_reader scope;
+    struct ring_buffer *events;
+    struct nd_vfs_witness *witnesses;
+    size_t witness_count;
 };
 
 static const struct btf_type *resolved_type(const struct btf *btf, unsigned int id)
@@ -314,11 +320,41 @@ void nd_vfs_close(struct nd_vfs_reader *reader)
     bpf_link__destroy(reader->witness_link);
     for (size_t i = ND_VFS_TARGET_COUNT; i > 0; i--)
         bpf_link__destroy(reader->links[i - 1]);
-    nd_scope_reader_close(&reader->scope);
+    ring_buffer__free(reader->events);
+    free(reader->witnesses);
     bpf_object__close(reader->object);
     free(reader->scope_scratch.cpu_values);
     free(reader->cpu_values);
     free(reader);
+}
+
+static int receive_witness(void *context, void *data, size_t size)
+{
+    struct nd_vfs_reader *reader = context;
+    const struct nd_vfs_witness *record = data;
+    if (size != sizeof(*record) || record->event.kind != ND_PROCESS_EVENT_PROC_WITNESS ||
+        record->counts_valid > 1 || reader->witness_count == ND_PROCESS_BATCH_SIZE)
+        return -EPROTO;
+    reader->witnesses[reader->witness_count++] = *record;
+    return 0;
+}
+
+static int open_witnesses(struct nd_vfs_reader *reader, const struct bpf_map *events, const char **operation)
+{
+    *operation = "allocate VFS witness batch";
+    reader->witnesses = calloc(ND_PROCESS_BATCH_SIZE, sizeof(*reader->witnesses));
+    if (!reader->witnesses)
+        return -ENOMEM;
+
+    *operation = "open VFS witness ring buffer";
+    reader->events = ring_buffer__new(bpf_map__fd(events), receive_witness, reader, NULL);
+    return reader->events ? 0 : -errno;
+}
+
+static bool scope_map_matches(const struct bpf_map *map, size_t key_size, unsigned int max_entries)
+{
+    return map && bpf_map__type(map) == BPF_MAP_TYPE_HASH && bpf_map__key_size(map) == key_size &&
+           bpf_map__value_size(map) == sizeof(struct nd_vfs_totals) && bpf_map__max_entries(map) == max_entries;
 }
 
 int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsync,
@@ -412,10 +448,12 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsyn
     struct bpf_map *events = NULL;
     if (scoped) {
         *operation = "validate scoped VFS maps";
-        events = bpf_object__find_map_by_name(reader->object, "vfs_events");
-        reader->scoped_counts = bpf_object__find_map_by_name(reader->object, "vfs_scoped_counts");
-        reader->filter = bpf_object__find_map_by_name(reader->object, "vfs_reader_filter");
-        if (!events || !reader->filter || !nd_percpu_u64_array_matches(reader->scoped_counts, ND_PROCESS_SCOPE_COUNTERS)) {
+        reader->scoped_counts = bpf_object__find_map_by_name(reader->object, "vfs_scope_loss");
+        reader->apps = bpf_object__find_map_by_name(reader->object, "vfs_app_counts");
+        reader->cgroups = bpf_object__find_map_by_name(reader->object, "vfs_cg_counts");
+        if (!nd_percpu_u64_array_matches(reader->scoped_counts, ND_VFS_SCOPE_COUNTERS) ||
+            !scope_map_matches(reader->apps, sizeof(struct nd_vfs_image), ND_VFS_MAX_APPS) ||
+            !scope_map_matches(reader->cgroups, sizeof(uint64_t), ND_VFS_MAX_CGROUPS)) {
             status = -EINVAL;
             goto fail;
         }
@@ -423,12 +461,25 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsyn
         if (status)
             goto fail;
     }
+    if (witness) {
+        *operation = "validate VFS witness maps";
+        events = bpf_object__find_map_by_name(reader->object, "vfs_events");
+        reader->filter = bpf_object__find_map_by_name(reader->object, "vfs_reader_filter");
+        if (!events || bpf_map__type(events) != BPF_MAP_TYPE_RINGBUF || !reader->filter ||
+            bpf_map__type(reader->filter) != BPF_MAP_TYPE_ARRAY || bpf_map__max_entries(reader->filter) != 1 ||
+            bpf_map__key_size(reader->filter) != sizeof(uint32_t) ||
+            bpf_map__value_size(reader->filter) != sizeof(uint64_t)) {
+            status = -EINVAL;
+            *failure = ND_VFS_OPEN_WITNESS;
+            goto fail;
+        }
+    }
 
     *operation = "configure VFS map creation";
     struct bpf_map *map;
     bpf_object__for_each_map(map, reader->object) {
-        bool create = map == reader->counts || map == events || map == reader->scoped_counts ||
-                      (witness && map == reader->filter);
+        bool create = map == reader->counts || map == reader->cgroups || map == reader->apps ||
+                      map == reader->scoped_counts || map == events || map == reader->filter;
         status = bpf_map__set_autocreate(map, create);
         if (status)
             goto fail;
@@ -447,10 +498,12 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsyn
         goto fail;
     }
 
-    if (scoped) {
-        status = nd_scope_reader_open(&reader->scope, events, ND_PROCESS_EVENT_VFS_FSYNC, operation);
-        if (status)
+    if (witness) {
+        status = open_witnesses(reader, events, operation);
+        if (status) {
+            *failure = ND_VFS_OPEN_WITNESS;
             goto fail;
+        }
     }
 
     *operation = "attach VFS fexit program";
@@ -511,9 +564,98 @@ int nd_vfs_read(struct nd_vfs_reader *reader, struct nd_vfs_counts counts[ND_VFS
     return 0;
 }
 
-int nd_vfs_drain(struct nd_vfs_reader *reader, struct nd_scope_batch *batch)
+int nd_vfs_read_failures(struct nd_vfs_reader *reader, uint64_t totals[ND_VFS_SCOPE_COUNTERS])
 {
-    return nd_scope_reader_drain(&reader->scope, &reader->scope_scratch, reader->scoped_counts, batch);
+    if (!reader->scoped_counts)
+        return -ENOTSUP;
+    uint32_t failed_key;
+    return nd_percpu_u64_array_read(&reader->scope_scratch, reader->scoped_counts, totals,
+                                     ND_VFS_SCOPE_COUNTERS, &failed_key);
+}
+
+int nd_vfs_drain(struct nd_vfs_reader *reader, struct nd_vfs_witness_batch *batch)
+{
+    if (!reader->events)
+        return 0;
+
+    reader->witness_count = 0;
+    int status = ring_buffer__consume_n(reader->events, ND_PROCESS_BATCH_SIZE);
+    if (status < 0)
+        return status;
+
+    uint32_t key = ND_VFS_WITNESS_LOSS;
+    const struct nd_percpu_u64_array *scratch = &reader->scope_scratch;
+    status = bpf_map__lookup_elem(reader->scoped_counts, &key, sizeof(key), scratch->cpu_values,
+                                  (size_t)scratch->cpu_count * sizeof(*scratch->cpu_values), 0);
+    if (status)
+        return status;
+    for (int cpu = 0; cpu < scratch->cpu_count; cpu++)
+        batch->loss += scratch->cpu_values[cpu];
+
+    const struct ring *ring = ring_buffer__ring(reader->events, 0);
+    batch->consumed = ring__consumer_pos(ring);
+    // Include all reservations before an observed loss in the drain fence.
+    batch->produced = ring__producer_pos(ring);
+    batch->records = reader->witnesses;
+    return (int)reader->witness_count;
+}
+
+static int read_scope_sample(const struct bpf_map *map, const void *key, size_t key_size,
+                             struct nd_vfs_sample *sample)
+{
+    *sample = (struct nd_vfs_sample){0};
+    // System calls bracket the copy. A single kernel copy does not promise
+    // to read the two writer counters in the required order.
+    struct nd_vfs_totals fence, middle;
+    int status = bpf_map__lookup_elem(map, key, key_size, &fence, sizeof(fence), 0);
+    if (status || fence.completed != fence.started)
+        return status;
+    uint64_t completed = fence.completed;
+    status = bpf_map__lookup_elem(map, key, key_size, &middle, sizeof(middle), 0);
+    if (status)
+        return status;
+    status = bpf_map__lookup_elem(map, key, key_size, &fence, sizeof(fence), 0);
+    if (status || completed != fence.started)
+        return status;
+
+    memcpy(sample->operations, middle.operations, sizeof(sample->operations));
+    sample->last_ns = middle.last_ns;
+    sample->valid = true;
+    return 0;
+}
+
+static int read_scope_batch(const struct bpf_map *map, const void *previous, size_t key_size,
+                            void *output, size_t stride, size_t sample_offset)
+{
+    if (!map)
+        return -ENOTSUP;
+
+    const void *key = previous;
+    for (int i = 0; i < ND_VFS_READ_BATCH; i++) {
+        char *row = (char *)output + i * stride;
+        int status = bpf_map__get_next_key(map, key, row, key_size);
+        if (status)
+            return status == -ENOENT ? i : status;
+        key = row;
+        status = read_scope_sample(map, key, key_size, (struct nd_vfs_sample *)(row + sample_offset));
+        if (status)
+            return status;
+    }
+    return ND_VFS_READ_BATCH;
+}
+
+int nd_vfs_read_apps(struct nd_vfs_reader *reader, const struct nd_vfs_image *previous,
+                      struct nd_vfs_app_sample samples[ND_VFS_READ_BATCH])
+{
+    return read_scope_batch(reader->apps, previous, sizeof(*previous), samples, sizeof(*samples),
+                             offsetof(struct nd_vfs_app_sample, sample));
+}
+
+int nd_vfs_read_cgroups(struct nd_vfs_reader *reader, const uint64_t *previous,
+                         struct nd_vfs_cgroup_sample samples[ND_VFS_READ_BATCH])
+{
+    return read_scope_batch(reader->cgroups, previous, sizeof(*previous), samples, sizeof(*samples),
+                             offsetof(struct nd_vfs_cgroup_sample, sample));
 }
 
 int nd_vfs_set_witness_reader(struct nd_vfs_reader *reader, uint32_t pidns, uint32_t tid)
