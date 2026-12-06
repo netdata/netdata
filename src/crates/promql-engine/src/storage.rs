@@ -674,7 +674,7 @@ pub trait SampleCursor {
         resources: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError>;
     #[cfg(any(test, feature = "qualification"))]
-    fn next_unchecked(
+    fn next_with(
         &mut self,
         row: &mut crate::streaming::Row,
         resources: &mut ProviderResources,

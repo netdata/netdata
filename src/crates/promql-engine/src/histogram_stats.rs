@@ -109,8 +109,7 @@ impl StatisticsDecoder {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(Projection, crate::statistics::OwnedSamples), StorageError> {
-        self.moved();
-        self.project_accounted(value, control, account)
+        self.next_with(value, HistogramWork::new(control, account))
     }
 
     pub(crate) fn project_accounted(
@@ -119,7 +118,7 @@ impl StatisticsDecoder {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(Projection, crate::statistics::OwnedSamples), StorageError> {
-        let value = self.project(value, control, account)?;
+        let value = self.project_with(value, HistogramWork::new(control, account))?;
         let samples = crate::statistics::OwnedSamples::new(
             account,
             crate::statistics::weight(value.as_ref()),
@@ -134,28 +133,28 @@ impl StatisticsDecoder {
         self.last = None;
         self.last_is_current = false;
     }
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn next_unchecked(
+
+    pub(crate) fn next_with(
         &mut self,
         value: SampleValueRef<'_>,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<(Projection, crate::statistics::OwnedSamples), StorageError> {
         self.moved();
-        let value = self.project_unchecked(value, row)?;
+        let value = self.project_with(value, work)?;
         let samples = crate::statistics::OwnedSamples::new(
-            row.account,
+            work.account(),
             crate::statistics::weight(value.as_ref()),
         );
         Ok((value, samples))
     }
 
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn project_unchecked(
+    pub(crate) fn project_with(
         &mut self,
         value: SampleValueRef<'_>,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<Projection, StorageError> {
-        row.work(1);
+        work.check()?;
+        work.charge(1);
         if let SampleValueRef::Float(value) = value {
             return Ok(Projection::Float(value));
         }
@@ -172,7 +171,7 @@ impl StatisticsDecoder {
             SampleValueRef::FloatHistogram(histogram) => histogram,
             SampleValueRef::IntegerHistogram(_) => {
                 let OwnedValue::Histogram(histogram) =
-                    OwnedValue::copy_from_streaming(value, row, MemoryKind::Workspace)?
+                    OwnedValue::copy_from_with(value, work.account(), MemoryKind::Workspace, work)?
                 else {
                     unreachable!()
                 };
@@ -186,25 +185,21 @@ impl StatisticsDecoder {
             if hint == 0
                 && let Some(previous) = &self.last
             {
-                hint = if detect_reset_with(
-                    histogram,
-                    previous.as_ref(),
-                    HistogramWork::streaming(row),
-                )? {
+                hint = if detect_reset_with(histogram, previous.as_ref(), work)? {
                     COUNTER_RESET
                 } else {
                     NOT_RESET
                 };
             }
             if let Some(previous) = &mut self.last {
-                previous
-                    .copy_from_sample_streaming(SampleValueRef::FloatHistogram(histogram), row)?;
+                previous.copy_from_sample_with(SampleValueRef::FloatHistogram(histogram), work)?;
                 previous.set_reset_hint(hint);
             } else {
-                let OwnedValue::Histogram(mut histogram) = OwnedValue::copy_from_streaming(
+                let OwnedValue::Histogram(mut histogram) = OwnedValue::copy_from_with(
                     SampleValueRef::FloatHistogram(histogram),
-                    row,
+                    work.account(),
                     MemoryKind::Workspace,
+                    work,
                 )?
                 else {
                     unreachable!()
@@ -223,71 +218,7 @@ impl StatisticsDecoder {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Projection, StorageError> {
-        control.check()?;
-        account.work(1);
-        if let SampleValueRef::Float(value) = value {
-            return Ok(Projection::Float(value));
-        }
-        if self.last_is_current {
-            let histogram = self
-                .last
-                .as_ref()
-                .expect("cached current histogram")
-                .as_ref();
-            return Ok(Projection::histogram(histogram, histogram.reset_hint));
-        }
-        let converted;
-        let histogram = match value {
-            SampleValueRef::FloatHistogram(histogram) => histogram,
-            SampleValueRef::IntegerHistogram(_) => {
-                let OwnedValue::Histogram(histogram) =
-                    OwnedValue::copy_from_checked(value, control, account, MemoryKind::Workspace)?
-                else {
-                    unreachable!()
-                };
-                converted = histogram;
-                converted.as_ref()
-            }
-            SampleValueRef::Float(_) => unreachable!(),
-        };
-        let mut hint = histogram.reset_hint;
-        if !value.is_stale() {
-            if hint == 0
-                && let Some(previous) = &self.last
-            {
-                hint = if detect_reset_with(
-                    histogram,
-                    previous.as_ref(),
-                    HistogramWork::new(control, account),
-                )? {
-                    COUNTER_RESET
-                } else {
-                    NOT_RESET
-                };
-            }
-            if let Some(previous) = &mut self.last {
-                previous.copy_from_sample_checked(
-                    SampleValueRef::FloatHistogram(histogram),
-                    control,
-                    account,
-                )?;
-                previous.set_reset_hint(hint);
-            } else {
-                let OwnedValue::Histogram(mut histogram) = OwnedValue::copy_from_checked(
-                    SampleValueRef::FloatHistogram(histogram),
-                    control,
-                    account,
-                    MemoryKind::Workspace,
-                )?
-                else {
-                    unreachable!()
-                };
-                histogram.set_reset_hint(hint);
-                self.last = Some(histogram);
-            }
-            self.last_is_current = true;
-        }
-        Ok(Projection::histogram(histogram, hint))
+        self.project_with(value, HistogramWork::new(control, account))
     }
 }
 

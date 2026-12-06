@@ -31,7 +31,7 @@ impl Writer<'_> {
     }
 
     #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn push_unchecked(
+    pub(crate) fn push_with(
         &mut self,
         bits: u64,
         row: &crate::streaming::Row,

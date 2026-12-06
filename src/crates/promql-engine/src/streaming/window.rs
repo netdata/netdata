@@ -28,7 +28,12 @@ impl MovingScan {
             let sample = point.sample;
             let projected = decoder
                 .as_mut()
-                .map(|decoder| decoder.next_unchecked(sample.value, row))
+                .map(|decoder| {
+                    decoder.next_with(
+                        sample.value,
+                        crate::histogram_work::HistogramWork::streaming(row),
+                    )
+                })
                 .transpose()?;
             let sample = projected.as_ref().map_or(sample, |(value, _)| SampleRef {
                 value: value.as_ref(),
@@ -83,7 +88,12 @@ impl MovingScan {
                 let sample = point.sample;
                 let projected = decoder
                     .as_mut()
-                    .map(|decoder| decoder.next_unchecked(sample.value, &arithmetic))
+                    .map(|decoder| {
+                        decoder.next_with(
+                            sample.value,
+                            crate::histogram_work::HistogramWork::streaming(&arithmetic),
+                        )
+                    })
                     .transpose()?;
                 let sample = projected.as_ref().map_or(sample, |(value, _)| SampleRef {
                     value: value.as_ref(),
@@ -169,7 +179,7 @@ impl MovingScan {
                         rate.receive(sample);
                         Ok(())
                     })?;
-                    rate.finish_unchecked(&arithmetic, |consume| {
+                    rate.finish_with(&arithmetic, |consume| {
                         visit(&mut |index, sample, member| {
                             debug_assert!(member);
                             work.folds = work.folds.saturating_add(1);
@@ -186,7 +196,7 @@ impl MovingScan {
                         Ok(())
                     })?;
                     smooth
-                        .finish_unchecked(&arithmetic, |consume| {
+                        .finish_with(&arithmetic, |consume| {
                             visit(&mut |index, sample, member| {
                                 debug_assert!(member);
                                 work.folds = work.folds.saturating_add(1);
@@ -199,9 +209,15 @@ impl MovingScan {
                     visit(&mut |_, sample, member| {
                         if member {
                             work.folds = work.folds.saturating_add(1);
-                            kernel.receive_unchecked(sample, &arithmetic)?;
+                            kernel.receive_with(
+                                sample,
+                                crate::histogram_work::HistogramWork::streaming(&arithmetic),
+                            )?;
                         } else if let Kernel::Fold(step) = &mut kernel {
-                            step.replace_transition_anchor_unchecked(sample, &arithmetic)?;
+                            step.replace_transition_anchor_with(
+                                sample,
+                                crate::histogram_work::HistogramWork::streaming(&arithmetic),
+                            )?;
                         }
                         Ok(())
                     })?;

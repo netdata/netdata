@@ -33,8 +33,14 @@ impl Median {
         }
     }
     fn receive(&mut self, value: f64, account: &QueryAccounting) {
+        self.receive_with(
+            value,
+            crate::histogram_work::HistogramWork::accounting(account),
+        );
+    }
+    fn receive_with(&mut self, value: f64, work: crate::histogram_work::HistogramWork<'_>) {
         let value = self.center.map_or(value, |median| deviation(value, median));
-        self.selector.receive(value, account);
+        self.selector.receive_with(value, work);
     }
     fn finish_pass(
         &mut self,
@@ -62,40 +68,27 @@ impl Step {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError> {
-        control.check_cancelled()?;
-        if sample.value.is_stale() {
-            return Ok(());
-        }
-        if let Some(median) = &mut self.median {
-            if let SampleValueRef::Float(value) = sample.value {
-                median.receive(value, account);
-            }
-        } else {
-            account.work(1);
-            if let SampleValueRef::Float(value) = sample.value {
-                self.count += 1;
-                self.raw_nan |= value.is_nan();
-            } else {
-                self.histograms = true;
-            }
-        }
-        Ok(())
+        self.receive_with(
+            sample,
+            crate::histogram_work::HistogramWork::new(control, account),
+        )
     }
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn receive_unchecked(
+
+    pub(crate) fn receive_with(
         &mut self,
         sample: SampleRef<'_>,
-        row: &crate::streaming::Row,
+        work: crate::histogram_work::HistogramWork<'_>,
     ) -> Result<(), StorageError> {
+        work.check_cancelled()?;
         if sample.value.is_stale() {
             return Ok(());
         }
         if let Some(median) = &mut self.median {
             if let SampleValueRef::Float(value) = sample.value {
-                median.selector.receive_unchecked(value, row);
+                median.receive_with(value, work);
             }
         } else {
-            row.work(1);
+            work.charge(1);
             if let SampleValueRef::Float(value) = sample.value {
                 self.count += 1;
                 self.raw_nan |= value.is_nan();

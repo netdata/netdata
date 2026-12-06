@@ -3,7 +3,7 @@
 use crate::{
     accounting::{MemoryKind, QueryAccounting},
     histogram::{COUNTER_RESET, FloatHistogramRef, NOT_RESET},
-    histogram_work::HistogramEvaluationError,
+    histogram_work::{HistogramEvaluationError, HistogramWork},
     result::{OwnedHistogram, OwnedValue},
     storage::Control,
     value::SampleValueRef,
@@ -51,131 +51,75 @@ impl NativeAccumulator {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<bool, HistogramEvaluationError> {
-        control.check()?;
-        account.work(1);
-        self.reset_seen |= value.reset_hint == COUNTER_RESET;
-        self.not_reset_seen |= value.reset_hint == NOT_RESET;
-        let reconciled = if !self.average {
-            self.sum
-                .kahan_add_checked(value, &mut self.compensation, control, account)?
-                .nhcb_bounds_reconciled
-        } else {
-            let mut reconciled = false;
-            if !self.incremental {
-                let mut trial_sum = self.sum.copy_checked(control, account)?;
-                let mut trial_compensation = self
-                    .compensation
-                    .as_ref()
-                    .map(|value| value.copy_checked(control, account))
-                    .transpose()?;
-                reconciled |= trial_sum
-                    .kahan_add_checked(value, &mut trial_compensation, control, account)?
-                    .nhcb_bounds_reconciled;
-                if !trial_sum.has_overflow_checked(control, account)? {
-                    self.sum = trial_sum;
-                    self.compensation = trial_compensation;
-                    self.reconciled |= reconciled;
-                    control.check()?;
-                    return Ok(reconciled);
-                }
-                drop(trial_sum);
-                drop(trial_compensation);
-                self.incremental = true;
-                let mut mean = self.sum.copy_checked(control, account)?;
-                mean.div_checked(count - 1.0, control, account)?;
-                self.sum = mean;
-                if let Some(compensation) = &mut self.compensation {
-                    compensation.div_checked(count - 1.0, control, account)?;
-                }
-            }
-            let q = (count - 1.0) / count;
-            if let Some(compensation) = &mut self.compensation {
-                compensation.mul_checked(q, control, account)?;
-            }
-            let OwnedValue::Histogram(mut to_add) = OwnedValue::copy_from_checked(
-                SampleValueRef::FloatHistogram(value),
-                control,
-                account,
-                MemoryKind::Workspace,
-            )?
-            else {
-                unreachable!()
-            };
-            to_add.div_checked(count, control, account)?;
-            self.sum.mul_checked(q, control, account)?;
-            reconciled |= self
-                .sum
-                .kahan_add_checked(to_add.as_ref(), &mut self.compensation, control, account)?
-                .nhcb_bounds_reconciled;
-            reconciled
-        };
-        self.reconciled |= reconciled;
-        control.check()?;
-        Ok(reconciled)
+        self.add_with(value, count, HistogramWork::new(control, account))
     }
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn add_unchecked(
+
+    pub(crate) fn add_with(
         &mut self,
         value: FloatHistogramRef<'_>,
         count: f64,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<bool, HistogramEvaluationError> {
-        row.work(1);
+        work.check()?;
+        work.charge(1);
         self.reset_seen |= value.reset_hint == COUNTER_RESET;
         self.not_reset_seen |= value.reset_hint == NOT_RESET;
         let reconciled = if !self.average {
             self.sum
-                .kahan_add_streaming(value, &mut self.compensation, row)?
+                .kahan_add_with(value, &mut self.compensation, work)?
                 .nhcb_bounds_reconciled
         } else {
             let mut reconciled = false;
             if !self.incremental {
-                let mut trial_sum = self.sum.copy_streaming(row)?;
+                let mut trial_sum = self.sum.copy_with(work)?;
                 let mut trial_compensation = self
                     .compensation
                     .as_ref()
-                    .map(|value| value.copy_streaming(row))
+                    .map(|value| value.copy_with(work))
                     .transpose()?;
                 reconciled |= trial_sum
-                    .kahan_add_streaming(value, &mut trial_compensation, row)?
+                    .kahan_add_with(value, &mut trial_compensation, work)?
                     .nhcb_bounds_reconciled;
-                if !trial_sum.has_overflow_streaming(row)? {
+                if !trial_sum.has_overflow_with(work)? {
                     self.sum = trial_sum;
                     self.compensation = trial_compensation;
                     self.reconciled |= reconciled;
+                    work.check()?;
                     return Ok(reconciled);
                 }
                 drop(trial_sum);
                 drop(trial_compensation);
                 self.incremental = true;
-                let mut mean = self.sum.copy_streaming(row)?;
-                mean.div_streaming(count - 1.0, row)?;
+                let mut mean = self.sum.copy_with(work)?;
+                mean.div_with_work(count - 1.0, work)?;
                 self.sum = mean;
                 if let Some(compensation) = &mut self.compensation {
-                    compensation.div_streaming(count - 1.0, row)?;
+                    compensation.div_with_work(count - 1.0, work)?;
                 }
             }
             let q = (count - 1.0) / count;
             if let Some(compensation) = &mut self.compensation {
-                compensation.mul_streaming(q, row)?;
+                compensation.mul_with_work(q, work)?;
             }
-            let OwnedValue::Histogram(mut to_add) = OwnedValue::copy_from_streaming(
+            let OwnedValue::Histogram(mut to_add) = OwnedValue::copy_from_with(
                 SampleValueRef::FloatHistogram(value),
-                row,
+                work.account(),
                 MemoryKind::Workspace,
+                work,
             )?
             else {
                 unreachable!()
             };
-            to_add.div_streaming(count, row)?;
-            self.sum.mul_streaming(q, row)?;
+            to_add.div_with_work(count, work)?;
+            self.sum.mul_with_work(q, work)?;
             reconciled |= self
                 .sum
-                .kahan_add_streaming(to_add.as_ref(), &mut self.compensation, row)?
+                .kahan_add_with(to_add.as_ref(), &mut self.compensation, work)?
                 .nhcb_bounds_reconciled;
             reconciled
         };
         self.reconciled |= reconciled;
+        work.check()?;
         Ok(reconciled)
     }
 

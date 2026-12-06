@@ -3,6 +3,7 @@
 use crate::{
     accounting::QueryAccounting,
     annotations::AnnotationKind,
+    histogram_work::HistogramWork,
     numerical::quiet_nan,
     range_numeric::{NumericRangeError, NumericRangeInput, NumericRangeOutput, scan},
     range_quantile_rank::{NAN_KEY, Plan, Selector, ZERO_KEY, ordered_key, ordered_value},
@@ -143,60 +144,23 @@ impl Step {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError> {
-        control.check_cancelled()?;
-        if sample.value.is_stale() {
-            return Ok(());
-        }
-        account.work(1);
-        if let SampleValueRef::Float(value) = sample.value {
-            match &mut self.phase {
-                Phase::Membership => self.membership.receive(value, account)?,
-                Phase::Rank(selector) => selector.receive(value, account),
-                Phase::Fetch {
-                    selections,
-                    next,
-                    seen,
-                    values,
-                    samples,
-                } => {
-                    for lane in 0..2 {
-                        if let Some(selection) = selections[lane]
-                            && selection.key.is_none_or(|key| key == ordered_key(value))
-                        {
-                            if seen[lane] == selection.ordinal {
-                                values[lane] = Some(value);
-                                samples[lane].get_or_insert_with(|| {
-                                    crate::statistics::OwnedSamples::new(account, 1)
-                                });
-                            }
-                            seen[lane] += 1;
-                        }
-                    }
-                    *next = next
-                        .checked_add(1)
-                        .ok_or(StorageError::Invalid("quantile replay count overflow"))?;
-                }
-            }
-        } else if matches!(self.phase, Phase::Membership) {
-            self.membership.histograms = true;
-        }
-        Ok(())
+        self.receive_with(sample, HistogramWork::new(control, account))
     }
 
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn receive_unchecked(
+    pub(crate) fn receive_with(
         &mut self,
         sample: SampleRef<'_>,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<(), StorageError> {
+        work.check_cancelled()?;
         if sample.value.is_stale() {
             return Ok(());
         }
-        row.work(1);
+        work.charge(1);
         if let SampleValueRef::Float(value) = sample.value {
             match &mut self.phase {
-                Phase::Membership => self.membership.receive(value, row.account)?,
-                Phase::Rank(selector) => selector.receive_unchecked(value, row),
+                Phase::Membership => self.membership.receive(value, work.account())?,
+                Phase::Rank(selector) => selector.receive_with(value, work),
                 Phase::Fetch {
                     selections,
                     next,
@@ -211,7 +175,7 @@ impl Step {
                             if seen[lane] == selection.ordinal {
                                 values[lane] = Some(value);
                                 samples[lane].get_or_insert_with(|| {
-                                    crate::statistics::OwnedSamples::new(row.account, 1)
+                                    crate::statistics::OwnedSamples::new(work.account(), 1)
                                 });
                             }
                             seen[lane] += 1;

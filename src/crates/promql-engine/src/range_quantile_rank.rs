@@ -90,9 +90,12 @@ impl Selector {
         self.receive_inner(value, || account.work(3));
     }
 
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn receive_unchecked(&mut self, value: f64, row: &crate::streaming::Row) {
-        self.receive_inner(value, || row.work(3));
+    pub(crate) fn receive_with(
+        &mut self,
+        value: f64,
+        work: crate::histogram_work::HistogramWork<'_>,
+    ) {
+        self.receive_inner(value, || work.charge(3));
     }
 
     fn receive_inner(&mut self, value: f64, work: impl FnOnce()) {

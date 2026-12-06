@@ -4,6 +4,7 @@ use crate::numerical::{source_add, source_div, source_sub};
 use crate::{
     accounting::{AccountedVec, MemoryKind, QueryAccounting},
     annotations::AnnotationKind,
+    histogram_work::HistogramWork,
     matrix_reader::{MatrixWindow, Progress, scan as scan_matrix},
     numerical::{compensated_add, source_mul},
     storage::{Control, CursorAction, Series, StorageError, TimeBounds, WalkStart, walk},
@@ -266,45 +267,15 @@ impl NumericStep {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError> {
-        control.check_cancelled()?;
-        if sample.value.is_stale() {
-            return Ok(());
-        }
-        self.present = true;
-        if self.invalid_factor.is_some() {
-            return Ok(());
-        }
-        if let SampleValueRef::Float(value) = sample.value {
-            account.work(1);
-            match &mut self.accumulator {
-                Accumulator::Smoothing(smoothing) => {
-                    smoothing.add(value, self.parameters[0], self.parameters[1])
-                }
-                Accumulator::Regression(regression) => regression.add(
-                    sample.time_ms,
-                    value,
-                    (self.function == NumericRangeFunction::PredictLinear).then_some(self.time_ms),
-                ),
-            }
-            let units = match &self.accumulator {
-                Accumulator::Smoothing(state) => state.count.min(2),
-                Accumulator::Regression(_) => 1,
-            };
-            self.state_samples
-                .get_or_insert_with(|| crate::statistics::OwnedSamples::new(account, 0))
-                .resize(units);
-        } else {
-            self.histograms = true;
-        }
-        Ok(())
+        self.receive_with(sample, HistogramWork::new(control, account))
     }
 
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn receive_unchecked(
+    pub(crate) fn receive_with(
         &mut self,
         sample: SampleRef<'_>,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<(), StorageError> {
+        work.check_cancelled()?;
         if sample.value.is_stale() {
             return Ok(());
         }
@@ -313,7 +284,7 @@ impl NumericStep {
             return Ok(());
         }
         if let SampleValueRef::Float(value) = sample.value {
-            row.work(1);
+            work.charge(1);
             match &mut self.accumulator {
                 Accumulator::Smoothing(smoothing) => {
                     smoothing.add(value, self.parameters[0], self.parameters[1])
@@ -329,7 +300,7 @@ impl NumericStep {
                 Accumulator::Regression(_) => 1,
             };
             self.state_samples
-                .get_or_insert_with(|| crate::statistics::OwnedSamples::new(row.account, 0))
+                .get_or_insert_with(|| crate::statistics::OwnedSamples::new(work.account(), 0))
                 .resize(units);
         } else {
             self.histograms = true;

@@ -148,22 +148,18 @@ impl Step {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError> {
-        match self {
-            Self::Float { step, .. } => step.receive(sample, control, account),
-            Self::Native(step) => step.receive(sample, control, account),
-            Self::Instant(step) => step.receive(sample, control, account),
-        }
+        self.receive_with(sample, HistogramWork::new(control, account))
     }
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn receive_unchecked(
+
+    pub(crate) fn receive_with(
         &mut self,
         sample: SampleRef<'_>,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<(), StorageError> {
         match self {
-            Self::Float { step, .. } => step.receive_unchecked(sample, row),
-            Self::Native(step) => step.receive_unchecked(sample, row),
-            Self::Instant(step) => step.receive_unchecked(sample, row),
+            Self::Float { step, .. } => step.receive_with(sample, work),
+            Self::Native(step) => step.receive_with(sample, work),
+            Self::Instant(step) => step.receive_with(sample, work),
         }
     }
 
@@ -234,23 +230,15 @@ fn own_histogram(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<OwnedHistogram, StorageError> {
-    let OwnedValue::Histogram(value) =
-        OwnedValue::from_sample_checked(value, control, account, MemoryKind::Workspace)?
-    else {
-        return Err(StorageError::Invalid(
-            "provider replay changed sample kinds",
-        ));
-    };
-    Ok(value)
+    own_histogram_with(value, HistogramWork::new(control, account))
 }
 
-#[cfg(any(test, feature = "qualification"))]
-fn own_histogram_unchecked(
+fn own_histogram_with(
     value: SampleValueRef<'_>,
-    row: &crate::streaming::Row,
+    work: HistogramWork<'_>,
 ) -> Result<OwnedHistogram, StorageError> {
     let OwnedValue::Histogram(value) =
-        OwnedValue::from_sample_streaming(value, row, MemoryKind::Workspace)?
+        OwnedValue::from_sample_with(value, work.account(), MemoryKind::Workspace, work)?
     else {
         return Err(StorageError::Invalid(
             "provider replay changed sample kinds",
@@ -271,21 +259,13 @@ impl HistogramPoint {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, StorageError> {
-        Ok(Self {
-            time: sample.time_ms,
-            start: if window.start_timestamps {
-                sample.start_time_ms
-            } else {
-                0
-            },
-            value: own_histogram(sample.value, control, account)?,
-        })
+        Self::copy_with(sample, window, HistogramWork::new(control, account))
     }
-    #[cfg(any(test, feature = "qualification"))]
-    fn copy_unchecked(
+
+    fn copy_with(
         sample: SampleRef<'_>,
         window: RateWindow,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<Self, StorageError> {
         Ok(Self {
             time: sample.time_ms,
@@ -294,7 +274,7 @@ impl HistogramPoint {
             } else {
                 0
             },
-            value: own_histogram_unchecked(sample.value, row)?,
+            value: own_histogram_with(sample.value, work)?,
         })
     }
 }
@@ -365,153 +345,15 @@ impl NativeStep {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError> {
-        control.check()?;
-        if sample.value.is_stale() {
-            return Ok(());
-        }
-        match self.phase {
-            NativePass::Endpoints => {
-                self.count += 1;
-                match self.count {
-                    1 => {
-                        self.first = Some(HistogramPoint::copy(
-                            sample,
-                            self.input.window,
-                            control,
-                            account,
-                        )?);
-                    }
-                    2 => {
-                        self.second = Some(HistogramPoint::copy(
-                            sample,
-                            self.input.window,
-                            control,
-                            account,
-                        )?);
-                    }
-                    _ => {
-                        if let Some(last) = &mut self.last {
-                            last.time = sample.time_ms;
-                            last.start = if self.input.window.start_timestamps {
-                                sample.start_time_ms
-                            } else {
-                                0
-                            };
-                            last.value.retain_from_sample_checked(
-                                sample.value,
-                                control,
-                                account,
-                            )?;
-                        } else {
-                            self.last = Some(HistogramPoint::copy(
-                                sample,
-                                self.input.window,
-                                control,
-                                account,
-                            )?);
-                        }
-                    }
-                }
-            }
-            NativePass::Schemas => {
-                let interior = self.index > 0 && self.index < self.count - 1;
-                self.index += 1;
-                if !interior || self.mismatch {
-                    return Ok(());
-                }
-                let (schema, hint) = match sample.value {
-                    SampleValueRef::FloatHistogram(h) => (h.schema, h.reset_hint),
-                    SampleValueRef::IntegerHistogram(h) => (h.schema, h.reset_hint),
-                    SampleValueRef::Float(_) => {
-                        return Err(StorageError::Invalid(
-                            "provider replay changed sample kinds",
-                        ));
-                    }
-                };
-                if hint == GAUGE {
-                    self.output.note(AnnotationKind::NativeHistogramNotCounter);
-                }
-                self.schema = self.schema.min(schema);
-                self.mismatch = (schema == CUSTOM_BUCKETS_SCHEMA) != self.custom;
-            }
-            NativePass::Resets => {
-                self.index += 1;
-                if self.index == 1 || self.mismatch {
-                    return Ok(());
-                }
-                let start = if self.input.window.start_timestamps {
-                    sample.start_time_ms
-                } else {
-                    0
-                };
-                if start_time_overlap(self.previous_start, self.previous_time, start) {
-                    self.output.note(AnnotationKind::StartTimeOverlap);
-                }
-                let mut converted = None;
-                let current = match sample.value {
-                    SampleValueRef::FloatHistogram(h) => h,
-                    SampleValueRef::IntegerHistogram(_) => {
-                        converted = Some(own_histogram(sample.value, control, account)?);
-                        converted.as_ref().unwrap().as_ref()
-                    }
-                    SampleValueRef::Float(_) => {
-                        return Err(StorageError::Invalid(
-                            "provider replay changed sample kinds",
-                        ));
-                    }
-                };
-                let effective_first = self
-                    .zero
-                    .as_ref()
-                    .unwrap_or(&self.first.as_ref().expect("native first").value);
-                let prior = self.previous.as_ref().unwrap_or(effective_first).as_ref();
-                if start_timestamp_reset(
-                    self.previous_start,
-                    self.previous_time,
-                    start,
-                    sample.time_ms,
-                ) || detect_reset_with(current, prior, HistogramWork::new(control, account))?
-                {
-                    match self
-                        .value
-                        .as_mut()
-                        .expect("native accumulator")
-                        .arithmetic_checked(prior, false, control, account)
-                    {
-                        Ok(flags) => {
-                            if flags.nhcb_bounds_reconciled {
-                                self.output.note(AnnotationKind::MismatchedCustomBuckets(
-                                    HistogramOperation::Addition,
-                                ));
-                            }
-                        }
-                        Err(HistogramEvaluationError::Arithmetic(
-                            HistogramError::IncompatibleSchema,
-                        )) => {
-                            self.mismatch = true;
-                        }
-                        Err(error) => return Err(arithmetic_error(error, control, account)),
-                    }
-                }
-                if let Some(converted) = converted {
-                    self.previous = Some(converted);
-                } else if let Some(previous) = &mut self.previous {
-                    previous.retain_from_sample_checked(sample.value, control, account)?;
-                } else {
-                    self.previous = Some(own_histogram(sample.value, control, account)?);
-                }
-                self.previous_time = sample.time_ms;
-                self.previous_start = start;
-            }
-        }
-        Ok(())
+        self.receive_with(sample, HistogramWork::new(control, account))
     }
-    #[cfg(any(test, feature = "qualification"))]
-    fn receive_unchecked(
+
+    fn receive_with(
         &mut self,
         sample: SampleRef<'_>,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<(), StorageError> {
+        work.check()?;
         if sample.value.is_stale() {
             return Ok(());
         }
@@ -520,18 +362,12 @@ impl NativeStep {
                 self.count += 1;
                 match self.count {
                     1 => {
-                        self.first = Some(HistogramPoint::copy_unchecked(
-                            sample,
-                            self.input.window,
-                            row,
-                        )?);
+                        self.first =
+                            Some(HistogramPoint::copy_with(sample, self.input.window, work)?);
                     }
                     2 => {
-                        self.second = Some(HistogramPoint::copy_unchecked(
-                            sample,
-                            self.input.window,
-                            row,
-                        )?);
+                        self.second =
+                            Some(HistogramPoint::copy_with(sample, self.input.window, work)?);
                     }
                     _ => {
                         if let Some(last) = &mut self.last {
@@ -541,13 +377,10 @@ impl NativeStep {
                             } else {
                                 0
                             };
-                            last.value.retain_from_sample_streaming(sample.value, row)?;
+                            last.value.retain_from_sample_with(sample.value, work)?;
                         } else {
-                            self.last = Some(HistogramPoint::copy_unchecked(
-                                sample,
-                                self.input.window,
-                                row,
-                            )?);
+                            self.last =
+                                Some(HistogramPoint::copy_with(sample, self.input.window, work)?);
                         }
                     }
                 }
@@ -590,7 +423,7 @@ impl NativeStep {
                 let current = match sample.value {
                     SampleValueRef::FloatHistogram(h) => h,
                     SampleValueRef::IntegerHistogram(_) => {
-                        converted = Some(own_histogram_unchecked(sample.value, row)?);
+                        converted = Some(own_histogram_with(sample.value, work)?);
                         converted.as_ref().unwrap().as_ref()
                     }
                     SampleValueRef::Float(_) => {
@@ -609,13 +442,13 @@ impl NativeStep {
                     self.previous_time,
                     start,
                     sample.time_ms,
-                ) || detect_reset_with(current, prior, HistogramWork::streaming(row))?
+                ) || detect_reset_with(current, prior, work)?
                 {
                     match self
                         .value
                         .as_mut()
                         .expect("native accumulator")
-                        .arithmetic_streaming(prior, false, row)
+                        .arithmetic_with(prior, false, work)
                     {
                         Ok(flags) => {
                             if flags.nhcb_bounds_reconciled {
@@ -630,16 +463,16 @@ impl NativeStep {
                             self.mismatch = true;
                         }
                         Err(error) => {
-                            return Err(arithmetic_error(error, row.control, row.account));
+                            return Err(arithmetic_error(error, work.control(), work.account()));
                         }
                     }
                 }
                 if let Some(converted) = converted {
                     self.previous = Some(converted);
                 } else if let Some(previous) = &mut self.previous {
-                    previous.retain_from_sample_streaming(sample.value, row)?;
+                    previous.retain_from_sample_with(sample.value, work)?;
                 } else {
-                    self.previous = Some(own_histogram_unchecked(sample.value, row)?);
+                    self.previous = Some(own_histogram_with(sample.value, work)?);
                 }
                 self.previous_time = sample.time_ms;
                 self.previous_start = start;
@@ -918,54 +751,19 @@ impl InstantStep {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError> {
-        control.check_cancelled()?;
-        if sample.value.is_stale() {
-            return Ok(());
-        }
-        let points = if matches!(sample.value, SampleValueRef::Float(_)) {
-            &mut self.floats
-        } else {
-            &mut self.histograms
-        };
-        let mut expired = points[0].take();
-        let mut float_samples = expired.as_mut().and_then(|point| {
-            point
-                .float_samples
-                .take_if(|samples| samples.accounting().same_query(account))
-        });
-        if let Some(samples) = &mut float_samples {
-            // Expired credit stays absent if the checked replacement fails.
-            samples.resize(0);
-        }
-        points[0] = points[1].take();
-        let point = InstantPoint::capture(
-            sample,
-            self.start_timestamps,
-            expired.map(|p| p.point),
-            control,
-            account,
-        )?;
-        if let Some(samples) = &mut float_samples {
-            samples.resize(1);
-        } else {
-            float_samples = crate::statistics::hold_float(account, point.value.as_ref());
-        }
-        points[1] = Some(HeldInstantPoint {
-            point,
-            float_samples,
-        });
-        Ok(())
+        self.receive_with(sample, HistogramWork::new(control, account))
     }
-    #[cfg(any(test, feature = "qualification"))]
-    fn receive_unchecked(
+
+    fn receive_with(
         &mut self,
         sample: SampleRef<'_>,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<(), StorageError> {
+        work.check_cancelled()?;
         if sample.value.is_stale() {
             return Ok(());
         }
-        let account = row.account;
+        let account = work.account();
         let points = if matches!(sample.value, SampleValueRef::Float(_)) {
             &mut self.floats
         } else {
@@ -981,11 +779,11 @@ impl InstantStep {
             samples.resize(0);
         }
         points[0] = points[1].take();
-        let point = InstantPoint::capture_unchecked(
+        let point = InstantPoint::capture_with(
             sample,
             self.start_timestamps,
             expired.map(|p| p.point),
-            row,
+            work,
         )?;
         if let Some(samples) = &mut float_samples {
             samples.resize(1);
@@ -1052,45 +850,34 @@ impl InstantPoint {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, StorageError> {
-        let value = match (expired.map(|point| point.value), sample.value) {
-            (Some(OwnedValue::Histogram(value)), SampleValueRef::FloatHistogram(source))
-                if value.can_replace_expired(source, account) =>
-            {
-                OwnedValue::Histogram(value.replace_expired_checked(source, control, account)?)
-            }
-            (expired, _) => {
-                drop(expired);
-                OwnedValue::from_sample_checked(
-                    sample.value,
-                    control,
-                    account,
-                    MemoryKind::Workspace,
-                )?
-            }
-        };
-        Ok(Self {
-            time: sample.time_ms,
-            start: if use_start { sample.start_time_ms } else { 0 },
-            value,
-        })
+        Self::capture_with(
+            sample,
+            use_start,
+            expired,
+            HistogramWork::new(control, account),
+        )
     }
 
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn capture_unchecked(
+    pub(crate) fn capture_with(
         sample: SampleRef<'_>,
         use_start: bool,
         expired: Option<Self>,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<Self, StorageError> {
         let value = match (expired.map(|point| point.value), sample.value) {
             (Some(OwnedValue::Histogram(value)), SampleValueRef::FloatHistogram(source))
-                if value.can_replace_expired(source, row.account) =>
+                if value.can_replace_expired(source, work.account()) =>
             {
-                OwnedValue::Histogram(value.replace_expired_streaming(source, row)?)
+                OwnedValue::Histogram(value.replace_expired_with(source, work)?)
             }
             (expired, _) => {
                 drop(expired);
-                OwnedValue::from_sample_streaming(sample.value, row, MemoryKind::Workspace)?
+                OwnedValue::from_sample_with(
+                    sample.value,
+                    work.account(),
+                    MemoryKind::Workspace,
+                    work,
+                )?
             }
         };
         Ok(Self {

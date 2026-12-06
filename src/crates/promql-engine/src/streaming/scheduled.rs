@@ -146,7 +146,7 @@ pub(crate) fn visit_once_row<
     let arithmetic = Row::new(row.control, row.account);
     let outcome = {
         let input = RowScheduledInput { reader, row };
-        crate::instant_select::visit_once_unchecked(input, window, &arithmetic, projector, seed)
+        crate::instant_select::visit_once_with(input, window, &arithmetic, projector, seed)
     };
     row.absorb(&arithmetic);
     outcome

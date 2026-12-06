@@ -95,31 +95,17 @@ where
 
     fn point(&mut self, index: u64) -> Result<Point, E> {
         let mut point = None;
+        let work = self.work();
+        let account = self.account;
         (self.visit)(&mut |position, sample| {
             if position == index {
-                let owned = {
-                    #[cfg(any(test, feature = "qualification"))]
-                    if let Some(row) = self.row {
-                        OwnedValue::from_sample_streaming(sample.value, row, MemoryKind::Workspace)?
-                    } else {
-                        OwnedValue::from_sample_checked(
-                            sample.value,
-                            self.control,
-                            self.account,
-                            MemoryKind::Workspace,
-                        )?
-                    }
-                    #[cfg(not(any(test, feature = "qualification")))]
-                    {
-                        OwnedValue::from_sample_checked(
-                            sample.value,
-                            self.control,
-                            self.account,
-                            MemoryKind::Workspace,
-                        )?
-                    }
-                };
-                let value = crate::statistics::ValueParts::new(owned, self.account);
+                let owned = OwnedValue::from_sample_with(
+                    sample.value,
+                    account,
+                    MemoryKind::Workspace,
+                    work,
+                )?;
+                let value = crate::statistics::ValueParts::new(owned, account);
                 point = Some(Point {
                     time: sample.time_ms,
                     value: value.value,
@@ -571,7 +557,7 @@ impl ForwardRange {
     }
 
     #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn finish_unchecked<E>(
+    pub(crate) fn finish_with<E>(
         self,
         row: &crate::streaming::Row,
         visit: impl FnMut(&mut Visit<'_>) -> Result<(), E>,
@@ -1059,7 +1045,7 @@ impl ForwardSmooth {
         .smooth(self.description, self.float.map(|(_, value)| value))
     }
     #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn finish_unchecked<E>(
+    pub(crate) fn finish_with<E>(
         self,
         row: &crate::streaming::Row,
         visit: impl FnMut(&mut Visit<'_>) -> Result<(), E>,

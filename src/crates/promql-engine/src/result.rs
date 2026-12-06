@@ -434,18 +434,7 @@ impl OwnedHistogram {
         control: &crate::storage::Control,
         account: &QueryAccounting,
     ) -> Result<(), crate::storage::Interrupted> {
-        let mut mutation = self.mutation();
-        let payload = &mut *mutation;
-        let work = crate::histogram_work::HistogramWork::new(control, account);
-        match source {
-            SampleValueRef::FloatHistogram(value) => {
-                value.copy_to_with(&mut payload.value, Some(&payload.context), work)
-            }
-            SampleValueRef::IntegerHistogram(value) => {
-                value.to_float_into_with(&mut payload.value, Some(&payload.context), work)
-            }
-            SampleValueRef::Float(_) => unreachable!("classified histogram value"),
-        }
+        self.copy_from_sample_with(source, HistogramWork::new(control, account))
     }
     pub(crate) fn retain_from_sample_checked(
         &mut self,
@@ -453,28 +442,15 @@ impl OwnedHistogram {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
-        let mut mutation = self.mutation();
-        let payload = &mut *mutation;
-        let work = HistogramWork::new(control, account);
-        match source {
-            SampleValueRef::FloatHistogram(value) => {
-                value.retain_fields_to_with(&mut payload.value, &payload.context, work)
-            }
-            SampleValueRef::IntegerHistogram(value) => {
-                value.to_float_into_with(&mut payload.value, Some(&payload.context), work)
-            }
-            SampleValueRef::Float(_) => unreachable!("classified histogram value"),
-        }
+        self.retain_from_sample_with(source, HistogramWork::new(control, account))
     }
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn copy_from_sample_streaming(
+    pub(crate) fn copy_from_sample_with(
         &mut self,
         source: SampleValueRef<'_>,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<(), Interrupted> {
         let mut mutation = self.mutation();
         let payload = &mut *mutation;
-        let work = HistogramWork::streaming(row);
         match source {
             SampleValueRef::FloatHistogram(value) => {
                 value.copy_to_with(&mut payload.value, Some(&payload.context), work)
@@ -486,15 +462,13 @@ impl OwnedHistogram {
         }
     }
 
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn retain_from_sample_streaming(
+    pub(crate) fn retain_from_sample_with(
         &mut self,
         source: SampleValueRef<'_>,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<(), Interrupted> {
         let mut mutation = self.mutation();
         let payload = &mut *mutation;
-        let work = HistogramWork::streaming(row);
         match source {
             SampleValueRef::FloatHistogram(value) => {
                 value.retain_fields_to_with(&mut payload.value, &payload.context, work)
@@ -506,19 +480,14 @@ impl OwnedHistogram {
         }
     }
 
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn replace_expired_streaming(
+    pub(crate) fn replace_expired_with(
         mut self,
         source: crate::histogram::FloatHistogramRef<'_>,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<Self, Interrupted> {
         let payload = &mut *self.payload;
         payload.samples.resize(0);
-        source.retain_fields_to_with(
-            &mut payload.value,
-            &payload.context,
-            HistogramWork::streaming(row),
-        )?;
+        source.retain_fields_to_with(&mut payload.value, &payload.context, work)?;
         payload
             .samples
             .resize(crate::statistics::weight(SampleValueRef::FloatHistogram(
@@ -556,25 +525,12 @@ impl OwnedHistogram {
             && same_capacity(&value.negative_buckets, source.negative_buckets)
     }
     pub(crate) fn replace_expired_checked(
-        mut self,
+        self,
         source: crate::histogram::FloatHistogramRef<'_>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, Interrupted> {
-        let payload = &mut *self.payload;
-        // A failed fresh copy owns no completed sample; partial replacement must match it.
-        payload.samples.resize(0);
-        source.retain_fields_to_with(
-            &mut payload.value,
-            &payload.context,
-            HistogramWork::new(control, account),
-        )?;
-        payload
-            .samples
-            .resize(crate::statistics::weight(SampleValueRef::FloatHistogram(
-                payload.value.as_ref(),
-            )));
-        Ok(self)
+        self.replace_expired_with(source, HistogramWork::new(control, account))
     }
     pub(crate) fn copy_to_schema_checked(
         &self,
@@ -636,78 +592,11 @@ impl OwnedHistogram {
     ) -> Result<Self, Interrupted> {
         self.copy_with(HistogramWork::new(control, account))
     }
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn arithmetic_streaming(
-        &mut self,
-        other: crate::histogram::FloatHistogramRef<'_>,
-        subtract: bool,
-        row: &crate::streaming::Row,
-    ) -> Result<
-        crate::histogram::HistogramArithmetic,
-        crate::histogram_work::HistogramEvaluationError,
-    > {
-        let mut mutation = self.mutation();
-        let payload = &mut *mutation;
-        payload.value.add_or_sub_with(
-            other,
-            subtract,
-            Some(&payload.context),
-            crate::histogram_work::HistogramWork::streaming(row),
-        )
+    pub(crate) fn has_overflow_with(&self, work: HistogramWork<'_>) -> Result<bool, Interrupted> {
+        self.as_ref().has_overflow_with(work)
     }
 
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn copy_streaming(&self, row: &crate::streaming::Row) -> Result<Self, Interrupted> {
-        self.copy_with(HistogramWork::streaming(row))
-    }
-
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn mul_streaming(
-        &mut self,
-        factor: f64,
-        row: &crate::streaming::Row,
-    ) -> Result<(), Interrupted> {
-        self.payload.value.mul_with(factor, || {
-            row.work(1);
-            Ok(())
-        })
-    }
-
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn div_streaming(
-        &mut self,
-        divisor: f64,
-        row: &crate::streaming::Row,
-    ) -> Result<(), Interrupted> {
-        self.payload.value.div_with(divisor, || {
-            row.work(1);
-            Ok(())
-        })
-    }
-
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn has_overflow_streaming(
-        &self,
-        row: &crate::streaming::Row,
-    ) -> Result<bool, Interrupted> {
-        self.as_ref()
-            .has_overflow_with(HistogramWork::streaming(row))
-    }
-
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn kahan_add_streaming(
-        &mut self,
-        other: crate::histogram::FloatHistogramRef<'_>,
-        correction: &mut Option<Self>,
-        row: &crate::streaming::Row,
-    ) -> Result<
-        crate::histogram::HistogramArithmetic,
-        crate::histogram_work::HistogramEvaluationError,
-    > {
-        self.kahan_add_with(other, correction, HistogramWork::streaming(row))
-    }
-
-    fn copy_with(&self, work: HistogramWork<'_>) -> Result<Self, Interrupted> {
+    pub(crate) fn copy_with(&self, work: HistogramWork<'_>) -> Result<Self, Interrupted> {
         Ok(Self::new(
             self.payload
                 .value
@@ -745,6 +634,17 @@ impl OwnedHistogram {
             Ok(())
         })
     }
+    pub(crate) fn div_with_work(
+        &mut self,
+        divisor: f64,
+        work: HistogramWork<'_>,
+    ) -> Result<(), Interrupted> {
+        self.payload.value.div_with(divisor, || {
+            work.step(1)?;
+            Ok(())
+        })
+    }
+
     pub(crate) fn div_checked(
         &mut self,
         divisor: f64,
@@ -821,7 +721,7 @@ impl OwnedHistogram {
     > {
         self.kahan_add_with(other, correction, HistogramWork::new(control, account))
     }
-    fn kahan_add_with(
+    pub(crate) fn kahan_add_with(
         &mut self,
         other: crate::histogram::FloatHistogramRef<'_>,
         correction: &mut Option<Self>,
@@ -888,34 +788,6 @@ impl OwnedValue {
             crate::histogram_work::HistogramWork::new(control, account),
         )
     }
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn copy_from_streaming(
-        value: SampleValueRef<'_>,
-        row: &crate::streaming::Row,
-        kind: MemoryKind,
-    ) -> Result<Self, crate::storage::Interrupted> {
-        Self::copy_from_with(
-            value,
-            row.account,
-            kind,
-            crate::histogram_work::HistogramWork::streaming(row),
-        )
-    }
-
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn from_sample_streaming(
-        value: SampleValueRef<'_>,
-        row: &crate::streaming::Row,
-        kind: MemoryKind,
-    ) -> Result<Self, crate::storage::Interrupted> {
-        Self::from_sample_with(
-            value,
-            row.account,
-            kind,
-            crate::histogram_work::HistogramWork::streaming(row),
-        )
-    }
-
     pub(crate) fn copy_from_with(
         value: SampleValueRef<'_>,
         account: &QueryAccounting,

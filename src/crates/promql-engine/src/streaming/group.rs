@@ -137,11 +137,11 @@ impl MemberInput for WindowInput {
         let Some(value) = member.state.pending.take(time) else {
             return Ok(Contribution::Missing);
         };
-        Ok(Contribution::Added(group.add_unchecked(
+        Ok(Contribution::Added(group.add_with(
             operator,
             &OwnedValue::Float(value),
             drop_name,
-            row,
+            crate::histogram_work::HistogramWork::streaming(row),
         )?))
     }
 }
@@ -190,9 +190,12 @@ impl MemberInput for RawSelector {
             return Ok(Contribution::Missing);
         };
         let (_, _, value) = point.parts();
-        Ok(Contribution::Added(
-            group.add_unchecked(operator, value, drop_name, row)?,
-        ))
+        Ok(Contribution::Added(group.add_with(
+            operator,
+            value,
+            drop_name,
+            crate::histogram_work::HistogramWork::streaming(row),
+        )?))
     }
 }
 

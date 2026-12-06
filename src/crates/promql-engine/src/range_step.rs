@@ -4,6 +4,7 @@ use crate::{
     accounting::QueryAccounting,
     annotations::AnnotationKind,
     evaluator::EvaluationError,
+    histogram_work::HistogramWork,
     mad,
     range_numeric::{NumericRangeFunction, NumericRangeOutput, NumericStep},
     range_rates,
@@ -117,34 +118,24 @@ impl Kernel {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
-        match self {
-            Self::Fold(step) => step.receive(sample, control, account).map_err(fold_error),
-            Self::Rate(step) => step.receive(sample, control, account).map_err(Into::into),
-            Self::Numeric(step) => step
-                .as_mut()
-                .expect("numeric pass")
-                .receive(sample, control, account)
-                .map_err(Into::into),
-            Self::Mad(step) => step.receive(sample, control, account).map_err(Into::into),
-            Self::Quantile(step) => step.receive(sample, control, account).map_err(Into::into),
-        }
+        self.receive_with(sample, HistogramWork::new(control, account))
     }
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn receive_unchecked(
+
+    pub(crate) fn receive_with(
         &mut self,
         sample: SampleRef<'_>,
-        row: &crate::streaming::Row,
+        work: HistogramWork<'_>,
     ) -> Result<(), EvaluationError> {
         match self {
-            Self::Fold(step) => step.receive_unchecked(sample, row).map_err(fold_error),
-            Self::Rate(step) => step.receive_unchecked(sample, row).map_err(Into::into),
+            Self::Fold(step) => step.receive_with(sample, work).map_err(fold_error),
+            Self::Rate(step) => step.receive_with(sample, work).map_err(Into::into),
             Self::Numeric(step) => step
                 .as_mut()
                 .expect("numeric pass")
-                .receive_unchecked(sample, row)
+                .receive_with(sample, work)
                 .map_err(Into::into),
-            Self::Mad(step) => step.receive_unchecked(sample, row).map_err(Into::into),
-            Self::Quantile(step) => step.receive_unchecked(sample, row).map_err(Into::into),
+            Self::Mad(step) => step.receive_with(sample, work).map_err(Into::into),
+            Self::Quantile(step) => step.receive_with(sample, work).map_err(Into::into),
         }
     }
 

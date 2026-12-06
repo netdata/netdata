@@ -135,7 +135,7 @@ fn next_page_impl<'a, C: SampleCursor>(
     let mut resources = cursor.value.resources();
     let streaming = row.is_some();
     let result = match row {
-        Some(row) => cursor.value.next_unchecked(row, &mut resources),
+        Some(row) => cursor.value.next_with(row, &mut resources),
         None => cursor.value.next(control, &mut resources),
     };
     if let Some(latest) = latest {
@@ -274,7 +274,10 @@ impl<S: SeriesSource> MatrixStream<S> {
                         return Ok(ControlFlow::Break(()));
                     }
                     let projected = if let Some(decoder) = &mut decoder {
-                        Some(decoder.next_unchecked(sample.value, row)?)
+                        Some(decoder.next_with(
+                            sample.value,
+                            crate::histogram_work::HistogramWork::streaming(row),
+                        )?)
                     } else {
                         None
                     };

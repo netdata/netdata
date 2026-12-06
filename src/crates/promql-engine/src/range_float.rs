@@ -339,54 +339,18 @@ impl FloatStep {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), StorageError> {
-        control.check_cancelled()?;
-        if sample.value.is_stale() {
-            return Ok(());
-        }
-        let SampleValueRef::Float(value) = sample.value else {
-            if self.reset_pass {
-                return Err(StorageError::Invalid(
-                    "provider replay changed sample kinds",
-                ));
-            }
-            self.histograms = true;
-            return Ok(());
-        };
-        let current = Point::from_sample(sample, value, self.input.window.start_timestamps);
-        if self.reset_pass {
-            if let Some(previous) = self.previous {
-                self.overlap |= start_time_overlap(previous.start, previous.time, current.start);
-                if current.value < previous.value
-                    || start_timestamp_reset(
-                        previous.start,
-                        previous.time,
-                        current.start,
-                        current.time,
-                    )
-                {
-                    self.result = source_add(self.result, previous.value);
-                }
-            }
-            self.previous = Some(current);
-        } else {
-            self.first.get_or_insert(current);
-            self.last = Some(current);
-            self.count += 1;
-        }
-        let units = u64::from(self.first.is_some())
-            + u64::from(self.last.is_some())
-            + u64::from(self.previous.is_some());
-        self.samples
-            .get_or_insert_with(|| crate::statistics::OwnedSamples::new(account, 0))
-            .resize(units);
-        Ok(())
+        self.receive_with(
+            sample,
+            crate::histogram_work::HistogramWork::new(control, account),
+        )
     }
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn receive_unchecked(
+
+    pub(crate) fn receive_with(
         &mut self,
         sample: SampleRef<'_>,
-        row: &crate::streaming::Row,
+        work: crate::histogram_work::HistogramWork<'_>,
     ) -> Result<(), StorageError> {
+        work.check_cancelled()?;
         if sample.value.is_stale() {
             return Ok(());
         }
@@ -424,7 +388,7 @@ impl FloatStep {
             + u64::from(self.last.is_some())
             + u64::from(self.previous.is_some());
         self.samples
-            .get_or_insert_with(|| crate::statistics::OwnedSamples::new(row.account, 0))
+            .get_or_insert_with(|| crate::statistics::OwnedSamples::new(work.account(), 0))
             .resize(units);
         Ok(())
     }

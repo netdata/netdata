@@ -283,12 +283,20 @@ impl FoldRun<'_> {
                             if sample.time_ms <= physical.start_ms =>
                         {
                             kernel_error = step
-                                .replace_transition_anchor_unchecked(sample, &arithmetic)
+                                .replace_transition_anchor_with(
+                                    sample,
+                                    crate::histogram_work::HistogramWork::streaming(&arithmetic),
+                                )
                                 .err()
                                 .map(Into::into);
                         }
                         Reducer::Window(kernel) => {
-                            kernel_error = kernel.receive_unchecked(sample, &arithmetic).err()
+                            kernel_error = kernel
+                                .receive_with(
+                                    sample,
+                                    crate::histogram_work::HistogramWork::streaming(&arithmetic),
+                                )
+                                .err()
                         }
                     }
                 }
@@ -311,7 +319,7 @@ impl FoldRun<'_> {
             )?;
             let result = match reducer {
                 Reducer::Extended(rate) => rate
-                    .finish_unchecked(&arithmetic, |consume| {
+                    .finish_with(&arithmetic, |consume| {
                         reader.visit_members(Read::Replay, row, |index, sample| {
                             Ok(consume(index, sample)?)
                         })

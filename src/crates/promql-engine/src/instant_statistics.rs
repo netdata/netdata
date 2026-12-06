@@ -50,14 +50,13 @@ impl Projector for StatisticsDecoder {
         StatisticsDecoder::project(self, value, control, account)
             .map(|value| OwnedProjection::new(value, account))
     }
-    #[cfg(any(test, feature = "qualification"))]
-    fn project_unchecked(
+    fn project_with(
         &mut self,
         value: SampleValueRef<'_>,
-        row: &crate::streaming::Row,
+        work: crate::histogram_work::HistogramWork<'_>,
     ) -> Result<OwnedProjection, StorageError> {
-        StatisticsDecoder::project_unchecked(self, value, row)
-            .map(|value| OwnedProjection::new(value, row.account))
+        StatisticsDecoder::project_with(self, value, work)
+            .map(|value| OwnedProjection::new(value, work.account()))
     }
 }
 
@@ -90,15 +89,14 @@ impl<E: From<StorageError> + From<Interrupted>> Projector for ScheduledProjectio
             .map(|value| OwnedProjection::new(value, account))
             .map_err(Into::into)
     }
-    #[cfg(any(test, feature = "qualification"))]
-    fn project_unchecked(
+    fn project_with(
         &mut self,
         value: SampleValueRef<'_>,
-        row: &crate::streaming::Row,
+        work: crate::histogram_work::HistogramWork<'_>,
     ) -> Result<OwnedProjection, E> {
         self.0
-            .project_unchecked(value, row)
-            .map(|value| OwnedProjection::new(value, row.account))
+            .project_with(value, work)
+            .map(|value| OwnedProjection::new(value, work.account()))
             .map_err(Into::into)
     }
 }

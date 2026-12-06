@@ -244,13 +244,12 @@ pub(crate) trait Projector {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self::Value, Self::Error>;
-    #[cfg(any(test, feature = "qualification"))]
-    fn project_unchecked(
+    fn project_with(
         &mut self,
         value: SampleValueRef<'_>,
-        row: &crate::streaming::Row,
+        work: crate::histogram_work::HistogramWork<'_>,
     ) -> Result<Self::Value, Self::Error> {
-        self.project(value, &Control::default(), row.account)
+        self.project(value, work.control(), work.account())
     }
 }
 impl<P: Projector> Projector for &mut P {
@@ -274,13 +273,12 @@ impl<P: Projector> Projector for &mut P {
     ) -> Result<Self::Value, Self::Error> {
         (**self).project(value, control, account)
     }
-    #[cfg(any(test, feature = "qualification"))]
-    fn project_unchecked(
+    fn project_with(
         &mut self,
         value: SampleValueRef<'_>,
-        row: &crate::streaming::Row,
+        work: crate::histogram_work::HistogramWork<'_>,
     ) -> Result<Self::Value, Self::Error> {
-        (**self).project_unchecked(value, row)
+        (**self).project_with(value, work)
     }
 }
 struct Plain<F>(F);
@@ -311,14 +309,11 @@ struct Point<T> {
 }
 impl<T> Point<T> {
     fn admit(&self, account: &QueryAccounting) {
-        if !self.admitted.replace(true) {
-            account.samples_read(self.units);
-        }
+        self.admit_with(crate::histogram_work::HistogramWork::accounting(account));
     }
-    #[cfg(any(test, feature = "qualification"))]
-    fn admit_unchecked(&self, row: &crate::streaming::Row) {
+    fn admit_with(&self, work: crate::histogram_work::HistogramWork<'_>) {
         if !self.admitted.replace(true) {
-            row.samples_read(self.units);
+            work.samples_read(self.units);
         }
     }
 
@@ -345,33 +340,25 @@ fn access<P: Projector>(
     unit_weight: bool,
     admitted: bool,
 ) -> Result<Point<P::Value>, P::Error> {
-    let value = projector.project(sample.value, control, account)?;
-    let units = if unit_weight {
-        1
-    } else {
-        projector.sample_units(&value, sample.value)
-    };
-    Ok(Point {
-        time_ms: sample.time_ms,
-        start_time_ms: sample.start_time_ms,
-        stale: sample.value.is_stale(),
-        value,
-        units,
+    access_with(
+        projector,
+        sample,
         interval_ms,
-        admitted: std::cell::Cell::new(admitted),
-    })
+        crate::histogram_work::HistogramWork::new(control, account),
+        unit_weight,
+        admitted,
+    )
 }
 
-#[cfg(any(test, feature = "qualification"))]
-fn access_unchecked<P: Projector>(
+fn access_with<P: Projector>(
     projector: &mut P,
     sample: SampleRef<'_>,
     interval_ms: i64,
-    row: &crate::streaming::Row,
+    work: crate::histogram_work::HistogramWork<'_>,
     unit_weight: bool,
     admitted: bool,
 ) -> Result<Point<P::Value>, P::Error> {
-    let value = projector.project_unchecked(sample.value, row)?;
+    let value = projector.project_with(sample.value, work)?;
     let units = if unit_weight {
         1
     } else {
@@ -450,7 +437,7 @@ impl ScheduleRow for crate::streaming::Row<'_> {
         self.work(amount);
     }
     fn admit<T>(&self, point: &Point<T>, _account: &QueryAccounting) {
-        point.admit_unchecked(self);
+        point.admit_with(crate::histogram_work::HistogramWork::streaming(self));
     }
     fn access<P: Projector>(
         &self,
@@ -462,7 +449,14 @@ impl ScheduleRow for crate::streaming::Row<'_> {
         unit_weight: bool,
         admitted: bool,
     ) -> Result<Point<P::Value>, P::Error> {
-        access_unchecked(projector, sample, interval_ms, self, unit_weight, admitted)
+        access_with(
+            projector,
+            sample,
+            interval_ms,
+            crate::histogram_work::HistogramWork::streaming(self),
+            unit_weight,
+            admitted,
+        )
     }
 }
 
@@ -755,7 +749,7 @@ pub(crate) fn visit_once<P: Projector>(
 
 #[cfg(any(test, feature = "qualification"))]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn visit_once_unchecked<P: Projector>(
+pub(crate) fn visit_once_with<P: Projector>(
     series: impl ScheduledInput<P::Error>,
     window: InstantWindow,
     row: &crate::streaming::Row,

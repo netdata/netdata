@@ -1071,7 +1071,7 @@ impl storage::SampleCursor for Cursor<'_> {
         self.next_impl(control, snapshot, None)
     }
     #[cfg(any(test, feature = "qualification"))]
-    fn next_unchecked(
+    fn next_with(
         &mut self,
         row: &mut crate::streaming::Row,
         snapshot: &mut ProviderResources,

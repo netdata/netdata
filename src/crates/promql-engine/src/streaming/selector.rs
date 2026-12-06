@@ -41,7 +41,7 @@ pub(crate) fn smooth_once(
         smooth.receive(sample);
         Ok(())
     })?;
-    let result = smooth.finish_unchecked(row, |consume| {
+    let result = smooth.finish_with(row, |consume| {
         reader.visit_members(super::Read::Replay, row, |index, sample| {
             Ok(consume(index, sample)?)
         })
@@ -111,15 +111,14 @@ impl crate::instant_select::Projector for FullValue {
             account,
         ))
     }
-    #[cfg(any(test, feature = "qualification"))]
-    fn project_unchecked(
+    fn project_with(
         &mut self,
         value: crate::value::SampleValueRef<'_>,
-        row: &crate::streaming::Row,
+        work: crate::histogram_work::HistogramWork<'_>,
     ) -> Result<ValueParts, ExecutionError> {
         Ok(ValueParts::new(
-            OwnedValue::from_sample_streaming(value, row, MemoryKind::Workspace)?,
-            row.account,
+            OwnedValue::from_sample_with(value, work.account(), MemoryKind::Workspace, work)?,
+            work.account(),
         ))
     }
 }

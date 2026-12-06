@@ -383,7 +383,10 @@ pub(super) fn ranked_window(
                 work.max_windows = work.max_windows.max(1);
                 work.folds = work.folds.saturating_add(1);
             }
-            step.receive_unchecked(sample, &arithmetic)?;
+            step.receive_with(
+                sample,
+                crate::histogram_work::HistogramWork::streaming(&arithmetic),
+            )?;
             Ok(ControlFlow::Continue(()))
         };
         reader.window(range.start_ms, row, &mut member)?;
@@ -427,7 +430,8 @@ pub(super) fn finish_window(
                 work.folds = work
                     .folds
                     .saturating_add(u64::from(!sample.value.is_stale()));
-                Ok(step.receive_unchecked(sample, row)?)
+                Ok(step
+                    .receive_with(sample, crate::histogram_work::HistogramWork::streaming(row))?)
             })?,
             Pass::Backing(backing) => {
                 let value = crate::temporary_float_bits::quantile(
@@ -441,7 +445,7 @@ pub(super) fn finish_window(
                             if let SampleValueRef::Float(value) = sample.value
                                 && !sample.value.is_stale()
                             {
-                                writer.push_unchecked(value.to_bits(), row)?;
+                                writer.push_with(value.to_bits(), row)?;
                             }
                             Ok(())
                         })
