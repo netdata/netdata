@@ -244,7 +244,7 @@ WHERE name = 'pg_stat_statements' AND version IN ('1.10', '1.11')`).Scan(&availa
 func TestTopQueriesPgStatMonitorAggregation(t *testing.T) {
 	dsn := os.Getenv("NETDATA_POSTGRES_PGSM_TEST_DSN")
 	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_PGSM_TEST_DSN must name an isolated pg_stat_monitor test cluster")
+		t.Skip("NETDATA_POSTGRES_PGSM_TEST_DSN must name an isolated pg_stat_monitor test cluster; dbtest/run.sh starts one")
 	}
 	ctx := context.Background()
 	admin := openTestDB(t, dsn, "")

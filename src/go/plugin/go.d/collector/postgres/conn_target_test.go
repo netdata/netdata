@@ -73,11 +73,11 @@ func TestDatabaseConnConfigError(t *testing.T) {
 func TestSecondaryDatabasePassfilePostgreSQL(t *testing.T) {
 	password := os.Getenv("NETDATA_POSTGRES_PASSFILE_TEST_PASSWORD")
 	if password == "" {
-		t.Skip("set NETDATA_POSTGRES_PASSFILE_TEST_PASSWORD for the isolated password-authenticated fixture")
+		t.Skip("set NETDATA_POSTGRES_PASSFILE_TEST_PASSWORD for the isolated password-authenticated fixture; dbtest/run.sh sets it up")
 	}
 	for _, key := range []string{"PGHOST", "PGPORT", "PGUSER"} {
 		if os.Getenv(key) == "" {
-			t.Skipf("set %s for the isolated password-authenticated fixture", key)
+			t.Skipf("set %s for the isolated password-authenticated fixture; dbtest/run.sh sets it up", key)
 		}
 	}
 	passfile := filepath.Join(t.TempDir(), "pgpass")

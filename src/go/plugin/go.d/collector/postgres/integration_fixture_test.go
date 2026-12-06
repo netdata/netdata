@@ -31,7 +31,7 @@ func testDSN(t *testing.T, env string) string {
 	t.Helper()
 	dsn := os.Getenv(env)
 	if dsn == "" {
-		t.Skipf("%s must name an isolated test cluster", env)
+		t.Skipf("%s must name an isolated test cluster; dbtest/run.sh starts one", env)
 	}
 	return dsn
 }
