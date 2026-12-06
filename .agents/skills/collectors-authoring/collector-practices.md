@@ -192,7 +192,8 @@ schema checks). Go test shape (table-driven, `map[string]struct{}`) is the root 
   dangerous operation, `.agents/skills/collectors-go-design/mutating-collectors.md` §5 owns the rule. Facts about the
   server behind an address (version, role privileges, primary or standby) can change within a job: a standby can be
   promoted under an open connection, and a pooled client such as `database/sql` reconnects on its own after a failover
-  or an in-place upgrade; `src/go/plugin/go.d/collector/postgres/server_info.go` re-reads them every cycle in one query.
+  or an in-place upgrade. `src/go/plugin/go.d/collector/postgres/server_info.go` re-reads them in one query each cycle;
+  a failed read keeps the last facts and is retried with backoff.
 - Bound its work per call: a per-request timeout, honored context cancellation, and bounded fan-out. The scheduling
   interval is not a completion guarantee; if the collector promises a whole-cycle deadline, that promise is an
   explicit design decision with its own test.
