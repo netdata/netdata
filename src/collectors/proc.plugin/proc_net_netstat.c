@@ -1044,7 +1044,7 @@ void proc_net_netstat_cleanup(void) {
 int do_proc_net_netstat(int update_every, usec_t dt) {
     (void)dt;
 
-    static int do_bandwidth = -1, do_inerrors = -1, do_mcast = -1, do_bcast = -1, do_mcast_p = -1, do_bcast_p = -1, do_ecn = -1, \
+    static int do_bandwidth = -1, do_mcast = -1, do_bcast = -1, do_mcast_p = -1, do_bcast_p = -1, do_ecn = -1, \
         do_tcpext_reorder = -1, do_tcpext_syscookies = -1, do_tcpext_ofo = -1, do_tcpext_connaborts = -1, do_tcpext_memory = -1,
         do_tcpext_syn_queue = -1, do_tcpext_accept_queue = -1;
 
@@ -1162,7 +1162,6 @@ int do_proc_net_netstat(int update_every, usec_t dt) {
         proc_net_sections_init(netstat_sections, _countof(netstat_sections));
 
         do_bandwidth = inicfg_get_boolean_ondemand(&netdata_config, CONFIG_SECTION_PLUGIN_PROC_NETSTAT, "bandwidth", CONFIG_BOOLEAN_AUTO);
-        do_inerrors  = inicfg_get_boolean_ondemand(&netdata_config, CONFIG_SECTION_PLUGIN_PROC_NETSTAT, "input errors", CONFIG_BOOLEAN_AUTO);
         do_mcast     = inicfg_get_boolean_ondemand(&netdata_config, CONFIG_SECTION_PLUGIN_PROC_NETSTAT, "multicast bandwidth", CONFIG_BOOLEAN_AUTO);
         do_bcast     = inicfg_get_boolean_ondemand(&netdata_config, CONFIG_SECTION_PLUGIN_PROC_NETSTAT, "broadcast bandwidth", CONFIG_BOOLEAN_AUTO);
         do_mcast_p   = inicfg_get_boolean_ondemand(&netdata_config, CONFIG_SECTION_PLUGIN_PROC_NETSTAT, "multicast packets", CONFIG_BOOLEAN_AUTO);
@@ -1189,11 +1188,10 @@ int do_proc_net_netstat(int update_every, usec_t dt) {
             arl_expect(arl_ipext, "OutOctets", &ipext_OutOctets);
         }
 
-        if(do_inerrors != CONFIG_BOOLEAN_NO) {
-            arl_expect(arl_ipext, "InNoRoutes",      &ipext_InNoRoutes);
-            arl_expect(arl_ipext, "InTruncatedPkts", &ipext_InTruncatedPkts);
-            arl_expect(arl_ipext, "InCsumErrors",    &ipext_InCsumErrors);
-        }
+        // feed the ipv4.errors chart (option "ipv4 errors")
+        arl_expect(arl_ipext, "InNoRoutes",      &ipext_InNoRoutes);
+        arl_expect(arl_ipext, "InTruncatedPkts", &ipext_InTruncatedPkts);
+        arl_expect(arl_ipext, "InCsumErrors",    &ipext_InCsumErrors);
 
         if(do_mcast != CONFIG_BOOLEAN_NO) {
             arl_expect(arl_ipext, "InMcastOctets", &ipext_InMcastOctets);
