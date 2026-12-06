@@ -187,7 +187,30 @@ static void test_save_falls_back_to_cache_and_recovers(void) {
     CHECK(status_file_io_save(filename, "second", 6, false, true), "saving to lib failed");
     read_file(lib, content, sizeof(content));
     CHECK(strcmp(content, "second") == 0, "lib holds '%s'", content);
-    CHECK(!exists(cache), "the stale cache copy was not removed after a lib save");
+    // the stale cache copy is emptied through a descriptor opened before the lib save, not removed by name: a
+    // crash save publishing a newer cache copy meanwhile must not lose it; the loader skips the empty copy
+    struct stat cst = file_stat(cache);
+    CHECK(S_ISREG(cst.st_mode) && cst.st_size == 0, "the stale cache copy was not emptied after a lib save");
+    const char *loaded = load();
+    CHECK(strcmp(loaded, "second") == 0, "after a lib save, the load returned '%s'", loaded);
+
+    // a cache copy with another name (hard link) is left alone: emptying it would empty the other name too
+    char linked[FILENAME_MAX];
+    snprintfz(linked, sizeof(linked), "%s/linked", root);
+    reset();
+    use_dirs(missing, cache);
+    CHECK(status_file_io_save(filename, "linked", 6, false, true), "saving to the cache fallback failed");
+    char cache_path[FILENAME_MAX];
+    path_of(cache_path, sizeof(cache_path), cache, filename);
+    if(link(cache_path, linked) != 0) {
+        fprintf(stderr, "cannot link '%s': %s\n", cache_path, strerror(errno));
+        exit(2);
+    }
+    use_dirs(lib, cache);
+    CHECK(status_file_io_save(filename, "lib", 3, false, true), "saving to lib failed");
+    read_file(cache, content, sizeof(content));
+    CHECK(strcmp(content, "linked") == 0, "a hard-linked cache copy was emptied: cache holds '%s'", content);
+    unlink(linked);
 
     // every filename gets its own cleanup, not only the first one saved by the process
     char first_name[sizeof(filename)];
@@ -197,9 +220,10 @@ static void test_save_falls_back_to_cache_and_recovers(void) {
     use_dirs(missing, cache);
     CHECK(status_file_io_save(filename, "third", 5, false, true), "saving a second filename to the cache failed");
     use_dirs(lib, cache);
-    // unsynced save (the shutdown progress file): the stale cache copy goes too
+    // unsynced save (the shutdown progress file): the stale cache copy is emptied too
     CHECK(status_file_io_save(filename, "fourth", 6, false, false), "saving a second filename to lib failed");
-    CHECK(!exists(cache), "the stale cache copy of a second filename was not removed");
+    cst = file_stat(cache);
+    CHECK(S_ISREG(cst.st_mode) && cst.st_size == 0, "the stale cache copy of a second filename was not emptied");
     reset();
     strncpyz(filename, first_name, sizeof(filename) - 1);
 
@@ -219,7 +243,7 @@ static void test_save_falls_back_to_cache_and_recovers(void) {
         CHECK(strcmp(content, "sixth") == 0, "lib holds '%s'", content);
         read_file(cache, content, sizeof(content));
         CHECK(strcmp(content, "fifth") == 0,
-              "the cache copy was removed although the lib directory was not synced: cache holds '%s'", content);
+              "the cache copy was emptied although the lib directory was not synced: cache holds '%s'", content);
     }
     chmod(lib, 0700);
     reset();

@@ -144,42 +144,20 @@ static bool status_file_io_sync_dir(const char *directory) {
 #endif
 }
 
-static void status_file_io_remove_stale_cache_copy(const char *filename, bool sync_file) {
+static int status_file_io_open_superseded_copy(const char *directory, const char *filename, bool in_shared_dir) {
     // IMPORTANT: NO LOCKS OR ALLOCATIONS HERE, THIS FUNCTION IS CALLED FROM SIGNAL HANDLERS
     // THIS FUNCTION MUST USE ONLY ASYNC-SIGNAL-SAFE OPERATIONS
 
-    // A copy in the cache directory exists only after a save to the lib directory failed; the lib copy just saved
-    // replaces it. For synced saves, request a sync of the lib directory and remove the cache copy only if the sync
-    // succeeds: the cache copy may be the only backup of the machine GUID, and on separate filesystems the unlink
-    // could otherwise reach the disk before the rename. Where the directory cannot be synced (Windows), the stale
-    // copy stays; the newer lib copy wins the next load.
-    if(!status_file_io_distinct_dirs(netdata_configured_varlib_dir, netdata_configured_cache_dir))
-        return;
-
+    // A copy in the cache or the shared directory exists only after a save to a preferred directory failed; a later
+    // save there supersedes it. Left in place, a clock step back or a lost newer copy would bring the old record back.
+    // It is not removed by name: a concurrent save (a crash save from another thread) can publish a newer copy under
+    // that name between a check and the unlink, and in the shared directory another account can create a file there.
+    // Instead, the copy is opened BEFORE the newer copy is published, checked through the descriptor (a regular,
+    // non-empty file with no other name; in the shared directory also owned by the account the agent runs as), and
+    // emptied by status_file_io_empty_superseded_copies(): the loader skips empty copies. A copy published meanwhile
+    // is a different file. Best effort.
     char path[FILENAME_MAX];
-    struct stat st;
-    if(!status_file_io_path(netdata_configured_cache_dir, filename, path, sizeof(path)) || lstat(path, &st) != 0)
-        return;
-
-    if(!sync_file || status_file_io_sync_dir(netdata_configured_varlib_dir))
-        unlink(path);
-}
-
-static int status_file_io_open_shared_copy(const char *filename) {
-    // IMPORTANT: NO LOCKS OR ALLOCATIONS HERE, THIS FUNCTION IS CALLED FROM SIGNAL HANDLERS
-    // THIS FUNCTION MUST USE ONLY ASYNC-SIGNAL-SAFE OPERATIONS
-
-    // A copy saved in lib or cache supersedes the one in the shared directory; left there, a later clock step back
-    // or a lost lib copy would bring the old record back. Removing a name there is not safe: a concurrent save can
-    // free it and another account create a file under it between a check and the unlink. Instead, the copy is
-    // opened BEFORE the newer copy is published (so a crash save that falls back to the shared directory meanwhile
-    // replaces a different file), checked through the descriptor to be this agent's (owned by the account it runs
-    // as), and emptied by status_file_io_empty_shared_copy(): the loader skips empty copies. Best effort.
-    if(!shared.enabled)
-        return -1;
-
-    char path[FILENAME_MAX];
-    if(!status_file_io_path(shared.dir, filename, path, sizeof(path)))
+    if(!status_file_io_path(directory, filename, path, sizeof(path)))
         return -1;
 
     int flags = O_WRONLY | O_NONBLOCK;
@@ -195,7 +173,7 @@ static int status_file_io_open_shared_copy(const char *filename) {
 
     struct stat st;
     if(fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size == 0 || st.st_nlink != 1 ||
-        st.st_uid != shared.uid) {
+        (in_shared_dir && st.st_uid != shared.uid)) {
         close(fd);
         return -1;
     }
@@ -203,30 +181,47 @@ static int status_file_io_open_shared_copy(const char *filename) {
     return fd;
 }
 
-static void status_file_io_empty_shared_copy(int fd, const char *saved_dir, bool sync_file) {
+static void status_file_io_close(int fd) {
+    // IMPORTANT: NO LOCKS OR ALLOCATIONS HERE, THIS FUNCTION IS CALLED FROM SIGNAL HANDLERS
+    if(fd != -1)
+        close(fd);
+}
+
+static void status_file_io_empty_superseded_copies(int cache_fd, int shared_fd, const char *saved_dir, bool sync_file) {
     // IMPORTANT: NO LOCKS OR ALLOCATIONS HERE, THIS FUNCTION IS CALLED FROM SIGNAL HANDLERS
     // THIS FUNCTION MUST USE ONLY ASYNC-SIGNAL-SAFE OPERATIONS
 
-    // For synced saves, only after the directory holding the new copy was synced, and the emptying is synced too
-    // (where the directory cannot be synced, the old copy stays and loses on its time).
-    if(fd == -1)
+    // For synced saves, only after the directory holding the new copy was synced (on separate filesystems the
+    // emptying could otherwise reach the disk before the rename), and the emptying is synced too. Where the directory
+    // cannot be synced (Windows), the old copies stay and lose on their time.
+    if(cache_fd == -1 && shared_fd == -1)
         return;
 
-    if((!sync_file || status_file_io_sync_dir(saved_dir)) && ftruncate(fd, 0) == 0 && sync_file) {
-        if(fsync(fd) != 0) {
-            // nothing else to do: the newer copy in lib or cache still wins the next load
-        }
-    }
+    bool empty = !sync_file || status_file_io_sync_dir(saved_dir);
+    int fds[] = { cache_fd, shared_fd };
+    for(size_t i = 0; i < _countof(fds); i++) {
+        if(fds[i] == -1)
+            continue;
 
-    close(fd);
+        if(empty && ftruncate(fds[i], 0) == 0 && sync_file && fsync(fds[i]) != 0) {
+            // nothing else to do: the newer copy still wins the next load
+        }
+
+        close(fds[i]);
+    }
+}
+
+static int status_file_io_open_superseded_shared_copy(const char *filename) {
+    // IMPORTANT: NO LOCKS OR ALLOCATIONS HERE, THIS FUNCTION IS CALLED FROM SIGNAL HANDLERS
+    return shared.enabled ? status_file_io_open_superseded_copy(shared.dir, filename, true) : -1;
 }
 
 void status_file_io_remove(const char *filename) {
     // Removes empty copies too: the loader skips them, a power loss can leave them.
-    // A copy in the shared directory is emptied, not removed (see status_file_io_empty_shared_copy()).
+    // A copy in the shared directory is emptied, not removed (see status_file_io_open_superseded_copy()).
     status_file_io_unlink(netdata_configured_varlib_dir, filename);
     status_file_io_unlink(netdata_configured_cache_dir, filename);
-    status_file_io_empty_shared_copy(status_file_io_open_shared_copy(filename), NULL, false);
+    status_file_io_empty_superseded_copies(-1, status_file_io_open_superseded_shared_copy(filename), NULL, false);
     errno_clear();
 }
 
@@ -299,7 +294,8 @@ void status_file_io_init(const char *user) {
         return;
     }
 
-    // check the directory itself first, then its filesystem (any type, to tell the two cases apart)
+    // Check the directory properties first (passing an accepted filesystem type, so only they decide), then the
+    // actual filesystem type, so that the log says which check failed.
     if(!status_file_io_shared_dir_valid(&st, 0x01021994 /* TMPFS_MAGIC */)) {
         nd_log(NDLS_DAEMON, NDLP_INFO,
                "STATUS FILE: " STATUS_FILE_IO_SHARED_DIR " is not a root-owned, sticky, world-writable directory, "
@@ -553,11 +549,16 @@ bool status_file_io_save(const char *filename, const void *data, size_t size, bo
     // wb should have enough space to hold the JSON content, to avoid any allocations
 
     bool saved = false;
-    int shared_fd = status_file_io_open_shared_copy(filename);
-    if (status_file_io_save_this(netdata_configured_varlib_dir, filename, data, size, sync_file, false)) {
-        status_file_io_remove_stale_cache_copy(filename, sync_file);
-        status_file_io_empty_shared_copy(shared_fd, netdata_configured_varlib_dir, sync_file);
 
+    // Open the copies a lib save supersedes before publishing it (see status_file_io_open_superseded_copy()). Never
+    // the cache copy when the cache is the lib directory: that is the file being replaced.
+    int cache_fd = -1;
+    if(status_file_io_distinct_dirs(netdata_configured_varlib_dir, netdata_configured_cache_dir))
+        cache_fd = status_file_io_open_superseded_copy(netdata_configured_cache_dir, filename, false);
+    int shared_fd = status_file_io_open_superseded_shared_copy(filename);
+
+    if (status_file_io_save_this(netdata_configured_varlib_dir, filename, data, size, sync_file, false)) {
+        status_file_io_empty_superseded_copies(cache_fd, shared_fd, netdata_configured_varlib_dir, sync_file);
         errno_clear();
         saved = true;
     }
@@ -566,17 +567,17 @@ bool status_file_io_save(const char *filename, const void *data, size_t size, bo
             nd_log(NDLS_DAEMON, NDLP_DEBUG, "Failed to save status file in primary directory %s",
                    netdata_configured_varlib_dir);
 
+        // the save has priority over the cleanup: release a descriptor before each fallback needs one
+        status_file_io_close(cache_fd);
         if (status_file_io_save_this(netdata_configured_cache_dir, filename, data, size, sync_file, false)) {
             if(log)
                 nd_log(NDLS_DAEMON, NDLP_DEBUG, "Saved status file in fallback %s", netdata_configured_cache_dir);
 
-            status_file_io_empty_shared_copy(shared_fd, netdata_configured_cache_dir, sync_file);
+            status_file_io_empty_superseded_copies(-1, shared_fd, netdata_configured_cache_dir, sync_file);
             saved = true;
         }
         else {
-            if(shared_fd != -1)
-                close(shared_fd);
-
+            status_file_io_close(shared_fd);
             if (shared.enabled && status_file_io_save_this(shared.dir, filename, data, size, sync_file, true)) {
                 if(log)
                     nd_log(NDLS_DAEMON, NDLP_DEBUG, "Saved status file in fallback %s", shared.dir);

@@ -47,17 +47,19 @@ The Machine GUID is also stored in status files for crash recovery:
 | `/var/cache/netdata/status-netdata.json` | Fallback, used when the primary cannot be written     |
 | `/tmp/status-netdata.json`               | Last resort (Linux), used when neither can be written |
 
-The Agent reads the newest of these copies. Other users can create files in `/tmp`, so the Agent uses a copy there
-only if no other user can have written it:
+The Agent reads the newest eligible copy: a non-empty regular file of at most 64 KiB. Other users can create files in
+`/tmp`, so the Agent uses a copy there only if no other user can have written it:
 
-- `/tmp` is a root-owned directory, writable by everyone with the sticky bit set, on tmpfs, ext2/3/4, XFS or Btrfs;
-- the file is owned by root or by the user the Agent runs as, has no group or other permissions (mode `0600`), and
-  has no other hard link.
+- `/tmp` is a root-owned directory, writable by everyone with the sticky bit set, on tmpfs, ext2/3/4, XFS or Btrfs,
+  and is not the same directory as the `lib` or `cache` directory;
+- the file is owned by root or by the user the Agent runs as, has no group or other permissions, and has no other
+  hard link.
 
 Another Netdata installation running as the same user on the same host uses the same `/tmp` copy.
 
-The Agent writes its `/tmp` copy with these properties. Once the `lib` or `cache` directory can be written again, it
-tries to empty its `/tmp` copy after the next save there (it does not delete it). Older Agent versions also used `/run`,
+The Agent writes its `/tmp` copy with these properties (mode `0600`). Once a preferred directory can be written again,
+it tries to empty the copies the new save supersedes (the `cache` copy after a `lib` save, its own `/tmp` copy after
+either) instead of deleting them; the Agent skips empty copies. Older Agent versions also used `/run`,
 `/var/run` and the working directory, and wrote `/tmp` copies with mode `0664`; those copies are no longer read.
 Leftover copies can contain the Machine GUID and crash details: after checking which installation created them,
 remove them, especially before downgrading.
