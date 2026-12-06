@@ -18,8 +18,8 @@ pub(crate) use cursor::open_cursor;
 pub(crate) use cursor::{
     MatrixInterval, MatrixStream, open_matrix, open_window_cursor, read_matrix,
 };
-mod computed;
-pub(crate) use computed::computed_floats;
+mod memory;
+pub(crate) use memory::computed_floats;
 mod scheduled;
 pub(crate) use scheduled::visit_once_row;
 pub(crate) mod selector;

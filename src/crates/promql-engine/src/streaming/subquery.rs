@@ -78,12 +78,17 @@ impl Average {
         for group in groups {
             control.check()?;
             // The producer has completed this tick for every group, including those with no value.
-            let input = computed_floats(child, account, move |bounds, _, emit| {
-                if let Some(value) = slot.take() {
-                    emit(bounds.end_ms, 0, value)?;
-                }
-                Ok(())
-            })?;
+            let input = computed_floats(
+                child,
+                self.schedule.max_windows.max(1),
+                account,
+                move |bounds, _, emit| {
+                    if let Some(value) = slot.take() {
+                        emit(bounds.end_ms, 0, value)?;
+                    }
+                    Ok(())
+                },
+            )?;
             rows.push(Row {
                 input,
                 labels: SampleLabels::aggregate(&group.labels, account, control)?,

@@ -906,7 +906,7 @@ mod tests {
                 &Control::default(),
                 &account,
                 || {
-                    computed_floats(input, &account, move |span, _, emit| {
+                    computed_floats(input, 16, &account, move |span, _, emit| {
                         for index in 1..=count + 1 {
                             let time = index * STEP;
                             if (span.start_ms..=span.end_ms).contains(&time) {
@@ -955,7 +955,7 @@ mod tests {
                 &Control::default(),
                 &account,
                 || {
-                    computed_floats(input, &account, move |_, _, emit| {
+                    computed_floats(input, 16, &account, move |_, _, emit| {
                         emit(1000, 71, -0.0)?;
                         if failed {
                             return Err(StorageError::Invalid("computed terminal failure").into());
@@ -998,7 +998,7 @@ mod tests {
             &control,
             &account,
             || {
-                computed_floats(input, &account, move |span, _, emit| {
+                computed_floats(input, 16, &account, move |span, _, emit| {
                     for time in (span.start_ms..=span.end_ms).step_by(1000) {
                         produced_count.set(produced_count.get() + 1);
                         emit(time, 71, time as f64)?;

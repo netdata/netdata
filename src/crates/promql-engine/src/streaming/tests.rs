@@ -352,6 +352,53 @@ fn abi_vector_next_uses_the_held_page_without_a_suffix_copy() {
 }
 
 #[test]
+fn computed_ring_rotates_without_growth_and_rejects_overflow() {
+    let account = EngineAccounting::default().query();
+    let control = Control::default();
+    let mut reader = computed_floats(bounds(0, 3), 2, &account, |span, _, emit| {
+        emit(span.end_ms, 0, span.end_ms as f64)
+    })
+    .unwrap();
+    let mut row = Row::new(&control, &account);
+    assert_eq!(reader.next(&mut row).unwrap().unwrap().sample.time_ms, 0);
+    assert_eq!(reader.next(&mut row).unwrap().unwrap().sample.time_ms, 1);
+    let allocated = account.snapshot().memory[MemoryKind::Workspace as usize].current;
+    reader.release(1, &mut row).unwrap();
+    assert_eq!(reader.next(&mut row).unwrap().unwrap().sample.time_ms, 2);
+    let mut replayed = Vec::new();
+    reader
+        .window(1, &mut row, &mut |point| {
+            replayed.push(point.sample.time_ms);
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+    assert_eq!(replayed, [1, 2]);
+    reader.release(2, &mut row).unwrap();
+    assert_eq!(reader.next(&mut row).unwrap().unwrap().sample.time_ms, 3);
+    assert_eq!(
+        account.snapshot().memory[MemoryKind::Workspace as usize].current,
+        allocated
+    );
+    drop(reader);
+
+    let mut overflow = computed_floats(bounds(0, 0), 2, &account, |_, _, emit| {
+        for time in 0..3 {
+            emit(time, 0, time as f64)?;
+        }
+        Ok(())
+    })
+    .unwrap();
+    assert!(overflow.next(&mut row).unwrap().is_some());
+    assert!(overflow.next(&mut row).unwrap().is_some());
+    assert!(matches!(
+        overflow.next(&mut row),
+        Err(ExecutionError::Internal)
+    ));
+    drop(overflow);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
 fn both_ends_of_the_timestamp_domain_can_be_scanned_replayed_and_released() {
     let disk: [DiskPage; 1] = [Rc::from([
         (i64::MIN, Datum::Float(1)),
@@ -527,7 +574,7 @@ fn computed_replay_uses_its_own_live_outputs_and_reuses_released_slots() {
     let account = EngineAccounting::default().query();
     let mut stored = open_cursor(&input, bounds(0, 8), &control, &account).unwrap();
     let produced = Cell::new(0);
-    let mut mapped = computed_floats(bounds(0, 8), &account, |span, control, emit| {
+    let mut mapped = computed_floats(bounds(0, 8), 16, &account, |span, control, emit| {
         stored.advance_to(span.end_ms, control, &account, |s, _| {
             let SampleValueRef::Float(value) = s.value else {
                 unreachable!()
@@ -587,7 +634,7 @@ fn downstream_error_stops_upstream_production_and_releases_computed_state() {
     let control = Control::default();
     let account = EngineAccounting::default().query();
     let produced = Cell::new(0);
-    let mut reader = computed_floats(bounds(0, 9), &account, |span, _, emit| {
+    let mut reader = computed_floats(bounds(0, 9), 16, &account, |span, _, emit| {
         for time in span.start_ms..=span.end_ms {
             produced.set(produced.get() + 1);
             emit(time, 0, time as f64)?;
@@ -617,7 +664,7 @@ fn downstream_error_stops_upstream_production_and_releases_computed_state() {
 fn ignoring_a_rejected_publication_cannot_commit_a_partial_interval() {
     let control = Control::default();
     let account = EngineAccounting::default().query();
-    let mut reader = computed_floats(bounds(0, 3), &account, |span, _, emit| {
+    let mut reader = computed_floats(bounds(0, 3), 4, &account, |span, _, emit| {
         for time in span.start_ms..=span.end_ms {
             let _ = emit(time, 0, 1.0);
         }
@@ -667,7 +714,7 @@ fn counter_reset_replay_and_computed_rate_use_independent_anchors() {
         let output_bounds = bounds(window.end_ms, window.end_ms);
         let mut stored = open_cursor(&input, input_bounds, &control, &account).unwrap();
         let query = &account;
-        let mut rate = computed_floats(output_bounds, query, move |span, control, emit| {
+        let mut rate = computed_floats(output_bounds, 16, query, move |span, control, emit| {
             let mut kernel = FloatStep::new(window.into(), RateKind::Rate);
             stored.advance_to(span.end_ms, control, query, |s, _| {
                 Ok(kernel.receive(s, control, query)?)

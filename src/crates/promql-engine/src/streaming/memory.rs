@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Buffer completed float outputs only while their consumer can revisit them.
+//! Fixed-capacity completed float outputs with rotational lower-bound release.
 use super::*;
 use crate::streaming::Point as VectorPoint;
 use crate::{
-    accounting::MemoryLease, range_float::Point, statistics::OwnedSamples, value::SampleValueRef,
+    accounting::{AccountedVec, AllocationContext},
+    range_float::Point,
+    statistics::OwnedSamples,
+    value::SampleValueRef,
 };
-use std::collections::VecDeque;
 
 pub type EmitFloat<'a> = dyn FnMut(i64, i64, f64) -> Result<(), ExecutionError> + 'a;
 
-struct ComputedFloats<P> {
+struct MemoryVector<P> {
     produce: P,
-    values: VecDeque<Point>,
-    bytes: MemoryLease,
+    values: AccountedVec<Point>,
+    head: usize,
+    len: usize,
     samples: OwnedSamples,
     position: usize,
     terminal: Option<ExecutionError>,
@@ -21,20 +24,28 @@ struct ComputedFloats<P> {
 }
 
 /// The producer receives the next interval and publishes (time, start time, value).
-/// Retained forward reads leave values for replay. Consuming reads never store them.
+/// The ring is allocated once from the consumer's prepared window capacity.
 pub(crate) fn computed_floats<'a, P>(
     bounds: TimeBounds,
+    capacity: usize,
     account: &'a QueryAccounting,
     produce: P,
 ) -> Result<SeriesReader<impl SeriesSource + 'a>, StorageError>
 where
     P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionError> + 'a,
 {
+    if capacity == 0 {
+        return Err(StorageError::Invalid("zero computed vector ring capacity"));
+    }
+    let allocation = AllocationContext::new(account, MemoryKind::Workspace);
+    let mut values = AccountedVec::with_capacity_in(capacity, Some(&allocation));
+    values.resize(capacity, Point::default());
     SeriesReader::new(
-        ComputedFloats {
+        MemoryVector {
             produce,
-            values: VecDeque::new(),
-            bytes: account.hold(MemoryKind::Workspace, 0),
+            values,
+            head: 0,
+            len: 0,
             samples: OwnedSamples::new(account, 0),
             position: 0,
             terminal: None,
@@ -55,8 +66,29 @@ fn sample(point: Point) -> SampleRef<'static> {
 }
 
 impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionError>>
-    ComputedFloats<P>
+    MemoryVector<P>
 {
+    fn point(&self, index: usize) -> Point {
+        self.values[(self.head + index) % self.values.len()]
+    }
+
+    fn push_parts(
+        values: &mut AccountedVec<Point>,
+        head: usize,
+        len: &mut usize,
+        samples: &mut OwnedSamples,
+        point: Point,
+    ) -> Result<(), ExecutionError> {
+        if *len == values.len() {
+            return Err(ExecutionError::Internal);
+        }
+        let slot = (head + *len) % values.len();
+        values[slot] = point;
+        *len += 1;
+        samples.resize(*len as u64);
+        Ok(())
+    }
+
     fn forward(
         &mut self,
         bounds: TimeBounds,
@@ -66,19 +98,18 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
     ) -> Result<(), ExecutionError> {
         let mut stopped = false;
         let result = (self.produce)(bounds, control, &mut |time, start, value| {
-            // The reader owns the original error. Unwind any upstream operators.
             if stopped {
                 return Err(ExecutionError::Internal);
             }
             let point = Point { time, start, value };
             if retain_for_replay {
-                let capacity = self.values.capacity();
-                self.values.push_back(point);
-                if self.values.capacity() != capacity {
-                    self.bytes
-                        .resize((self.values.capacity() * size_of::<Point>()) as u64);
-                }
-                self.samples.resize(self.values.len() as u64);
+                Self::push_parts(
+                    &mut self.values,
+                    self.head,
+                    &mut self.len,
+                    &mut self.samples,
+                    point,
+                )?;
             }
             stopped = emit(Batch::Computed(sample(point))).is_break();
             if stopped {
@@ -92,7 +123,7 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
 }
 
 impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionError>> SeriesSource
-    for ComputedFloats<P>
+    for MemoryVector<P>
 {
     type Owner = crate::storage::SelfAccounting;
 
@@ -109,7 +140,7 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
         bounds: TimeBounds,
         row: &mut Row,
     ) -> Result<Option<VectorPoint<'_>>, ExecutionError> {
-        if self.position == self.values.len() {
+        if self.position == self.len {
             if self.position == self.terminal_at
                 && let Some(error) = self.terminal.take()
             {
@@ -124,21 +155,19 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
                 return Ok(None);
             }
             let result = (self.produce)(bounds, row.control, &mut |time, start, value| {
-                let point = Point { time, start, value };
-                let capacity = self.values.capacity();
-                self.values.push_back(point);
-                if self.values.capacity() != capacity {
-                    self.bytes
-                        .resize((self.values.capacity() * size_of::<Point>()) as u64);
-                }
-                self.samples.resize(self.values.len() as u64);
-                Ok(())
+                Self::push_parts(
+                    &mut self.values,
+                    self.head,
+                    &mut self.len,
+                    &mut self.samples,
+                    Point { time, start, value },
+                )
             });
-            self.terminal_at = self.values.len();
+            self.terminal_at = self.len;
             if let Err(error) = result {
                 self.terminal = Some(error);
             }
-            if self.position == self.values.len() {
+            if self.position == self.len {
                 if self.position == self.terminal_at
                     && let Some(error) = self.terminal.take()
                 {
@@ -149,7 +178,7 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
                 return Ok(None);
             }
         }
-        let point = self.values[self.position];
+        let point = self.point(self.position);
         if point.time > bounds.end_ms {
             return Ok(None);
         }
@@ -161,7 +190,7 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
     }
 
     fn next_sample_ms(&self) -> Option<i64> {
-        self.values.get(self.position).map(|point| point.time)
+        (self.position < self.len).then(|| self.point(self.position).time)
     }
 
     fn scheduled_terminal(&mut self) -> Option<ExecutionError> {
@@ -180,14 +209,14 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
         if read == Read::Forward {
             return self.forward(bounds, control, true, emit);
         }
-        let first = self
-            .values
-            .partition_point(|point| point.time < bounds.start_ms);
-        for &point in self
-            .values
-            .range(first..)
-            .take_while(|point| point.time <= bounds.end_ms)
-        {
+        for index in 0..self.len {
+            let point = self.point(index);
+            if point.time < bounds.start_ms {
+                continue;
+            }
+            if point.time > bounds.end_ms {
+                break;
+            }
             if emit(Batch::Computed(sample(point))).is_break() {
                 break;
             }
@@ -201,11 +230,15 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
         _: &Control,
         _account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        let expired = self.values.partition_point(|point| point.time <= time_ms);
-        self.values.drain(..expired);
+        let mut expired = 0;
+        while expired < self.len && self.point(expired).time <= time_ms {
+            expired += 1;
+        }
+        self.head = (self.head + expired) % self.values.len();
+        self.len -= expired;
         self.position = self.position.saturating_sub(expired);
         self.terminal_at = self.terminal_at.saturating_sub(expired);
-        self.samples.resize(self.values.len() as u64);
+        self.samples.resize(self.len as u64);
         Ok(())
     }
 }
