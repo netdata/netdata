@@ -1202,7 +1202,7 @@ modules:
               options: []
             - id: statement
               name: Statement
-              description: The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its share of the listed statements' time, mean time, database, user and text; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements when another has one.
+              description: The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its share of the listed statements' time, mean time, database, user and text, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements when another has one.
               type: select
               required: true
               default: ""

@@ -370,16 +370,28 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 	}
 }
 
-// TestFuncQueryPlan_SelectorSharesFromListing checks that every selector label takes its counters from the ranked
-// listing, including a statement whose complete text a later lookup returned with counters that advanced since.
+// TestFuncQueryPlan_SelectorSharesFromListing checks that a selector label's share of time divides the counters of
+// the ranked listing by the listed total, including for a statement whose complete text a later lookup returned with
+// counters that advanced since. A requested statement outside the listing has no share of the listed time.
 func TestFuncQueryPlan_SelectorSharesFromListing(t *testing.T) {
 	id := `[5, 10, "301", true]`
 	prefix := "SELECT " + strings.Repeat(" ", maxQueryTextLength-len("SELECT "))
 	tests := map[string]struct {
-		auto bool
+		auto     bool
+		unlisted bool
+		want     []string
 	}{
-		"automatic selection": {auto: true},
-		"requested statement": {auto: false},
+		"automatic selection": {
+			auto: true,
+			want: []string{"75% of time · 30.00 ms mean", "25% of time · 2.00 ms mean"},
+		},
+		"requested statement": {
+			want: []string{"75% of time · 30.00 ms mean", "25% of time · 2.00 ms mean"},
+		},
+		"requested statement outside the listing": {
+			unlisted: true,
+			want:     []string{"100% of time · 2.00 ms mean", "40.00 ms mean"},
+		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -391,7 +403,11 @@ func TestFuncQueryPlan_SelectorSharesFromListing(t *testing.T) {
 			preview.calls, preview.totalTime = 10, 300
 			join := stmtJoin
 			join.calls, join.totalTime = 50, 100
-			pt.expectRankedRead(500).WillReturnRows(statementRows(preview, join))
+			if tc.unlisted {
+				pt.expectRankedRead(500).WillReturnRows(statementRows(join))
+			} else {
+				pt.expectRankedRead(500).WillReturnRows(statementRows(preview, join))
+			}
 			// The lookup runs after the listing, when the statement has run more.
 			full := shopStatement(id, prefix+"id FROM orders")
 			full.calls, full.totalTime = 30, 1200
@@ -406,11 +422,11 @@ func TestFuncQueryPlan_SelectorSharesFromListing(t *testing.T) {
 			require.Equal(t, 200, resp.Status, resp.Message)
 			var counters []string
 			for _, opt := range selectorOptions(t, resp) {
-				parts := strings.SplitN(opt.Name, " · ", 3)
-				require.Len(t, parts, 3, opt.Name)
-				counters = append(counters, parts[0]+" · "+parts[1])
+				before, _, found := strings.Cut(opt.Name, " · shop · ")
+				require.True(t, found, opt.Name)
+				counters = append(counters, before)
 			}
-			assert.Equal(t, []string{"75% of time · 30.00 ms mean", "25% of time · 2.00 ms mean"}, counters)
+			assert.Equal(t, tc.want, counters)
 		})
 	}
 }

@@ -23,11 +23,12 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 		ID:   paramStatement,
 		Name: "Statement",
 		Help: "The statements of the query statistics view with the most execution time, up to " +
-			"functions.top_queries.limit, each labelled with its share of their time, its mean time, database, user and " +
-			"text. Statements that can never show a plan, such as utility commands and data changes without a recorded " +
-			"plan, are left out. A statement Netdata does not explain says why: for example, statements of roles that " +
-			"cannot assume the monitoring role need functions.query_plan.plan_all_statements. Without a choice, the " +
-			"first statement with a plan to show is displayed, skipping Netdata's own statements when another has one.",
+			"functions.top_queries.limit, each labelled with its share of their time, its mean time, database, user " +
+			"and text; a displayed statement outside them has no share. Statements that can never show a plan, such " +
+			"as utility commands and data changes without a recorded plan, are left out. A statement Netdata does " +
+			"not explain says why: for example, statements of roles that cannot assume the monitoring role need " +
+			"functions.query_plan.plan_all_statements. Without a choice, the first statement with a plan to show is " +
+			"displayed, skipping Netdata's own statements when another has one.",
 		Selection:  funcapi.ParamSelect,
 		Options:    options,
 		UniqueView: true,
@@ -45,7 +46,12 @@ func (req *queryPlanRequest) selector() []funcapi.ParamConfig {
 		}
 	}
 	if req.statement != nil {
-		displayed := req.statement.option(req.notExplained(), req.listedTime)
+		// A requested statement outside the listing has no share of the listed statements' time.
+		listedTime := 0.0
+		if slices.ContainsFunc(req.listed, func(s viewStatement) bool { return s.rowID == req.statement.rowID }) {
+			listedTime = req.listedTime
+		}
+		displayed := req.statement.option(req.notExplained(), listedTime)
 		displayed.Default = true
 		i := slices.IndexFunc(options, func(opt funcapi.ParamOption) bool { return opt.ID == displayed.ID })
 		if i >= 0 {
