@@ -19,7 +19,8 @@ import (
 // The Live Data section of the integration page documents every Function the collector registers, with the
 // parameters and columns the code declares. Top Queries and Running Queries return the columns that the server
 // version and statistics view offer, and the page documents all of them, so the page is compared with the full column
-// definitions instead of one server's response. Columns are documented by the header the table shows.
+// definitions instead of one server's response. Query Plan columns are documented by their keys, which the table shows
+// as headers; Top Queries and Running Queries columns by their name fields.
 func TestMetadataDocumentsFunctions(t *testing.T) {
 	data, err := os.ReadFile("../metadata.yaml")
 	require.NoError(t, err)
@@ -39,7 +40,7 @@ func TestMetadataDocumentsFunctions(t *testing.T) {
 			ID:         method.ID,
 			PublicName: funcapi.FunctionName("postgres", method),
 			Parameters: slices.Clone(method.RequiredParams),
-			Columns:    pageColumns(t, tables[method.ID]),
+			Columns:    pageColumns(t, tables[method.ID], method.ID != queryPlanMethodID),
 		}
 		for i, param := range function.Parameters {
 			switch param.ID {
@@ -82,13 +83,16 @@ func TestMetadataDocumentsFunctions(t *testing.T) {
 	}
 }
 
-// pageColumns returns the columns of a table response as the page documents them: header, type, unit and
-// visibility, in index order.
-func pageColumns(t *testing.T, columns map[string]any) []collecttest.MetadataFunctionColumn {
+// pageColumns returns the columns of a table response as the page documents them: key, or name field with byName,
+// type, unit and visibility, in index order.
+func pageColumns(t *testing.T, columns map[string]any, byName bool) []collecttest.MetadataFunctionColumn {
 	t.Helper()
 	require.NotEmpty(t, columns)
 	documented, err := collecttest.FunctionResponseColumns(&funcapi.FunctionResponse{Status: 200, Columns: columns})
 	require.NoError(t, err)
+	if !byName {
+		return documented
+	}
 	for i, column := range documented {
 		header, ok := columns[column.Name].(map[string]any)["name"].(string)
 		require.True(t, ok, "column %s has no header", column.Name)
@@ -114,6 +118,7 @@ func planEventFields(t *testing.T) []string {
 		PreviousFingerprint: "f1",
 		EnginePlanID:        "2",
 		Plan:                "Seq Scan on t",
+		PreviousPlan:        "Index Scan using t_pkey on t",
 		Statement:           "SELECT 1",
 		HasStats:            true,
 		Calls:               1,

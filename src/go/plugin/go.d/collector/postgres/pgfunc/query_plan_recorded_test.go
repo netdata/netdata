@@ -3,7 +3,6 @@
 package pgfunc
 
 import (
-	"database/sql/driver"
 	"strings"
 	"testing"
 	"time"
@@ -23,30 +22,23 @@ type providerPlan struct {
 	rows      int64
 	seen      time.Time
 	text      string
-	withText  bool // the read returns the full text: the top plan or the requested one
 	allTime   float64
 }
 
 func recordedPlanRows(plans ...providerPlan) *sqlmock.Rows {
-	rows := sqlmock.NewRows([]string{"planid", "calls", "total_time", "rows", "seen", "first_line",
-		"plan_text", "text_bytes", "all_time", "verified"})
+	rows := sqlmock.NewRows([]string{"planid", "calls", "total_time", "rows", "seen", "plan_text", "text_bytes",
+		"all_time", "verified"})
 	if len(plans) == 0 {
-		return rows.AddRow(nil, nil, nil, nil, nil, nil, nil, nil, nil, true)
+		return rows.AddRow(nil, nil, nil, nil, nil, nil, nil, nil, true)
 	}
 	for _, p := range plans {
-		var text driver.Value
-		if p.withText {
-			text = p.text
-		}
-		firstLine, _, _ := strings.Cut(p.text, "\n")
 		rows.AddRow(
 			p.id,
 			p.calls,
 			p.totalTime,
 			p.rows,
 			p.seen,
-			firstLine,
-			text,
+			p.text,
 			len(p.text),
 			p.allTime,
 			true,
@@ -60,9 +52,9 @@ const (
 	auroraPlansPattern = `FROM pg_catalog\.aurora_stat_plans\(true\) a\s+WHERE a\.plan_type::pg_catalog\.text = ANY \(ARRAY\['estimate', 'actual'\]\) AND pg_catalog\.json_build_array\(a\.dbid, a\.userid, a\.queryid, a\.toplevel\)::pg_catalog\.text = \$3`
 )
 
-func (pt *planTest) expectRecordedPlans(sourcePattern, rowID, requested string) *sqlmock.ExpectedQuery {
-	return pt.mock.ExpectQuery(planStatementReadVerificationPattern+`.*`+sourcePattern+`.*\) p ON verified\.ok AND \(p\.rank <= 500 OR p\.planid = \$4\)\s+ORDER BY p\.rank`).
-		WithArgs(planProviderExtensionOID, planProviderViewOID, rowID, requested)
+func (pt *planTest) expectRecordedPlans(sourcePattern, rowID string) *sqlmock.ExpectedQuery {
+	return pt.mock.ExpectQuery(planStatementReadVerificationPattern+`.*`+sourcePattern+`.*\) p ON verified\.ok\s+ORDER BY p\.total_time DESC NULLS LAST, p\.planid`).
+		WithArgs(planProviderExtensionOID, planProviderViewOID, rowID)
 }
 
 func (pt *planTest) expectPgsmListing(stmts ...providerStatement) {
@@ -107,29 +99,32 @@ func TestFuncQueryPlan_RecordedPlansInfo(t *testing.T) {
 	assert.Equal(t, []bool{false, false, true}, []bool{options[0].Disabled, options[1].Disabled, options[2].Disabled})
 	assert.Contains(t, options[1].Name,
 		"UPDATE orders SET status = $1 WHERE id = $2 (recorded plans only; not explained: "+reasonModifiesData+")")
-	assert.Contains(t, options[2].Name, reasonHiddenText)
+	assert.Contains(t, options[2].Name, selectorReason(reasonHiddenText))
 	assert.Empty(t, pt.databases)
 }
 
 func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 	indexOnly := readPlanFixture(t, "recorded_pgsm24_index_only.txt")
+	otherLiteral := strings.Replace(indexOnly, "customer = 700", "customer = 701", 1)
 	subplan := readPlanFixture(t, "recorded_pgsm24_subplan.txt")
 	stmt := pgsmStatement("SELECT count(*) FROM orders WHERE customer = 700", 2)
 	update := pgsmStatement("UPDATE orders SET status = $1 WHERE id = $2", 1)
 	roleDenied := pgsmStatement("SELECT count(*) FROM orders WHERE customer = 700", 1)
 	roleDenied.roleDecision = "denied"
-	onePlan := []providerPlan{{id: "7", calls: 1, totalTime: 1, text: indexOnly, withText: true, allTime: 1}}
+	onePlan := []providerPlan{{id: "7", calls: 1, totalTime: 1, text: indexOnly, allTime: 1}}
+	// A plan choice is a plan shape, identified by the fingerprint Plan History events carry.
+	indexOnlyShape, subplanShape := pgsmFingerprint(indexOnly), pgsmFingerprint(subplan)
 
 	tests := map[string]struct {
 		stmt      providerStatement
 		args      []string
-		requested string
 		plans     []providerPlan
 		status    int
 		message   string
 		wantRows  []explain.Row
 		wantHelp  []string
 		wantPlans []string // plan selector IDs
+		wantLabel string   // the label of the first recorded plan choice
 		default_  string
 		explained bool
 		// the reason the statement option's label gives for offering only recorded plans; it also disables generic
@@ -145,7 +140,6 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 					rows:      35,
 					seen:      seenAt,
 					text:      indexOnly,
-					withText:  true,
 					allTime:   100,
 				},
 				{id: "-222", calls: 5, totalTime: 30, rows: 5, seen: seenAt, text: subplan, allTime: 100},
@@ -153,48 +147,68 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 			status:   200,
 			wantRows: explain.ParseText(indexOnly),
 			wantHelp: []string{
-				"Recorded plan 111 from pg_stat_monitor",
-				"35 calls",
-				"70% of the time",
-				"without costs",
-				"literal values",
+				"Recorded plan " + indexOnlyShape + ": a plan executions of this statement used, as pg_stat_monitor " +
+					"recorded it, not an estimate made now. 35 calls, 70.00 ms total, 2.00 ms mean, 35 rows; 70% of " +
+					"the time of the statement's recorded plans.",
+				"Its latest pg_stat_monitor bucket started 2026-12-04 10:20 UTC.",
+				"The text shown is plan ID 111, with the literal values of one execution.",
+				"records no costs",
 			},
-			wantPlans: []string{planChoiceAuto, planChoiceGeneric, "111", "-222"},
+			wantPlans: []string{planChoiceAuto, planChoiceGeneric, indexOnlyShape, subplanShape},
+			wantLabel: "70% of time · 2.00 ms mean · 35 calls · Index Only Scan using p3_orders_customer on p3_orders",
 			default_:  planChoiceAuto,
 		},
-		"an explicit recorded plan": {
-			stmt:      stmt,
-			args:      []string{"plan:-222"},
-			requested: "-222",
+		"plan IDs of one shape are one choice": {
+			stmt: stmt,
 			plans: []providerPlan{
-				{id: "111", calls: 35, totalTime: 70, text: indexOnly, withText: true, allTime: 100},
-				{id: "-222", calls: 5, totalTime: 30, text: subplan, withText: true, allTime: 100},
+				{id: "-222", calls: 5, totalTime: 40, rows: 5, text: subplan, allTime: 100},
+				{id: "111", calls: 30, totalTime: 35, rows: 30, text: indexOnly, allTime: 100},
+				{id: "112", calls: 10, totalTime: 25, rows: 10, seen: seenAt, text: otherLiteral, allTime: 100},
+			},
+			status:   200,
+			wantRows: explain.ParseText(indexOnly),
+			wantHelp: []string{
+				"Recorded plan " + indexOnlyShape + ":",
+				"40 calls, 60.00 ms total, 1.50 ms mean, 40 rows; 60% of the time",
+				"this plan groups 2 plan IDs with the same shape in their first 512 bytes without values",
+				"The text shown is plan ID 111,",
+			},
+			wantPlans: []string{planChoiceAuto, planChoiceGeneric, indexOnlyShape, subplanShape},
+			wantLabel: "60% of time · 1.50 ms mean · 40 calls · Index Only Scan using p3_orders_customer on p3_orders · " +
+				"2 plan IDs",
+			default_: planChoiceAuto,
+		},
+		"an explicit recorded plan": {
+			stmt: stmt,
+			args: []string{"plan:" + subplanShape},
+			plans: []providerPlan{
+				{id: "111", calls: 35, totalTime: 70, text: indexOnly, allTime: 100},
+				{id: "-222", calls: 5, totalTime: 30, text: subplan, allTime: 100},
 			},
 			status:    200,
 			wantRows:  explain.ParseText(subplan),
-			wantHelp:  []string{"Recorded plan -222 from pg_stat_monitor"},
-			wantPlans: []string{planChoiceAuto, planChoiceGeneric, "111", "-222"},
-			default_:  "-222",
+			wantHelp:  []string{"Recorded plan " + subplanShape + ":", "The text shown is plan ID -222,"},
+			wantPlans: []string{planChoiceAuto, planChoiceGeneric, indexOnlyShape, subplanShape},
+			default_:  subplanShape,
 		},
 		"a recorded plan that is gone": {
-			stmt:      stmt,
-			args:      []string{"plan:333"},
-			requested: "333",
+			stmt: stmt,
+			args: []string{"plan:0123456789abcdef"},
 			plans: []providerPlan{
-				{id: "111", calls: 35, totalTime: 70, text: indexOnly, withText: true, allTime: 70},
+				{id: "111", calls: 35, totalTime: 70, text: indexOnly, allTime: 70},
 			},
 			status:  404,
-			message: "plan 333 is not among the recorded plans of this statement in pg_stat_monitor",
+			message: "plan 0123456789abcdef is not among the recorded plans of this statement in pg_stat_monitor",
 		},
 		"generic still lists the recorded plans": {
 			stmt: stmt,
 			args: []string{"plan:generic"},
 			plans: []providerPlan{
-				{id: "111", calls: 35, totalTime: 70, text: indexOnly, withText: true, allTime: 70},
+				{id: "111", calls: 35, totalTime: 70, text: indexOnly, allTime: 70},
 			},
 			status:    200,
 			wantHelp:  []string{"Estimated generic plan"},
-			wantPlans: []string{planChoiceAuto, planChoiceGeneric, "111"},
+			wantPlans: []string{planChoiceAuto, planChoiceGeneric, indexOnlyShape},
 			default_:  planChoiceGeneric,
 			explained: true,
 		},
@@ -204,8 +218,8 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 			plans:        onePlan,
 			status:       200,
 			wantRows:     explain.ParseText(indexOnly),
-			wantHelp:     []string{"Recorded plan 7"},
-			wantPlans:    []string{planChoiceAuto, planChoiceGeneric, "7"},
+			wantHelp:     []string{"Recorded plan " + indexOnlyShape + ":"},
+			wantPlans:    []string{planChoiceAuto, planChoiceGeneric, indexOnlyShape},
 			default_:     planChoiceAuto,
 		},
 		"auto shows the recorded plan of a statement whose role Netdata cannot assume": {
@@ -214,8 +228,8 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 			plans:        onePlan,
 			status:       200,
 			wantRows:     explain.ParseText(indexOnly),
-			wantHelp:     []string{"Recorded plan 7"},
-			wantPlans:    []string{planChoiceAuto, planChoiceGeneric, "7"},
+			wantHelp:     []string{"Recorded plan " + indexOnlyShape + ":"},
+			wantPlans:    []string{planChoiceAuto, planChoiceGeneric, indexOnlyShape},
 			default_:     planChoiceAuto,
 		},
 		"generic for a statement Netdata does not explain": {
@@ -241,7 +255,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			pt := newPlanTest(t, Config{})
 			pt.expectPgsmListing(tc.stmt)
-			pt.expectRecordedPlans(pgsmPlansPattern, tc.stmt.rowID, tc.requested).
+			pt.expectRecordedPlans(pgsmPlansPattern, tc.stmt.rowID).
 				WillReturnRows(recordedPlanRows(tc.plans...))
 			pt.mock.ExpectRollback()
 
@@ -260,17 +274,20 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 			ids, defaults := planOptionIDs(t, resp)
 			assert.Equal(t, tc.wantPlans, ids)
 			assert.Equal(t, []string{tc.default_}, defaults)
+			if tc.wantLabel != "" {
+				assert.Equal(t, tc.wantLabel, resp.RequiredParams[1].Options[2].Name)
+			}
 			statements := selectorOptions(t, resp)
 			require.Len(t, statements, 1)
 			assert.False(t, statements[0].Disabled)
 			assert.True(t, statements[0].Default)
 			generic := resp.RequiredParams[1].Options[1]
 			if tc.recordedOnly != "" {
-				suffix := "(recorded plans only; not explained: " + tc.recordedOnly + ")"
+				suffix := "(recorded plans only; " + selectorReason(tc.recordedOnly) + ")"
 				assert.True(t, strings.HasSuffix(statements[0].Name, suffix), statements[0].Name)
 				assert.Equal(t, funcapi.ParamOption{
 					ID:       planChoiceGeneric,
-					Name:     "Estimated generic plan (not explained: " + tc.recordedOnly + ")",
+					Name:     "Estimated generic plan (" + selectorReason(tc.recordedOnly) + ")",
 					Disabled: true,
 				}, generic)
 			} else {
@@ -282,7 +299,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 				return
 			}
 			assert.Empty(t, pt.databases, "a recorded plan needs no plan connection")
-			assert.Equal(t, planData(tc.wantRows), resp.Data)
+			assert.Equal(t, wantPlanData(tc.wantRows), resp.Data)
 		})
 	}
 }
@@ -321,13 +338,12 @@ func TestFuncQueryPlan_RecordedPlanCut(t *testing.T) {
 	stmt := pgsmStatement("SELECT count(*) FROM orders a JOIN orders b ON b.id = a.id", 1)
 	pt := newPlanTest(t, Config{})
 	pt.expectPgsmListing(stmt)
-	pt.expectRecordedPlans(pgsmPlansPattern, stmt.rowID, "").
+	pt.expectRecordedPlans(pgsmPlansPattern, stmt.rowID).
 		WillReturnRows(recordedPlanRows(providerPlan{
 			id:        "9",
 			calls:     1,
 			totalTime: 2,
 			text:      cut,
-			withText:  true,
 			allTime:   2,
 		}))
 	pt.mock.ExpectRollback()
@@ -341,12 +357,19 @@ func TestFuncQueryPlan_RecordedPlanCut(t *testing.T) {
 		Node:    "(plan cut: pg_stat_monitor keeps at most 1023 bytes of plan text)",
 		Details: "The rest of the recorded plan is missing.",
 	}
-	assert.Equal(t, planData(append(rows, marker)), resp.Data)
+	assert.Equal(t, wantPlanData(append(rows, marker)), resp.Data)
 	assert.Contains(t, resp.Help, "This plan reached that limit")
 }
 
 func TestFuncQueryPlan_AuroraRecordedPlans(t *testing.T) {
 	costs := readPlanFixture(t, "recorded_costs.txt")
+	seqScan := "Update on p3_orders  (cost=0.00..35.50 rows=0 width=0)\n" +
+		"  ->  Seq Scan on p3_orders  (cost=0.00..35.50 rows=10 width=38)\n" +
+		"        Filter: (customer = 76)\n"
+	fingerprint := func(text string) string {
+		id, _ := planRecorder{kind: auroraRecorder}.fingerprint(text, int64(len(text)))
+		return id
+	}
 	stmt := shopStatement(
 		`[16384, 10, -5471422286312252535, true]`,
 		"UPDATE pgbench_branches SET bbalance = bbalance + $1 WHERE bid = $2",
@@ -362,18 +385,18 @@ func TestFuncQueryPlan_AuroraRecordedPlans(t *testing.T) {
 	})
 	pt.mock.ExpectQuery(planStatementReadVerificationPattern+
 		`.*aurora_plans AS MATERIALIZED \(\s+SELECT pg_catalog\.json_build_array\(a\.dbid, a\.userid, a\.queryid, a\.toplevel\)::pg_catalog\.text AS "rowId", pg_catalog\.count\(DISTINCT a\.planid\) AS n\s+FROM pg_catalog\.aurora_stat_plans\(false\) a`+
-		`.*COALESCE\(ap\.n, 0\),\s+s\."statementDBID", s\."queryID" FROM verified LEFT JOIN .*ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT 500\b`+
+		`.*COALESCE\(ap\.n, 0\),\s+s\."statementDBID", s\."queryID", s\."calls", s\."totalTime", `+
+		`COALESCE\(s\."roleOID" = m\.login_oid, false\)\s+FROM verified LEFT JOIN .*ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT 500\b`+
 		`.* ON verified\.ok LEFT JOIN monitor m ON true LEFT JOIN aurora_plans ap ON ap\."rowId" = s\."rowId"`).
 		WithArgs(planProviderExtensionOID, planProviderViewOID).
 		WillReturnRows(statementRows(stmt)).RowsWillBeClosed()
-	pt.expectRecordedPlans(auroraPlansPattern, stmt.rowID, "").WillReturnRows(recordedPlanRows(
+	pt.expectRecordedPlans(auroraPlansPattern, stmt.rowID).WillReturnRows(recordedPlanRows(
 		providerPlan{
 			id:        "1602979607",
 			calls:     1532632,
 			totalTime: 3209846,
 			seen:      seenAt,
 			text:      costs,
-			withText:  true,
 			allTime:   3333924,
 		},
 		providerPlan{
@@ -381,7 +404,7 @@ func TestFuncQueryPlan_AuroraRecordedPlans(t *testing.T) {
 			calls:     61365,
 			totalTime: 124078,
 			seen:      seenAt,
-			text:      costs,
+			text:      seqScan,
 			allTime:   3333924,
 		},
 	))
@@ -392,23 +415,21 @@ func TestFuncQueryPlan_AuroraRecordedPlans(t *testing.T) {
 	})
 	require.Equal(t, 200, resp.Status, resp.Message)
 
-	assert.Equal(t, planData(explain.ParseText(costs)), resp.Data)
-	assert.Contains(t, resp.Help, "Recorded plan 1602979607 from Aurora PostgreSQL (aurora_stat_plans)")
-	assert.Contains(t, resp.Help, "Aurora normalizes the statement text, but the plan text keeps the literal values")
+	assert.Equal(t, wantPlanData(explain.ParseText(costs)), resp.Data)
+	assert.Contains(t, resp.Help, "Recorded plan "+fingerprint(costs)+": a plan executions of this statement used, "+
+		"as Aurora PostgreSQL (aurora_stat_plans) recorded it, not an estimate made now.")
+	assert.Contains(t, resp.Help, "Aurora last captured it 2026-12-04 10:20 UTC. The text shown is plan ID 1602979607, "+
+		"which Aurora captured with the literal values of one execution, with estimated costs.")
 	ids, defaults := planOptionIDs(t, resp)
-	assert.Equal(t, []string{planChoiceAuto, planChoiceGeneric, "1602979607", "-2054628807"}, ids)
+	assert.Equal(t, []string{planChoiceAuto, planChoiceGeneric, fingerprint(costs), fingerprint(seqScan)}, ids)
 	assert.Equal(t, []string{planChoiceAuto}, defaults)
-	assert.Equal(
-		t,
-		"Plan -2054628807: Update on p3_orders · 61365 calls · 2.02 ms mean · 4% of recorded time · captured 2026-12-04 10:20 UTC",
-		resp.RequiredParams[1].Options[3].Name,
-	)
+	assert.Equal(t, "4% of time · 2.02 ms mean · 61365 calls · Update on p3_orders, Seq Scan on p3_orders", resp.RequiredParams[1].Options[3].Name)
 	assert.Empty(t, pt.databases)
 }
 
 // aurora_stat_plans.with_costs and with_analyze decide what Aurora captures.
 func TestAuroraCaptureContent(t *testing.T) {
-	const noCostColumns = ", so the cost, row and width columns are empty"
+	const noCostColumns = ", so the table has no cost columns"
 	tests := map[string]struct {
 		text string
 		want string
@@ -419,11 +440,11 @@ func TestAuroraCaptureContent(t *testing.T) {
 		},
 		"costs and measurements": {
 			text: readPlanFixture(t, "recorded_analyze.txt"),
-			want: "with estimated costs and the EXPLAIN ANALYZE measurements of one execution",
+			want: "with estimated costs and EXPLAIN ANALYZE measurements (in the Details column)",
 		},
 		"measurements without costs": {
 			text: "Seq Scan on t (actual rows=5 loops=1)\n",
-			want: "with the EXPLAIN ANALYZE measurements of one execution and without costs" + noCostColumns,
+			want: "with EXPLAIN ANALYZE measurements (in the Details column) and no costs" + noCostColumns,
 		},
 		"neither": {
 			text: "Seq Scan on t\n",
@@ -531,41 +552,110 @@ func TestFuncQueryPlan_InvalidPlanChoice(t *testing.T) {
 	assert.Zero(t, pt.db.Stats().InUse)
 }
 
-func TestRecordedPlanLabel(t *testing.T) {
+func pgsmFingerprint(text string) string {
+	fingerprint, _ := planRecorder{kind: pgStatMonitorRecorder}.fingerprint(text, int64(len(text)))
+	return fingerprint
+}
+
+func TestRecordedPlanOptions(t *testing.T) {
+	shape := func(id string) recordedPlanSummary {
+		return recordedPlanSummary{id: id, planIDs: 1, calls: 1, totalTime: 1, text: "Seq Scan on t", allTime: 3}
+	}
+	plans := []recordedPlanSummary{shape("000000000000000a"), shape("000000000000000b"), shape("000000000000000c")}
 	tests := map[string]struct {
-		plan recordedPlanSummary
-		kind recordedPlanKind
-		want string
+		choice    string
+		displayed int // index in plans of the displayed plan, -1 for none
+		want      []string
 	}{
-		"pg_stat_monitor plan": {
-			plan: recordedPlanSummary{
-				id:        "-42",
-				calls:     35,
-				totalTime: 7,
-				seen:      seenAt,
-				firstLine: "Index Only Scan using p3_orders_customer on p3_orders",
-				allTime:   10,
-			},
-			kind: pgStatMonitorRecorder,
-			want: "Plan -42: Index Only Scan using p3_orders_customer on p3_orders · 35 calls · 0.200 ms mean · " +
-				"70% of recorded time · latest bucket started 2026-12-04 10:20 UTC",
+		"the first plans up to the limit": {
+			choice:    planChoiceAuto,
+			displayed: 0,
+			want:      []string{planChoiceAuto, planChoiceGeneric, "000000000000000a"},
 		},
-		"Aurora plan with one call and a small share": {
-			plan: recordedPlanSummary{
-				id:        "7",
-				calls:     1,
-				totalTime: 0.5,
-				seen:      seenAt,
-				firstLine: "Update on p3_orders  (cost=0.29..8.47 rows=0 width=0)",
-				allTime:   100,
-			},
-			kind: auroraRecorder,
-			want: "Plan 7: Update on p3_orders · 1 call · 0.500 ms mean · <1% of recorded time · captured 2026-12-04 10:20 UTC",
+		"and the displayed plan when it ranks lower": {
+			choice:    "000000000000000c",
+			displayed: 2,
+			want:      []string{planChoiceAuto, planChoiceGeneric, "000000000000000a", "000000000000000c"},
+		},
+		"generic displayed": {
+			choice:    planChoiceGeneric,
+			displayed: -1,
+			want:      []string{planChoiceAuto, planChoiceGeneric, "000000000000000a"},
 		},
 	}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			assert.Equal(t, tc.want, tc.plan.label(tc.kind))
+			req := &queryPlanRequest{statement: &viewStatement{}, choice: tc.choice, plans: plans, planLimit: 1}
+			if tc.displayed >= 0 {
+				req.recorded = &req.plans[tc.displayed]
+			}
+			var ids []string
+			for _, option := range req.planOptions() {
+				ids = append(ids, option.ID)
+			}
+			assert.Equal(t, tc.want, ids)
+		})
+	}
+}
+
+func TestRecordedPlanLabel(t *testing.T) {
+	tests := map[string]struct {
+		plan recordedPlanSummary
+		want string
+	}{
+		"pg_stat_monitor shape of several plan IDs": {
+			plan: recordedPlanSummary{
+				id:        "0123456789abcdef",
+				planID:    "-42",
+				planIDs:   3,
+				calls:     35,
+				totalTime: 7,
+				text:      "Index Only Scan using p3_orders_customer on p3_orders\n  Index Cond: (customer = 700)",
+				allTime:   10,
+			},
+			want: "70% of time · 0.200 ms mean · 35 calls · Index Only Scan using p3_orders_customer on p3_orders · " +
+				"3 plan IDs",
+		},
+		"Aurora plan with one call and a small share": {
+			plan: recordedPlanSummary{
+				id:        "7",
+				planID:    "7",
+				planIDs:   1,
+				calls:     1,
+				totalTime: 0.5,
+				text:      "Update on p3_orders  (cost=0.29..8.47 rows=0 width=0)",
+				allTime:   100,
+			},
+			want: "<1% of time · 0.500 ms mean · 1 call · Update on p3_orders",
+		},
+		"cut text without its partial last node": {
+			plan: recordedPlanSummary{
+				id:        "0123456789abcdef",
+				planIDs:   1,
+				calls:     4,
+				totalTime: 2,
+				text: "Hash Join\n  Hash Cond: (o.customer = c.id)\n  ->  Seq Scan on p3_orders o\n" +
+					"  ->  Hash\n        ->  Seq Scan on p3_custo",
+				textCut: true,
+				allTime: 2,
+			},
+			want: "100% of time · 0.500 ms mean · 4 calls · Seq Scan on p3_orders",
+		},
+		"plan that reads no table": {
+			plan: recordedPlanSummary{
+				id:        "fedcba9876543210",
+				planIDs:   1,
+				calls:     2,
+				totalTime: 1500,
+				text:      "Result  (cost=0.00..0.01 rows=1 width=4)",
+				allTime:   1500,
+			},
+			want: "100% of time · 750 ms mean · 2 calls · Result",
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, tc.plan.label())
 		})
 	}
 }
@@ -597,7 +687,7 @@ func TestFuncQueryPlan_RecordedPlansGonePreview(t *testing.T) {
 
 			pt := newPlanTest(t, Config{})
 			pt.expectPgsmListing(preview)
-			pt.expectRecordedPlans(pgsmPlansPattern, preview.rowID, "").WillReturnRows(recordedPlanRows())
+			pt.expectRecordedPlans(pgsmPlansPattern, preview.rowID).WillReturnRows(recordedPlanRows())
 			pt.expectFullRead(preview.rowID).WillReturnRows(statementRows(full))
 			pt.mock.ExpectRollback()
 

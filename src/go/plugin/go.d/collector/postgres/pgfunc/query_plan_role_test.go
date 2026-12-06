@@ -99,7 +99,7 @@ func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
 					assert.Equal(t, statementOptionID(rowID), options[0].ID)
 					assert.Equal(t, tc.previewReason != "", options[0].Disabled)
 					if tc.previewReason != "" {
-						assert.Contains(t, options[0].Name, tc.previewReason)
+						assert.Contains(t, options[0].Name, selectorReason(tc.previewReason))
 					}
 					assert.Empty(t, infoTest.databases)
 

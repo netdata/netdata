@@ -132,6 +132,16 @@ func ParseText(text string) []Row {
 	return parseTextPlanLines(textPlanLines(text))
 }
 
+// ParseCutText is ParseText for a plan text its recorder cut, without the last line, which may hold a part of a node
+// or a property. A text of one line keeps it.
+func ParseCutText(text string) []Row {
+	lines := textPlanLines(text)
+	if len(lines) > 1 {
+		lines = lines[:len(lines)-1]
+	}
+	return parseTextPlanLines(lines)
+}
+
 // parseTextPlanLines accepts a whole plan or a member starting with a child arrow.
 func parseTextPlanLines(lines []string) []Row {
 	var rows []Row
@@ -146,7 +156,7 @@ func parseTextPlanLines(lines []string) []Row {
 
 		if len(rows) == 0 {
 			label := strings.TrimPrefix(content, childArrow)
-			rows = append(rows, parseTextNode(line, label, 1, 0, 0))
+			rows = append(rows, parseTextNode(label, "", 1, 0, 0))
 			stack = append(stack, textPlanFrame{
 				row:     0,
 				propCol: col + len(content) - len(label) + 2,
@@ -161,14 +171,14 @@ func parseTextPlanLines(lines []string) []Row {
 
 		if label, ok := strings.CutPrefix(content, childArrow); ok {
 			parent := rows[top.row]
-			row := parseTextNode(line, label, len(rows)+1, parent.ID, parent.Depth+1)
+			var subplan string
 			switch {
 			case top.header != "" && col > top.headerCol:
-				row.Relationship = top.header
+				subplan = top.header
 			case col <= top.propCol:
 				top.header = "" // ordinary children follow the initplans
 			}
-			rows = append(rows, row)
+			rows = append(rows, parseTextNode(label, subplan, len(rows)+1, parent.ID, parent.Depth+1))
 			stack = append(stack, textPlanFrame{
 				row:     len(rows) - 1,
 				propCol: col + 6,
@@ -185,15 +195,19 @@ func parseTextPlanLines(lines []string) []Row {
 	return rows
 }
 
-// parseTextNode reads one node line: label first, then optional estimates and measurements.
-func parseTextNode(line, label string, id, parent, depth int) Row {
-	row := Row{
-		ID:     id,
-		Parent: parent,
-		Depth:  depth,
-		Node:   line,
-	}
+// parseTextNode reads one node line: label first, then optional estimates and measurements. subplan names the subplan
+// the node heads, "" for an ordinary child. The Node column shows the label without its estimates and measurements,
+// which have their own columns.
+func parseTextNode(label, subplan string, id, parent, depth int) Row {
 	label, suffix := cutTextPlanSuffix(label)
+	label = strings.TrimRight(label, " ")
+	row := Row{
+		ID:           id,
+		Parent:       parent,
+		Depth:        depth,
+		Node:         nodeLine(depth, subplan, label),
+		Relationship: subplan,
+	}
 	if suffix != "" {
 		if m := textPlanCosts.FindStringSubmatch(suffix); m != nil {
 			row.StartupCost, _ = strconv.ParseFloat(m[1], 64)
@@ -337,13 +351,6 @@ func joinPlanText(have, add string) string {
 		return add
 	}
 	return have + "; " + add
-}
-
-// TextRootLabel returns the label of a text plan's first line, without its estimates, for selector labels.
-func TextRootLabel(text string) string {
-	line, _, _ := strings.Cut(text, "\n")
-	label, _ := cutTextPlanSuffix(strings.TrimSpace(line))
-	return label
 }
 
 // textPlanSuffixes start the estimates and measurements of a node line. PostgreSQL separates the costs with two

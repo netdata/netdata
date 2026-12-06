@@ -64,6 +64,29 @@ func TestLogsConfigJournalFunction(t *testing.T) {
 	assert.Equal(t, "EVENT_KIND", cfg.DefaultHistogram)
 }
 
+func TestLogsHandlerHelp(t *testing.T) {
+	dir := t.TempDir()
+	writeTestStream(t, dir, "local", "local entry", "security")
+	ctx := context.Background()
+
+	generic := NewLogsHandler(testLogsConfig(dir)).HandleRaw(ctx, rawRequest("logs", true, ""))
+	require.NotNil(t, generic.RawResponse)
+	sdkHelp, _ := generic.RawResponse["help"].(string)
+	assert.NotEqual(t, "Events of the test jobs", sdkHelp, "without Help the journal SDK's text stays")
+
+	cfg := testLogsConfig(dir)
+	cfg.Help = "Events of the test jobs"
+	handler := NewLogsHandler(cfg)
+	for name, req := range map[string]funcapi.RawMethodRequest{
+		"info":  rawRequest("logs", true, ""),
+		"query": rawRequest("logs", false, `{"last": 10, "direction": "backward"}`),
+	} {
+		resp := handler.HandleRaw(ctx, req)
+		require.NotNil(t, resp.RawResponse, name)
+		assert.Equal(t, "Events of the test jobs", resp.RawResponse["help"], name)
+	}
+}
+
 func TestLogsHandlerQueriesOwnerStreams(t *testing.T) {
 	dir := t.TempDir()
 	writeTestStream(t, dir, "local", "local entry", "security")

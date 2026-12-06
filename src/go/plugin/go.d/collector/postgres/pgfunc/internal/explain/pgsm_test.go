@@ -41,7 +41,7 @@ func TestPgsmFingerprintText(t *testing.T) {
 
 	// A condition of 50 alternatives takes 600 bytes with its constants replaced.
 	overBudget := "Filter: (" + strings.TrimSuffix(strings.Repeat("(x = 1) OR ", 50), " OR ") + ")"
-	require.Greater(t, len(normalizePlanExpr(overBudget, nil)), pgsmFingerprintBudget)
+	require.Greater(t, len(normalizePlanExpr(overBudget, nil)), PgsmFingerprintBudget)
 
 	tests := map[string]struct {
 		text      string
@@ -181,7 +181,7 @@ func TestPgsmFingerprintText_PrunedPartitions(t *testing.T) {
 			"  ->  Index Scan using dims_pkey on dims" + strings.Repeat("x", pad) + " d\n" +
 			"        Index Cond: (id = e.dim_id)"
 	}
-	for pad := range pgsmFingerprintBudget {
+	for pad := range PgsmFingerprintBudget {
 		short := PgsmFingerprintText(plan("events_9", "events_10", pad), false)
 		long := PgsmFingerprintText(plan("events_10", "events_11", pad), false)
 		require.Equal(t, Fingerprint(ParseText(short)), Fingerprint(ParseText(long)), "pad %d", pad)

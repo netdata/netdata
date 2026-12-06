@@ -38,6 +38,8 @@ type LogsConfig struct {
 	VisibleColumns []string
 	// Subject starts error messages, such as "<Subject> logs query failed".
 	Subject string
+	// Help, when set, replaces the journal SDK's generic help in responses.
+	Help string
 }
 
 // JournalFunction returns the journal SDK Function the handler runs.
@@ -94,6 +96,9 @@ func (h *LogsHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReques
 	}
 	for _, key := range h.cfg.VisibleColumns {
 		setColumnVisible(resp, key)
+	}
+	if h.cfg.Help != "" {
+		resp["help"] = h.cfg.Help
 	}
 	return funcapi.RawResponse(resp)
 }
