@@ -480,7 +480,11 @@ timeout 15s go run ./cmd/godplugin -m <name> -d
 
 Success means the module is registered, a job starts, and the command keeps running until the timeout stops it. Treat
 `unknown module`, `no jobs started`, config-load errors, or an immediate exit before the timeout as failures. Use
-`-c <config-dir>` when the test config lives outside the normal go.d config search path.
+`-c <config-dir>` when the test config lives outside the normal go.d config search path, and always on a host with an
+installed Agent: run from a terminal, the plugin ignores `NETDATA_USER_CONFIG_DIR` and `NETDATA_STOCK_CONFIG_DIR` and
+falls back to the installed Agent's configuration directories, so without `-c` it loads that Agent's configuration and
+runs its jobs of the module. `-c` replaces only the user directory: a file it lacks (`go.d.conf`,
+`go.d/<name>.conf`) is still read from the installed Agent's stock directory.
 
 When the collector uses concurrency or Functions, also run:
 
