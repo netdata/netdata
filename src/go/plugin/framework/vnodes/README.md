@@ -94,6 +94,10 @@ the provider's credentials are never substituted. The configured vnode owns host
   job being built is neither installed nor kept waiting with the old one. Until its rebuild, an installed job keeps
   writing the vnode snapshot it last applied. Edits of a vnode that is shared on neither side keep the live path
   above: its jobs catch up without a restart.
+- A standby member still acquires the identity of a shared SNMP-mode vnode: acquisition does not follow ownership.
+  Each attempt reads the system group and the scalar metadata of the matched profiles, at run start, every hour,
+  every 10 seconds while attempts fail, and when a vnode add or edit changes its mode or its `mode_snmp` settings.
+  Nothing comes from its jobs: they wait in `standby` and send nothing to the device.
 - Jobs of one node follow the job manager's
   [node rule](../../agent/jobmgr/ARCHITECTURE.md#the-node-rule). A vnode `update` or `add` that would make its jobs
   write the node of another job shared differently is rejected with `400` naming that job.
