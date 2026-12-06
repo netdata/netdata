@@ -7,6 +7,7 @@
 #include "daemon/status-file-io.h"
 
 #include <utime.h>
+#include <sys/resource.h>
 
 static int failures = 0;
 
@@ -246,6 +247,41 @@ static void test_save_falls_back_to_cache_and_recovers(void) {
               "the cache copy was emptied although the lib directory was not synced: cache holds '%s'", content);
     }
     chmod(lib, 0700);
+    reset();
+}
+
+static void test_save_survives_last_descriptor(void) {
+    // Holding the superseded cache copy open must not cost the lib save its descriptor: with one free slot left,
+    // the cache copy takes it, the lib temporary file cannot be opened (EMFILE), and the save must still land in lib.
+    char missing[FILENAME_MAX], content[256];
+    snprintfz(missing, sizeof(missing), "%s/missing", root);
+
+    reset();
+    use_dirs(missing, cache);
+    CHECK(status_file_io_save(filename, "stale", 5, false, true), "saving to the cache fallback failed");
+    use_dirs(lib, cache);
+
+    struct rlimit saved_limit;
+    int lowest = dup(0);
+    if(lowest == -1 || getrlimit(RLIMIT_NOFILE, &saved_limit) != 0) {
+        fprintf(stderr, "cannot prepare the descriptor limit: %s\n", strerror(errno));
+        exit(2);
+    }
+    close(lowest);
+
+    struct rlimit tight = saved_limit;
+    tight.rlim_cur = (rlim_t)lowest + 1; // only the lowest free descriptor can be opened
+    if(setrlimit(RLIMIT_NOFILE, &tight) != 0) {
+        fprintf(stderr, "cannot set the descriptor limit: %s\n", strerror(errno));
+        exit(2);
+    }
+    bool saved = status_file_io_save(filename, "fresh", 5, false, false);
+    setrlimit(RLIMIT_NOFILE, &saved_limit);
+
+    CHECK(saved, "with one free descriptor, the save failed");
+    read_file(lib, content, sizeof(content));
+    CHECK(strcmp(content, "fresh") == 0, "with one free descriptor, the save did not go to lib: lib holds '%s'",
+          content);
     reset();
 }
 
@@ -555,6 +591,7 @@ int main(void) {
     test_load_ignores_shared_dirs();
     test_load_newest_of_lib_and_cache();
     test_save_falls_back_to_cache_and_recovers();
+    test_save_survives_last_descriptor();
     test_save_never_writes_shared_dirs();
     test_save_keeps_file_when_cache_aliases_lib();
     test_remove_touches_only_lib_and_cache();

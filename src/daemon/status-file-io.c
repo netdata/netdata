@@ -121,6 +121,12 @@ static bool status_file_io_same_dir(const char *a, const char *b) {
 }
 #endif
 
+#if defined(OS_WINDOWS)
+#define STATUS_FILE_IO_CAN_SYNC_DIRS false
+#else
+#define STATUS_FILE_IO_CAN_SYNC_DIRS true
+#endif
+
 static bool status_file_io_sync_dir(const char *directory) {
     // IMPORTANT: NO LOCKS OR ALLOCATIONS HERE, THIS FUNCTION IS CALLED FROM SIGNAL HANDLERS
     // THIS FUNCTION MUST USE ONLY ASYNC-SIGNAL-SAFE OPERATIONS
@@ -552,12 +558,23 @@ bool status_file_io_save(const char *filename, const void *data, size_t size, bo
 
     // Open the copies a lib save supersedes before publishing it (see status_file_io_open_superseded_copy()). Never
     // the cache copy when the cache is the lib directory: that is the file being replaced.
+    // Not for a synced save where directories cannot be synced: it would never be emptied.
     int cache_fd = -1;
-    if(status_file_io_distinct_dirs(netdata_configured_varlib_dir, netdata_configured_cache_dir))
+    if((!sync_file || STATUS_FILE_IO_CAN_SYNC_DIRS) &&
+        status_file_io_distinct_dirs(netdata_configured_varlib_dir, netdata_configured_cache_dir))
         cache_fd = status_file_io_open_superseded_copy(netdata_configured_cache_dir, filename, false);
     int shared_fd = status_file_io_open_superseded_shared_copy(filename);
 
-    if (status_file_io_save_this(netdata_configured_varlib_dir, filename, data, size, sync_file, false)) {
+    bool lib_saved = status_file_io_save_this(netdata_configured_varlib_dir, filename, data, size, sync_file, false);
+    if(!lib_saved && (errno == EMFILE || errno == ENFILE) && (cache_fd != -1 || shared_fd != -1)) {
+        // the save has priority over the cleanup: release its descriptors and try once more
+        status_file_io_close(cache_fd);
+        status_file_io_close(shared_fd);
+        cache_fd = shared_fd = -1;
+        lib_saved = status_file_io_save_this(netdata_configured_varlib_dir, filename, data, size, sync_file, false);
+    }
+
+    if (lib_saved) {
         status_file_io_empty_superseded_copies(cache_fd, shared_fd, netdata_configured_varlib_dir, sync_file);
         errno_clear();
         saved = true;
