@@ -99,8 +99,17 @@ type Batch struct {
 	More     bool   // unconsumed reservations remained after this drain
 }
 
+// ScopeLoss contains cumulative scope capture failures since probes attached.
+type ScopeLoss struct {
+	Activity    uint64 // scoped event failures, including failed release publications
+	AppIdentity uint64 // proc witness capture failures
+}
+
 type ScopedReader interface {
 	Reader
+
+	// ReadScopeLoss samples the capture counters without consuming events.
+	ReadScopeLoss() (ScopeLoss, error)
 
 	// Drain copies one bounded chunk without waiting. An empty chunk may
 	// still be blocked by an uncommitted reservation. After receiving an

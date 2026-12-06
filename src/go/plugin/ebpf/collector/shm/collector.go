@@ -117,6 +117,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 			reader.Close()
 			return fmt.Errorf("start shm classification: %w", err)
 		}
+		sub.TrackScopeLoss(c.meter, reader.ReadScopeLoss)
 		c.reader, c.scoped = reader, sub
 		ready()
 		return sub.Run()

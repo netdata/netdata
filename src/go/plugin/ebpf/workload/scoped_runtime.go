@@ -24,6 +24,7 @@ type scopedRuntime struct {
 	counts                            *scopedCounts
 	warn                              func(string, ...any)
 	job                               string
+	observeLoss                       func()
 	lost, lostWitness, lostReleases   uint64
 	reportedLoss, reportedWitnessLoss uint64
 	missedAppScans                    uint64
@@ -347,6 +348,30 @@ func (s Series) Total(kind native.EventKind) uint64 {
 	return s.totals[kind]
 }
 
+// TrackScopeLoss publishes the current kernel counters even when the ring reader
+// falls behind. Collect serializes the map read with drains using the same scratch buffer.
+func (sub *Subscription) TrackScopeLoss(meter metrix.SnapshotMeter, read func() (native.ScopeLoss, error)) {
+	s := &sub.runtime
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	activity := meter.Counter("scope_activity_capture_failures")
+	appIdentity := meter.Counter("scope_app_identity_capture_failures")
+	var failed bool
+	s.observeLoss = func() {
+		loss, err := read()
+		if err != nil {
+			if !failed {
+				s.warn("reading %s scope capture failure counters: %v", s.job, err)
+			}
+			failed = true
+			return
+		}
+		failed = false
+		activity.ObserveTotal(metrix.SampleValue(loss.Activity))
+		appIdentity.ObserveTotal(metrix.SampleValue(loss.AppIdentity))
+	}
+}
+
 // Collect serializes native host reads with scoped drains and observes the
 // scoped totals only after a successful host read.
 func (sub *Subscription) Collect(read func() error, observe func(Series)) error {
@@ -370,6 +395,9 @@ func (sub *Subscription) collect(read func() error, observe func(Series), withBa
 	defer s.mu.Unlock()
 	if err := read(); err != nil {
 		return err
+	}
+	if s.observeLoss != nil {
+		s.observeLoss()
 	}
 	if s.vfs != nil {
 		if err := s.vfs.reclaimApps(s.counts); err != nil {

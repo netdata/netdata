@@ -155,6 +155,11 @@ int nd_shm_read(struct nd_shm_reader *reader, uint64_t counts[ND_SHM_COUNTERS], 
     return nd_percpu_u64_array_read(&reader->scratch, reader->counts, counts, ND_SHM_COUNTERS, failed_key);
 }
 
+int nd_shm_read_scope_loss(struct nd_shm_reader *reader, struct nd_scope_loss *loss)
+{
+    return nd_scope_read_loss(&reader->scratch, reader->scoped_counts, loss);
+}
+
 int nd_shm_drain(struct nd_shm_reader *reader, struct nd_scope_batch *batch)
 {
     return nd_scope_reader_drain(&reader->scope, &reader->scratch, reader->scoped_counts, batch);

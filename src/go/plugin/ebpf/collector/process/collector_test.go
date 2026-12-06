@@ -76,6 +76,7 @@ func TestManagedProcess(t *testing.T) {
 				assert.Equal(t, strings.Count(dims, "SET "), strings.Count(chart[0], "'incremental'"))
 			}
 			assert.NotContains(t, wire, "system.process_status")
+			assert.NotContains(t, wire, "ebpf.scope_capture_failures")
 			if !report {
 				assert.NotContains(t, wire, "system.task_error")
 			}

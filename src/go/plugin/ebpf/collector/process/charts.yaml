@@ -34,6 +34,21 @@ groups:
         dimensions:
           - selector: failed_task_creations
             name: failed
+  - family: capture quality
+    context_namespace: ebpf
+    metrics:
+      - scope_activity_capture_failures
+      - scope_app_identity_capture_failures
+    charts:
+      - title: Workload scope capture failures
+        context: scope_capture_failures
+        units: events/s
+        priority: 21203
+        dimensions:
+          - selector: scope_activity_capture_failures
+            name: activity
+          - selector: scope_app_identity_capture_failures
+            name: app_identity
   - family: processes
     context_namespace: app
     chart_defaults:

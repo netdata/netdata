@@ -8,11 +8,15 @@
 
 enum { ND_PROCESS_BATCH_SIZE = 256 };
 
+struct nd_scope_loss {
+    uint64_t activity;
+    uint64_t app_identity;
+    uint64_t release;
+};
+
 struct nd_scope_batch {
     const struct nd_process_event *events;
-    uint64_t loss;
-    uint64_t release_loss;
-    uint64_t witness_loss;
+    struct nd_scope_loss loss;
     uint64_t produced;
     uint64_t consumed;
     bool more;
@@ -57,6 +61,24 @@ static inline void nd_scope_reader_close(struct nd_scope_reader *scope)
     free(scope->batch);
 }
 
+static inline int nd_scope_read_loss(const struct nd_percpu_u64_array *scratch, const struct bpf_map *counts,
+                                     struct nd_scope_loss *loss)
+{
+    if (bpf_map__fd(counts) < 0)
+        return -ENOTSUP;
+
+    uint64_t totals[ND_PROCESS_SCOPE_COUNTERS];
+    uint32_t failed_key;
+    int status = nd_percpu_u64_array_read(scratch, counts, totals, ND_PROCESS_SCOPE_COUNTERS, &failed_key);
+    if (status)
+        return status;
+
+    loss->release = totals[ND_PROCESS_RELEASE_LOSS];
+    loss->activity = totals[ND_PROCESS_SCOPE_LOSS] + loss->release;
+    loss->app_identity = totals[ND_PROCESS_WITNESS_LOSS];
+    return 0;
+}
+
 static inline int nd_scope_reader_drain(struct nd_scope_reader *scope, const struct nd_percpu_u64_array *scratch,
                                         const struct bpf_map *counts, struct nd_scope_batch *batch)
 {
@@ -69,15 +91,10 @@ static inline int nd_scope_reader_drain(struct nd_scope_reader *scope, const str
     if (status < 0)
         return status;
 
-    uint64_t totals[ND_PROCESS_SCOPE_COUNTERS];
-    uint32_t failed_key;
-    status = nd_percpu_u64_array_read(scratch, counts, totals, ND_PROCESS_SCOPE_COUNTERS, &failed_key);
+    status = nd_scope_read_loss(scratch, counts, &batch->loss);
     if (status)
         return status;
 
-    batch->release_loss = totals[ND_PROCESS_RELEASE_LOSS];
-    batch->loss = totals[ND_PROCESS_SCOPE_LOSS] + batch->release_loss;
-    batch->witness_loss = totals[ND_PROCESS_WITNESS_LOSS];
     batch->consumed = ring__consumer_pos(ring);
     // Include all reservations before an observed loss in the drain fence.
     batch->produced = ring__producer_pos(ring);

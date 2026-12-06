@@ -22,6 +22,7 @@ type Reader interface {
 // ScopedReader adds events for the calling process and its unified cgroup.
 type ScopedReader interface {
 	Reader
+	ReadScopeLoss() (process.ScopeLoss, error)
 	Drain() (process.Batch, error)
 	SetWitnessReader(process.ProcReader) error
 }

@@ -118,6 +118,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 			reader.Close()
 			return fmt.Errorf("start process classification feed: %w", err)
 		}
+		subscription.TrackScopeLoss(c.meter, reader.ReadScopeLoss)
 		c.reader = reader
 		c.scoped = subscription
 		ready()

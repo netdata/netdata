@@ -180,6 +180,11 @@ int nd_process_read(struct nd_process_reader *reader, uint64_t counts[ND_PROCESS
     return nd_percpu_u64_array_read(&reader->scratch, reader->counts, counts, ND_PROCESS_COUNTERS, failed_key);
 }
 
+int nd_process_read_scope_loss(struct nd_process_reader *reader, struct nd_scope_loss *loss)
+{
+    return nd_scope_read_loss(&reader->scratch, reader->scoped_counts, loss);
+}
+
 int nd_process_drain(struct nd_process_reader *reader, struct nd_scope_batch *batch)
 {
     return nd_scope_reader_drain(&reader->scope, &reader->scratch, reader->scoped_counts, batch);
