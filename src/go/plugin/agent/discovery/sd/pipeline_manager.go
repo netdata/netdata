@@ -90,8 +90,7 @@ type PipelineManager struct {
 	// own holds the units of shared pipelines; nil without an ownership gate.
 	own discovery.PipelineOwnership
 	// wake asks the event loop to reconcile shared pipelines; it never blocks.
-	wake  func()
-	holds map[string]struct{} // exposed keys whose unit own holds
+	wake func()
 }
 
 func NewPipelineManager(log *logger.Logger) *PipelineManager {
@@ -102,7 +101,6 @@ func NewPipelineManager(log *logger.Logger) *PipelineManager {
 		logical:    make(map[string]*pipelineSlot),
 		incumbents: make(map[string]*pipelineSlot),
 		output:     make(map[string][]pipelineOutput),
-		holds:      make(map[string]struct{}),
 	}
 }
 func (m *PipelineManager) bind(d *ServiceDiscovery) {
@@ -635,8 +633,8 @@ func holderKey(exposed string) string { return "sd:" + exposed }
 
 // holdLocked registers the unit of cfg's logical entry and reports whether
 // the pipeline is shared. A configuration that is not shared releases a unit
-// the entry held. An invalid option is not shared here; preparation rejects
-// it before the pipeline can run.
+// the entry held. An option or unit that does not resolve is not shared here;
+// preparation rejects it (checkPipelineUnit) before the pipeline can run.
 func (m *PipelineManager) holdLocked(cfg sdConfig) bool {
 	if m.own == nil {
 		return false
@@ -647,16 +645,16 @@ func (m *PipelineManager) holdLocked(cfg sdConfig) bool {
 		return false
 	}
 	m.own.Hold(holderKey(cfg.ExposedKey()), unit, m.wake)
-	m.holds[cfg.ExposedKey()] = struct{}{}
 	return true
 }
 
+// releaseLocked releases the unit of a logical entry, also one an earlier run
+// held and the gate carried to this run; releasing a key the gate does not
+// hold does nothing.
 func (m *PipelineManager) releaseLocked(exposed string) {
-	if _, ok := m.holds[exposed]; !ok {
-		return
+	if m.own != nil {
+		m.own.Release(holderKey(exposed))
 	}
-	delete(m.holds, exposed)
-	m.own.Release(holderKey(exposed))
 }
 
 // collectsLocked reports whether this member collects the unit of the

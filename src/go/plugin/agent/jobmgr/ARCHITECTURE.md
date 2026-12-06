@@ -1628,8 +1628,12 @@ every pipeline type; it is not in any form or integration page yet. Its unit is 
 - **Releases.** DISABLE, REMOVE, deleting the configuration file, and a DynCfg ADD over an existing name release the
   unit; the ADD can therefore move ownership once. A file of higher priority that replaces a configuration under the
   same name keeps it, and run shutdown keeps every hold for the gate's reload carry.
-- **Commands on standby.** ENABLE answers `202` with `standby`, UPDATE `202` with `standby` or `running`, and a file
-  reread that changes nothing keeps the pipeline ([DynCfg](../../../../plugins.d/DYNCFG.md)).
+- **Invalid units are rejected.** A shared pipeline whose unit does not resolve (a name too long for the unit
+  identifier, without `ha.name`) is rejected by DynCfg ADD, UPDATE and TEST with `400`, and a file configuration fails
+  to build: run unshared, it would run on every member. A configuration of the next run that is not shared releases
+  the unit carried from the previous run at once.
+- **Commands on standby.** ENABLE answers `202` with `standby`, UPDATE `202` with `accepted` and then `standby` or
+  `running`, and a file reread that changes nothing keeps the pipeline ([DynCfg](../../../../plugins.d/DYNCFG.md)).
 - **A partition runs it twice.** Members that cannot see each other each collect the unit, so both run the pipeline
   and both discover the same jobs, as with any shared job.
 

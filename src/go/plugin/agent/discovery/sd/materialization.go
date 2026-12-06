@@ -12,6 +12,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/internal/naming"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 )
 
 type materializationResult[T any] struct {
@@ -256,14 +257,18 @@ func (d *ServiceDiscovery) materializeDyncfgConfig(
 	name string,
 	pipelineID string,
 ) (sdConfig, error) {
-	if _, err := parseDyncfgPayload(
+	cfg, err := parseDyncfgPayload(
 		fn.Payload(),
 		discovererType,
 		name,
 		d.configDefaults,
 		d.discovererRegistry(),
 		true,
-	); err != nil {
+	)
+	if err != nil {
+		return nil, err
+	}
+	if err := d.checkPipelineUnit(discovererType, name, cfg.HA); err != nil {
 		return nil, err
 	}
 	return newSDConfigFromJSON(
@@ -276,7 +281,22 @@ func (d *ServiceDiscovery) materializeDyncfgConfig(
 	)
 }
 
+// checkPipelineUnit rejects a shared pipeline whose ownership unit does not
+// resolve: run unshared, it would run on every member.
+func (d *ServiceDiscovery) checkPipelineUnit(discovererType, name string, opt *ownershipunit.Option) error {
+	if _, _, err := pipelineUnit(d.pluginName, discovererType, name, opt); err != nil {
+		return newResourceError(
+			resourceErrorConfiguration,
+			dyncfg.NewPublicError("high availability option is invalid", err),
+		)
+	}
+	return nil
+}
+
 func (d *ServiceDiscovery) constructPipeline(config pipeline.Config) (sdPipeline, error) {
+	if err := d.checkPipelineUnit(config.Discoverer.Type(), config.Name, config.HA); err != nil {
+		return nil, err
+	}
 	prepared, err := d.newPipeline(config)
 	if err != nil {
 		return nil, newResourceError(resourceErrorConstruction, err)

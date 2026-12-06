@@ -88,11 +88,20 @@ func (c sdConfig) ownershipUnit(plugin string) (unit ownershipunit.Unit, ok bool
 	if err := json.Unmarshal(data, &opt); err != nil {
 		return ownershipunit.Unit{}, false, fmt.Errorf("%s: %w", ownershipunit.OptionKey, err)
 	}
+	return pipelineUnit(plugin, c.DiscovererType(), c.Name(), &opt)
+}
+
+// pipelineUnit resolves the ownership unit of a pipeline; ok is false for a
+// pipeline that is not shared.
+func pipelineUnit(plugin, discovererType, name string, opt *ownershipunit.Option) (unit ownershipunit.Unit, ok bool, err error) {
+	if opt == nil {
+		return ownershipunit.Unit{}, false, nil
+	}
 	return ownershipunit.Resolve(ownershipunit.Job{
 		Plugin: plugin,
-		Module: "sd." + c.DiscovererType(),
-		Name:   c.Name(),
-		Option: &opt,
+		Module: "sd." + discovererType,
+		Name:   name,
+		Option: opt,
 	}, nil)
 }
 

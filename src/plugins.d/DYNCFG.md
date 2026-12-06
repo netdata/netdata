@@ -238,12 +238,12 @@ status changes (`accepted`, then `standby`) can be sent before the `503` reply.
 | `disable`, `remove` | `200` | `disabled`, removed |
 
 A go.d service discovery pipeline configuration is on `standby` when it is shared between Agents and another Agent
-runs it. Its commands answer like this; each status change is sent after the reply.
+runs it. Its commands answer like this:
 
 | Command | Reply | Status after |
 |---|---|---|
 | `enable` (already enabled) | `202` | `standby` |
-| `update` | `202` | `standby`, or `running` when this Agent runs it (also when the change stops sharing it) |
+| `update` | `202` | `accepted`, then `standby`, or `running` when this Agent runs it (also when the change stops sharing it) |
 | `test` | its usual codes; nothing changes | `standby` |
 | `disable`, `remove` | `200` | `disabled`, removed |
 

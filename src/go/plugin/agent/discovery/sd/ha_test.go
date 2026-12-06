@@ -5,6 +5,7 @@ package sd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/ownershipgate"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/functions"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -32,6 +34,7 @@ type scriptedConsumer struct {
 	units      map[string]string // key → unit ID
 	answers    map[string]bool   // unit ID → collect, once answered
 	collecting map[string]bool
+	removed    []string
 	onChange   func(key string)
 }
 
@@ -61,6 +64,13 @@ func (c *scriptedConsumer) Remove(key string) {
 	defer c.mu.Unlock()
 	delete(c.units, key)
 	delete(c.collecting, key)
+	c.removed = append(c.removed, key)
+}
+
+func (c *scriptedConsumer) removals() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return slices.Clone(c.removed)
 }
 
 func (c *scriptedConsumer) Decision(key string) (ownership.Decision, bool) {
@@ -144,24 +154,39 @@ func newSharedDiscovery(
 	factory func(pipeline.Config) (sdPipeline, error),
 ) (*ServiceDiscovery, chan confFile, chan []*confgroup.Group, *scriptedConsumer, *frames) {
 	t.Helper()
+	gate, consumer := newSharedGate(t)
+	d, configs, output, out, _ := newSharedDiscoveryOn(t, gate.NewRun(), factory)
+	return d, configs, output, consumer, out
+}
+
+// newSharedGate returns a running ownership gate behind a scripted consumer.
+func newSharedGate(t *testing.T) (*ownershipgate.Gate, *scriptedConsumer) {
+	t.Helper()
 	consumer := newScriptedConsumer()
 	gate, err := ownershipgate.NewWithConsumer(ownershipgate.Config{
 		PluginName: testPluginName,
 	}, consumer)
 	require.NoError(t, err)
 	consumer.onChange = gate.OnChange
-	run := gate.NewRun()
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); gate.Run(ctx) }()
 	t.Cleanup(func() { cancel(); <-done })
+	return gate, consumer
+}
 
+func newSharedDiscoveryOn(
+	t *testing.T,
+	run *ownershipgate.Run,
+	factory func(pipeline.Config) (sdPipeline, error),
+) (*ServiceDiscovery, chan confFile, chan []*confgroup.Group, *frames, context.CancelFunc) {
+	t.Helper()
 	out := &frames{}
-	d, configs, output, _ := newActorDiscovery(t, Config{
+	d, configs, output, cancel := newActorDiscovery(t, Config{
 		Ownership:    run,
 		DyncfgOutput: dyncfg.NewProtocolOutput(out),
 	}, factory)
-	return d, configs, output, consumer, out
+	return d, configs, output, out, cancel
 }
 
 func prepareSharedConfigFile(source, name string) confFile {
@@ -214,8 +239,10 @@ func (p *countingPipeline) Run(ctx context.Context, out chan<- []*confgroup.Grou
 
 const sharedKey = "sd:" + testDiscovererTypeNetListeners + ":job"
 
-func entryStatus(d *ServiceDiscovery) dyncfg.Status {
-	entry, ok := d.exposed.LookupByKey(testDiscovererTypeNetListeners + ":job")
+func entryStatus(d *ServiceDiscovery) dyncfg.Status { return nameStatus(d, "job") }
+
+func nameStatus(d *ServiceDiscovery, name string) dyncfg.Status {
+	entry, ok := d.exposed.LookupByKey(testDiscovererTypeNetListeners + ":" + name)
 	if !ok {
 		return ""
 	}
@@ -226,6 +253,26 @@ func requireStatus(t *testing.T, d *ServiceDiscovery, want dyncfg.Status) {
 	t.Helper()
 	require.Eventually(t, func() bool { return entryStatus(d) == want }, 5*time.Second, time.Millisecond,
 		"want status %s, have %s", want, entryStatus(d))
+}
+
+// payloadFunction is a DynCfg command with a net_listeners pipeline payload.
+func payloadFunction(d *ServiceDiscovery, t *testing.T, id, command, name string, shared bool) dyncfg.Function {
+	ha := ""
+	if shared {
+		ha = `,"ha":{"enabled":true}`
+	}
+	payload := `{"name":"` + name + `","discoverer":{"net_listeners":{}},` +
+		`"services":[{"id":"test-rule","match":"true"}]` + ha + `}`
+	args := []string{id, command}
+	if command == "add" {
+		args = append(args, name)
+	}
+	return dyncfg.NewFunction(t.Context(), functions.Function{
+		UID:     command,
+		Args:    args,
+		Source:  "test",
+		Payload: []byte(payload),
+	})
 }
 
 func receiveGroup(t *testing.T, output <-chan []*confgroup.Group) *confgroup.Group {
@@ -365,4 +412,139 @@ func TestSharedPipelineUnit(t *testing.T) {
 			assert.Equal(t, tc.wantID, unit.ID)
 		})
 	}
+}
+
+func TestSharedPipelineWithUnresolvableUnit(t *testing.T) {
+	// The unit job:<plugin>:sd.<type>:<name> is longer than a unit identifier may be.
+	long := strings.Repeat("n", 250)
+
+	t.Run("file", func(t *testing.T) {
+		pipelines := &countingPipelines{}
+		d, configs, _, consumer, _ := newSharedDiscovery(t, pipelines.build)
+		configs <- prepareSharedConfigFile("origin", long)
+		require.Eventually(t, func() bool { return nameStatus(d, long) == dyncfg.StatusFailed },
+			5*time.Second, time.Millisecond, "have %s", nameStatus(d, long))
+		time.Sleep(50 * time.Millisecond)
+		assert.Zero(t, pipelines.built.Load(), "the pipeline is not built")
+		assert.Zero(t, pipelines.runs.Load(), "the pipeline does not run unshared")
+		keys, _ := consumer.state()
+		assert.Empty(t, keys)
+	})
+	t.Run("dyncfg add", func(t *testing.T) {
+		pipelines := &countingPipelines{}
+		d, _, _, _, _ := newSharedDiscovery(t, pipelines.build)
+		fn := payloadFunction(d, t, d.dyncfgTemplateID(testDiscovererTypeNetListeners), "add", long, true)
+		assert.Equal(t, 400, applyTestCommand(t, d, fn).Result.Code)
+		assert.Zero(t, pipelines.runs.Load())
+	})
+	t.Run("dyncfg update", func(t *testing.T) {
+		pipelines := &countingPipelines{}
+		d, _, _, _, _ := newSharedDiscovery(t, pipelines.build)
+		add := payloadFunction(d, t, d.dyncfgTemplateID(testDiscovererTypeNetListeners), "add", long, false)
+		require.Equal(t, 202, applyTestCommand(t, d, add).Result.Code)
+		update := payloadFunction(d, t, d.dyncfgJobID(testDiscovererTypeNetListeners, long), "update", long, true)
+		assert.Equal(t, 400, applyTestCommand(t, d, update).Result.Code)
+		assert.Zero(t, pipelines.runs.Load())
+	})
+	t.Run("dyncfg test", func(t *testing.T) {
+		pipelines := &countingPipelines{}
+		d, _, _, _, _ := newSharedDiscovery(t, pipelines.build)
+		fn := payloadFunction(d, t, d.dyncfgTemplateID(testDiscovererTypeNetListeners), "test", long, true)
+		_, err := d.testDyncfgConfig(fn, long)
+		resourceErr, ok := errors.AsType[*resourceError](err)
+		require.True(t, ok, "have %v", err)
+		assert.Equal(t, 400, resourceErr.dyncfgTestCode())
+		assert.Zero(t, pipelines.built.Load())
+	})
+}
+
+func TestSharedPipelineHoldRules(t *testing.T) {
+	jobID := func(d *ServiceDiscovery) string { return d.dyncfgJobID(testDiscovererTypeNetListeners, "job") }
+	tests := map[string]struct {
+		act         func(t *testing.T, d *ServiceDiscovery, configs chan confFile, built *atomic.Int32)
+		wantKeys    []string
+		wantRemoved []string
+	}{
+		"removing the file releases the unit": {
+			act: func(t *testing.T, _ *ServiceDiscovery, configs chan confFile, _ *atomic.Int32) {
+				configs <- confFile{source: "/usr/lib/netdata/conf.d/sd/job.conf"}
+			},
+			wantRemoved: []string{sharedKey},
+		},
+		"a file of higher priority keeps the unit": {
+			act: func(t *testing.T, d *ServiceDiscovery, configs chan confFile, built *atomic.Int32) {
+				before := built.Load()
+				configs <- prepareSharedConfigFile("/etc/netdata/go.d/sd/job.conf", "job")
+				require.Eventually(t, func() bool { return built.Load() > before }, 5*time.Second, time.Millisecond)
+				requireStatus(t, d, dyncfg.StatusStandby)
+			},
+			wantKeys: []string{sharedKey},
+		},
+		"an update that stops sharing releases the unit": {
+			act: func(t *testing.T, d *ServiceDiscovery, _ chan confFile, _ *atomic.Int32) {
+				applied := applyTestCommand(t, d, payloadFunction(d, t, jobID(d), "update", "job", false))
+				require.Equal(t, 202, applied.Result.Code)
+				requireStatus(t, d, dyncfg.StatusRunning)
+			},
+			wantRemoved: []string{sharedKey},
+		},
+		"a DynCfg add over the name releases the unit and holds it again": {
+			act: func(t *testing.T, d *ServiceDiscovery, _ chan confFile, _ *atomic.Int32) {
+				fn := payloadFunction(d, t, d.dyncfgTemplateID(testDiscovererTypeNetListeners), "add", "job", true)
+				applied := applyTestCommand(t, d, fn)
+				require.Equal(t, 202, applied.Result.Code)
+				applied = applyTestCommand(t, d, actorFunction(d, t.Context(), "job", "enable"))
+				require.Equal(t, 202, applied.Result.Code)
+				requireStatus(t, d, dyncfg.StatusStandby)
+			},
+			wantKeys:    []string{sharedKey},
+			wantRemoved: []string{sharedKey},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pipelines := &countingPipelines{}
+			d, configs, _, consumer, _ := newSharedDiscovery(t, pipelines.build)
+			configs <- prepareSharedConfigFile("/usr/lib/netdata/conf.d/sd/job.conf", "job")
+			requireStatus(t, d, dyncfg.StatusStandby)
+
+			tc.act(t, d, configs, &pipelines.built)
+			require.Eventually(t, func() bool {
+				keys, _ := consumer.state()
+				return slices.Equal(keys, tc.wantKeys) && slices.Equal(consumer.removals(), tc.wantRemoved)
+			}, 5*time.Second, time.Millisecond)
+			time.Sleep(50 * time.Millisecond)
+			keys, _ := consumer.state()
+			assert.Equal(t, tc.wantKeys, keys)
+			assert.Equal(t, tc.wantRemoved, consumer.removals())
+		})
+	}
+}
+
+func TestSharedPipelineAcrossRuns(t *testing.T) {
+	gate, consumer := newSharedGate(t)
+	first := &countingPipelines{}
+	d, configs, _, _, cancel := newSharedDiscoveryOn(t, gate.NewRun(), first.build)
+	configs <- prepareSharedConfigFile("origin", "job")
+	requireStatus(t, d, dyncfg.StatusStandby)
+
+	cancel()
+	require.Eventually(t, func() bool {
+		d.mgr.mux.Lock()
+		defer d.mgr.mux.Unlock()
+		return len(d.mgr.pipelines) == 0
+	}, 5*time.Second, time.Millisecond)
+	keys, _ := consumer.state()
+	assert.Equal(t, []string{sharedKey}, keys, "run shutdown keeps the unit for the next run")
+	assert.Empty(t, consumer.removals())
+
+	// The next run reads the configuration without the option: the carried unit
+	// is released at once, not at the end of the dormant grace.
+	second := &countingPipelines{}
+	d, configs, _, _, _ = newSharedDiscoveryOn(t, gate.NewRun(), second.build)
+	configs <- prepareConfigFile("origin", "job")
+	requireStatus(t, d, dyncfg.StatusRunning)
+	keys, _ = consumer.state()
+	assert.Empty(t, keys)
+	assert.Equal(t, []string{sharedKey}, consumer.removals())
 }
