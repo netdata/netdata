@@ -5,6 +5,7 @@ package workload
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
@@ -14,10 +15,14 @@ import (
 )
 
 type vfsMapReader struct {
-	batch             vfs.WitnessBatch
-	apps              []vfs.AppCounter
-	cgroups           []vfs.CgroupCounter
-	appErr, cgroupErr error
+	batch                         vfs.WitnessBatch
+	apps                          []vfs.AppCounter
+	cgroups                       []vfs.CgroupCounter
+	appErr, cgroupErr             error
+	terminalAppErr                error
+	deleteAppErr, deleteCgroupErr error
+	deletedApps                   []appImage
+	deletedCgroups                []uint64
 }
 
 func (r *vfsMapReader) Drain() (vfs.WitnessBatch, error) {
@@ -29,6 +34,36 @@ func (r *vfsMapReader) Drain() (vfs.WitnessBatch, error) {
 func (r *vfsMapReader) SetWitnessReader(process.ProcReader) error { return nil }
 
 func (r *vfsMapReader) ReadApps() ([]vfs.AppCounter, error) { return r.apps, r.appErr }
+
+func (r *vfsMapReader) ReadTerminalApps() ([]vfs.AppCounter, error) {
+	var rows []vfs.AppCounter
+	for _, row := range r.apps {
+		if row.TerminalNS != 0 {
+			rows = append(rows, row)
+		}
+	}
+	return rows, r.terminalAppErr
+}
+
+func (r *vfsMapReader) DeleteApp(process process.ProcessIdentity, generation uint64) error {
+	if r.deleteAppErr != nil {
+		return r.deleteAppErr
+	}
+	r.deletedApps = append(r.deletedApps, appImage{process, generation})
+	r.apps = slices.DeleteFunc(r.apps, func(row vfs.AppCounter) bool {
+		return row.Process == process && row.ImageID == generation
+	})
+	return nil
+}
+
+func (r *vfsMapReader) DeleteCgroup(id uint64) error {
+	if r.deleteCgroupErr != nil {
+		return r.deleteCgroupErr
+	}
+	r.deletedCgroups = append(r.deletedCgroups, id)
+	r.cgroups = slices.DeleteFunc(r.cgroups, func(row vfs.CgroupCounter) bool { return row.ID == id })
+	return nil
+}
 
 func (r *vfsMapReader) ReadCgroups() ([]vfs.CgroupCounter, error) {
 	return r.cgroups, r.cgroupErr
@@ -333,4 +368,148 @@ func TestVFSMapCgroupGapBeforeAdmission(t *testing.T) {
 	require.Equal(t, vfs.Snapshot{}, vfsScopeSample(t, sub)["new"])
 	r.cgroups[0].Counts = testVFSActivity(6)
 	require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["new"])
+}
+
+func TestVFSMapTerminalAppWaitsForAcceptedOmission(t *testing.T) {
+	r := &vfsMapReader{}
+	sub, publish := subscribeVFSMapFeed(t, r, t.Logf)
+	publishVFSMapScan(r, publish, "old", 10, 2)
+	sub.update()
+
+	publishVFSMapScan(r, publish, "old", 20, 6)
+	publishVFSMapScan(r, publish, "new", 30, 10)
+	r.apps[0] = testVFSApp(vfsWorker, 14, 30)
+	r.apps[0].TerminalNS = 31
+	require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["old"])
+	require.Empty(t, r.deletedApps, "the queued scans still need the old cut")
+	sub.update()
+	require.Equal(t, map[string]vfs.Snapshot{
+		"old": testVFSActivity(10), "new": {},
+	}, vfsScopeSample(t, sub))
+	require.Empty(t, r.deletedApps, "the latest accepted scan still represents the image")
+
+	r.deleteAppErr = errors.New("temporary delete failure")
+	publish(classification{role: "apps", end: 41})
+	sub.update()
+	require.Equal(t, testVFSActivity(4), vfsScopeSample(t, sub)["new"])
+	require.Empty(t, r.deletedApps)
+	r.deleteAppErr = nil
+	require.Empty(t, vfsScopeSample(t, sub), "deletion retry did not replay the settled delta")
+	require.Equal(t, []appImage{vfsWorker}, r.deletedApps)
+	require.Empty(t, sub.runtime.vfs.appBaselines)
+}
+
+func TestVFSMapRetriesTerminalAppSnapshot(t *testing.T) {
+	r := &vfsMapReader{}
+	sub, publish := subscribeVFSMapFeed(t, r, t.Logf)
+	publishVFSMapScan(r, publish, "known", 10, 2)
+	sub.update()
+	require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["known"])
+
+	r.apps[0] = testVFSApp(vfsWorker, 8, 15)
+	r.apps[0].TerminalNS = 16
+	r.apps[0].CountsValid = false
+	r.appErr = errors.New("temporary snapshot failure")
+	publish(classification{role: "apps", end: 21})
+	sub.update()
+	require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["known"])
+	require.Empty(t, r.deletedApps)
+
+	r.apps[0].CountsValid = true
+	require.Equal(t, testVFSActivity(8), vfsScopeSample(t, sub)["known"])
+	require.Equal(t, []appImage{vfsWorker}, r.deletedApps)
+	require.Empty(t, vfsScopeSample(t, sub))
+}
+
+func TestVFSMapFailedOmissionDoesNotPinAnAbsentImageAfterWithdrawal(t *testing.T) {
+	r := &vfsMapReader{}
+	sub := newVFSMapSubscription(r)
+	require.NoError(t, sub.runtime.setWitnessReader(t.Context(), vfsReaderID))
+	addVFSProof(r, vfsWorker, 10, 0, true)
+	applyVFSScan(t, sub, vfsWorker, "idle", 10)
+	r.appErr = errors.New("temporary map read failure")
+	applyVFSScan(t, sub, vfsWorker, "", 20)
+	require.Contains(t, sub.runtime.vfs.appTails, vfsWorker)
+
+	require.NoError(t, sub.runtime.setWitnessReader(t.Context(), process.ProcReader{}))
+	r.appErr = nil
+	require.Empty(t, vfsScopeSample(t, sub))
+	require.Empty(t, sub.runtime.vfs.appTails)
+}
+
+func TestVFSMapReassignedImageSettlesAfterOlderOmissionFailed(t *testing.T) {
+	r := &vfsMapReader{}
+	sub := newVFSMapSubscription(r)
+	require.NoError(t, sub.runtime.setWitnessReader(t.Context(), vfsReaderID))
+	addVFSProof(r, vfsWorker, 10, 2, true)
+	applyVFSScan(t, sub, vfsWorker, "old", 10)
+	require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["old"])
+
+	r.appErr = errors.New("temporary map read failure")
+	applyVFSScan(t, sub, vfsWorker, "", 20)
+	addVFSProof(r, vfsWorker, 30, 10, true)
+	applyVFSScan(t, sub, vfsWorker, "new", 30)
+
+	r.apps = []vfs.AppCounter{testVFSApp(vfsWorker, 16, 35)}
+	r.apps[0].TerminalNS = 36
+	applyVFSScan(t, sub, vfsWorker, "", 40)
+	require.Equal(t, map[string]vfs.Snapshot{"new": testVFSActivity(6)}, vfsScopeSample(t, sub))
+	require.Equal(t, []appImage{vfsWorker}, r.deletedApps)
+	require.Empty(t, sub.runtime.vfs.appTails)
+	require.Empty(t, vfsScopeSample(t, sub))
+}
+
+func TestVFSMapReclaimsUnownedTerminalApps(t *testing.T) {
+	other := appImage{process.ProcessIdentity{TGID: 11, StartBootNS: 14}, 9}
+	r := &vfsMapReader{apps: []vfs.AppCounter{
+		testVFSApp(vfsWorker, 4, 10), testVFSApp(other, 6, 12),
+	}}
+	r.apps[0].TerminalNS = 11
+	sub := newVFSMapSubscription(r)
+	require.Empty(t, vfsScopeSample(t, sub))
+	require.Equal(t, []appImage{vfsWorker}, r.deletedApps)
+	require.Len(t, r.apps, 1, "an image with no terminal fence may still write")
+
+	require.NoError(t, sub.runtime.setWitnessReader(t.Context(), vfsReaderID))
+	r.apps[0].TerminalNS = 13
+	require.Empty(t, vfsScopeSample(t, sub))
+	require.Len(t, r.deletedApps, 1, "an enrolled reader needs an accepted scan fence")
+	require.NoError(t, sub.runtime.setWitnessReader(t.Context(), process.ProcReader{}))
+	require.Empty(t, vfsScopeSample(t, sub))
+	require.Equal(t, []appImage{vfsWorker, other}, r.deletedApps)
+}
+
+func TestVFSMapSettlesTerminalCgroupBeforeDeleting(t *testing.T) {
+	r := &vfsMapReader{cgroups: []vfs.CgroupCounter{{
+		ID: 12, Counts: testVFSActivity(6), TerminalNS: 10, CountsValid: false,
+	}}}
+	sub := newVFSMapSubscription(r)
+	require.Empty(t, vfsScopeSample(t, sub))
+	require.Empty(t, r.deletedCgroups)
+
+	r.cgroups[0].CountsValid = true
+	r.deleteCgroupErr = errors.New("temporary delete failure")
+	sub.runtime.setCgroups(t.Context(), &classification{cgroups: []cgroupRow{{Cgroup: 12, ID: "known"}}})
+	require.Equal(t, testVFSActivity(6), vfsScopeSample(t, sub)["known"])
+	require.Empty(t, r.deletedCgroups)
+
+	r.deleteCgroupErr = nil
+	require.Equal(t, testVFSActivity(6), vfsScopeSample(t, sub)["known"])
+	require.Equal(t, []uint64{12}, r.deletedCgroups)
+	require.Empty(t, sub.runtime.vfs.cgroupBaselines)
+}
+
+func TestVFSMapTerminalCgroupHonorsWithdrawal(t *testing.T) {
+	r := &vfsMapReader{}
+	sub := newVFSMapSubscription(r)
+	sub.runtime.setCgroups(t.Context(), &classification{cgroups: []cgroupRow{{Cgroup: 12, ID: "known"}}})
+	r.cgroups = []vfs.CgroupCounter{{ID: 12, Counts: testVFSActivity(6), CountsValid: true}}
+	sub.runtime.setCgroups(t.Context(), &classification{closed: true})
+
+	r.cgroups[0].Counts = testVFSActivity(8)
+	r.cgroups[0].TerminalNS = 10
+	require.Equal(t, testVFSActivity(6), vfsScopeSample(t, sub)["known"])
+	require.Equal(t, []uint64{12}, r.deletedCgroups)
+	require.Empty(t, sub.runtime.counts.cgroups, "terminal I/O after withdrawal did not create an unresolved owner")
+	require.Empty(t, vfsScopeSample(t, sub))
 }

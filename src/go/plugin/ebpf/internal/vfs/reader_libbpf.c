@@ -10,11 +10,13 @@
 #include <unistd.h>
 
 #include <bpf/btf.h>
+#include <bpf/bpf.h>
 
 #include "../bpf_object.h"
 #include "netdata_vfs.elf.h"
 #include "reader_libbpf.h"
 #include "targets.h"
+#include "image_lifetime.h"
 
 struct nd_vfs_programs {
     unsigned int slot;
@@ -60,16 +62,12 @@ struct nd_vfs_reader {
     struct nd_percpu_u64_array scope_scratch;
     struct bpf_link *links[ND_VFS_TARGET_COUNT];
     struct bpf_link *witness_link;
+    struct bpf_link *cgroup_release;
+    struct bpf_link *image_links[ND_VFS_IMAGE_LIFETIME_COUNT];
     struct ring_buffer *events;
     struct nd_vfs_witness *witnesses;
     size_t witness_count;
 };
-
-static const struct btf_type *resolved_type(const struct btf *btf, unsigned int id)
-{
-    int resolved = btf__resolve_type(btf, id);
-    return resolved > 0 ? btf__type_by_id(btf, resolved) : NULL;
-}
 
 static int target_return_slot(const struct btf *btf, const struct nd_vfs_target *target)
 {
@@ -82,7 +80,7 @@ static int target_return_slot(const struct btf *btf, const struct nd_vfs_target 
     if (!proto || !btf_is_func_proto(proto))
         return -EOPNOTSUPP;
 
-    const struct btf_type *result = resolved_type(btf, proto->type);
+    const struct btf_type *result = nd_vfs_resolved_type(btf, proto->type);
     if (!result || !btf_is_int(result) || btf_int_encoding(result) != BTF_INT_SIGNED ||
         result->size != target->return_bits / 8 || btf_int_bits(result) != target->return_bits ||
         btf_int_offset(result) != 0)
@@ -93,7 +91,7 @@ static int target_return_slot(const struct btf *btf, const struct nd_vfs_target 
     unsigned int count = btf_vlen(proto);
     const struct btf_param *parameter = btf_params(proto);
     for (unsigned int i = 0; i < count; i++) {
-        const struct btf_type *arg = resolved_type(btf, parameter[i].type);
+        const struct btf_type *arg = nd_vfs_resolved_type(btf, parameter[i].type);
         if (!arg)
             return -EOPNOTSUPP;
         if (btf_is_ptr(arg))
@@ -105,6 +103,7 @@ static int target_return_slot(const struct btf *btf, const struct nd_vfs_target 
 }
 
 static int resolve_targets(const char *names[ND_VFS_TARGET_COUNT], bool scoped, bool fsync,
+                           struct nd_vfs_image_lifetime *lifetime, bool *cgroup_lifetime,
                            const char **operation, const char **target_name)
 {
     *operation = "parse running-kernel BTF";
@@ -135,6 +134,16 @@ static int resolve_targets(const char *names[ND_VFS_TARGET_COUNT], bool scoped, 
             break;
         }
         names[i] = scoped ? programs->scoped : programs->host;
+    }
+    if (!status && scoped) {
+        *operation = "resolve scoped VFS lifetime targets";
+        status = nd_vfs_resolve_image_lifetime(btf, lifetime, target_name);
+        *cgroup_lifetime = btf__find_by_name_kind(btf, "cgroup", BTF_KIND_STRUCT) > 0;
+        if (!status && *cgroup_lifetime &&
+            !nd_vfs_lifetime_matches(btf, "css_free_rwork_fn", "work_struct", 1, false)) {
+            *target_name = "css_free_rwork_fn";
+            status = -EOPNOTSUPP;
+        }
     }
     if (!status)
         *target_name = NULL;
@@ -320,6 +329,9 @@ void nd_vfs_close(struct nd_vfs_reader *reader)
     bpf_link__destroy(reader->witness_link);
     for (size_t i = ND_VFS_TARGET_COUNT; i > 0; i--)
         bpf_link__destroy(reader->links[i - 1]);
+    for (size_t i = 0; i < ND_VFS_IMAGE_LIFETIME_COUNT; i++)
+        bpf_link__destroy(reader->image_links[i]);
+    bpf_link__destroy(reader->cgroup_release);
     ring_buffer__free(reader->events);
     free(reader->witnesses);
     bpf_object__close(reader->object);
@@ -363,7 +375,9 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsyn
 {
     *failure = ND_VFS_OPEN_SHARED;
     const char *program_names[ND_VFS_TARGET_COUNT] = {0};
-    int status = resolve_targets(program_names, scoped, fsync, operation, target_name);
+    struct nd_vfs_image_lifetime lifetime = {0};
+    bool cgroup_lifetime = false;
+    int status = resolve_targets(program_names, scoped, fsync, &lifetime, &cgroup_lifetime, operation, target_name);
     if (status)
         return status;
 
@@ -404,6 +418,20 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsyn
             goto fail;
     }
     *target_name = NULL;
+
+    struct bpf_program *cgroup_free = NULL;
+    if (scoped) {
+        *operation = "select scoped VFS lifetime programs";
+        status = nd_vfs_select_image_lifetime(reader->object, &lifetime, target_name);
+        if (status)
+            goto fail;
+        if (cgroup_lifetime) {
+            cgroup_free = bpf_object__find_program_by_name(reader->object, "vfs_cgroup_free");
+            status = cgroup_free ? bpf_program__set_autoload(cgroup_free, true) : -ENOENT;
+            if (status)
+                goto fail;
+        }
+    }
 
     struct bpf_program *witness_probe = NULL;
     if (witness) {
@@ -446,12 +474,14 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsyn
     }
 
     struct bpf_map *events = NULL;
+    struct bpf_map *signals = NULL;
     if (scoped) {
         *operation = "validate scoped VFS maps";
         reader->scoped_counts = bpf_object__find_map_by_name(reader->object, "vfs_scope_loss");
         reader->apps = bpf_object__find_map_by_name(reader->object, "vfs_app_counts");
         reader->cgroups = bpf_object__find_map_by_name(reader->object, "vfs_cg_counts");
-        if (!nd_percpu_u64_array_matches(reader->scoped_counts, ND_VFS_SCOPE_COUNTERS) ||
+        signals = bpf_object__find_map_by_name(reader->object, "vfs_signal_images");
+        if (!signals || !nd_percpu_u64_array_matches(reader->scoped_counts, ND_VFS_SCOPE_COUNTERS) ||
             !scope_map_matches(reader->apps, sizeof(struct nd_vfs_image), ND_VFS_MAX_APPS) ||
             !scope_map_matches(reader->cgroups, sizeof(uint64_t), ND_VFS_MAX_CGROUPS)) {
             status = -EINVAL;
@@ -479,7 +509,7 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsyn
     struct bpf_map *map;
     bpf_object__for_each_map(map, reader->object) {
         bool create = map == reader->counts || map == reader->cgroups || map == reader->apps ||
-                      map == reader->scoped_counts || map == events || map == reader->filter;
+                      map == signals || map == reader->scoped_counts || map == events || map == reader->filter;
         status = bpf_map__set_autocreate(map, create);
         if (status)
             goto fail;
@@ -503,6 +533,27 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsyn
         if (status) {
             *failure = ND_VFS_OPEN_WITNESS;
             goto fail;
+        }
+    }
+
+    // Observe retirement before the first VFS program can admit a key.
+    if (scoped) {
+        *operation = "attach scoped VFS image lifetime program";
+        for (size_t i = 0; i < ND_VFS_IMAGE_LIFETIME_COUNT; i++) {
+            *target_name = lifetime.targets[i];
+            struct bpf_link *link = bpf_program__attach_trace(lifetime.programs[i]);
+            status = (int)libbpf_get_error(link);
+            if (status)
+                goto fail;
+            reader->image_links[i] = link;
+        }
+        if (cgroup_free) {
+            *target_name = "css_free_rwork_fn";
+            struct bpf_link *link = bpf_program__attach_trace(cgroup_free);
+            status = (int)libbpf_get_error(link);
+            if (status)
+                goto fail;
+            reader->cgroup_release = link;
         }
     }
 
@@ -611,6 +662,7 @@ static int read_scope_sample(const struct bpf_map *map, const void *key, size_t 
     if (status || fence.completed != fence.started)
         return status;
     uint64_t completed = fence.completed;
+    uint64_t terminal_ns = fence.terminal_ns;
     status = bpf_map__lookup_elem(map, key, key_size, &middle, sizeof(middle), 0);
     if (status)
         return status;
@@ -620,6 +672,7 @@ static int read_scope_sample(const struct bpf_map *map, const void *key, size_t 
 
     memcpy(sample->operations, middle.operations, sizeof(sample->operations));
     sample->last_ns = middle.last_ns;
+    sample->terminal_ns = terminal_ns;
     sample->valid = true;
     return 0;
 }
@@ -656,6 +709,61 @@ int nd_vfs_read_cgroups(struct nd_vfs_reader *reader, const uint64_t *previous,
 {
     return read_scope_batch(reader->cgroups, previous, sizeof(*previous), samples, sizeof(*samples),
                              offsetof(struct nd_vfs_cgroup_sample, sample));
+}
+
+// Batch the census so polling an active population does not need a syscall
+// per live image. Once the first copy sees a terminal marker, the second
+// lookup reads immutable totals, including the last completion.
+int nd_vfs_terminal_apps(struct nd_vfs_reader *reader, const uint32_t *previous_bucket, uint32_t *next_bucket,
+                         struct nd_vfs_app_sample samples[ND_VFS_READ_BATCH], uint32_t *matched)
+{
+    struct nd_vfs_image keys[ND_VFS_READ_BATCH];
+    struct nd_vfs_totals values[ND_VFS_READ_BATCH];
+    uint32_t count = ND_VFS_READ_BATCH;
+    int status = bpf_map_lookup_batch(bpf_map__fd(reader->apps), (void *)previous_bucket, next_bucket,
+                                      keys, values, &count, NULL);
+    if (status && status != -ENOENT)
+        return status;
+    *matched = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        if (!values[i].terminal_ns)
+            continue;
+        struct nd_vfs_totals final;
+        int ret = bpf_map__lookup_elem(reader->apps, &keys[i], sizeof(keys[i]), &final, sizeof(final), 0);
+        if (ret)
+            return ret;
+        struct nd_vfs_app_sample *row = &samples[(*matched)++];
+        row->key = keys[i];
+        memcpy(row->sample.operations, final.operations, sizeof(row->sample.operations));
+        row->sample.last_ns = final.last_ns;
+        row->sample.terminal_ns = final.terminal_ns;
+        row->sample.valid = final.started == final.completed;
+    }
+    return status == -ENOENT ? 0 : 1;
+}
+
+// Acknowledge only a terminal key. The collector serializes map readers
+// and deletion, and the kernel can no longer update this identity.
+static int delete_terminal(struct bpf_map *map, const void *key, size_t key_size)
+{
+    struct nd_vfs_totals row;
+    int status = bpf_map__lookup_elem(map, key, key_size, &row, sizeof(row), 0);
+    if (!status) {
+        if (!row.terminal_ns || row.started != row.completed)
+            return -EBUSY;
+        status = bpf_map__delete_elem(map, key, key_size, 0);
+    }
+    return status == -ENOENT ? 0 : status;
+}
+
+int nd_vfs_delete_app(struct nd_vfs_reader *reader, const struct nd_vfs_image *key)
+{
+    return delete_terminal(reader->apps, key, sizeof(*key));
+}
+
+int nd_vfs_delete_cgroup(struct nd_vfs_reader *reader, uint64_t key)
+{
+    return delete_terminal(reader->cgroups, &key, sizeof(key));
 }
 
 int nd_vfs_set_witness_reader(struct nd_vfs_reader *reader, uint32_t pidns, uint32_t tid)

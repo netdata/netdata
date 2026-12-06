@@ -244,11 +244,18 @@ reader logs how many scans it missed and starts a fresh app counter baseline.
 Work already included in that baseline can still appear in the cgroup and host
 totals.
 
-Both maps retain their keys until the collector detaches. Once a map fills,
-existing keys keep accumulating and an operation on an unrecorded key
-increments that map's insertion-failure counter. Failed identity observations
-can leave a gap in app attribution. See the [Debian comparison](validation-findings.md#vfs-kernel-map-prototype)
-for the measured cost and coverage.
+The collector releases a process image's counter slot after exec replaces
+the image or the kernel frees the thread group's last signal reference.
+A thread that continues after its leader exits can still contribute I/O.
+For cgroups, the collector waits until Linux frees the deleted cgroup after
+an RCU grace period, so a concurrent migration can finish accounting.
+
+The reader settles the final counters before reusing a slot. An enrolled
+app reader waits for a complete classification scan covering the end of the
+image. Kernel references, a delayed scan or more simultaneous writers than
+slots can still delay admission. Established keys keep accumulating while a
+map is full. The collector reports failed insertions and image lifetime
+tracking failures. See the [Debian churn measurements](validation-findings.md#vfs-map-retention-under-process-and-cgroup-churn).
 
 ## System V shared-memory calls
 

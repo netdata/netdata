@@ -26,6 +26,7 @@ enum { ND_VFS_READ_BATCH = 64 };
 struct nd_vfs_sample {
     struct nd_vfs_counts operations[ND_VFS_OPERATIONS];
     uint64_t last_ns;
+    uint64_t terminal_ns;
     bool valid;
 };
 
@@ -50,6 +51,10 @@ int nd_vfs_read_apps(struct nd_vfs_reader *reader, const struct nd_vfs_image *pr
                       struct nd_vfs_app_sample samples[ND_VFS_READ_BATCH]);
 int nd_vfs_read_cgroups(struct nd_vfs_reader *reader, const uint64_t *previous,
                          struct nd_vfs_cgroup_sample samples[ND_VFS_READ_BATCH]);
+int nd_vfs_terminal_apps(struct nd_vfs_reader *reader, const uint32_t *previous_bucket, uint32_t *next_bucket,
+                         struct nd_vfs_app_sample samples[ND_VFS_READ_BATCH], uint32_t *matched);
+int nd_vfs_delete_app(struct nd_vfs_reader *reader, const struct nd_vfs_image *key);
+int nd_vfs_delete_cgroup(struct nd_vfs_reader *reader, uint64_t key);
 int nd_vfs_read_failures(struct nd_vfs_reader *reader, uint64_t totals[ND_VFS_SCOPE_COUNTERS]);
 int nd_vfs_set_witness_reader(struct nd_vfs_reader *reader, uint32_t pidns, uint32_t tid);
 void nd_vfs_close(struct nd_vfs_reader *reader);

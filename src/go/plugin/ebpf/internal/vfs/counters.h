@@ -31,6 +31,7 @@ enum nd_vfs_scope_counter {
     ND_VFS_APP_INSERT_FAILURE,
     ND_VFS_UNSTABLE_APP,
     ND_VFS_WITNESS_LOSS,
+    ND_VFS_IMAGE_LIFETIME_FAILURE,
     ND_VFS_SCOPE_COUNTERS,
 };
 
@@ -46,6 +47,7 @@ struct nd_vfs_totals {
     struct nd_vfs_counts operations[ND_VFS_OPERATIONS];
     unsigned long long last_ns;
     unsigned long long completed;
+    unsigned long long terminal_ns;
 };
 
 struct nd_vfs_witness {
