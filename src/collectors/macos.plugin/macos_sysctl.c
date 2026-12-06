@@ -101,8 +101,8 @@ int do_macos_sysctl(int update_every, usec_t dt) {
     // NEEDED BY: do_icmp...
     struct icmpstat icmpstat;
     struct icmp_total {
-        u_long  msgs_in;
-        u_long  msgs_out;
+        uint64_t msgs_in;
+        uint64_t msgs_out;
     } icmp_total = {0, 0};
 
     // NEEDED BY: do_ip...
@@ -211,8 +211,8 @@ int do_macos_sysctl(int update_every, usec_t dt) {
     // NEEDED BY: do_icmp6...
     struct icmp6stat icmp6stat;
     struct icmp6_total {
-        u_long  msgs_in;
-        u_long  msgs_out;
+        uint64_t msgs_in;
+        uint64_t msgs_out;
     } icmp6_total = {0, 0};
 
     // NEEDED BY: do_uptime
@@ -667,7 +667,8 @@ int do_macos_sysctl(int update_every, usec_t dt) {
                 icmp_total.msgs_in += icmpstat.icps_inhist[i];
                 icmp_total.msgs_out += icmpstat.icps_outhist[i];
             }
-            icmp_total.msgs_in += icmpstat.icps_badcode + icmpstat.icps_badlen + icmpstat.icps_checksum + icmpstat.icps_tooshort;
+            // badcode, badlen and most tooshort messages are already in the input histogram
+            icmp_total.msgs_in += icmpstat.icps_checksum;
 
             // --------------------------------------------------------------------
 
@@ -854,7 +855,7 @@ int do_macos_sysctl(int update_every, usec_t dt) {
                 }
 
                 rrddim_set(st, "ReasmOKs", ipstat.ips_reassembled);
-                rrddim_set(st, "ReasmFails", ipstat.ips_fragdropped);
+                rrddim_set(st, "ReasmFails", ipstat.ips_fragdropped + ipstat.ips_fragtimeout);
                 rrddim_set(st, "ReasmReqds", ipstat.ips_fragments);
                 rrdset_done(st);
             }
@@ -1057,7 +1058,8 @@ int do_macos_sysctl(int update_every, usec_t dt) {
                 icmp6_total.msgs_in += icmp6stat.icp6s_inhist[i];
                 icmp6_total.msgs_out += icmp6stat.icp6s_outhist[i];
             }
-            icmp6_total.msgs_in += icmp6stat.icp6s_badcode + icmp6stat.icp6s_badlen + icmp6stat.icp6s_checksum + icmp6stat.icp6s_tooshort;
+            // badcode, badlen and most tooshort messages are already in the input histogram
+            icmp6_total.msgs_in += icmp6stat.icp6s_checksum;
 
             if (do_icmp6 == CONFIG_BOOLEAN_YES || do_icmp6 == CONFIG_BOOLEAN_AUTO) {
                 do_icmp6 = CONFIG_BOOLEAN_YES;

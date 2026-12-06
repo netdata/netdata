@@ -2190,8 +2190,8 @@ int do_net_inet_icmp_stats(int update_every, usec_t dt) {
         static int mib[4] = {0, 0, 0, 0};
         struct icmpstat icmpstat;
         struct icmp_total {
-            u_long  msgs_in;
-            u_long  msgs_out;
+            uint64_t msgs_in;
+            uint64_t msgs_out;
         } icmp_total = {0, 0};
 
         if (unlikely(GETSYSCTL_SIMPLE("net.inet.icmp.stats", mib, icmpstat))) {
@@ -2210,7 +2210,8 @@ int do_net_inet_icmp_stats(int update_every, usec_t dt) {
                 icmp_total.msgs_in += icmpstat.icps_inhist[i];
                 icmp_total.msgs_out += icmpstat.icps_outhist[i];
             }
-            icmp_total.msgs_in += icmpstat.icps_badcode + icmpstat.icps_badlen + icmpstat.icps_checksum + icmpstat.icps_tooshort;
+            // badcode, badlen and most tooshort messages are already in the input histogram
+            icmp_total.msgs_in += icmpstat.icps_checksum;
 
             if (likely(do_icmp_packets)) {
                 static RRDSET *st = NULL;
@@ -2436,7 +2437,7 @@ int do_net_inet_ip_stats(int update_every, usec_t dt) {
                 }
 
                 rrddim_set_by_pointer(st, rd_ok,     ipstat.ips_reassembled);
-                rrddim_set_by_pointer(st, rd_failed, ipstat.ips_fragdropped);
+                rrddim_set_by_pointer(st, rd_failed, ipstat.ips_fragdropped + ipstat.ips_fragtimeout);
                 rrddim_set_by_pointer(st, rd_all,    ipstat.ips_fragments);
                 rrdset_done(st);
             }
@@ -2726,15 +2727,16 @@ int do_net_inet6_icmp6_stats(int update_every, usec_t dt) {
         } else {
             int i;
             struct icmp6_total {
-                u_long  msgs_in;
-                u_long  msgs_out;
+                uint64_t msgs_in;
+                uint64_t msgs_out;
             } icmp6_total = {0, 0};
 
             for (i = 0; i < (int)_countof(icmp6stat.icp6s_inhist); i++) {
                 icmp6_total.msgs_in += icmp6stat.icp6s_inhist[i];
                 icmp6_total.msgs_out += icmp6stat.icp6s_outhist[i];
             }
-            icmp6_total.msgs_in += icmp6stat.icp6s_badcode + icmp6stat.icp6s_badlen + icmp6stat.icp6s_checksum + icmp6stat.icp6s_tooshort;
+            // badcode, badlen and most tooshort messages are already in the input histogram
+            icmp6_total.msgs_in += icmp6stat.icp6s_checksum;
 
             // --------------------------------------------------------------------
 
