@@ -15,6 +15,7 @@ import (
 
 const (
 	queryPlanMethodID = "query-plan"
+	queryPlanFunction = "postgres:" + queryPlanMethodID
 	paramStatement    = "statement"
 )
 

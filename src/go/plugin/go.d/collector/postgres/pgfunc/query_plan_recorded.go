@@ -18,8 +18,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
-// Plan selector choices besides engine plan IDs. Both stay valid for every statement: the dashboard keeps the
-// selected ID when the statement changes, and stops requesting data when a response does not offer it.
+// Plan selector choices besides recorded plan fingerprints. Both stay valid for every statement, so a client that
+// keeps the plan choice when the statement changes still gets an answer.
 const (
 	paramPlan         = "plan"
 	planChoiceAuto    = "auto"    // the recorded plan with the most total time, else the estimated generic plan
@@ -117,9 +117,12 @@ func planParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 			"differ only in their literal values are one shape, and so are pg_stat_monitor plans alike in their first "+
 			"%d bytes without values. Each choice sums all the plan IDs of its shape. The choice ID is the plan's "+
 			"fingerprint, the one Plan History events carry.", explain.PgsmFingerprintBudget),
-		Selection:  funcapi.ParamSelect,
-		Options:    options,
-		UniqueView: true,
+		Selection:       funcapi.ParamSelect,
+		Options:         options,
+		UniqueView:      true,
+		DependsOn:       []string{paramStatement},
+		UnsetOnNotFound: true,
+		AcceptsUnlisted: true,
 	}
 }
 

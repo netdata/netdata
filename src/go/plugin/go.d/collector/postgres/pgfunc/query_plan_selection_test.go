@@ -122,12 +122,6 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 			},
 			wantStatus: 200,
 		},
-		"top-queries Row ID in the payload": {
-			req: funcapi.RawMethodRequest{
-				Payload: []byte(`{"selections":{"statement":["[16384, 10, \"-42\", true]"]}}`),
-			},
-			wantStatus: 200,
-		},
 		"statement no longer in the view": {
 			req: funcapi.RawMethodRequest{
 				Args:    []string{"statement=" + statementOptionID(`[5, 10, "1", true]`)},
@@ -220,7 +214,7 @@ func TestFuncQueryPlan_RefreshDisplayedStatement(t *testing.T) {
 
 	rank(a, b)
 	pt.mock.ExpectRollback()
-	resp := selectID(rawID)
+	resp := selectID(statementOptionID(rawID))
 	require.Equal(t, 200, resp.Status, resp.Message)
 	displayed := funcapi.ParamOption{ID: statementOptionID(rawID), Name: "shop · app · " + subject, Default: true}
 	customers := funcapi.ParamOption{ID: statementOptionID("[2]"), Name: "shop · app · SELECT * FROM customers"}
@@ -274,7 +268,9 @@ func TestFuncQueryPlan_InvalidSelectionBeforeListing(t *testing.T) {
 		},
 		"equals argument containing colon": {Args: []string{"__job:primary", "statement=bad:id"}},
 		"invalid base64":                   {Args: []string{"statement:not*base64"}},
-		"invalid JSON":                     {Args: []string{"statement:[broken"}},
+		"decoded ID is not valid JSON":     {Args: []string{"statement:" + statementOptionID("[broken")}},
+		"raw Row ID argument":              {Args: []string{"statement:[1]"}},
+		"raw Row ID payload":               {Payload: []byte(`{"selections":{"statement":["[16384, 10, \"-42\", true]"]}}`)},
 		"decoded ID is not an array":       {Args: []string{"statement:" + statementOptionID("not an array")}},
 	}
 	for name, req := range tests {

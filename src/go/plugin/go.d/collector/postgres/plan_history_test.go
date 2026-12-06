@@ -143,6 +143,40 @@ func TestPlanHistory_WriteAndQuery(t *testing.T) {
 	}, queryPlanHistory(t, h.root, `{"last": 10, "direction": "backward"}`))
 }
 
+func TestPlanHistory_DeclaresPlanComparison(t *testing.T) {
+	h := newTestPlanHistory(t)
+	at := time.Now().Truncate(time.Second).Add(-10 * time.Minute)
+	h.now = func() time.Time { return at }
+	ctx := context.Background()
+	require.NoError(t, h.Write(ctx, "local", pgfunc.PlanEvent{
+		QueryID:      7,
+		Event:        pgfunc.PlanEventChanged,
+		Source:       pgfunc.PlanSourceGeneric,
+		Fingerprint:  "fedcba9876543210",
+		Plan:         "Aggregate\n  ->  Index Only Scan using p3_orders_customer on p3_orders",
+		PreviousPlan: "Aggregate\n  ->  Seq Scan on p3_orders",
+		Message:      "Estimated generic plan changed",
+	}))
+	require.NoError(t, h.Finalize(ctx))
+
+	resp := pgfunc.NewPlanHistoryHandler(h.root).HandleRaw(ctx, funcapi.RawMethodRequest{
+		Method:  pgfunc.PlanHistoryMethodID,
+		Payload: []byte(`{"last": 10, "direction": "backward"}`),
+		Timeout: 5 * time.Second,
+	})
+	require.NotNil(t, resp.RawResponse, resp.Message)
+	columns, ok := resp.RawResponse["columns"].(map[string]any)
+	require.True(t, ok)
+
+	compare := make(map[string]any)
+	for name, col := range columns {
+		if value, ok := col.(map[string]any)["compare_with"]; ok {
+			compare[name] = value
+		}
+	}
+	assert.Equal(t, map[string]any{"PGPLAN_PLAN": "PGPLAN_PREVIOUS_PLAN"}, compare)
+}
+
 func TestPlanHistory_RecoversWhileErrorLoggingIsBlocked(t *testing.T) {
 	h := newTestPlanHistory(t)
 	log := &blockedHistoryLog{entered: make(chan struct{}), release: make(chan struct{})}

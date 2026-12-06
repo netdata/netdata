@@ -166,7 +166,7 @@ func TestFuncQueryPlan_UnsupportedPgStatMonitor(t *testing.T) {
 	for _, version := range []string{"1.1", "2.3", "unknown"} {
 		for _, widen := range []bool{false, true} {
 			for name, req := range map[string]funcapi.RawMethodRequest{
-				"info": {Info: true}, "automatic": {}, "by ID": {Args: []string{"statement:[1]"}},
+				"info": {Info: true}, "automatic": {}, "by ID": {Args: []string{"statement:" + statementOptionID("[1]")}},
 			} {
 				t.Run(version+"/widen="+strconv.FormatBool(widen)+"/"+name, func(t *testing.T) {
 					cfg := Config{}

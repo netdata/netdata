@@ -28,10 +28,14 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 			"as utility commands and data changes without a recorded plan, are left out. A statement Netdata does " +
 			"not explain says why: for example, statements of roles that cannot assume the monitoring role need " +
 			"functions.query_plan.plan_all_statements. Without a choice, the first statement with a plan to show is " +
-			"displayed, skipping Netdata's own statements when another has one.",
-		Selection:  funcapi.ParamSelect,
-		Options:    options,
-		UniqueView: true,
+			"displayed, skipping Netdata's own statements when another has one. A statement opened from a Top " +
+			"Queries row is accepted even when it is not among these choices.",
+		Selection:       funcapi.ParamSelect,
+		Options:         options,
+		UniqueView:      true,
+		DependsOn:       []string{funcapi.JobParamID},
+		UnsetOnNotFound: true,
+		AcceptsUnlisted: true,
 	}
 }
 
@@ -89,23 +93,21 @@ func (s viewStatement) option(reason string, listedTime float64) funcapi.ParamOp
 	}
 }
 
-// statementOptionID encodes a top-queries Row ID as a selector option ID. Row IDs hold spaces, and the Agent splits
-// the arguments of a function call on spaces.
+// statementOptionID encodes a statement's identity, the raw top-queries Row ID, as the selector option ID that Top
+// Queries also returns as its Row ID. The raw form holds spaces and commas: the Agent splits the arguments of a
+// function call on spaces, and the dashboard joins selections with commas in its URL.
 func statementOptionID(rowID string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(rowID))
 }
 
-// requestedRowID returns the Row ID a request names: an option ID, or a top-queries Row ID as is.
+// requestedRowID decodes the statement option ID a request names into the raw Row ID.
 func requestedRowID(requested string) (string, bool) {
-	rowID := requested
-	if !strings.HasPrefix(rowID, "[") {
-		decoded, err := base64.RawURLEncoding.DecodeString(requested)
-		if err != nil {
-			return "", false
-		}
-		rowID = string(decoded)
+	decoded, err := base64.RawURLEncoding.DecodeString(requested)
+	if err != nil {
+		return "", false
 	}
-	return rowID, strings.HasPrefix(rowID, "[") && json.Valid([]byte(rowID))
+	rowID := string(decoded)
+	return rowID, strings.HasPrefix(rowID, "[") && json.Valid(decoded)
 }
 
 func (s viewStatement) refusalReason() string {

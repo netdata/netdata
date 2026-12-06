@@ -234,7 +234,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 		},
 		"generic for a statement Netdata does not explain": {
 			stmt:    update,
-			args:    []string{"statement:" + update.rowID, "plan:generic"},
+			args:    []string{"statement:" + statementOptionID(update.rowID), "plan:generic"},
 			plans:   onePlan,
 			status:  400,
 			message: "Choose a recorded plan instead",
@@ -411,7 +411,7 @@ func TestFuncQueryPlan_AuroraRecordedPlans(t *testing.T) {
 	pt.mock.ExpectRollback()
 
 	resp := pt.handle(funcapi.RawMethodRequest{
-		Args: []string{"statement:" + stmt.rowID},
+		Args: []string{"statement:" + statementOptionID(stmt.rowID)},
 	})
 	require.Equal(t, 200, resp.Status, resp.Message)
 
@@ -710,7 +710,7 @@ func TestFuncQueryPlan_PlanIDWithoutRecorder(t *testing.T) {
 	pt.expectVersion("170002")
 	pt.expectStatements(stmtJoin)
 
-	resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:" + stmtJoin.rowID, "plan:123"}})
+	resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:" + statementOptionID(stmtJoin.rowID), "plan:123"}})
 	require.Equal(t, 404, resp.Status, resp.Message)
 	assert.Equal(t, "plan 123 is not available: this server records no plans. "+pgssPlansNote+" Choose auto or generic.",
 		resp.Message)

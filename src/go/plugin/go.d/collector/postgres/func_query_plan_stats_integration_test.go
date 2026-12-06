@@ -5,7 +5,6 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"strings"
 	"testing"
 
@@ -163,8 +162,7 @@ SELECT EXISTS (SELECT 1 FROM pg_available_extension_versions WHERE name = $1 AND
 				break
 			}
 		}
-		require.Equal(t, base64.RawURLEncoding.EncodeToString([]byte(id)), selected,
-			"Query Plan and Top Queries name the same statement")
+		require.Equal(t, id, selected, "the Top Queries Row ID is the Query Plan statement choice")
 		resp = raw.HandleRaw(ctx, funcapi.RawMethodRequest{
 			Method: "query-plan",
 			Args:   []string{"statement:" + selected, "plan:generic"},
@@ -260,7 +258,7 @@ LIMIT 1`).Scan(&timeColumn))
 
 		for _, req := range []funcapi.RawMethodRequest{
 			{Method: "query-plan", Info: true},
-			{Method: "query-plan", Args: []string{"statement:" + base64.RawURLEncoding.EncodeToString([]byte(id))}},
+			{Method: "query-plan", Args: []string{"statement:" + id}},
 		} {
 			resp := raw.HandleRaw(ctx, req)
 			assert.Equal(t, 503, resp.Status, resp.Message)

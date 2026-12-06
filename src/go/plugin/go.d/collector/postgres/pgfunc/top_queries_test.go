@@ -96,9 +96,53 @@ func TestFuncTopQueries_Handle(t *testing.T) {
 
 		data := resp.Data.([][]any)
 		require.Len(t, data, 2)
-		assert.Equal(t, "[1, 10, 42, true]", data[0][0])
-		assert.Equal(t, "[2, 10, 42, true]", data[1][0])
+		assert.Equal(t, statementOptionID("[1, 10, 42, true]"), data[0][0], "the Row ID is the Query Plan statement choice")
+		assert.Equal(t, statementOptionID("[2, 10, 42, true]"), data[1][0])
+		assert.Equal(t, []funcapi.RowLink{{
+			Name:     "Query Plan",
+			Help:     "Show the plan of this statement",
+			Function: "postgres:query-plan",
+			Selections: []funcapi.RowLinkSelection{
+				{Param: funcapi.JobParamID, Selection: funcapi.JobParamID},
+				{Param: paramStatement, Column: "rowId"},
+			},
+		}}, resp.RowLinks)
+		require.NoError(t, funcapi.ValidateRowLinks(resp.RowLinks, resp.Columns, resp.RequiredParams))
 	}
+	require.NoError(t, mock.ExpectationsWereMet())
+}
+
+func TestFuncTopQueries_NoQueryPlanLinkWhenQueryPlanIsOff(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = db.Close() })
+	cfg := Config{Timeout: time.Second}
+	cfg.Functions.QueryPlan.Disabled = true
+	r := NewRouter(testDeps{db: db}, cfg)
+
+	cols, err := availableColumns(pgssSource, pgssColumns111)
+	require.NoError(t, err)
+	names := make([]string, len(cols))
+	values := make([]driver.Value, len(cols))
+	for i, col := range cols {
+		names[i] = col.Name
+		switch col.Type {
+		case funcapi.FieldTypeInteger:
+			values[i] = int64(1)
+		case funcapi.FieldTypeFloat, funcapi.FieldTypeDuration:
+			values[i] = float64(1)
+		default:
+			values[i] = "1"
+		}
+	}
+	expectStatsSource(mock, pgssSource)
+	expectViewColumns(mock, pgssSource, pgssColumns111)
+	mock.ExpectQuery(`ORDER BY q\."totalTime" DESC`).WillReturnRows(sqlmock.NewRows(names).AddRow(values...))
+
+	params := funcapi.ResolveParams(Methods()[0].RequiredParams, map[string][]string{})
+	resp := r.Handle(context.Background(), topQueriesMethodID, params)
+	require.Equal(t, 200, resp.Status, resp.Message)
+	assert.Empty(t, resp.RowLinks)
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 

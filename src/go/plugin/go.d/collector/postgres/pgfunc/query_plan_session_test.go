@@ -141,7 +141,7 @@ func TestFuncQueryPlan_DatabaseStartupName(t *testing.T) {
 			pt.expectRankedRead(500).WillReturnRows(statementRows(statement))
 			pt.mock.ExpectRollback()
 			pt.conn.database = []string{tc.target, "16384", hex.EncodeToString([]byte(tc.targetStartup))}
-			resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:[1]"}})
+			resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:" + statementOptionID("[1]")}})
 			require.Equal(t, 200, resp.Status, resp.Message)
 			assert.Equal(t, []string{tc.startup}, pt.databases)
 			assert.Contains(t, resp.Help, "Database: "+tc.wantLabel+".")

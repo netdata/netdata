@@ -141,6 +141,11 @@ and across the topology / logs / flows Functions.
 | `multiselect` | bool | optional | Multi-value semantics |
 | `pattern` | string | optional | Regex/glob input for `text`/`pattern` widgets |
 | `default_value` | scalar | optional | Pre-filled value |
+| `depends_on` | string[] | optional | Other parameter ids (`__job` included) whose values this parameter's choices belong to: after changing one of them, omit this parameter and the Function applies its default |
+| `accepts_unlisted` | bool | optional | The Function also accepts values `options[]` does not list |
+
+Other optional fields, such as `unset_on_not_found` and `focus`, are described in
+`<repo>/src/plugins.d/FUNCTION_UI_REFERENCE.md`.
 
 Widget `type` values seen in source:
 
@@ -262,8 +267,9 @@ The listing endpoint reports them when the collector is enabled.
 recorded, or the estimated generic plan. Its `info` response lists
 candidates for the `statement` parameter, leaves out statements that can
 never show a plan, and disables the ones Netdata does not plan unless the
-server recorded plans for them. If a selected statement returns HTTP 400,
-read the response message for the reason.
+server recorded plans for them. The `rowId` of a `postgres:top-queries`
+row is also accepted as `statement`, listed or not. If a selected
+statement returns HTTP 400, read the response message for the reason.
 
 ---
 

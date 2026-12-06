@@ -257,8 +257,26 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 		Data:              data,
 		DefaultSortColumn: resolveSortColumn("", cols).Name,
 		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(cols)},
+		RowLinks:          f.rowLinks(),
 		ChartingConfig:    cs.BuildCharting(),
 	}
+}
+
+// rowLinks offers the row's statement in Query Plan, whose statement choices are the Row IDs, while the job's Query
+// Plan is enabled.
+func (f *funcTopQueries) rowLinks() []funcapi.RowLink {
+	if f.router.cfg.Functions.QueryPlan.Disabled {
+		return nil
+	}
+	return []funcapi.RowLink{{
+		Name:     "Query Plan",
+		Help:     "Show the plan of this statement",
+		Function: queryPlanFunction,
+		Selections: []funcapi.RowLinkSelection{
+			{Param: funcapi.JobParamID, Selection: funcapi.JobParamID},
+			{Param: paramStatement, Column: "rowId"},
+		},
+	}}
 }
 
 // scanTopQueriesRows scans rows into the data array based on column types.
@@ -281,10 +299,17 @@ func topQueriesScanSpec(col statementColumn) sqlquery.ScanColumnSpec {
 	switch col.Type {
 	case funcapi.FieldTypeString:
 		spec.Type = sqlquery.ScanValueString
-		if col.Name == "query" {
+		switch col.Name {
+		case "query":
 			spec.Transform = func(v any) any {
 				s, _ := v.(string)
 				return strmutil.TruncateText(s, maxQueryTextLength)
+			}
+		case "rowId":
+			// The response carries the Query Plan statement choice; SQL keeps matching the raw Row ID.
+			spec.Transform = func(v any) any {
+				s, _ := v.(string)
+				return statementOptionID(s)
 			}
 		}
 	case funcapi.FieldTypeInteger, funcapi.FieldTypeTimestamp:
