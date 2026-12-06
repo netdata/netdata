@@ -12,6 +12,8 @@ static struct ebpf_pid_stat row = {
     .pid = 42,
     .socket = {
         .bytes_sent = 1048576, .bytes_received = 8192,
+        .call_tcp_sent = 11, .call_tcp_received = 23,
+        .call_udp_sent = 31, .call_udp_received = 47,
         .call_tcp_v4_connection = 60, .call_tcp_v6_connection = 37, .socket_update_every_s = 6,
     }
 };
@@ -31,24 +33,31 @@ static int check_socket_interval(usec_t age, bool active)
 {
     snapshot_age = age;
     cgroup_ebpfgo_socket_update_locked();
-    uint64_t sent = active ? row.socket.bytes_sent : 0;
-    uint64_t received = active ? row.socket.bytes_received : 0;
-    uint64_t connects_v4 = active ? row.socket.call_tcp_v4_connection : 0;
-    uint64_t connects_v6 = active ? row.socket.call_tcp_v6_connection : 0;
-    if (group.net.call_tcp_v4_connection != connects_v4 || group.net.call_tcp_v6_connection != connects_v6) {
-        fprintf(stderr, "socket snapshot age %" PRIu64 " usec: IPv4 connects %" PRIu64 ", IPv6 connects %" PRIu64
-                        ", expected %" PRIu64 "/%" PRIu64 "\n",
-                age, group.net.call_tcp_v4_connection, group.net.call_tcp_v6_connection, connects_v4, connects_v6);
-        return 1;
+    const struct {
+        const char *name;
+        uint64_t observed;
+        uint64_t published;
+    } counters[] = {
+        { "bytes sent", group.net.bytes_sent, row.socket.bytes_sent },
+        { "bytes received", group.net.bytes_received, row.socket.bytes_received },
+        { "IPv4 connects", group.net.call_tcp_v4_connection, row.socket.call_tcp_v4_connection },
+        { "IPv6 connects", group.net.call_tcp_v6_connection, row.socket.call_tcp_v6_connection },
+        { "TCP send", group.net.call_tcp_sent, row.socket.call_tcp_sent },
+        { "TCP receive", group.net.call_tcp_received, row.socket.call_tcp_received },
+        { "UDP send", group.net.call_udp_sent, row.socket.call_udp_sent },
+        { "UDP receive", group.net.call_udp_received, row.socket.call_udp_received },
+    };
+
+    int failures = 0;
+    for (size_t i = 0; i < sizeof(counters) / sizeof(counters[0]); ++i) {
+        uint64_t expected = active ? counters[i].published : 0;
+        if (counters[i].observed != expected) {
+            fprintf(stderr, "socket snapshot age %" PRIu64 " usec: %s %" PRIu64 ", expected %" PRIu64 "\n",
+                    age, counters[i].name, counters[i].observed, expected);
+            ++failures;
+        }
     }
-
-    if (group.net.bytes_sent == sent && group.net.bytes_received == received)
-        return 0;
-
-    fprintf(stderr, "socket snapshot age %" PRIu64 " usec: sent %" PRIu64 ", received %" PRIu64
-                    ", expected %" PRIu64 "/%" PRIu64 "\n",
-            age, group.net.bytes_sent, group.net.bytes_received, sent, received);
-    return 1;
+    return failures;
 }
 
 int main(void)
