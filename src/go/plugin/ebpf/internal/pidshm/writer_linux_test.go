@@ -16,8 +16,10 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
+	"time"
 )
 
 const (
@@ -449,6 +451,27 @@ func TestIncompletePublisherCannotClaimExistingSemaphore(t *testing.T) {
 	}
 }
 
+// A reaped publisher's file lock can briefly survive its PID. Release both
+// contenders only after this inode is available for recovery.
+func waitForRecoveryLock(t *testing.T, file *os.File) {
+	t.Helper()
+	fd := int(file.Fd())
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		err := syscall.Flock(fd, syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
+			t.Fatalf("waiting for recovery lock: %v", err)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if err := syscall.Flock(fd, syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestDeadPublisherHasOneReplacement(t *testing.T) {
 	names := newTestObjects(t)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestAbandonGenerationFixture$")
@@ -458,24 +481,30 @@ func TestDeadPublisherHasOneReplacement(t *testing.T) {
 	}
 
 	first := openSnapshot(t, names)
-	if binary.NativeEndian.Uint64(readPrefix(t, first, headerSize)[8:]) == 0 {
+	oldStamp := binary.NativeEndian.Uint64(readPrefix(t, first, headerSize)[8:])
+	if oldStamp == 0 {
 		t.Fatal("fixture did not leave a published snapshot")
 	}
 	shmStat := namedFile(t, names.shmPath())
 	semStat := namedFile(t, names.semPath())
+	waitForRecoveryLock(t, first)
 	start := make(chan struct{})
 	type result struct {
 		writer Writer
 		err    error
 	}
 	results := make(chan result, 2)
+	var ready sync.WaitGroup
+	ready.Add(2)
 	for range 2 {
 		go func() {
+			ready.Done()
 			<-start
 			writer, err := openNamed(names.shm, names.sem)
 			results <- result{writer, err}
 		}()
 	}
+	ready.Wait()
 	close(start)
 
 	var replacement Writer
@@ -501,6 +530,11 @@ func TestDeadPublisherHasOneReplacement(t *testing.T) {
 	}
 	if binary.NativeEndian.Uint64(readPrefix(t, first, headerSize)[8:]) != 0 {
 		t.Fatal("retained mapping still identifies dead publisher's snapshot as live")
+	}
+	fresh := readPrefix(t, openSnapshot(t, names), headerSize+4)
+	if binary.NativeEndian.Uint64(fresh[8:]) <= oldStamp || binary.NativeEndian.Uint32(fresh[16:]) != 1 ||
+		binary.NativeEndian.Uint32(fresh[20:]) != uint32(os.Getpid()) || binary.NativeEndian.Uint32(fresh[headerSize:]) != 40 {
+		t.Fatalf("replacement did not publish its new row: %x", fresh)
 	}
 }
 
