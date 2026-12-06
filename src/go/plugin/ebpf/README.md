@@ -253,9 +253,15 @@ an RCU grace period, so a concurrent migration can finish accounting.
 The reader settles the final counters before reusing a slot. An enrolled
 app reader waits for a complete classification scan covering the end of the
 image. Kernel references, a delayed scan or more simultaneous writers than
-slots can still delay admission. Established keys keep accumulating while a
-map is full. The collector reports failed insertions and image lifetime
-tracking failures. See the [Debian churn measurements](validation-findings.md#vfs-map-retention-under-process-and-cgroup-churn).
+slots can delay admission. Established keys keep accumulating while a map is
+full. A live process whose first counter insertion failed can retry on later
+I/O. Its lifetime index has a separate limit of 16,384 entries.
+
+The collector logs failed insertions and skipped lifetime probe invocations.
+On preemptible kernels, a skipped release can leave an image slot occupied
+until reuse of its signal address supplies another lifetime observation or
+the collector detaches. The kernel reports how many callbacks it skipped
+without identifying the affected images. [Debian churn measurements](validation-findings.md#reclaiming-final-vfs-counters)
 
 ## System V shared-memory calls
 
