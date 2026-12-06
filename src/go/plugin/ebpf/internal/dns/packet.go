@@ -31,13 +31,20 @@ const (
 	dnsPort     = 53
 )
 
-type transport struct {
+type endpoints struct {
 	source      [16]byte
 	destination [16]byte
 	sourcePort  uint16
 	destPort    uint16
 	ipVersion   uint8
 	protocol    uint8
+}
+
+type transport struct {
+	endpoints
+	sequence, ack uint32
+	synDataLen    uint32
+	flags         byte
 }
 
 func parseTransport(frame []byte) (transport, []byte, bool) {
@@ -112,6 +119,9 @@ func parseTransport(frame []byte) (transport, []byte, bool) {
 		if dataOffset < tcpHeaderSize || dataOffset > len(payload) {
 			return packet, nil, false
 		}
+		packet.sequence = binary.BigEndian.Uint32(payload[4:8])
+		packet.ack = binary.BigEndian.Uint32(payload[8:12])
+		packet.flags = payload[13]
 		dnsPayload = payload[dataOffset:]
 	default:
 		return packet, nil, false
@@ -129,25 +139,14 @@ func (t *tracker) observeFrame(frame []byte, now uint64) {
 		return
 	}
 	if packet.protocol == protocolUDP {
-		t.observeMessage(packet, payload, now)
+		t.observeMessage(&packet, payload, now, nil)
 		return
 	}
 
-	// Start at the packet's candidate framing boundary. An incomplete frame
-	// ends parsing here. Looking for a new length prefix inside its payload
-	// would treat arbitrary stream bytes as messages.
-	for len(payload) >= 2 {
-		length := int(binary.BigEndian.Uint16(payload))
-		payload = payload[2:]
-		if length < dnsHeaderSize || length > len(payload) {
-			return
-		}
-		t.observeMessage(packet, payload[:length], now)
-		payload = payload[length:]
-	}
+	t.observeTCP(&packet, payload, now)
 }
 
-func (t *tracker) observeMessage(packet transport, message []byte, now uint64) {
+func (t *tracker) observeMessage(packet *transport, message []byte, now uint64, conn *tcpConnection) {
 	if len(message) < dnsHeaderSize || binary.BigEndian.Uint16(message[4:6]) != 1 {
 		return
 	}
@@ -172,6 +171,7 @@ func (t *tracker) observeMessage(packet transport, message []byte, now uint64) {
 	// The decoder renders non-ASCII bytes as decimal escapes. Lowercase
 	// its ASCII output while preserving escapes and label boundaries.
 	key := questionKey{
+		connection: conn,
 		server:     server,
 		client:     client,
 		domain:     strings.ToLower(name),
@@ -180,6 +180,12 @@ func (t *tracker) observeMessage(packet transport, message []byte, now uint64) {
 		queryType:  binary.BigEndian.Uint16(message[offset:]),
 		protocol:   packet.protocol,
 		ipVersion:  packet.ipVersion,
+	}
+	if packet.protocol == protocolTCP && conn == nil {
+		key.connection = t.tcp.alignedConnection(packet, !isResponse && len(t.pending) < pendingLimit)
+		if key.connection == nil {
+			return
+		}
 	}
 	if isResponse {
 		t.respond(key, now, flags&dnsRCodeMask)
