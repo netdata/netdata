@@ -312,6 +312,25 @@ All sixteen raw chart totals matched the PID counts exactly. The sums of the sto
 
 The grouped regression uses distinct counts for the four fields and checks the exact expiry boundary, a fresh publication with equal counts, late cgroup membership and interval fallback. It failed on the parent reader and passed with the fix. The replay used the socket collector as the sole publisher. Shared memory v6 timestamps the merged publication, so another module can refresh the timestamp of a cached socket row. [Cgroup socket regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c)
 
+## Process lifecycle and System V shared memory between app scans
+
+On Debian 13 amd64 (Linux 6.12.111, eight vCPUs), the Go process and SHM collectors on master `b6cb46929f` attributed every measured event to its cgroup. The app charts counted every event from children that apps.plugin classified. Children that lived entirely between two scans added zero to the app charts, even when their parent belonged to the monitored app.
+
+Each case forked 32 single-threaded children in one cgroup. Each child created a private segment with `shmget`, attached with `shmat`, wrote one byte, detached with `shmdt` and removed it with `shmctl(IPC_RMID)`. A separate kernel trace verified all four successful returns and one process start, exit and deferred release per PID. For classified cohorts, the parent held the children until apps.plugin read each PID twice with the same birth time and finished publishing that scan. For the other cohorts, all 32 were born and reaped after one scan finished and before the next began.
+
+Each chart total below is **per event**. For example, 32 means 32 starts, 32 exits, 32 releases and 32 calls to *each* of the four SHM syscalls. The SHM window spans the first `shmget` entry through the last `shmctl` return. In two fresh guests, the paced workload let one child run its SHM sequence about every 5 ms. Opening a common gate in the synchronized workload produced four overlapping SHM sequences across four vCPUs.
+
+| Burst | Child seen by apps.plugin | SHM window, run 1 / run 2 | Host | App | Cgroup |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Paced | Yes | 161.26 / 160.39 ms | 32 | 32 | 32 |
+| Paced | No | 161.26 / 161.01 ms | 32 | 0 | 32 |
+| Synchronized | Yes | 1.17 / 1.61 ms | 32 | 32 | 32 |
+| Synchronized | No | 1.22 / 1.47 ms | 32 | 0 | 32 |
+
+The chart deltas came from raw cumulative samples. The kernel trace and the collectors’ per-CPU host counters agreed in all eight cases. Thread starts stayed at zero. The last deferred release followed the last exit by 26–207 ms. Both 1 MiB rings drained before the final chart readings. All per-CPU activity and classification-witness loss counters stayed at zero, as did the process release-loss counter.
+
+Account for warm-up before measuring idle. In a preliminary run, the app published the warm-up child’s four calls, exit and release during the first idle interval. Both final runs waited for two fresh scoped samples containing the full warm-up counts. The following idle interval added zero at every scope. [Process attribution](README.md#process-activity-by-workload) · [SHM attribution](README.md#system-v-shared-memory-calls)
+
 ## VFS read and write accounting under load
 
 At 4,000 completed reads and writes per second, the host, app and cgroup accounted for all 32,000 worker calls, 12,000 errors and 248,000 transferred bytes. Issuing the same operations in a single burst kept the host totals exact. The cgroup reported 29,657 calls, and the app chart had no positive sample for the burst.
