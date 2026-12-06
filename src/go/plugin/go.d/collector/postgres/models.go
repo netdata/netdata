@@ -242,10 +242,6 @@ type tableMetrics struct {
 	lastAutoVacuumAgo  int64
 	lastAnalyzeAgo     int64
 	lastAutoAnalyzeAgo int64
-	vacuumCount        int64
-	autovacuumCount    int64
-	analyzeCount       int64
-	autoAnalyzeCount   int64
 
 	// pg_statio_user_tables
 	heapBlksRead  incDelta

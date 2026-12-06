@@ -83,14 +83,6 @@ func (c *Collector) collectTableStatsIn(db *sql.DB) error {
 			m.lastAnalyzeAgo = parseFloatTruncated(value)
 		case "last_autoanalyze":
 			m.lastAutoAnalyzeAgo = parseFloatTruncated(value)
-		case "vacuum_count":
-			m.vacuumCount = parseInt(value)
-		case "autovacuum_count":
-			m.autovacuumCount = parseInt(value)
-		case "analyze_count":
-			m.analyzeCount = parseInt(value)
-		case "autoanalyze_count":
-			m.autoAnalyzeCount = parseInt(value)
 		case "total_relation_size":
 			m.totalSize = parseInt(value)
 		}
@@ -225,10 +217,6 @@ SELECT current_database()                                   as datname,
        EXTRACT(epoch from now() - last_autovacuum)          as last_autovacuum,
        EXTRACT(epoch from now() - last_analyze)             as last_analyze,
        EXTRACT(epoch from now() - last_autoanalyze)         as last_autoanalyze,
-       vacuum_count,
-       autovacuum_count,
-       analyze_count,
-       autoanalyze_count,
        pg_total_relation_size(quote_ident(schemaname) || '.' || quote_ident(relname)) as total_relation_size
 FROM pg_stat_user_tables
 LEFT JOIN(

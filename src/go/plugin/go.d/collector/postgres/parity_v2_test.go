@@ -86,6 +86,10 @@ func expectV2Manifest(t *testing.T, v1 [][]manifestChart) [][]manifestChart {
 			case "postgres.replication_app_wal_lag_time":
 				v := writeLagTime[ch.Labels["application"]]
 				ch.Dims[0].Value = &v
+			case "postgres.table_index_cache_io_ratio", "postgres.table_toast_cache_io_ratio",
+				"postgres.table_toast_index_cache_io_ratio":
+				// V1 charted these computed miss percentages as incremental, so the Agent showed their rate of change.
+				ch.Dims[0].Algorithm = "absolute"
 			}
 			want[i] = append(want[i], ch)
 		}
