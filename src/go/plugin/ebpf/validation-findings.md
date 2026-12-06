@@ -331,6 +331,57 @@ The chart deltas came from raw cumulative samples. The kernel trace and the coll
 
 Account for warm-up before measuring idle. In a preliminary run, the app published the warm-up child’s four calls, exit and release during the first idle interval. Both final runs waited for two fresh scoped samples containing the full warm-up counts. The following idle interval added zero at every scope. [Process attribution](README.md#process-activity-by-workload) · [SHM attribution](README.md#system-v-shared-memory-calls)
 
+### CPU and loss during sustained process and SHM churn
+
+Two fresh Debian 13 amd64 guests per mode used the same Agent, apps.plugin and development eBPF builds from master `2662e4f14e`. The tracing-off mode disabled the eBPF plugin. Host-only enabled `process` and `shm` with `collect_pids: false`. Scoped enabled both jobs with `collect_pids: true`. The second pass reversed the mode order. All guests ran Linux 6.12.111 with eight vCPUs and a one-second collection interval.
+
+Each driver lane forked one child, waited for it, then started the next. Each successful child created a private SysV segment, attached, wrote one byte, detached and removed it. All 32 lane threads existed before measurement. Between 4 and 32 lanes were active on the same four vCPUs. The Agent and plugins used three other vCPUs and the observer used the eighth. Each eight-second window reports actual reaped children per second.
+
+Worker CPU is the workload cgroup’s CPU time, including the driver and its children. Plugin CPU is the whole Go eBPF process, including both jobs and all its threads. The table gives CPU milliseconds per 1,000 successful children, measured during churn through the last reap. Each range covers the two runs.
+
+| Workload | Mode | Children/s | Worker CPU (ms/1,000) | Plugin CPU (ms/1,000) |
+| --- | --- | ---: | ---: | ---: |
+| 200/s, 4 lanes | Tracing off | 199–200 | 868–906 | 0 |
+| 200/s, 4 lanes | Host-only | 200 | 831–833 | 10.8–14.3 |
+| 200/s, 4 lanes | Scoped | 200 | 854–900 | 240.2–256.9 |
+| 1,000/s, 4 lanes | Tracing off | 987–995 | 750–835 | 0 |
+| 1,000/s, 4 lanes | Host-only | 956–999 | 733–883 | 2.3–11.7 |
+| 1,000/s, 4 lanes | Scoped | 983–994 | 767–775 | 49.7–79.4 |
+| Unpaced, 4 lanes | Tracing off | 1,864–2,198 | 930–1,086 | 0 |
+| Unpaced, 4 lanes | Host-only | 2,199–2,268 | 907–934 | 1.0–1.5 |
+| Unpaced, 4 lanes | Scoped | 2,174–2,210 | 934–952 | 26.1–51.0 |
+| Unpaced, 16 lanes | Tracing off | 1,702–1,979 | 842–979 | 0 |
+| Unpaced, 16 lanes | Host-only | 1,758–1,935 | 864–952 | 1.3–1.7 |
+| Unpaced, 16 lanes | Scoped | 1,891–1,942 | 865–885 | 29.5–34.5 |
+| Unpaced, 32 lanes | Tracing off | 1,901–1,937 | 842–851 | 0 |
+| Unpaced, 32 lanes | Host-only | 1,563–1,899 | 847–1,021 | 1.3–2.0 |
+| Unpaced, 32 lanes | Scoped | 1,852–1,879 | 849–864 | 27.5–39.9 |
+
+Across the ten scoped windows the workers completed 114,913 children. The host and cgroup charts each counted 114,913 starts, exits and deferred releases, plus 114,913 calls to each of the four SHM syscalls. The app charts recorded 47 of each event. Short-lived children can exit before the next classification scan, as the preceding check demonstrated. The 111,913 children in the host-only runs also matched the kernel host counters and host charts exactly.
+
+With the normal CPU allotment neither scoped job reported loss. The highest rate tested in that configuration was 2,210 children/s. On the same four worker vCPUs, adding lanes beyond four reduced throughput. Samples taken about every 100 ms saw at most 17,136 bytes pending in the process ring and 21,888 bytes in the SHM ring, each with a capacity of 1 MiB. Both rings drained after each level.
+
+The scoped plugin used more CPU at every tested level. Its per-child cost was highest at the lowest rate, where recurring work was spread over fewer children. Worker CPU varied across the two runs, with overlapping ranges at the 1,000/s target. The worker’s own CPU accounting, including reaped children, agreed with its cgroup within 0.02% across all 30 windows. The table excludes the subsequent wait for drain and fresh chart samples. At the 1,000/s target the scoped plugin used a further 17.5–19.9 ms per 1,000 children during that wait.
+
+#### First loss and recovery with a CPU-limited reader
+
+In four additional guests, only the running Go plugin entered a cgroup with a CPU quota. Each guest ran three ten-second windows with four lanes, first at targets of 200 and 1,000 children/s and then unpaced. The two budgets were 2 ms per 100 ms (2% of one CPU) and 1 ms per 200 ms (0.5%). After each window, the worker reaped its final child, the plugin regained its normal CPU allotment, and both rings drained before chart readback. The Agent, apps.plugin and worker kept their original CPU allotments throughout.
+
+All four low-rate windows and both 2% windows at the 1,000/s target had zero loss. The table shows the remaining windows. Missed process events sum the cgroup shortfalls in starts, exits and deferred releases. Missed SHM calls sum the shortfalls across the four syscalls. Times are seconds from the start of the window to the first nonzero loss sample for that job. A dash means no loss was observed.
+
+| Writer budget | Run | Children/s | Process events missed | SHM calls missed | First process / SHM loss (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2% | 1 | 2,181 | 0 | 8,345 | — / 3.11 |
+| 2% | 2 | 2,251 | 0 | 0 | — / — |
+| 0.5% | 1 | 996 | 10,061 | 5,747 | 5.83 / 4.72 |
+| 0.5% | 1 | 2,223 | 26,477 | 50,938 | 2.81 / 2.61 |
+| 0.5% | 2 | 1,000 | 3,008 | 7,331 | 8.84 / 8.24 |
+| 0.5% | 2 | 2,305 | 24,176 | 40,992 | 2.71 / 1.70 |
+
+In every pressure window, the host charts and per-CPU host counters matched the worker. After drain, the missing cgroup process events equalled the kernel’s activity and release losses combined. The missing cgroup SHM calls equalled the SHM activity losses. Classification-witness drops were counted separately. At the 2% budget the second run kept every event at a higher rate than the first. Its harness reported an error because it expected to induce loss. All three raw counter windows and both recovery checks were verified and are included here.
+
+With the normal CPU allotment restored and both rings empty, each pressure guest ran a fresh 32-child cohort on the existing app and cgroup charts and a second cohort on new charts. A separate trace verified that apps.plugin read each child twice in a completed scan and that the child completed its SHM calls, exited and reached deferred release. Every app and cgroup control counted 32 starts, 32 exits, 32 releases and 32 of each SHM syscall, with zero new loss. The earlier cgroup deficits remained visible at drain. [Process attribution and loss handling](README.md#process-activity-by-workload) · [SHM attribution](README.md#system-v-shared-memory-calls)
+
 ## VFS read and write accounting under load
 
 At 4,000 completed reads and writes per second, the host, app and cgroup accounted for all 32,000 worker calls, 12,000 errors and 248,000 transferred bytes. Issuing the same operations in a single burst kept the host totals exact. The cgroup reported 29,657 calls, and the app chart had no positive sample for the burst.
