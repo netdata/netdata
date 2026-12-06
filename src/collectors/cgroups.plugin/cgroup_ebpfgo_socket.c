@@ -32,12 +32,13 @@ static void cgroup_ebpfgo_socket_sum_pids(struct cgroup *cg, usec_t snapshot_age
          * sum directly without further diffing. */
         const struct ebpf_socket_publish_apps *s = &item->socket;
         // v6 timestamps the merged publication. A delayed next publication
-        // must not extend bandwidth or IPv4 connect rates beyond the row interval.
+        // must not extend bandwidth or TCP connect rates beyond the row interval.
         uint32_t interval_s = s->socket_update_every_s ? s->socket_update_every_s : (uint32_t)cgroup_update_every;
         if (snapshot_age < interval_s * USEC_PER_SEC) {
             cg->net.bytes_sent             += s->bytes_sent;
             cg->net.bytes_received         += s->bytes_received;
             cg->net.call_tcp_v4_connection += s->call_tcp_v4_connection;
+            cg->net.call_tcp_v6_connection += s->call_tcp_v6_connection;
         }
         cg->net.call_tcp_sent          += s->call_tcp_sent;
         cg->net.call_tcp_received      += s->call_tcp_received;
@@ -45,7 +46,6 @@ static void cgroup_ebpfgo_socket_sum_pids(struct cgroup *cg, usec_t snapshot_age
         cg->net.call_udp_sent          += s->call_udp_sent;
         cg->net.call_udp_received      += s->call_udp_received;
         cg->net.call_close             += s->call_close;
-        cg->net.call_tcp_v6_connection += s->call_tcp_v6_connection;
         if (s->socket_update_every_s)
             cg->net.socket_update_every_s = s->socket_update_every_s;
     }
