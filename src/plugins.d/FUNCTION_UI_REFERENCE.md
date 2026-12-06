@@ -394,7 +394,8 @@ around the object disables the styling. See
 
 `row_links` at the data response root offers actions that open another Function of the same node with selections
 taken from the row or the request; a column's `compare_with` names the column holding an earlier version of its
-value. See [Row links and comparisons](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#row-links-and-comparisons).
+value. Both apply to Log Explorer data responses too: the go.d event-journal logs handler sets `compare_with`. See
+[Row links and comparisons](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#row-links-and-comparisons).
 
 ## Log Explorer Format
 

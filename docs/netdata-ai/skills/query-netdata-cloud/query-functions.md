@@ -141,7 +141,7 @@ and across the topology / logs / flows Functions.
 | `multiselect` | bool | optional | Multi-value semantics |
 | `pattern` | string | optional | Regex/glob input for `text`/`pattern` widgets |
 | `default_value` | scalar | optional | Pre-filled value |
-| `depends_on` | string[] | optional | Other parameter ids (`__job` included) whose values this parameter's choices belong to: after changing one of them, omit this parameter and the Function applies its default |
+| `depends_on` | string[] | optional | Other parameter ids (`__job` included) whose values this parameter's choices belong to: after changing one of them, omit this parameter and every parameter that depends on it, directly or through others, and the Function applies its defaults |
 | `accepts_unlisted` | bool | optional | The Function also accepts values `options[]` does not list |
 
 Other optional fields, such as `unset_on_not_found` and `focus`, are described in

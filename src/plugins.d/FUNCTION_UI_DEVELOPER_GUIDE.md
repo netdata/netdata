@@ -744,7 +744,8 @@ styling are separate contracts.
 
 ### Row Links and Comparisons
 
-A table data response may declare two row-level actions. Both are optional; consumers without support ignore them.
+A table data response, Log Explorer format included, may declare two row-level actions. Both are optional; consumers
+without support ignore them.
 
 - **Row links**: the response root's `row_links` array offers, on every row, an action that opens another Function of
   the same node with chosen selections:
