@@ -350,6 +350,53 @@ Each cell gives **worker / eBPF plugin CPU seconds per million completed worker 
 
 In the large bursts, enabling host-only tracing raised worker CPU from 0.803 to 0.951 seconds per million calls. Enabling app and cgroup attribution raised it to 1.832. The scoped plugin used another 0.316 seconds per million completed workload calls, including the calls that lost their attribution record. These measurements cover memory-backed I/O with four concurrent workers. [VFS collection and attribution](README.md#vfs-operations)
 
+### VFS kernel map prototype
+
+This comparison uses the same Debian 13 amd64 guest, Linux 6.12.111, four workers and eight-operation I/O sequence as the [ring benchmark](#vfs-read-and-write-accounting-under-load). The Agent and apps.plugin publish their ordinary classifications. The ring control was rebuilt from `f4c2bf57bc`. The prototype at `996d99cf9b` adds a cumulative map per process image and a separate map per cgroup. It still uses the ring to capture the classifier’s proc reads. Each witness includes the image counters at that observation. The workload and metadata publishers need no protocol changes.
+
+Each 32,000-call run produces **16,000 reads, 16,000 writes, 4,000 read errors, 8,000 write errors and 124,000 returned bytes in each direction**. Worker return values supply the expected counts. The workers have four dedicated vCPUs, so the corresponding kernel counters provide an independent check. Host charts also include the rest of the guest. App and cgroup measurements compare cumulative Agent samples before the workload and after drain. For app counters that reset, the stored one-second call rates show whether any positive sample survived.
+
+#### Chart delivery and CPU
+
+The prototype delivered every call, error and byte to both scoped charts in both bursts at 1.82 and 1.86 million calls/s. The ring controls ran at 1.65 and 1.64 million calls/s. In each, the cgroup shortfall equaled the number of failed activity reservations on the worker CPUs. Both app series reset and had zero positive stored call samples during the ring burst. The map runs had zero failed image inserts, failed cgroup inserts, unstable image captures or lost witnesses across the guest.
+
+| Backend and trial | Schedule | App calls delivered | Cgroup calls / errors / bytes | Worker CPU s/M calls | eBPF plugin CPU s/M calls |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Ring 1 | Steady | 32,000 | 32,000 / 12,000 / 248,000 | 9.036 | 33.916 |
+| Ring 2 | Steady | 32,000 | 32,000 / 12,000 / 248,000 | 8.721 | 27.238 |
+| Maps 1 | Steady | 24,472 | 32,000 / 12,000 / 248,000 | 8.515 | 77.976 |
+| Maps 2 | Steady | 32,000 | 32,000 / 12,000 / 248,000 | 8.246 | 33.478 |
+| Ring 1 | Burst | 0 | 27,746 / 10,407 / 215,021 | 2.057 | 13.129 |
+| Ring 2 | Burst | 0 | 25,055 / 9,393 / 194,197 | 2.196 | 52.548 |
+| Maps 1 | Burst | 32,000 | 32,000 / 12,000 / 248,000 | 1.942 | 10.573 |
+| Maps 2 | Burst | 32,000 | 32,000 / 12,000 / 248,000 | 1.857 | 11.913 |
+
+The first paced map run exposed a separate source of app loss. The collector twice logged two missed app scans and established a fresh baseline. The app published 12,236 reads and 12,236 writes, 3,059 read errors and 6,118 write errors, and 94,829 bytes in each direction. All six cgroup counters were exact. In the second map burst, the app published the full increase in all six counters and held it over several polls. A missed scan **after delivery** then reset the app series. The stored read and write samples each integrated to approximately 16,000. Subtracting the last cumulative sample across that reset would hide the delivered burst.
+
+The two trials per backend used opposite workload orders. Worker CPU sums the four process clocks. Plugin CPU includes background collection through drain over 14.0–15.1 seconds, divided by only 32,000 worker calls. Both burst runs used less worker CPU with maps. The wide plugin CPU range, including the paced runs, limits any comparison of collector cost. The dedicated worker CPU kernel counters matched all six worker totals in all eight runs. Of 906 whole-host chart values with bracketing kernel reads, four fell below the lower bound at one idle timestamp in the second ring run. The whole-host observations include guest traffic.
+
+#### Reclassification and exit between polls
+
+The real apps.plugin gauges moved from 5 workers in one app and 1 in the other to 4 and 2 when one worker changed its `comm`. PID, process birth, executable and cgroup stayed fixed. With work on opposite sides of confirmed classifications, all four measured runs assigned 232 calls to the old app and 376 to the new app. Each app had zero calls from the other phase. Both error and byte totals matched the workers for each phase. A cgroup containing the switcher received both bursts.
+
+A second, already classified worker contributed 136 calls to seed its chart, then issued 296 calls and exited before the next VFS poll. Each backend credited the final 148 reads and 148 writes, 37 read errors and 74 write errors, and 1,147 bytes in each direction exactly once to the app and cgroup. In the two final map runs, the worker was reaped about 56 ms after the preceding poll and 943–944 ms before the next one. Idle workers kept the two app charts present, and a direct image-map read still found the exited worker’s counters.
+
+A separate run placed the rename **between** app scans. The worker finished 184 calls and acknowledged the rename less than 0.5 ms later. A passive observer of the identity ring saw the first post-rename proc read 993 ms later, with the same image and no intervening witness for that PID. The old app received all 184 calls, 23 read errors, 46 write errors and 713 bytes in each direction. After proof of the new assignment, the next 328 calls, 41 read errors, 82 write errors and 1,271 bytes per direction went to the new app. The cgroup received all 512 calls exactly once.
+
+A worker that **started and exited entirely between app scans** gave a different result. It completed 152 checked calls and was reaped before the next scan. The ring recorded no classifier witness for its PID and no witness loss. Its retained executable-image row and its cgroup each contained 76 reads, 76 writes, 19 read errors, 38 write errors and 589 bytes per direction. Both app charts gained zero. This distinguishes recovering final work for an already classified process from assigning a short-lived process that apps.plugin never observed.
+
+#### Memory and capacity
+
+On this eight-vCPU kernel the scoped ring control used **1,067,456 bytes** across its BPF maps. The prototype used **6,251,016 bytes**, an increase of **4.94 MiB**. The preallocated image hash used 4,197,440 bytes for 16,384 slots. The cgroup hash used 986,048 bytes for 4,096 slots. Both have 168-byte values. Both implementations allocate 1,065,240 bytes for a ring with 1 MiB of data capacity. These numbers sum the kernel’s per-map `fdinfo` memory figures by unique map ID. The hash figures include allocated capacity and kernel bookkeeping. Plugin heap, BPF program memory and process RSS are separate. [Kernel map memory reporting](https://github.com/gregkh/linux/blob/v6.12.111/kernel/bpf/syscall.c#L804-L840) · [Preallocated hash accounting](https://github.com/gregkh/linux/blob/v6.12.111/kernel/bpf/hashtab.c#L2113-L2146)
+
+A separate disposable guest filled the maps with synthetic keys after the timed runs. The image hash started with 55 real keys and accepted 16,329 more. With that hash full, a new worker made 248 checked calls. Its CPU registered **248 failed image inserts and zero failed cgroup inserts**. The previously admitted cgroup and the host counted all the calls, errors and bytes. The cgroup hash started with two real keys and accepted 4,094 more. Moving that worker to a new cgroup and issuing 296 calls produced **296 failures in each map**. The new cgroup had no row and the host remained exact. The kernel returned `E2BIG` on a new key at capacity. The reported memory of each hash was identical before and after filling it. The failure counters measure affected operations, so repeated operations on one unadmitted key each count as a failure.
+
+#### Attribution limits
+
+A late first classification starts at the opening verified proc read. Work completed before that proof can reach the cgroup alone. An existing app can settle the final count of a worker that disappears between polls when the image’s latest completion precedes the scan fence. A torn counter read can postpone a delta until the next sample. If a change of owner straddles an unreadable boundary, the collector drops the ambiguous interval. The installed lifecycle tests use app charts with an established baseline. An incremental chart first observed after its only burst can show no stored rate. [Attribution logic](workload/vfs_maps.go) · [Regression tests](workload/vfs_maps_test.go)
+
+The probe retains keys until detach. Long-running hosts with process or cgroup churn can exhaust admission even when few keys are currently active. Reading all stable image keys at capacity takes up to 65,537 BPF system calls with this reader. The reader scans images at enrollment, after recovery or when an established image disappears. Cgroup scans take up to 16,385 calls. The identity ring now carries 216-byte witnesses, which also limits how many classifier reads it can buffer between drains. These constraints matter when considering the prototype for long-running collection. [Native reader](internal/vfs/reader_libbpf.c)
+
 ## Recovery, framing and configuration
 
 | Check | Workload and independent reference | Finding |
