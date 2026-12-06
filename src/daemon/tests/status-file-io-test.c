@@ -30,13 +30,19 @@ static void path_of(char *dst, size_t size, const char *dir, const char *name) {
 static void write_file(const char *dir, const char *content, time_t mtime) {
     char path[FILENAME_MAX];
     path_of(path, sizeof(path), dir, filename);
-    FILE *fp = fopen(path, "w");
-    if(!fp) {
+    // some of these files go into the shared /tmp: never follow or reuse an existing name there
+    unlink(path);
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if(fd == -1) {
         fprintf(stderr, "cannot create '%s': %s\n", path, strerror(errno));
         exit(2);
     }
-    fputs(content, fp);
-    fclose(fp);
+    size_t len = strlen(content);
+    if(write(fd, content, len) != (ssize_t)len) {
+        fprintf(stderr, "cannot write '%s': %s\n", path, strerror(errno));
+        exit(2);
+    }
+    close(fd);
 
     struct utimbuf t = { .actime = mtime, .modtime = mtime };
     if(utime(path, &t) != 0) {
