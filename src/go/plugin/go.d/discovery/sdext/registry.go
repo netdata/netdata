@@ -69,8 +69,8 @@ func parseJSONConfig[T any](raw json.RawMessage) (T, error) {
 	return cfg, nil
 }
 
-func newNetListenersDiscoverers(cfg netlistensd.Config, source string) ([]model.Discoverer, error) {
-	cfg.Source = source
+func newNetListenersDiscoverers(cfg netlistensd.Config, info model.PipelineInfo) ([]model.Discoverer, error) {
+	cfg.Source = info.Source
 	d, err := netlistensd.NewDiscoverer(cfg)
 	if err != nil {
 		return nil, err
@@ -78,8 +78,8 @@ func newNetListenersDiscoverers(cfg netlistensd.Config, source string) ([]model.
 	return []model.Discoverer{d}, nil
 }
 
-func newDockerDiscoverers(cfg dockersd.Config, source string) ([]model.Discoverer, error) {
-	cfg.Source = source
+func newDockerDiscoverers(cfg dockersd.Config, info model.PipelineInfo) ([]model.Discoverer, error) {
+	cfg.Source = info.Source
 	d, err := dockersd.NewDiscoverer(cfg)
 	if err != nil {
 		return nil, err
@@ -87,8 +87,8 @@ func newDockerDiscoverers(cfg dockersd.Config, source string) ([]model.Discovere
 	return []model.Discoverer{d}, nil
 }
 
-func newHTTPDiscoverers(cfg httpsd.Config, source string) ([]model.Discoverer, error) {
-	cfg.Source = source
+func newHTTPDiscoverers(cfg httpsd.Config, info model.PipelineInfo) ([]model.Discoverer, error) {
+	cfg.Source = info.Source
 	d, err := httpsd.NewDiscoverer(cfg)
 	if err != nil {
 		return nil, err
@@ -96,14 +96,14 @@ func newHTTPDiscoverers(cfg httpsd.Config, source string) ([]model.Discoverer, e
 	return []model.Discoverer{d}, nil
 }
 
-func newK8sDiscoverers(cfgs []k8ssd.Config, source string) ([]model.Discoverer, error) {
+func newK8sDiscoverers(cfgs []k8ssd.Config, info model.PipelineInfo) ([]model.Discoverer, error) {
 	if len(cfgs) == 0 {
 		return nil, fmt.Errorf("empty %q discoverer config", discovererK8s)
 	}
 
 	discs := make([]model.Discoverer, 0, len(cfgs))
 	for _, cfg := range cfgs {
-		cfg.Source = source
+		cfg.Source = info.Source
 		d, err := k8ssd.NewDiscoverer(cfg)
 		if err != nil {
 			return nil, err
@@ -114,8 +114,9 @@ func newK8sDiscoverers(cfgs []k8ssd.Config, source string) ([]model.Discoverer, 
 	return discs, nil
 }
 
-func newSNMPDiscoverers(cfg snmpsd.Config, source string) ([]model.Discoverer, error) {
-	cfg.Source = source
+func newSNMPDiscoverers(cfg snmpsd.Config, info model.PipelineInfo) ([]model.Discoverer, error) {
+	cfg.Source = info.Source
+	cfg.PipelineName = info.Name
 	d, err := snmpsd.NewDiscoverer(cfg)
 	if err != nil {
 		return nil, err

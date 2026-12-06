@@ -38,7 +38,7 @@ func TestServiceDiscoveryPreflightDoesNotBlockOtherCommands(t *testing.T) {
 					err := json.Unmarshal(raw, &cfg)
 					return cfg, err
 				},
-				func(cfg sdIntegrationConfig, _ string) ([]model.Discoverer, error) {
+				func(cfg sdIntegrationConfig, _ model.PipelineInfo) ([]model.Discoverer, error) {
 					if cfg.Mode == "blocked" {
 						close(entered)
 						<-release
@@ -249,7 +249,7 @@ func TestServiceDiscoveryPublicationFailureDoesNotActivate(t *testing.T) {
 			err := json.Unmarshal(raw, &cfg)
 			return cfg, err
 		},
-		func(sdIntegrationConfig, string) ([]model.Discoverer, error) {
+		func(sdIntegrationConfig, model.PipelineInfo) ([]model.Discoverer, error) {
 			constructors.Add(1)
 			return []model.Discoverer{sdIntegrationDiscoverer{
 				starts: &starts,
