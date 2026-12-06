@@ -102,6 +102,16 @@ process. Without carry-over the active member would start `pending` and stop its
 A collection plugin reports every coordinated target as a unit (`pkg/ownership`): an identifier, the group, its job
 and the node its jobs report into. This member's answer for a unit decides whether the plugin collects it here.
 
+Only jobs follow ownership. A member whose shared jobs wait in `standby` sends nothing to their targets from those
+jobs, but two other paths keep running on every member:
+
+- Service discovery: every member runs its pipelines, including SNMP subnet probes at start and at every rescan
+  (one probe per address without a cached device). The discovered jobs are shared through `ha` in the pipeline's
+  template ([discovered jobs](../framework/ownershipunit/README.md#the-ha-option)) and wait in `standby` like any
+  shared job, so a takeover does not wait for a scan.
+- Identity acquisition of a shared SNMP-mode vnode
+  ([vnodes](../framework/vnodes/README.md#high-availability)).
+
 ### Endpoint
 
 - One `collection-ownership` endpoint (netipc, `COLLECTION_OWNERSHIP`) per process, in the Agent's run directory: a

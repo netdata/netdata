@@ -24,6 +24,12 @@ vnode definition, with one grammar everywhere (`Option`, `ParseOption`).
   of its jobs, so jobs that write one node are one unit however they are marked.
 - A module default reaches the jobs of its own file that set no `ha` and reference no vnode. Jobs created through
   DynCfg and jobs from service discovery do not inherit it (`confgroup.Default.HA`).
+- Jobs from service discovery are shared by an `ha` that the pipeline's configuration template renders into each job.
+  A pipeline has no `ha` of its own and runs on every member, so every member that discovers a target has its job:
+  the job collects on the member that collects its unit and waits in `standby` on the others. A takeover starts the
+  job that already exists and does not wait for a scan. The unit resolves from each member's rendered configuration,
+  so the template MUST render the same identifying values on every member, such as the job name for a job that
+  falls back to rule 4.
 
 A job with a unit collects only while this Agent's member of the group collects the unit; otherwise it waits in
 `standby`. The job manager's [ownership gate](../../agent/jobmgr/ARCHITECTURE.md#the-ownership-gate) owns that
