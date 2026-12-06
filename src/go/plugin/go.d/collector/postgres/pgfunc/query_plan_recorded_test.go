@@ -170,7 +170,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 			wantHelp: []string{
 				"Recorded plan " + indexOnlyShape + ":",
 				"40 calls, 60.00 ms total, 1.50 ms mean, 40 rows; 60% of the time",
-				"this plan groups 2 plan IDs with the same shape",
+				"this plan groups 2 plan IDs with the same shape in their first 512 bytes without values",
 				"The text shown is plan ID 111,",
 			},
 			wantPlans: []string{planChoiceAuto, planChoiceGeneric, indexOnlyShape, subplanShape},
@@ -586,6 +586,19 @@ func TestRecordedPlanLabel(t *testing.T) {
 				allTime:   100,
 			},
 			want: "<1% of time · 0.500 ms mean · 1 call · Update on p3_orders",
+		},
+		"cut text without its partial last node": {
+			plan: recordedPlanSummary{
+				id:        "0123456789abcdef",
+				planIDs:   1,
+				calls:     4,
+				totalTime: 2,
+				text: "Hash Join\n  Hash Cond: (o.customer = c.id)\n  ->  Seq Scan on p3_orders o\n" +
+					"  ->  Hash\n        ->  Seq Scan on p3_custo",
+				textCut: true,
+				allTime: 2,
+			},
+			want: "100% of time · 0.500 ms mean · 4 calls · Seq Scan on p3_orders",
 		},
 		"plan that reads no table": {
 			plan: recordedPlanSummary{

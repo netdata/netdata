@@ -109,11 +109,12 @@ func planParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 	return funcapi.ParamConfig{
 		ID:   paramPlan,
 		Name: "Plan",
-		Help: "auto (the default) shows the recorded plan with the most execution time, or the estimated generic plan " +
-			"when the statement has no recorded plan. generic asks PostgreSQL for the estimated generic plan now. " +
-			"The other choices are the plans executions used, as pg_stat_monitor or Aurora PostgreSQL recorded them, " +
-			"one per plan shape, ranked by execution time; plans that differ only in their literal values are one " +
-			"shape. The choice ID is the plan's fingerprint, the one Plan History events carry.",
+		Help: fmt.Sprintf("auto (the default) shows the recorded plan with the most execution time, or the estimated "+
+			"generic plan when the statement has no recorded plan. generic asks PostgreSQL for the estimated generic "+
+			"plan now. The other choices are the plans executions used, as pg_stat_monitor or Aurora PostgreSQL "+
+			"recorded them, one per plan shape, ranked by execution time; plans that differ only in their literal "+
+			"values are one shape, and so are pg_stat_monitor plans alike in their first %d bytes without values. "+
+			"The choice ID is the plan's fingerprint, the one Plan History events carry.", explain.PgsmFingerprintBudget),
 		Selection:  funcapi.ParamSelect,
 		Options:    options,
 		UniqueView: true,
@@ -173,7 +174,7 @@ type recordedPlanSummary struct {
 	rows      int64
 	seen      time.Time // the latest of the plan IDs: pg_stat_monitor bucket start, Aurora capture time
 	text      string
-	textBytes int64
+	textCut   bool    // the recorder cut text
 	allTime   float64 // total time of all recorded plans of the statement
 }
 
@@ -182,7 +183,7 @@ func groupRecordedPlans(recorder planRecorder, plans []recordedPlan) []recordedP
 	var shapes []recordedPlanSummary
 	index := make(map[string]int)
 	for _, plan := range plans {
-		id, _ := recorder.fingerprint(plan.text, plan.textBytes)
+		id, cut := recorder.fingerprint(plan.text, plan.textBytes)
 		if id == "" {
 			id = plan.id
 		}
@@ -191,11 +192,11 @@ func groupRecordedPlans(recorder planRecorder, plans []recordedPlan) []recordedP
 			i = len(shapes)
 			index[id] = i
 			shapes = append(shapes, recordedPlanSummary{
-				id:        id,
-				planID:    plan.id,
-				text:      plan.text,
-				textBytes: plan.textBytes,
-				allTime:   plan.allTime,
+				id:      id,
+				planID:  plan.id,
+				text:    plan.text,
+				textCut: cut,
+				allTime: plan.allTime,
 			})
 		}
 		shape := &shapes[i]
@@ -220,7 +221,7 @@ func (p recordedPlanSummary) label() string {
 	if p.calls > 0 {
 		parts = append(parts, formatMillis(p.totalTime/float64(p.calls))+" mean")
 	}
-	parts = append(parts, countCalls(p.calls), planSummary(explain.ParseText(p.text)))
+	parts = append(parts, countCalls(p.calls), textPlanSummary(p.text, p.textCut))
 	if p.planIDs > 1 {
 		parts = append(parts, fmt.Sprintf("%d plan IDs", p.planIDs))
 	}
@@ -263,7 +264,7 @@ func formatSeen(t time.Time) string {
 func recordedPlanResponse(request *queryPlanRequest) *funcapi.FunctionResponse {
 	plan := request.recorded
 	rows := explain.ParseText(plan.text)
-	truncated := request.recorder.textCut(plan.textBytes)
+	truncated := plan.textCut
 	if truncated {
 		rows = append(rows, explain.Row{
 			ID:      len(rows) + 1,
@@ -296,7 +297,7 @@ func recordedPlanHelp(request *queryPlanRequest, rows []explain.Row, truncated b
 		}
 		if plan.planIDs > 1 {
 			fmt.Fprintf(&b, "pg_stat_monitor records one plan ID per set of literal values; this plan groups %d plan IDs "+
-				"with the same shape. ", plan.planIDs)
+				"with the same shape in their first %d bytes without values. ", plan.planIDs, explain.PgsmFingerprintBudget)
 		}
 		fmt.Fprintf(&b, "The text shown is plan ID %s, with the literal values of one execution. pg_stat_monitor "+
 			"records no costs, so the table has no cost columns.\n", plan.planID)

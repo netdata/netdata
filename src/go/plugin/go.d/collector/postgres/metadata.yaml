@@ -1139,7 +1139,7 @@ modules:
 
             | Plan | Where it comes from | What it holds |
             |:---|:---|:---|
-            | Recorded | `pg_stat_monitor`, or `aurora_stat_plans` on Aurora PostgreSQL, while the server's plan capture is on. Netdata only reads them. | A plan the server used, with the statistics of the executions that used it. `pg_stat_monitor` records `SELECT` statements only, without costs, keeps at most 1023 bytes of a plan, and gives a plan another ID for other literal values; Query Plan shows plans that differ only in their values as one. Aurora records costs and, with `aurora_stat_plans.with_analyze`, the measurements of one execution. |
+            | Recorded | `pg_stat_monitor`, or `aurora_stat_plans` on Aurora PostgreSQL, while the server's plan capture is on. Netdata only reads them. | A plan the server used, with the statistics of the executions that used it. `pg_stat_monitor` records `SELECT` statements only, without costs, keeps at most 1023 bytes of a plan, and gives a plan another ID for other literal values; Query Plan shows plans that differ only in their values as one, and, like Plan History, compares only the first 512 bytes of a `pg_stat_monitor` plan without values, so plans that differ only further down a long plan are one choice too. Aurora records costs and, with `aurora_stat_plans.with_analyze`, the measurements of one execution. |
             | Estimated generic | PostgreSQL plans the statement now, without running it. | The planner's costs and row estimates for unknown parameter values. An execution with particular values can use another plan. |
 
             :::tip
@@ -1209,7 +1209,7 @@ modules:
               options: []
             - id: plan
               name: Plan
-              description: "`auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan History events carry. Each is labeled with its share of the statement's time, mean time, calls, the tables and indexes it reads, and the number of server plan IDs it groups when more than one."
+              description: "`auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan History events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each is labeled with its share of the statement's time, mean time, calls, the tables and indexes it reads, and the number of server plan IDs it groups when more than one."
               type: select
               required: true
               default: auto
@@ -1241,7 +1241,7 @@ modules:
               - name: Node
                 type: string
                 unit: ""
-                description: "The operation, index and scan target in a psql-style label, indented under the node it feeds. The first node of a subplan starts with the subplan's name, such as `CTE c` or `InitPlan 1`. A recorded plan shows each node line as the server recorded it."
+                description: "The operation, index and scan target in a psql-style label, indented under the node it feeds. The first node of a subplan starts with the subplan's name, such as `CTE c` or `InitPlan 1`. A recorded plan shows each node's label as the server recorded it; its estimates and measurements are in the other columns."
               - name: Cost %
                 type: float
                 unit: "%"
@@ -1471,8 +1471,8 @@ modules:
               estimate is for the values of the latest text, which can change between rounds.
             - With several recorded plans in use, the statement's plan is the one with the most calls: in
               `pg_stat_monitor`'s retained buckets (ten minutes by default), or on Aurora PostgreSQL since the previous
-              capture. A statement whose plan depends on its literal values can switch between plans and log up to two
-              `changed` events a day; the shares of calls in the events show the mix.
+              capture. A statement whose plan depends on its literal values can switch between plans and log one
+              `changed` event a day for each plan it switches to; the shares of calls in the events show the mix.
             - With `pg_stat_monitor`, which keeps at most 1023 bytes of a plan, the fingerprint covers the first 512
               bytes of the plan without values, so a change further down a long plan does not count.
             - Aurora PostgreSQL keeps plan statistics until a reset, so its first read is a baseline: a plan gets its

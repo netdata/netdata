@@ -132,6 +132,16 @@ func ParseText(text string) []Row {
 	return parseTextPlanLines(textPlanLines(text))
 }
 
+// ParseCutText is ParseText for a plan text its recorder cut, without the last line, which may hold a part of a node
+// or a property. A text of one line keeps it.
+func ParseCutText(text string) []Row {
+	lines := textPlanLines(text)
+	if len(lines) > 1 {
+		lines = lines[:len(lines)-1]
+	}
+	return parseTextPlanLines(lines)
+}
+
 // parseTextPlanLines accepts a whole plan or a member starting with a child arrow.
 func parseTextPlanLines(lines []string) []Row {
 	var rows []Row

@@ -23,11 +23,11 @@ const planHistoryHelp = "The plans of the statements postgres jobs chart, captur
 	"functions.query_plan.history: an observed event when a plan is in use, at most once a day per plan, and a " +
 	"changed event when a statement's plan differs from the previous capture's, naming both plans. " +
 	"Estimated generic plans are the plans PostgreSQL chooses now for unknown parameter values; executions can use " +
-	"others. Recorded plans are plans executions used, as pg_stat_monitor or Aurora PostgreSQL recorded them; when " +
-	"several are in use, the statement's plan is the one with the most calls (pg_stat_monitor's in its retained " +
-	"buckets, Aurora's since the previous capture), and a recorded plan gets at most one observed and one changed " +
-	"event a day. Restarting the job or the Agent resets the daily limits. Plan and statement text can hold literal " +
-	"values."
+	"others. An estimated generic plan gets at most one event a day, so a change back to it that day is not logged. " +
+	"Recorded plans are plans executions used, as pg_stat_monitor or Aurora PostgreSQL recorded them; when several " +
+	"are in use, the statement's plan is the one with the most calls (pg_stat_monitor's in its retained buckets, " +
+	"Aurora's since the previous capture), and a recorded plan gets at most one observed and one changed event a " +
+	"day. Restarting the job or the Agent resets the daily limits. Plan and statement text can hold literal values."
 
 // Journal fields of a plan history event.
 const (

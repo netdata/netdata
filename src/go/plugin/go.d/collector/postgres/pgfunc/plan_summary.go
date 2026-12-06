@@ -19,3 +19,12 @@ func planSummary(rows []explain.Row) string {
 	}
 	return strmutil.TruncateText(summary, maxPlanSummaryLength)
 }
+
+// textPlanSummary is the planSummary of a recorded plan text. A cut text loses its last line first, which may hold a
+// part of a node.
+func textPlanSummary(text string, cut bool) string {
+	if cut {
+		return planSummary(explain.ParseCutText(text))
+	}
+	return planSummary(explain.ParseText(text))
+}

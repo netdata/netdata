@@ -796,6 +796,32 @@ func TestPlanCapture_PgStatMonitorCutText(t *testing.T) {
 	assert.Equal(t, explain.Fingerprint(explain.ParseText(covered)), events[0].Fingerprint)
 }
 
+func TestPlanCapture_PgStatMonitorCutNodeMessage(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	capture := pt.router.NewPlanCapture()
+	var log eventLog
+	// The cut ends inside the index name: the last node line names an index that does not exist.
+	cut := captureBitmap[:strings.Index(captureBitmap, "_customer")]
+
+	pt.expectPgsmCapture(
+		pgsmCaptureStatement(),
+		[]string{},
+		capturePlan{
+			id:        "7",
+			calls:     1,
+			totalTime: 2,
+			seen:      seenAt,
+			text:      cut,
+			withText:  true,
+			textBytes: explain.PgsmPlanTextLimit,
+		},
+	)
+	_, events := log.run(t, capture, captureAt, captureJoinID)
+	require.Len(t, events, 1)
+	assert.True(t, strings.HasSuffix(events[0].Message, ": Bitmap Heap Scan on p3_orders (100% of calls, 2.00 ms mean)"),
+		events[0].Message)
+}
+
 func TestPlanCapture_AuroraFirstRead(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	capture := pt.router.NewPlanCapture()

@@ -442,7 +442,7 @@ func (r *captureRun) recordedEvents(st *statementCapture, item captureCandidate)
 		shapes[i] = shapeSeen{
 			fingerprint: u.fingerprint,
 			text:        capped,
-			summary:     planSummary(explain.ParseText(capped)),
+			summary:     textPlanSummary(capped, cut || text.truncated),
 		}
 		inUse[i].truncated = cut || text.truncated
 	}
