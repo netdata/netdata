@@ -126,6 +126,29 @@ func TestLogsHandlerQueriesOwnerStreams(t *testing.T) {
 	assert.NotContains(t, raw, "remote entry")
 }
 
+func TestLogsHandlerCompareColumns(t *testing.T) {
+	dir := t.TempDir()
+	writeTestStream(t, dir, "local", "local entry", "security")
+	cfg := testLogsConfig(dir)
+	cfg.CompareColumns = map[string]string{
+		"MESSAGE":    "EVENT_KIND",
+		"MISSING":    "MESSAGE",
+		"EVENT_KIND": "ABSENT",
+	}
+	resp := NewLogsHandler(cfg).HandleRaw(context.Background(), rawRequest("logs", false, `{"last": 10, "direction": "backward"}`))
+	require.NotNil(t, resp.RawResponse)
+	columns, ok := resp.RawResponse["columns"].(map[string]any)
+	require.True(t, ok)
+
+	compare := make(map[string]any)
+	for key, raw := range columns {
+		if value, ok := raw.(map[string]any)["compare_with"]; ok {
+			compare[key] = value
+		}
+	}
+	assert.Equal(t, map[string]any{"MESSAGE": "EVENT_KIND"}, compare, "only pairs whose columns are both present")
+}
+
 func TestLogsHandlerErrors(t *testing.T) {
 	existing := t.TempDir()
 	file := filepath.Join(t.TempDir(), "file")

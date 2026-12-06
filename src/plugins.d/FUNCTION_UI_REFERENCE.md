@@ -129,6 +129,8 @@ GET /api/v3/function?function=systemd-journal info after:1234567890 before:12345
   - `options[]`: `id`, `name`, optional `defaultSelected`, `disabled`, `sort`, `aliases`
   - Optional `focus` declares topology roots/depth controls; see
     [Topology focus controls](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#topology-focus-controls).
+  - Optional `depends_on`, `unset_on_not_found` and `accepts_unlisted` declare how the producer reads the selector;
+    see [Selector relationships](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#selector-relationships).
 
 When normalizing values against selector metadata, option IDs are opaque. Match an exact ID before considering
 declared aliases or splitting a joined value; `beta rack,1` can be one ID, and `prod-a` differs from `prod_a`.
@@ -325,7 +327,8 @@ Row 3: message="error info", category="testing"
       "wrap": false,              // Text wrapping
       "default_expanded_filter": false,
       "summary": "sum",           // Aggregation (backend only)
-      "dummy": false              // True for hidden/internal columns
+      "dummy": false,             // True for hidden/internal columns
+      "compare_with": "col_id"    // Column holding an earlier version of this value
     }
   },
   
@@ -348,6 +351,11 @@ Row 3: message="error info", category="testing"
       "columns": ["col1", "col2"]
     }
   },
+  "row_links": [{                 // Actions that open another Function from a row
+    "name": "Action Name",
+    "function": "module:method",
+    "selections": [{"param": "target_param", "column": "column_name"}]
+  }],
   "accepted_params": ["param_id"],
   "required_params": [
     {
@@ -381,6 +389,12 @@ The severity styles the text of the row's cells; it does not color the row backg
 Any other value, including `error`, renders as `normal`. A different column key or an extra `rowOptions` wrapper
 around the object disables the styling. See
 [Row Coloring by Severity](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#row-coloring-by-severity).
+
+### Row Links and Comparisons
+
+`row_links` at the data response root offers actions that open another Function of the same node with selections
+taken from the row or the request; a column's `compare_with` names the column holding an earlier version of its
+value. See [Row links and comparisons](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#row-links-and-comparisons).
 
 ## Log Explorer Format
 
@@ -1441,7 +1455,7 @@ Frontend handles 304 responses gracefully without showing errors to users.
 - **Data response**: `type`, `columns`, `data`
 - **Error response**: `errorMessage` (camelCase) is used by the Functions UI
 
-**Note on casing:** cloud-frontend camelizes **successful** responses (info/data) before use, but **does not** camelize error payloads.
+**Note on casing:** cloud-frontend camelizes the keys of info, data and error responses before use, at every depth and including the keys of the `columns` map (`default_sort_column` becomes `defaultSortColumn`); values are unchanged. `errorMessage` is already camelCase.
 
 ## Error Handling
 

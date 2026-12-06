@@ -1001,6 +1001,9 @@ func validateConfiguredMethods(module string, methods []funcapi.FunctionConfig) 
 		if err := funcapi.ValidateFocusParams(method.RequiredParams); err != nil {
 			return nil, fmt.Errorf("jobmgr Function controller: method %q: %w", method.ID, err)
 		}
+		if err := funcapi.ValidateParamDependencies(method.RequiredParams); err != nil {
+			return nil, fmt.Errorf("jobmgr Function controller: method %q: %w", method.ID, err)
+		}
 		if !validQuotedProtocolField(method.Help) {
 			return nil, errors.New("jobmgr Function controller: invalid Function help")
 		}
@@ -1067,6 +1070,12 @@ func controllerGroupSignature(
 				return "", fmt.Errorf("jobmgr Function controller: method %q focus: %w", method.ID, err)
 			}
 			writeDigestString(digest, string(focus))
+			writeDigestUint64(digest, uint64(len(parameter.DependsOn)))
+			for _, id := range parameter.DependsOn {
+				writeDigestString(digest, id)
+			}
+			writeDigestBool(digest, parameter.UnsetOnNotFound)
+			writeDigestBool(digest, parameter.AcceptsUnlisted)
 			for _, option := range parameter.Options {
 				writeDigestString(digest, option.ID)
 				writeDigestString(digest, option.Name)

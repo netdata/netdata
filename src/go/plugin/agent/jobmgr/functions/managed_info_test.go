@@ -388,6 +388,12 @@ func TestFunctionConfigRequestModes(t *testing.T) {
 			}}},
 			want: "unknown focus role",
 		},
+		"invalid selector dependency": {
+			method: funcapi.FunctionConfig{ID: "events", RequiredParams: []funcapi.ParamConfig{{
+				ID: "plan", DependsOn: []string{"statement"},
+			}}},
+			want: `depends on unknown parameter "statement"`,
+		},
 		"dynamic info with raw input": {
 			method: funcapi.FunctionConfig{
 				ID:          "events",

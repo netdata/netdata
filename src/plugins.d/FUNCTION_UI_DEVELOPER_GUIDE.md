@@ -742,6 +742,44 @@ styling. This example places it at index 2:
 The cell renderer supports `critical`; `error` is not a styling severity. Source health strings and table
 styling are separate contracts.
 
+### Row Links and Comparisons
+
+A table data response may declare two row-level actions. Both are optional; consumers without support ignore them.
+
+- **Row links**: the response root's `row_links` array offers, on every row, an action that opens another Function of
+  the same node with chosen selections:
+
+  ```json
+  "row_links": [{
+    "name": "Query Plan",
+    "help": "Show the plan of this statement",
+    "function": "postgres:query-plan",
+    "selections": [
+      {"param": "__job", "selection": "__job"},
+      {"param": "statement", "column": "rowId"}
+    ]
+  }]
+  ```
+
+  - `function` is the target's public name; `name` labels the action and `help` is an optional tooltip.
+  - Each `selections` item sets the target selector `param` from exactly one source: `column`, the row's value of
+    that column (sent as a string; a `dummy` column works), or `selection`, the current value of that selector of the
+    request (such as the job).
+  - A source without a value, such as an empty cell or `__job` where the Function has no job selector, leaves that
+    target selector out. The link replaces the target's held selections; the target applies its defaults to the rest
+    and validates the values like any request.
+  - The linked value must equal the target's option ID, so the target's selector can show it as selected.
+  - Info responses never carry row links. Go structured responses set `FunctionResponse.RowLinks`; the framework
+    rejects a link with a missing name, function or param, a param set twice, other than exactly one source, an
+    unknown column, or a selection naming a selector the response lacks (other than the job selector).
+- **Comparisons**: a column's `compare_with` names another column of the same response that holds an earlier
+  version of its value, such as a previous and a current plan. A row whose values of both columns are non-empty
+  strings may offer a comparison (old side the named column); other rows offer nothing. It is presentation only. The
+  go.d event-journal logs handler declares pairs through `eventjournal.LogsConfig.CompareColumns`.
+
+Consumers resolve the column keys these fields name through the same key transform they apply to the `columns` map
+(see [Error Responses](#error-responses) for the camelization note).
+
 ## Chart and Grouping Configuration
 
 ### Chart Definition
@@ -908,6 +946,41 @@ JSON `selections`. Their legacy command arguments split commas before job or opt
 does not declare `value_separator`. Use JSON selections for IDs containing commas: `{"selections":{"__job":["beta,1"]}}`
 selects that one job, whereas the command argument `__job:beta,1` is split and rejected as multiple job values.
 
+### Selector Relationships
+
+A selector may declare three optional relationships with the producer. They describe how the producer reads its
+input; they do not change Function request parsing.
+
+```json
+{
+  "id": "plan",
+  "name": "Plan",
+  "type": "select",
+  "depends_on": ["statement"],
+  "unset_on_not_found": true,
+  "accepts_unlisted": true,
+  "options": [{"id": "auto", "name": "Automatic", "defaultSelected": true}]
+}
+```
+
+- `depends_on` lists other selectors of the same Function, or the framework job selector `__job`, whose current
+  values this selector's choices belong to. When one of them changes, the consumer unsets this selector and leaves it
+  out of requests until it is chosen again; the producer applies its default, and the consumer may show the option the
+  latest response marks `defaultSelected` without storing it. The rule is transitive.
+- `unset_on_not_found` means the producer answers a data request with status 404 when a value it received for this
+  selector no longer exists, and returns its current selectors in successful data responses. On such a 404 the
+  consumer unsets the most specific held value the request carried (one no other carried flagged selector depends on)
+  and requests again. A 404 does not say which value is gone, and framework 404s look the same, so a consumer should
+  show the response's `errorMessage` with what it unset.
+- `accepts_unlisted` means the producer also accepts values its options do not list, such as a statement opened from
+  another Function. The consumer keeps such a held value and sends it. A value matching a disabled option stays
+  unselectable.
+
+The Go `ParamConfig` fields are `DependsOn`, `UnsetOnNotFound` and `AcceptsUnlisted`. Managed info and data
+responses reject a `depends_on` entry that names an unknown selector, the selector itself, or a cycle (500); the job
+selector ID (`funcapi.JobParamID`) is accepted even where the framework adds no job selector. A static declaration
+that fails this check fails Function registration.
+
 ### Topology Focus Controls
 
 A `select` or `multiselect` may declare optional `focus` metadata. `role: "roots"` identifies a graph-root selector
@@ -933,7 +1006,9 @@ For errors, return:
 ```
 
 **Compatibility note (cloud-frontend):**
-- The Functions UI expects `errorMessage` (camelCase) and does **not** camelize error payloads.
+- The Functions UI expects `errorMessage` (camelCase). It camelizes the keys of info, data and error responses at every
+  depth (`unique_view` becomes `uniqueView`, `__job` becomes `_Job`; values are unchanged), including the keys of the
+  `columns` map, so values that name a column are resolved through the same transform.
 
 ### Performance Optimization
 

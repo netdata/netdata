@@ -27,6 +27,22 @@ literal IDs; legacy Go structured Function command arguments split commas before
 Use JSON selections for IDs containing commas; see the
 [Function contract](../../../plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#accepted-option-forms).
 
+## Selector relationships and row links
+
+`ParamConfig.DependsOn`, `UnsetOnNotFound` and `AcceptsUnlisted` serialize as `depends_on`, `unset_on_not_found`
+and `accepts_unlisted`: which selectors' values a selector's choices belong to, that the producer answers 404 for a
+received value that no longer exists, and that it accepts values its options do not list. They describe the producer
+and change neither `ResolveParam` nor request parsing. `ValidateParamDependencies` rejects a dependency on an unknown
+selector, on the selector itself or through a cycle; `JobParamID` is accepted even where the framework adds no job
+selector. Managed Function publication and responses reject invalid declarations.
+
+`FunctionResponse.RowLinks` adds `row_links` to managed data responses, never to info: actions that open another
+Function of the same node with selections taken from a row column or a request selector. `ValidateRowLinks` checks
+them against the response's columns and final selectors, after declaration and handler parameters are merged and the
+job selector is added; an invalid link fails the response with 500. Wire semantics belong to the
+[Function contract](../../../plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#selector-relationships) and its
+[row links section](../../../plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#row-links-and-comparisons).
+
 ## Topology focus metadata
 
 `ParamConfig.Focus` declares optional roots/depth roles for aggregate-first topology focus. `RequiredParam` clones
@@ -114,7 +130,7 @@ that case. Use this for an SDK that already implements the Function protocol.
 
 For managed responses, declaration `RequiredParams` are merged with handler
 parameters by ID. Handler entries replace matching entries and append new ones.
-Shared Functions on per-job collectors get a framework-owned `__job` selector;
+Shared Functions on per-job collectors get a framework-owned `__job` selector (`JobParamID`);
 handlers MUST NOT supply it. The framework keeps its own selector if one is supplied.
 Agent Functions, instance Functions and single-instance shared Functions have no
 framework job selector.

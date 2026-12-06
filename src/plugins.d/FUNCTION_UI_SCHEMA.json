@@ -272,7 +272,12 @@
         "full_width": { "type": "boolean" },
         "wrap": { "type": "boolean" },
         "default_expanded_filter": { "type": "boolean" },
-        "dummy": { "type": "boolean" }
+        "dummy": { "type": "boolean" },
+        "compare_with": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Key of another column of the same response that holds an earlier version of this column's value. Rows where both values are non-empty strings may offer a comparison. Presentation only."
+        }
       },
       "additionalProperties": true
     },
@@ -315,6 +320,20 @@
           "type": "string",
           "minLength": 1,
           "description": "Separator accepted by the producer for multiple values encoded in one string. Consumers normalizing values against this metadata must match exact option IDs before splitting. This declaration does not change transport parsing."
+        },
+        "depends_on": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "minItems": 1,
+          "description": "IDs of other selectors of the same Function, or the framework job selector, whose current values this selector's choices belong to. When one of them changes, consumers unset this selector and leave it out of requests until it is chosen again; the producer applies its default."
+        },
+        "unset_on_not_found": {
+          "type": "boolean",
+          "description": "The producer answers a data request with status 404 when a value it received for this selector no longer exists, and returns its current selectors in successful data responses. Consumers unset the value and request again."
+        },
+        "accepts_unlisted": {
+          "type": "boolean",
+          "description": "The producer also accepts values that the options do not list. Consumers keep and send such a held value; disabled options remain unselectable."
         }
       },
       "allOf": [
@@ -418,9 +437,55 @@
         "facets": { "$ref": "#/definitions/facets" },
         "histogram": { "type": "object" },
         "items": { "type": "object" },
-        "pagination": { "type": "object" }
+        "pagination": { "type": "object" },
+        "row_links": {
+          "type": "array",
+          "items": { "$ref": "#/definitions/row_link" },
+          "description": "Actions offered on every row that open another Function of the same node with selections taken from the row or from the current request."
+        }
       },
       "additionalProperties": true
+    },
+    "row_link": {
+      "type": "object",
+      "required": ["name", "function", "selections"],
+      "properties": {
+        "name": { "type": "string", "minLength": 1 },
+        "help": { "type": "string" },
+        "function": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Public name of the target Function on the same node."
+        },
+        "selections": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "$ref": "#/definitions/row_link_selection" }
+        }
+      },
+      "additionalProperties": false
+    },
+    "row_link_selection": {
+      "type": "object",
+      "required": ["param"],
+      "properties": {
+        "param": { "type": "string", "minLength": 1, "description": "Target selector ID." },
+        "column": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Key of a column of this response; the row's value is sent as a string."
+        },
+        "selection": {
+          "type": "string",
+          "minLength": 1,
+          "description": "ID of a selector of this request; its current value is sent."
+        }
+      },
+      "oneOf": [
+        { "required": ["column"], "not": { "required": ["selection"] } },
+        { "required": ["selection"], "not": { "required": ["column"] } }
+      ],
+      "additionalProperties": false
     },
     "topology_presentation_actor_type": {
       "type": "object",

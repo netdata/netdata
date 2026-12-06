@@ -79,6 +79,9 @@ type FunctionResponse struct {
 	// Optional dynamic required params (override FunctionConfig.RequiredParams)
 	RequiredParams []ParamConfig
 
+	// RowLinks are actions offered on every row of a data response; info responses never carry them.
+	RowLinks []RowLink
+
 	// Chart configuration for visualization (embedded for JSON compatibility)
 	ChartingConfig
 }

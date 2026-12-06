@@ -36,6 +36,9 @@ type LogsConfig struct {
 	DefaultHistogram string
 	// VisibleColumns are columns forced visible in data responses.
 	VisibleColumns []string
+	// CompareColumns maps a column to the column that holds an earlier version of its value. Data responses
+	// declare each pair whose columns are both present, so the dashboard can offer a comparison.
+	CompareColumns map[string]string
 	// Subject starts error messages, such as "<Subject> logs query failed".
 	Subject string
 	// Help, when set, replaces the journal SDK's generic help in responses.
@@ -97,6 +100,9 @@ func (h *LogsHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReques
 	for _, key := range h.cfg.VisibleColumns {
 		setColumnVisible(resp, key)
 	}
+	for key, earlier := range h.cfg.CompareColumns {
+		setColumnCompare(resp, key, earlier)
+	}
 	if h.cfg.Help != "" {
 		resp["help"] = h.cfg.Help
 	}
@@ -145,15 +151,28 @@ func (h *LogsHandler) withDefaultFacets(payload []byte) []byte {
 }
 
 func setColumnVisible(resp map[string]any, key string) {
+	if column, ok := responseColumn(resp, key); ok {
+		column["visible"] = true
+	}
+}
+
+func setColumnCompare(resp map[string]any, key, earlier string) {
+	column, ok := responseColumn(resp, key)
+	if !ok {
+		return
+	}
+	if _, ok := responseColumn(resp, earlier); ok {
+		column["compare_with"] = earlier
+	}
+}
+
+func responseColumn(resp map[string]any, key string) (map[string]any, bool) {
 	columns, ok := resp["columns"].(map[string]any)
 	if !ok {
-		return
+		return nil, false
 	}
 	column, ok := columns[key].(map[string]any)
-	if !ok {
-		return
-	}
-	column["visible"] = true
+	return column, ok
 }
 
 func runOptions(ctx context.Context, timeout time.Duration, root string) sdkjournal.NetdataFunctionRunOptions {
