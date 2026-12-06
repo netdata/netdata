@@ -297,6 +297,21 @@ The socket collector was the sole publisher. It published a six-second row after
 
 Totals from the raw chart inputs matched the table exactly. Summing the one-second rates returned by the tier-0 API gave 109.00002 and 249.99996 TCP receive calls in the first two trials, shown rounded to whole calls above. The other fourteen stored totals were exact.
 
+#### After expiring TCP and UDP call rates
+
+With the patched Agent at `a1b95ab80a`, **all four charts counted each PID delta once in both normal and both delayed trials**. We repeated the combined workload with the same Go writer, apps plugin, endpoints and six-second socket interval. Each value below is the worker’s kernel delta, which matched the published PID count and the chart total to the nearest call.
+
+| Trial | Gap to next publication | TCP send | TCP receive cleanup | UDP send | UDP receive |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Normal 1 | 5.999836 s | 60 | 124 | 132 | 168 |
+| Delayed 1 | 11.654146 s | 60 | 106 | 132 | 168 |
+| Delayed 2 | 11.932969 s | 60 | 108 | 132 | 168 |
+| Normal 2 | 5.999339 s | 60 | 106 | 132 | 168 |
+
+All sixteen raw chart totals matched the PID counts exactly. The sums of the stored one-second rates differed by at most 0.00002 calls. Each chart had six positive samples and then returned to zero. While the original burst row and its timestamp were still visible, all four charts reported zero on polls 7–11 in the first delayed trial and polls 7–12 in the second. Before the fix each delayed trial reported twice the PID count for every chart.
+
+The grouped regression uses distinct counts for the four fields and checks the exact expiry boundary, a fresh publication with equal counts, late cgroup membership and interval fallback. It failed on the parent reader and passed with the fix. The replay used the socket collector as the sole publisher. Shared memory v6 timestamps the merged publication, so another module can refresh the timestamp of a cached socket row. [Cgroup socket regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c)
+
 ## Recovery, framing and configuration
 
 | Check | Workload and independent reference | Finding |
