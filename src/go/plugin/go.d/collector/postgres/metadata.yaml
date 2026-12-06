@@ -1223,7 +1223,7 @@ modules:
             | Code | When |
             |:---|:---|
             | 400 | A malformed request, or a statement Netdata does not explain with no recorded plan to show instead: it is refused, its role or search path cannot be resolved, or PostgreSQL cannot plan it from its text. `generic` gets 400 for a refused statement even when it has recorded plans. |
-            | 404 | The statement, or its recorded plans, left the statistics view; the plan choice is not among the statement's recorded plans, or the server records no plans; or, with no statement given, the ranked list has none to show. The dashboard then clears the choice that is gone and shows the default; other clients request `info` again to refresh the choices. |
+            | 404 | The statement, or its recorded plans, left the statistics view; the plan choice is not among the statement's recorded plans, or the server records no plans; or, with no statement given, the ranked list has none to show. Request `info` again to refresh the choices. |
             | 503 | The Function is off; PostgreSQL is older than 12; the statistics extension is missing, unreadable, or `pg_stat_monitor` older than 2.4; a table the statement reads is locked; no connection is free; the planning connection could not be verified; or `plan_all_statements` is refused because the monitoring role is privileged. |
             | 504 | Listing or planning exceeded `functions.query_plan.timeout`, or PostgreSQL canceled it. |
             | 500 | A query failed, including the connection to the statement's database. |
@@ -1239,14 +1239,14 @@ modules:
               options: []
             - id: statement
               name: Statement
-              description: The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its share of the listed statements' time, mean time, database, user and text, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, which start with `/* netdata */`, when another has one. A statement opened from a Top Queries row, whose Row ID is its choice, is accepted even when it is not listed. Choosing another instance resets it.
+              description: The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its share of the listed statements' time, mean time, database, user and text, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, which start with `/* netdata */`, when another has one. A statement opened from a Top Queries row, whose Row ID is its choice, is accepted even when it is not listed.
               type: select
               required: true
               default: ""
               options: []
             - id: plan
               name: Plan
-              description: "`auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit` choices. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan History events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each sums every plan ID of its shape that the server keeps and is labeled with its share of the statement's time, mean time, calls, the tables and indexes it reads, and the number of server plan IDs it groups when more than one. Choosing another statement resets it to `auto`."
+              description: "`auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit` choices. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan History events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each sums every plan ID of its shape that the server keeps and is labeled with its share of the statement's time, mean time, calls, the tables and indexes it reads, and the number of server plan IDs it groups when more than one."
               type: select
               required: true
               default: auto
