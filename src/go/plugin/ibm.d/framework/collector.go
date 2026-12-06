@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"slices"
 	"strings"
 )
 
@@ -133,6 +134,7 @@ func (c *Collector) convertMetrics() map[string]int64 {
 	for _, metric := range c.State.GetMetrics() {
 		// Track this instance
 		instanceKey := metric.Instance.key
+		firstMetric := !seenInstances[instanceKey]
 		seenInstances[instanceKey] = true
 
 		// Check if we need to create charts for this instance
@@ -173,6 +175,10 @@ func (c *Collector) convertMetrics() map[string]int64 {
 			}
 		}
 
+		if firstMetric && len(metric.Instance.mutableLabels) > 0 {
+			c.updateMutableChartLabels(instanceKey, metric.Instance.mutableLabels)
+		}
+
 		// Generate go.d metric key
 		key := c.generateMetricKey(metric)
 		mx[key] = metric.Value
@@ -193,6 +199,31 @@ func (c *Collector) convertMetrics() map[string]int64 {
 	// }
 
 	return mx
+}
+
+func (c *Collector) updateMutableChartLabels(instanceKey string, labels map[string]string) {
+	chart := c.charts.Get(cleanChartID(instanceKey))
+	if chart == nil {
+		return
+	}
+
+	changed := chart.Obsolete
+	chart.Obsolete = false
+	for key, value := range labels {
+		i := slices.IndexFunc(chart.Labels, func(label collectorapi.Label) bool {
+			return label.Key == key
+		})
+		if i < 0 {
+			chart.Labels = append(chart.Labels, collectorapi.Label{Key: key, Value: value})
+			changed = true
+		} else if chart.Labels[i].Value != value {
+			chart.Labels[i].Value = value
+			changed = true
+		}
+	}
+	if changed {
+		chart.MarkNotCreated()
+	}
 }
 
 // generateMetricKey creates the go.d metric key from instance and dimension

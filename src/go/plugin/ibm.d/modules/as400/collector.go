@@ -752,6 +752,32 @@ func (c *Collector) exportActiveJobMetrics() {
 			Job_type:   jobType,
 		}
 
+		if strings.HasPrefix(jobName, "*/") {
+			labels = contexts.ActiveJobLabels{Job_name: jobNameLabel}
+			mutableLabels := struct {
+				Job_number string
+				Job_status string
+				Subsystem  string
+				Job_type   string
+			}{
+				Job_status: jobStatus,
+				Subsystem:  subsystem,
+				Job_type:   jobType,
+			}
+			if meta != nil && meta.jobNumber != "*" {
+				mutableLabels.Job_number = meta.jobNumber
+			}
+			for _, chartContext := range []any{
+				&contexts.ActiveJob.CPU.Context,
+				&contexts.ActiveJob.Resources.Context,
+				&contexts.ActiveJob.Time.Context,
+				&contexts.ActiveJob.Activity.Context,
+				&contexts.ActiveJob.Threads.Context,
+			} {
+				c.State.SetMutableChartLabels(chartContext, labels, mutableLabels)
+			}
+		}
+
 		contexts.ActiveJob.CPU.Set(c.State, labels, contexts.ActiveJobCPUValues{
 			Cpu: values.CPUPercentage,
 		})
