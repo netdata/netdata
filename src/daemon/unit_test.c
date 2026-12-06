@@ -245,153 +245,6 @@ int check_storage_number(NETDATA_DOUBLE n, int debug) {
     return 0;
 }
 
-NETDATA_DOUBLE storage_number_min(NETDATA_DOUBLE n) {
-    NETDATA_DOUBLE r = 1, last;
-
-    do {
-        last = n;
-        n /= 2.0;
-        storage_number t = pack_storage_number(n, SN_DEFAULT_FLAGS);
-        r = unpack_storage_number(t);
-    } while(r != 0.0 && r != last);
-
-    return last;
-}
-
-void benchmark_storage_number(int loop, int multiplier) {
-    int i, j;
-    NETDATA_DOUBLE n, d;
-    storage_number s;
-    unsigned long long user, system, total, mine, their;
-
-    NETDATA_DOUBLE storage_number_positive_min = unpack_storage_number(STORAGE_NUMBER_POSITIVE_MIN_RAW);
-    NETDATA_DOUBLE storage_number_positive_max = unpack_storage_number(STORAGE_NUMBER_POSITIVE_MAX_RAW);
-
-    char buffer[100];
-
-    struct rusage now, last;
-
-    fprintf(stderr, "\n\nBenchmarking %d numbers, please wait...\n\n", loop);
-
-    // ------------------------------------------------------------------------
-
-    fprintf(stderr, "SYSTEM  LONG DOUBLE    SIZE: %zu bytes\n", sizeof(NETDATA_DOUBLE));
-    fprintf(stderr, "NETDATA FLOATING POINT SIZE: %zu bytes\n", sizeof(storage_number));
-
-    mine = (NETDATA_DOUBLE)sizeof(storage_number) * (NETDATA_DOUBLE)loop;
-    their = (NETDATA_DOUBLE)sizeof(NETDATA_DOUBLE) * (NETDATA_DOUBLE)loop;
-
-    if(mine > their) {
-        fprintf(stderr, "\nNETDATA NEEDS %0.2" NETDATA_DOUBLE_MODIFIER " TIMES MORE MEMORY. Sorry!\n", (NETDATA_DOUBLE)(mine / their));
-    }
-    else {
-        fprintf(stderr, "\nNETDATA INTERNAL FLOATING POINT ARITHMETICS NEEDS %0.2" NETDATA_DOUBLE_MODIFIER " TIMES LESS MEMORY.\n", (NETDATA_DOUBLE)(their / mine));
-    }
-
-    fprintf(stderr, "\nNETDATA FLOATING POINT\n");
-    fprintf(stderr, "MIN POSITIVE VALUE " NETDATA_DOUBLE_FORMAT "\n", unpack_storage_number(STORAGE_NUMBER_POSITIVE_MIN_RAW));
-    fprintf(stderr, "MAX POSITIVE VALUE " NETDATA_DOUBLE_FORMAT "\n", unpack_storage_number(STORAGE_NUMBER_POSITIVE_MAX_RAW));
-    fprintf(stderr, "MIN NEGATIVE VALUE " NETDATA_DOUBLE_FORMAT "\n", unpack_storage_number(STORAGE_NUMBER_NEGATIVE_MIN_RAW));
-    fprintf(stderr, "MAX NEGATIVE VALUE " NETDATA_DOUBLE_FORMAT "\n", unpack_storage_number(STORAGE_NUMBER_NEGATIVE_MAX_RAW));
-    fprintf(stderr, "Maximum accuracy loss accepted: " NETDATA_DOUBLE_FORMAT "%%\n\n\n", (NETDATA_DOUBLE)ACCURACY_LOSS_ACCEPTED_PERCENT);
-
-    // ------------------------------------------------------------------------
-
-    fprintf(stderr, "INTERNAL LONG DOUBLE PRINTING: ");
-    getrusage(RUSAGE_SELF, &last);
-
-    // do the job
-    for(j = 1; j < 11 ;j++) {
-        n = storage_number_positive_min * j;
-
-        for(i = 0; i < loop ;i++) {
-            n *= multiplier;
-            if(n > storage_number_positive_max) n = storage_number_positive_min;
-
-            print_netdata_double(buffer, n);
-        }
-    }
-
-    getrusage(RUSAGE_SELF, &now);
-    user   = now.ru_utime.tv_sec * 1000000ULL + now.ru_utime.tv_usec - last.ru_utime.tv_sec * 1000000ULL + last.ru_utime.tv_usec;
-    system = now.ru_stime.tv_sec * 1000000ULL + now.ru_stime.tv_usec - last.ru_stime.tv_sec * 1000000ULL + last.ru_stime.tv_usec;
-    total  = user + system;
-    mine = total;
-
-    fprintf(stderr, "user %0.5" NETDATA_DOUBLE_MODIFIER ", system %0.5" NETDATA_DOUBLE_MODIFIER
-        ", total %0.5" NETDATA_DOUBLE_MODIFIER "\n", (NETDATA_DOUBLE)(user / 1000000.0), (NETDATA_DOUBLE)(system / 1000000.0), (NETDATA_DOUBLE)(total / 1000000.0));
-
-    // ------------------------------------------------------------------------
-
-    fprintf(stderr, "SYSTEM   LONG DOUBLE PRINTING: ");
-    getrusage(RUSAGE_SELF, &last);
-
-    // do the job
-    for(j = 1; j < 11 ;j++) {
-        n = storage_number_positive_min * j;
-
-        for(i = 0; i < loop ;i++) {
-            n *= multiplier;
-            if(n > storage_number_positive_max) n = storage_number_positive_min;
-            snprintfz(buffer, sizeof(buffer) - 1, NETDATA_DOUBLE_FORMAT, n);
-        }
-    }
-
-    getrusage(RUSAGE_SELF, &now);
-    user   = now.ru_utime.tv_sec * 1000000ULL + now.ru_utime.tv_usec - last.ru_utime.tv_sec * 1000000ULL + last.ru_utime.tv_usec;
-    system = now.ru_stime.tv_sec * 1000000ULL + now.ru_stime.tv_usec - last.ru_stime.tv_sec * 1000000ULL + last.ru_stime.tv_usec;
-    total  = user + system;
-    their = total;
-
-    fprintf(stderr, "user %0.5" NETDATA_DOUBLE_MODIFIER ", system %0.5" NETDATA_DOUBLE_MODIFIER
-        ", total %0.5" NETDATA_DOUBLE_MODIFIER "\n", (NETDATA_DOUBLE)(user / 1000000.0), (NETDATA_DOUBLE)(system / 1000000.0), (NETDATA_DOUBLE)(total / 1000000.0));
-
-    if(mine > total) {
-        fprintf(stderr, "NETDATA CODE IS SLOWER %0.2" NETDATA_DOUBLE_MODIFIER " %%\n", (NETDATA_DOUBLE)(mine * 100.0 / their - 100.0));
-    }
-    else {
-        fprintf(stderr, "NETDATA CODE IS  F A S T E R  %0.2" NETDATA_DOUBLE_MODIFIER " %%\n", (NETDATA_DOUBLE)(their * 100.0 / mine - 100.0));
-    }
-
-    // ------------------------------------------------------------------------
-
-    fprintf(stderr, "\nINTERNAL LONG DOUBLE PRINTING WITH PACK / UNPACK: ");
-    getrusage(RUSAGE_SELF, &last);
-
-    // do the job
-    for(j = 1; j < 11 ;j++) {
-        n = storage_number_positive_min * j;
-
-        for(i = 0; i < loop ;i++) {
-            n *= multiplier;
-            if(n > storage_number_positive_max) n = storage_number_positive_min;
-
-            s = pack_storage_number(n, SN_DEFAULT_FLAGS);
-            d = unpack_storage_number(s);
-            print_netdata_double(buffer, d);
-        }
-    }
-
-    getrusage(RUSAGE_SELF, &now);
-    user   = now.ru_utime.tv_sec * 1000000ULL + now.ru_utime.tv_usec - last.ru_utime.tv_sec * 1000000ULL + last.ru_utime.tv_usec;
-    system = now.ru_stime.tv_sec * 1000000ULL + now.ru_stime.tv_usec - last.ru_stime.tv_sec * 1000000ULL + last.ru_stime.tv_usec;
-    total  = user + system;
-    mine = total;
-
-    fprintf(stderr, "user %0.5" NETDATA_DOUBLE_MODIFIER ", system %0.5" NETDATA_DOUBLE_MODIFIER
-        ", total %0.5" NETDATA_DOUBLE_MODIFIER "\n", (NETDATA_DOUBLE)(user / 1000000.0), (NETDATA_DOUBLE)(system / 1000000.0), (NETDATA_DOUBLE)(total / 1000000.0));
-
-    if(mine > their) {
-        fprintf(stderr, "WITH PACKING UNPACKING NETDATA CODE IS SLOWER %0.2" NETDATA_DOUBLE_MODIFIER " %%\n", (NETDATA_DOUBLE)(mine * 100.0 / their - 100.0));
-    }
-    else {
-        fprintf(stderr, "EVEN WITH PACKING AND UNPACKING, NETDATA CODE IS  F A S T E R  %0.2" NETDATA_DOUBLE_MODIFIER " %%\n", (NETDATA_DOUBLE)(their * 100.0 / mine - 100.0));
-    }
-
-    // ------------------------------------------------------------------------
-
-}
-
 static int check_storage_number_exists() {
     uint32_t flags = SN_DEFAULT_FLAGS;
     NETDATA_DOUBLE n = 0.0;
@@ -408,13 +261,13 @@ static int check_storage_number_exists() {
 }
 
 int unit_test_storage() {
-    if(check_storage_number_exists()) return 0;
+    if(check_storage_number_exists()) return 1;
 
     NETDATA_DOUBLE storage_number_positive_min = unpack_storage_number(STORAGE_NUMBER_POSITIVE_MIN_RAW);
     NETDATA_DOUBLE storage_number_negative_max = unpack_storage_number(STORAGE_NUMBER_NEGATIVE_MAX_RAW);
 
     NETDATA_DOUBLE c, a = 0;
-    int i, j, g, r = 0;
+    int i, j, g;
 
     for(g = -1; g <= 1 ; g++) {
         a = 0;
@@ -433,14 +286,10 @@ int unit_test_storage() {
         }
     }
 
-    // if(check_storage_number(858993459.1234567, 1)) return 1;
-    benchmark_storage_number(1000000, 2);
-    return r;
+    return 0;
 }
 
 int unit_test_str2ld() {
-    is_system_ieee754_double();
-
     char *values[] = {
             "1.2345678",
             "-35.6",
@@ -476,15 +325,16 @@ int unit_test_str2ld() {
         NETDATA_DOUBLE mine = str2ndd(values[i], &e_mine);
         NETDATA_DOUBLE sys = strtondd(values[i], &e_sys);
 
-        if(isnan(mine)) {
-            if(!isnan(sys)) {
+        if(isnan(mine) || isnan(sys)) {
+            if(!isnan(mine) || !isnan(sys)) {
                 fprintf(stderr, "Value '%s' is parsed as %" NETDATA_DOUBLE_MODIFIER
                     ", but system believes it is %" NETDATA_DOUBLE_MODIFIER ".\n", values[i], mine, sys);
                 return -1;
             }
         }
-        else if(isinf(mine)) {
-            if(!isinf(sys)) {
+        else if(isinf(mine) || isinf(sys)) {
+            // both infinite, with the same sign
+            if(mine != sys) {
                 fprintf(stderr, "Value '%s' is parsed as %" NETDATA_DOUBLE_MODIFIER
                     ", but system believes it is %" NETDATA_DOUBLE_MODIFIER ".\n", values[i], mine, sys);
                 return -1;
@@ -1436,50 +1286,108 @@ int run_test(struct test *test)
     return errors;
 }
 
-static int test_variable_renames(void) {
-    fprintf(stderr, "%s() running...\n", __FUNCTION__ );
+static int test_variable_renames_check_chart(RRDSET *st, const char *name, const char *previous) {
+    int errors = 0;
 
-    fprintf(stderr, "Creating chart\n");
-    RRDSET *st = rrdset_create_localhost("chart", "ID", NULL, "family", "context", "Unit Testing", "a value", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
-    fprintf(stderr, "Created chart with id '%s', name '%s'\n", rrdset_id(st), rrdset_name(st));
+    if(strcmp(rrdset_id(st), "chart.ID") != 0) {
+        fprintf(stderr, "chart id is '%s', expected 'chart.ID'\n", rrdset_id(st));
+        errors++;
+    }
 
-    fprintf(stderr, "Creating dimension DIM1\n");
-    RRDDIM *rd1 = rrddim_add(st, "DIM1", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    fprintf(stderr, "Created dimension with id '%s', name '%s'\n", rrddim_id(rd1), rrddim_name(rd1));
+    if(strcmp(rrdset_name(st), name) != 0) {
+        fprintf(stderr, "chart name is '%s', expected '%s'\n", rrdset_name(st), name);
+        errors++;
+    }
 
-    fprintf(stderr, "Creating dimension DIM2\n");
-    RRDDIM *rd2 = rrddim_add(st, "DIM2", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    fprintf(stderr, "Created dimension with id '%s', name '%s'\n", rrddim_id(rd2), rrddim_name(rd2));
+    if(rrdset_find_byname_localhost(name) != st) {
+        fprintf(stderr, "chart name '%s' does not resolve to the chart\n", name);
+        errors++;
+    }
 
-    fprintf(stderr, "Renaming chart to CHARTNAME1\n");
-    rrdset_reset_name(st, "CHARTNAME1");
-    fprintf(stderr, "Renamed chart with id '%s' to name '%s'\n", rrdset_id(st), rrdset_name(st));
+    if(previous && rrdset_find_byname_localhost(previous)) {
+        fprintf(stderr, "old chart name '%s' still resolves\n", previous);
+        errors++;
+    }
 
-    fprintf(stderr, "Renaming chart to CHARTNAME2\n");
-    rrdset_reset_name(st, "CHARTNAME2");
-    fprintf(stderr, "Renamed chart with id '%s' to name '%s'\n", rrdset_id(st), rrdset_name(st));
+    if(rrdset_find(localhost, "chart.ID", false) != st) {
+        fprintf(stderr, "chart id 'chart.ID' does not resolve to the chart\n");
+        errors++;
+    }
 
-    fprintf(stderr, "Renaming dimension DIM1 to DIM1NAME1\n");
-    rrddim_reset_name(st, rd1, "DIM1NAME1");
-    fprintf(stderr, "Renamed dimension with id '%s' to name '%s'\n", rrddim_id(rd1), rrddim_name(rd1));
+    return errors;
+}
 
-    fprintf(stderr, "Renaming dimension DIM1 to DIM1NAME2\n");
-    rrddim_reset_name(st, rd1, "DIM1NAME2");
-    fprintf(stderr, "Renamed dimension with id '%s' to name '%s'\n", rrddim_id(rd1), rrddim_name(rd1));
+static int test_variable_renames_check_dim(RRDDIM *rd, const char *id, const char *name) {
+    if(strcmp(rrddim_id(rd), id) != 0 || strcmp(rrddim_name(rd), name) != 0) {
+        fprintf(stderr, "dimension is id '%s' name '%s', expected id '%s' name '%s'\n",
+                rrddim_id(rd), rrddim_name(rd), id, name);
+        return 1;
+    }
+    return 0;
+}
 
-    fprintf(stderr, "Renaming dimension DIM2 to DIM2NAME1\n");
-    rrddim_reset_name(st, rd2, "DIM2NAME1");
-    fprintf(stderr, "Renamed dimension with id '%s' to name '%s'\n", rrddim_id(rd2), rrddim_name(rd2));
-
-    fprintf(stderr, "Renaming dimension DIM2 to DIM2NAME2\n");
-    rrddim_reset_name(st, rd2, "DIM2NAME2");
-    fprintf(stderr, "Renamed dimension with id '%s' to name '%s'\n", rrddim_id(rd2), rrddim_name(rd2));
+// the chart variables must carry the current dimension names, and none of the previous ones
+static int test_variable_renames_check_variables(RRDSET *st, const char *dim1, const char *dim2, const char *old1, const char *old2) {
+    const char *present[] = { "\"DIM1\":", "\"DIM2\":", dim1, dim2 };
+    const char *absent[] = { old1, old2 };
+    int errors = 0;
 
     BUFFER *buf = buffer_create(1, NULL);
     health_api_v1_chart_variables2json(st, buf);
-    fprintf(stderr, "%s", buffer_tostring(buf));
+    const char *json = buffer_tostring(buf);
+
+    for(size_t i = 0; i < _countof(present); i++) {
+        if(!strstr(json, present[i])) {
+            fprintf(stderr, "chart variables do not contain %s\n", present[i]);
+            errors++;
+        }
+    }
+
+    for(size_t i = 0; i < _countof(absent); i++) {
+        if(absent[i] && strstr(json, absent[i])) {
+            fprintf(stderr, "chart variables still contain %s\n", absent[i]);
+            errors++;
+        }
+    }
+
+    if(errors)
+        fprintf(stderr, "%s\n", json);
+
     buffer_free(buf);
-    return 1;
+    return errors;
+}
+
+static int test_variable_renames(void) {
+    fprintf(stderr, "%s() running...\n", __FUNCTION__ );
+    int errors = 0;
+
+    RRDSET *st = rrdset_create_localhost("chart", "ID", NULL, "family", "context", "Unit Testing", "a value", "unittest", NULL, 1, 1, RRDSET_TYPE_LINE);
+    RRDDIM *rd1 = rrddim_add(st, "DIM1", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
+    RRDDIM *rd2 = rrddim_add(st, "DIM2", NULL, 1, 1, RRD_ALGORITHM_INCREMENTAL);
+    errors += test_variable_renames_check_chart(st, "chart.ID", NULL);
+    errors += test_variable_renames_check_dim(rd1, "DIM1", "DIM1");
+    errors += test_variable_renames_check_dim(rd2, "DIM2", "DIM2");
+
+    rrdset_reset_name(st, "CHARTNAME1");
+    errors += test_variable_renames_check_chart(st, "chart.CHARTNAME1", "chart.ID");
+
+    rrdset_reset_name(st, "CHARTNAME2");
+    errors += test_variable_renames_check_chart(st, "chart.CHARTNAME2", "chart.CHARTNAME1");
+
+    rrddim_reset_name(st, rd1, "DIM1NAME1");
+    rrddim_reset_name(st, rd2, "DIM2NAME1");
+    errors += test_variable_renames_check_dim(rd1, "DIM1", "DIM1NAME1");
+    errors += test_variable_renames_check_dim(rd2, "DIM2", "DIM2NAME1");
+    errors += test_variable_renames_check_variables(st, "\"DIM1NAME1\":", "\"DIM2NAME1\":", NULL, NULL);
+
+    rrddim_reset_name(st, rd1, "DIM1NAME2");
+    rrddim_reset_name(st, rd2, "DIM2NAME2");
+    errors += test_variable_renames_check_dim(rd1, "DIM1", "DIM1NAME2");
+    errors += test_variable_renames_check_dim(rd2, "DIM2", "DIM2NAME2");
+    errors += test_variable_renames_check_variables(st, "\"DIM1NAME2\":", "\"DIM2NAME2\":", "\"DIM1NAME1", "\"DIM2NAME1");
+
+    fprintf(stderr, "%s(): %d errors\n", __FUNCTION__, errors);
+    return errors ? 1 : 0;
 }
 
 int check_strdupz_path_subpath() {
@@ -3124,7 +3032,7 @@ static int test_inicfg_double_values(void) {
         // the default value must survive the round-trip through the config
         snprintfz(name, sizeof(name), "default %zu", i);
         NETDATA_DOUBLE got = inicfg_get_double(&cfg, "unittest doubles", name, value);
-        if(fabsndd(got - value) > fabsndd(value) * (NETDATA_DOUBLE)0.000001) {
+        if(!isfinite(got) || fabsndd(got - value) > fabsndd(value) * (NETDATA_DOUBLE)0.000001) {
             fprintf(stderr, "%s: default " NETDATA_DOUBLE_FORMAT_G " returned " NETDATA_DOUBLE_FORMAT_G "\n",
                     __FUNCTION__, value, got);
             rc = 1;
@@ -3134,7 +3042,7 @@ static int test_inicfg_double_values(void) {
         snprintfz(name, sizeof(name), "set %zu", i);
         inicfg_set_double(&cfg, "unittest doubles", name, value);
         got = inicfg_get_double(&cfg, "unittest doubles", name, (NETDATA_DOUBLE)0.0);
-        if(fabsndd(got - value) > fabsndd(value) * (NETDATA_DOUBLE)0.000001) {
+        if(!isfinite(got) || fabsndd(got - value) > fabsndd(value) * (NETDATA_DOUBLE)0.000001) {
             fprintf(stderr, "%s: set " NETDATA_DOUBLE_FORMAT_G " returned " NETDATA_DOUBLE_FORMAT_G "\n",
                     __FUNCTION__, value, got);
             rc = 1;
@@ -3637,7 +3545,7 @@ int run_all_mockup_tests(void)
     if(test_query_window_resampling_boundaries())
         return 1;
 
-    if(!test_variable_renames())
+    if(test_variable_renames())
         return 1;
 
     if(run_test(&test1))
@@ -3699,109 +3607,6 @@ int run_all_mockup_tests(void)
     return 0;
 }
 
-int unit_test(long delay, long shift)
-{
-    fprintf(stderr, "%s() running...\n", __FUNCTION__ );
-    static int repeat = 0;
-    repeat++;
-
-    char name[101];
-    snprintfz(name, sizeof(name) - 1, "unittest-%d-%ld-%ld", repeat, delay, shift);
-
-    default_rrd_memory_mode = RRD_DB_MODE_ALLOC;
-    nd_profile.update_every = 1;
-
-    int do_abs = 1;
-    int do_inc = 1;
-    int do_abst = 0;
-    int do_absi = 0;
-
-    RRDSET *st = rrdset_create_localhost("netdata", name, name, "netdata", NULL, "Unit Testing", "a value", "unittest", NULL, 1, 1
-                                         , RRDSET_TYPE_LINE);
-    RRDDIM *rdabs = NULL;
-    RRDDIM *rdinc = NULL;
-    RRDDIM *rdabst = NULL;
-    RRDDIM *rdabsi = NULL;
-
-    if(do_abs) rdabs = rrddim_add(st, "absolute", "absolute", 1, 1, RRD_ALGORITHM_ABSOLUTE);
-    if(do_inc) rdinc = rrddim_add(st, "incremental", "incremental", 1, 1, RRD_ALGORITHM_INCREMENTAL);
-    if(do_abst) rdabst = rrddim_add(st, "percentage-of-absolute-row", "percentage-of-absolute-row", 1, 1, RRD_ALGORITHM_PCENT_OVER_ROW_TOTAL);
-    if(do_absi) rdabsi = rrddim_add(st, "percentage-of-incremental-row", "percentage-of-incremental-row", 1, 1, RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL);
-
-    long increment = 1000;
-    collected_number i = 0;
-
-    unsigned long c, dimensions = rrdset_number_of_dimensions(st);
-    RRDDIM *rd;
-
-    for(c = 0; c < 20 ;c++) {
-        i += increment;
-
-        fprintf(stderr, "\n\nLOOP = %lu, DELAY = %ld, VALUE = " COLLECTED_NUMBER_FORMAT "\n", c, delay, i);
-        if(c) {
-            // rrdset_next_usec_unfiltered(st, delay);
-            st->usec_since_last_update = delay;
-        }
-        if(do_abs) rrddim_set(st, "absolute", i);
-        if(do_inc) rrddim_set(st, "incremental", i);
-        if(do_abst) rrddim_set(st, "percentage-of-absolute-row", i);
-        if(do_absi) rrddim_set(st, "percentage-of-incremental-row", i);
-
-        if(!c) {
-            now_realtime_timeval(&st->last_collected_time);
-            st->last_collected_time.tv_usec = shift;
-        }
-
-        // prevent it from deleting the dimensions
-        rrddim_foreach_read(rd, st) {
-            rd->collector.last_collected_time.tv_sec = st->last_collected_time.tv_sec;
-        }
-        rrddim_foreach_done(rd);
-
-        rrdset_done(st);
-    }
-
-    unsigned long oincrement = increment;
-    increment = increment * st->update_every * 1000000 / delay;
-    fprintf(stderr, "\n\nORIGINAL INCREMENT: %lu, INCREMENT %ld, DELAY %ld, SHIFT %ld\n", oincrement * 10, increment * 10, delay, shift);
-
-    int ret = 0;
-    storage_number sn;
-    NETDATA_DOUBLE cn, v;
-    for(c = 0 ; c < st->counter ; c++) {
-        fprintf(stderr, "\nPOSITION: c = %lu, EXPECTED VALUE %lu\n", c, (oincrement + c * increment + increment * (1000000 - shift) / 1000000 )* 10);
-
-        rrddim_foreach_read(rd, st) {
-            sn = rd->db.data[c];
-            cn = unpack_storage_number(sn);
-            fprintf(stderr, "\t %s " NETDATA_DOUBLE_FORMAT " (PACKED AS " STORAGE_NUMBER_FORMAT ")   ->   ", rrddim_id(rd), cn, sn);
-
-            if(rd == rdabs) v =
-                (     oincrement
-                    // + (increment * (1000000 - shift) / 1000000)
-                    + (c + 1) * increment
-                );
-
-            else if(rd == rdinc) v = (c?(increment):(increment * (1000000 - shift) / 1000000));
-            else if(rd == rdabst) v = oincrement / dimensions / 10;
-            else if(rd == rdabsi) v = oincrement / dimensions / 10;
-            else v = 0;
-
-            if(v == cn) fprintf(stderr, "passed.\n");
-            else {
-                fprintf(stderr, "ERROR! (expected " NETDATA_DOUBLE_FORMAT ")\n", v);
-                ret = 1;
-            }
-        }
-        rrddim_foreach_done(rd);
-    }
-
-    if(ret)
-        fprintf(stderr, "\n\nUNIT TEST(%ld, %ld) FAILED\n\n", delay, shift);
-
-    return ret;
-}
-
 int test_sqlite(void) {
     fprintf(stderr, "%s() running...\n", __FUNCTION__ );
     sqlite3  *db_mt;
@@ -3825,9 +3630,18 @@ int test_sqlite(void) {
         return 1;
     }
 
-    rc = sqlite3_exec_monitored(db_mt, "UPDATE MINE SET id1=now_usec(0);", 0, 0, NULL);
+    // an UPDATE of the empty table would succeed without ever calling the function
+    sqlite3_stmt *res = NULL;
+    rc = sqlite3_prepare_v2(db_mt, "SELECT now_usec(0);", -1, &res, 0);
     if (rc != SQLITE_OK) {
-        fprintf(stderr,"Failed to test SQLite: Update with now_usec() failed\n");
+        fprintf(stderr,"Failed to test SQLite: prepare of now_usec() failed\n");
+        return 1;
+    }
+    rc = sqlite3_step(res);
+    int64_t usec = (rc == SQLITE_ROW) ? sqlite3_column_int64(res, 0) : 0;
+    sqlite3_finalize(res);
+    if (rc != SQLITE_ROW || usec <= 0) {
+        fprintf(stderr,"Failed to test SQLite: now_usec() returned rc %d, value %" PRId64 "\n", rc, usec);
         return 1;
     }
 
