@@ -80,6 +80,7 @@ type FunctionResponse struct {
 	RequiredParams []ParamConfig
 
 	// RowLinks are actions offered on every row of a data response; info responses never carry them.
+	// Ignored with RawResponse: a raw producer writes row_links into its own envelope.
 	RowLinks []RowLink
 
 	// Chart configuration for visualization (embedded for JSON compatibility)

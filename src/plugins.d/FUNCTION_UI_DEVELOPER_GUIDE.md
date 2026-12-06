@@ -1008,7 +1008,8 @@ For errors, return:
 **Compatibility note (cloud-frontend):**
 - The Functions UI expects `errorMessage` (camelCase). It camelizes the keys of info, data and error responses at every
   depth (`unique_view` becomes `uniqueView`, `__job` becomes `_Job`; values are unchanged), including the keys of the
-  `columns` map, so values that name a column are resolved through the same transform.
+  `columns` map, so values that name a column are resolved through the same transform. Data responses keep the keys
+  under `histogram`, `_auxiliary` and `presentation` as sent, and topology responses also those under `data`.
 
 ### Performance Optimization
 

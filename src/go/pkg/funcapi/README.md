@@ -39,7 +39,8 @@ selector. Managed Function publication and responses reject invalid declarations
 `FunctionResponse.RowLinks` adds `row_links` to managed data responses, never to info: actions that open another
 Function of the same node with selections taken from a row column or a request selector. `ValidateRowLinks` checks
 them against the response's columns and final selectors, after declaration and handler parameters are merged and the
-job selector is added; an invalid link fails the response with 500. Wire semantics belong to the
+job selector is added; an invalid link fails the response with 500. A `RawResponse` producer writes `row_links` into
+its own envelope; `RowLinks` is ignored there. Wire semantics belong to the
 [Function contract](../../../plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#selector-relationships) and its
 [row links section](../../../plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#row-links-and-comparisons).
 
