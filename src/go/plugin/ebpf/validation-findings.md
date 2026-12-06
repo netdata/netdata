@@ -466,7 +466,7 @@ When hardirq was enabled, the disk chart exceeded ftrace by 9.00–14.44% in the
 
 ### Worker CPU, plugin CPU and throughput
 
-The same six workloads ran for 3.6 s each with ftrace detached and per-program runtime accounting off. Each range covers two fresh guests. Worker CPU is the thread’s CPU time per verified read or datagram. The Go plugin column gives process CPU as a percentage of one vCPU, including recurring collection. The Agent ran in all modes and launched the plugin in the three enabled modes.
+The same six workloads used a 3.6 s target with ftrace detached and per-program runtime accounting off. Each range covers two fresh guests. Worker CPU is the thread’s CPU time per verified read or datagram. The Go plugin column gives process CPU as a percentage of one vCPU, including recurring collection. The Agent ran in all modes and launched the plugin in the three enabled modes.
 
 | Workload | Load | IRQ jobs | Reads/s | Datagrams/s | Disk worker µs/read | UDP worker µs/datagram | Go plugin % of one CPU |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -495,13 +495,13 @@ The same six workloads ran for 3.6 s each with ftrace detached and per-program r
 | Disk + UDP | High | Soft | 5,032–5,500 | 19,869–19,966 | 39.3–40.6 | 12.32–12.54 | 0.17–0.18 |
 | Disk + UDP | High | Both | 4,654–5,226 | 19,380–19,957 | 40.9–43.9 | 10.93–12.41 | 0.17–0.48 |
 
-The 48 timed windows completed 282,922 reads and 1,173,625 datagrams. In the two high-rate disk-only runs, enabling both jobs reduced reads/s by 8.5% and 6.0% relative to tracing off in the same pass. With UDP running alongside disk at high load, both jobs sustained 4,654–5,226 reads/s, within 0.3% of the paired controls. UDP throughput in that mixed workload was 0.7% higher in one pass and 3.0% lower in the other. The off-mode disk rate itself varied by about 11% between guests. Two passes show the size of that variation and give limited precision for smaller throughput differences.
+The 48 timed windows completed 282,922 reads and 1,173,625 datagrams. In the high-rate disk-only workload, reads/s was 8.5% lower in the first pass and 6.0% lower in the second with both jobs enabled than with tracing off. With UDP running alongside disk at high load, both jobs sustained 4,654–5,226 reads/s, within 0.3% of the paired controls. UDP throughput in that mixed workload was 0.7% higher in one pass and 3.0% lower in the other. The off-mode disk rate itself varied by about 11% between guests. Two passes show the size of that variation and give limited precision for smaller throughput differences.
 
 The UDP pacer skipped missed send slots. The lowest UDP-only result with both jobs enabled was 444 datagrams/s against the low-load target of 500. The worker sent and verified all 1,599 datagrams it attempted in that run.
 
 ### CPU spent executing IRQ probes
 
-A ninth guest ran both jobs with kernel BPF runtime accounting enabled and ftrace detached. It repeated each 3.6 s workload in forward and reverse order and included two idle windows. The table gives summed kernel execution time for all 26 attached entry and exit programs as a percentage of one vCPU. It includes all device IRQs, softirq vectors and 11 x86 vector pairs.
+A ninth guest ran both jobs with kernel BPF runtime accounting enabled and ftrace detached. It repeated each workload in forward and reverse order with a 3.6 s target and included two idle windows. Percentages use actual elapsed time. One low-rate disk window lasted 3.78 s. The table gives summed kernel execution time for all 26 attached entry and exit programs as a percentage of one vCPU. It includes all device IRQs, softirq vectors and 11 x86 vector pairs.
 
 | Workload | Low load | High load |
 | --- | ---: | ---: |
