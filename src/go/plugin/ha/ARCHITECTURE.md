@@ -173,6 +173,9 @@ and the node its jobs report into. This member's answer for a unit decides wheth
 - Units that report into a node another unit also reports into, by the local consumers or any alive peer's list,
   are most likely one target configured under two identities and collected twice. They are counted in
   `ha.unit_issues` and logged once per change.
+  - Only nodes known from configuration are reported
+    ([ownership units](../framework/ownershipunit/README.md#resolution)), so a target configured twice whose node is
+    known only once its job collects, for example a WMI host under two addresses, is not detected.
 
 ### Size limit
 
