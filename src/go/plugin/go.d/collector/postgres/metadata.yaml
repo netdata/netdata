@@ -37,7 +37,7 @@ modules:
           | Area | What you get | Needs |
           |:---|:---|:---|
           | Server | Connections, transaction and query duration, locks, checkpoints, buffers, WAL, autovacuum workers, transaction ID wraparound, catalog size, uptime. | |
-          | Databases | For every database: transactions, connections, cache hit ratio, rows read and written, conflicts, deadlocks, locks, temporary files, size. | |
+          | Databases | For every database that is not a template: transactions, connections, cache hit ratio, rows read and written, conflicts, deadlocks, locks, temporary files, size. | |
           | Tables and indexes | For the most active tables and the largest indexes: rows, activity, I/O, scans, vacuum and analyze age, bloat, index usage. | Databases other than the DSN database: `collect_databases_matching`. |
           | Replication | WAL lag per standby, files per replication slot. | |
           | Database load | How many sessions run a statement and what they wait for, across the server and in each database. | PostgreSQL 10 or later. |
@@ -130,7 +130,7 @@ modules:
 
             The collector selects its tables, indexes and statements again about every five minutes. One that leaves the
             selection leaves a gap in its charts and alerts, and one created or recreated since the last selection has no
-            charts until the next. There is no aggregate for the objects outside the selection.
+            charts until the next. Tables and indexes outside the selection have no aggregate.
 
             <details><summary>When query statistics are incomplete</summary>
 
@@ -317,8 +317,8 @@ modules:
               group: Filters
               detailed_description: |
                 The collector opens one more connection to each matching database that allows connections, is not a
-                template, and the monitoring role may connect to. Server-wide and per-database metrics cover every
-                database either way. For example, `!test_* *` selects every database except those whose names start with
+                template, and the monitoring role may connect to. Server-wide and per-database metrics do not depend on
+                this selector. For example, `!test_* *` selects every database except those whose names start with
                 `test_`.
             - name: max_db_tables
               description: "Maximum tables per database with their own charts, including the DSN database. 0 removes the limit."
@@ -414,9 +414,9 @@ modules:
               detailed_description: |
                 Recording needs `max_statements` above 0 and follows the Query Plan `disabled`, `plan_all_statements`
                 and `timeout` settings. With `pg_stat_monitor` installed in the DSN database, it needs version 2.4 or
-                later. It takes the plans that pg_stat_monitor or Aurora PostgreSQL recorded, including writes and row
-                locks, and estimates a generic plan for eligible reads that have none. A generic estimate can change
-                even when the statement has not run again.
+                later. It takes the plans the server recorded (pg_stat_monitor records SELECT statements only; Aurora
+                PostgreSQL also records writes and row locks) and estimates a generic plan for eligible reads that have
+                none. A generic estimate can change even when the statement has not run again.
 
                 A job logs each plan of a statement at most once per source in 24 hours; restarting the job or the Agent
                 resets that limit. All jobs share a 1 GiB journal, and archived files expire 90 days after their newest
@@ -1427,10 +1427,10 @@ modules:
             | `observed` | Any other capture of a plan: a new plan, one of several in use, or a daily confirmation of a plan still in use. |
 
             Every five minutes, after the charts rank the statements, a job captures the plans of up to `max_statements`
-            statements: the plans `pg_stat_monitor` or Aurora PostgreSQL recorded, including writes and row locks, or an
-            estimated generic plan for a statement without one that [Query Plan](#query-plan) can explain. A job logs each
-            plan of a statement at most once per source in 24 hours; restarting the job or the Agent can log it again as
-            `observed`.
+            statements: the plans the server recorded (`pg_stat_monitor` records `SELECT` statements only; Aurora
+            PostgreSQL also records writes and row locks), or an estimated generic plan for a statement without one that
+            [Query Plan](#query-plan) can explain. A job logs each plan of a statement at most once per source in 24
+            hours; restarting the job or the Agent can log it again as `observed`.
 
             :::info
 

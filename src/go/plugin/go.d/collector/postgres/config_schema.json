@@ -412,13 +412,13 @@
           "ui:help": "PostgreSQL stops planning at this limit, and waits for a table lock for at most half of it, so a request fails instead of queuing behind a schema change."
         },
         "history": {
-          "ui:help": "Recording needs `max_statements` above 0 and follows the Query Plan `disabled`, `plan_all_statements` and `timeout` settings. With `pg_stat_monitor` installed in the DSN database, it needs version 2.4 or later. It takes the plans that pg_stat_monitor or Aurora PostgreSQL recorded, including writes and row locks, and estimates a generic plan for eligible reads that have none. A generic estimate can change even when the statement has not run again.\n\nA job logs each plan of a statement at most once per source in 24 hours; restarting the job or the Agent resets that limit. All jobs share a 1 GiB journal, and archived files expire 90 days after their newest event. Plan and statement text can contain literal values."
+          "ui:help": "Recording needs `max_statements` above 0 and follows the Query Plan `disabled`, `plan_all_statements` and `timeout` settings. With `pg_stat_monitor` installed in the DSN database, it needs version 2.4 or later. It takes the plans the server recorded (pg_stat_monitor records SELECT statements only; Aurora PostgreSQL also records writes and row locks) and estimates a generic plan for eligible reads that have none. A generic estimate can change even when the statement has not run again.\n\nA job logs each plan of a statement at most once per source in 24 hours; restarting the job or the Agent resets that limit. All jobs share a 1 GiB journal, and archived files expire 90 days after their newest event. Plan and statement text can contain literal values."
         }
       }
     },
     "collect_databases_matching": {
       "ui:placeholder": "!test_* *",
-      "ui:help": "The collector opens one more connection to each matching database that allows connections, is not a template, and the monitoring role may connect to. Server-wide and per-database metrics cover every database either way."
+      "ui:help": "The collector opens one more connection to each matching database that allows connections, is not a template, and the monitoring role may connect to. Server-wide and per-database metrics do not depend on this selector."
     },
     "max_db_tables": {
       "ui:help": "Above the limit, the collector keeps the tables with the most recent rows read, fetched, inserted, updated and deleted, chosen again about every five minutes. Tables outside the selection have no charts, and a new table waits for the next selection."
