@@ -283,7 +283,7 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 		// A text the DSN database's encoding cannot hold fails every read: the ranking keeps the last list, as
 		// Netdata's own statements rarely change.
 		if own, err := c.readOwnStatements(src); err != nil {
-			c.warnStatements("reading the texts of Netdata's own statements, ranking with the last list", err)
+			c.warnStatements("reading the texts of Netdata's own statements, ranking with the last list, if any", err)
 		} else {
 			s.own = own
 		}
