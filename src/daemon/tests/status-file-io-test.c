@@ -186,7 +186,11 @@ static void test_save_falls_back_to_cache_and_recovers(void) {
     }
     if(geteuid() != 0) {
         CHECK(status_file_io_save(filename, "sixth", 5, false, true), "saving to lib failed");
-        CHECK(exists(cache), "the cache copy was removed although the lib directory was not synced");
+        read_file(lib, content, sizeof(content));
+        CHECK(strcmp(content, "sixth") == 0, "lib holds '%s'", content);
+        read_file(cache, content, sizeof(content));
+        CHECK(strcmp(content, "fifth") == 0,
+              "the cache copy was removed although the lib directory was not synced: cache holds '%s'", content);
     }
     chmod(lib, 0700);
     reset();

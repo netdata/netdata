@@ -102,10 +102,10 @@ static void status_file_io_remove_stale_cache_copy(const char *filename, bool sy
     // THIS FUNCTION MUST USE ONLY ASYNC-SIGNAL-SAFE OPERATIONS
 
     // A copy in the cache directory exists only after a save to the lib directory failed; the lib copy just saved
-    // replaces it. For synced saves, remove it only after syncing the lib directory, so that the rename of the lib
-    // copy is flushed before the unlink: the cache copy may be the only backup of the machine GUID, and on separate
-    // filesystems the unlink could otherwise reach the disk first. Where the directory cannot be synced (Windows),
-    // the stale copy stays; the newer lib copy wins the next load.
+    // replaces it. For synced saves, request a sync of the lib directory and remove the cache copy only if the sync
+    // succeeds: the cache copy may be the only backup of the machine GUID, and on separate filesystems the unlink
+    // could otherwise reach the disk before the rename. Where the directory cannot be synced (Windows), the stale
+    // copy stays; the newer lib copy wins the next load.
     if(!status_file_io_distinct_dirs(netdata_configured_varlib_dir, netdata_configured_cache_dir))
         return;
 
