@@ -99,7 +99,7 @@ int nd_syscall_open(struct nd_syscall_reader **out, uint32_t wanted, uint32_t *a
                 *operation = "attach mount error probe (requires fexit on native mount)";
             if (i == ND_UMOUNT_ERRORS)
                 *operation = "attach unmount error probe (requires fexit on native umount)";
-            // Sync can report the remaining calls when a selected target is absent.
+            // Sync can report the remaining calls when a syscall is absent.
             if (i >= ND_SYNC && status == -ENOENT)
                 continue;
             goto fail;
@@ -108,7 +108,7 @@ int nd_syscall_open(struct nd_syscall_reader **out, uint32_t wanted, uint32_t *a
         *attached |= bit;
     }
     if (!*attached) {
-        *operation = "attach any selected syscall";
+        *operation = "no supported synchronization syscall found";
         status = -ENOENT;
         goto fail;
     }

@@ -43,10 +43,7 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `cgroup.swap_read`, `cgroup.swap_write` | `read` and `write` respectively, per cgroup | `calls/s` |
 | `systemd.service.swap_read`, `systemd.service.swap_write` | `calls`, per service | `calls/s` |
 | `app.ebpf_task_error`, `cgroup.task_error`, `systemd.service.task_error` (when `report_errors: true`) | `calls`, per workload | `calls/s` |
-| `mem.file_sync` | `fsync`, `fdatasync` | `calls/s` |
-| `mem.memory_map` | `msync` | `calls/s` |
-| `mem.sync` | `sync`, `syncfs` | `calls/s` |
-| `mem.file_segment` | `sync_file_range` | `calls/s` |
+| `system.sync_calls` | `calls`, per `syscall` | `calls/s` |
 | `system.softirq_time` | `HI`, `TIMER`, `NET_TX`, `NET_RX`, `BLOCK`, `IRQ_POLL`, `TASKLET`, `SCHED`, `HRTIMER`, `RCU` | `milliseconds/s` |
 | `system.hardirq_time` | `time`, one chart per IRQ source | `milliseconds/s` |
 
@@ -369,20 +366,15 @@ If either hook is unavailable, the mount job reports a startup error. The charts
 use the dimension names `mount` and `umount`.
 The newer mount API, including `fsopen` and `move_mount`, uses different syscalls.
 
-The `sync` job counts entries to `sync`, `syncfs`, `msync`, `fsync`, `fdatasync`
-and `sync_file_range`. To collect a subset, set the job's `syscalls` list, for example
-`syscalls: [sync, fsync]`. Each available selection has its own dimension, so the
-stock `sync_freq` alarm can use `mem.sync` even with `syncfs` disabled. An absent
-selected kernel target is omitted and logged. Startup requires at least one selected
-sync target. Both jobs attach to the native syscall wrappers on Linux amd64 and arm64.
+Enabling the `sync` job counts calls to all six native synchronization syscalls on
+Linux amd64 and arm64: `sync`, `syncfs`, `msync`, `fsync`, `fdatasync` and
+`sync_file_range`. Each supported syscall has one `system.sync_calls` chart,
+identified by the `syscall` label. Its `calls` dimension measures entries per second.
+A missing syscall is logged and has no chart. If none can attach, the job reports a
+startup error. The job runs independently of the mount probes.
 
-The sync job uses entry hooks and runs independently of mount fexit support. When
-a live configuration update removes a syscall, its samples stop immediately. If
-another selection keeps the same chart active, the Agent can still list the removed
-dimension with empty values. Enabling the syscall again resumes sampling on that chart.
-
-`sync_freq` evaluates each chart with the `mem.sync` context. For a comparison run
-with both producers enabled, the Agent creates an alert for each producer's chart.
+The developer installation includes the `system_sync_frequency` alert. It warns
+when the `syscall=sync` instance records more than six calls in a minute.
 
 ## Interrupt handler time
 
