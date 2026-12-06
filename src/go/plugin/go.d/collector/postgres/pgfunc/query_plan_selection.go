@@ -246,6 +246,7 @@ func (s *statsViewReader) firstEligible(
 				listed[i].recordedPlans, listed[i].refusal = 0, reasonGone
 				continue
 			}
+			stmt.keepListedCounters(&listed[i])
 			listed[i] = stmt
 			if winner == nil && !rule.excludes(&listed[i]) {
 				winner = &listed[i]
@@ -283,6 +284,12 @@ func fullReadBatch(listed []viewStatement, start int, budget int64, rule selecti
 	return ids, end
 }
 
+// keepListedCounters gives a statement read again for its complete text the counters the listing returned, so every
+// selector label divides counters of the same read by the listed total.
+func (s *viewStatement) keepListedCounters(listed *viewStatement) {
+	s.calls, s.totalTime = listed.calls, listed.totalTime
+}
+
 func (s *statsViewReader) requestedStatement(
 	ctx context.Context,
 	listed []viewStatement,
@@ -296,6 +303,9 @@ func (s *statsViewReader) requestedStatement(
 		var resp *funcapi.FunctionResponse
 		if stmt, resp = s.currentStatement(ctx, id); resp != nil {
 			return nil, resp
+		}
+		if i >= 0 {
+			stmt.keepListedCounters(&listed[i])
 		}
 	}
 	// The plan choice decides whether a statement with recorded plans needs to be explainable.

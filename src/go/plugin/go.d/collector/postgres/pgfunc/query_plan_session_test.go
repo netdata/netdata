@@ -496,7 +496,9 @@ func TestFuncQueryPlan_Errors(t *testing.T) {
 				Message: "could not determine data type of parameter $2",
 			}},
 			wantStatus: 400,
-			wantMsg:    "PostgreSQL cannot tell the type of $2, which the statistics view recorded in place of a constant",
+			// The view records an application's own parameters too, so the message does not name the origin.
+			wantMsg: "PostgreSQL cannot tell the type of $2 from the recorded text, which keeps neither the values " +
+				"nor the parameter types of the executions",
 		},
 		"missing privilege": {
 			fail: map[string]error{"EXPLAIN": &pgconn.PgError{

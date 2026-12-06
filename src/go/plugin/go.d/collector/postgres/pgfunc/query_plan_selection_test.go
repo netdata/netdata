@@ -370,6 +370,51 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 	}
 }
 
+// TestFuncQueryPlan_SelectorSharesFromListing checks that every selector label takes its counters from the ranked
+// listing, including a statement whose complete text a later lookup returned with counters that advanced since.
+func TestFuncQueryPlan_SelectorSharesFromListing(t *testing.T) {
+	id := `[5, 10, "301", true]`
+	prefix := "SELECT " + strings.Repeat(" ", maxQueryTextLength-len("SELECT "))
+	tests := map[string]struct {
+		auto bool
+	}{
+		"automatic selection": {auto: true},
+		"requested statement": {auto: false},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pt := newPlanTest(t, Config{})
+			pt.expectVersion("170002")
+			pt.expectVerifiedProvider(pgssSource, pgssColumns111)
+			preview := shopStatement(id, prefix)
+			preview.previewOnly = new(true)
+			preview.calls, preview.totalTime = 10, 300
+			join := stmtJoin
+			join.calls, join.totalTime = 50, 100
+			pt.expectRankedRead(500).WillReturnRows(statementRows(preview, join))
+			// The lookup runs after the listing, when the statement has run more.
+			full := shopStatement(id, prefix+"id FROM orders")
+			full.calls, full.totalTime = 30, 1200
+			pt.expectFullRead(id).WillReturnRows(statementRows(full))
+			pt.mock.ExpectRollback()
+			req := funcapi.RawMethodRequest{}
+			if !tc.auto {
+				req.Args = []string{"statement:" + statementOptionID(id)}
+			}
+
+			resp := pt.handle(req)
+			require.Equal(t, 200, resp.Status, resp.Message)
+			var counters []string
+			for _, opt := range selectorOptions(t, resp) {
+				parts := strings.SplitN(opt.Name, " · ", 3)
+				require.Len(t, parts, 3, opt.Name)
+				counters = append(counters, parts[0]+" · "+parts[1])
+			}
+			assert.Equal(t, []string{"75% of time · 30.00 ms mean", "25% of time · 2.00 ms mean"}, counters)
+		})
+	}
+}
+
 func TestFuncQueryPlan_AutomaticSelectionUsesRolePreview(t *testing.T) {
 	pt := newPlanTest(t, Config{})
 	pt.expectVersion("170002")

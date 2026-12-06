@@ -344,8 +344,10 @@ func planError(
 // placeholderRef matches a placeholder PostgreSQL names in an error, such as $1.
 var placeholderRef = regexp.MustCompile(`\$[0-9]+`)
 
-// placeholderPlanError explains a planning error at a placeholder the statistics view recorded in place of a
-// constant, or returns nil for other errors. The executions used the constant, so their text planned.
+// placeholderPlanError explains a planning error at a placeholder in the recorded text, or returns nil for other
+// errors. A syntax error at a placeholder means the statistics view recorded it in place of a constant, since the
+// executions' own text parsed. A type error does not tell its origin: the view also records an application's own
+// parameters, without the types the application sent.
 func placeholderPlanError(pgErr *pgconn.PgError) *funcapi.FunctionResponse {
 	placeholder := placeholderRef.FindString(pgErr.Message)
 	if placeholder == "" {
@@ -357,8 +359,8 @@ func placeholderPlanError(pgErr *pgconn.PgError) *funcapi.FunctionResponse {
 		return funcapi.ErrorResponse(400, prefix+"the statistics view recorded %s in place of a constant, and "+
 			"PostgreSQL accepts no placeholder there, as in interval '7 days' (%s)", placeholder, pgErr.Message)
 	case sqlStateIndeterminateDatatype:
-		return funcapi.ErrorResponse(400, prefix+"PostgreSQL cannot tell the type of %s, which the statistics view "+
-			"recorded in place of a constant (%s)", placeholder, pgErr.Message)
+		return funcapi.ErrorResponse(400, prefix+"PostgreSQL cannot tell the type of %s from the recorded text, which "+
+			"keeps neither the values nor the parameter types of the executions (%s)", placeholder, pgErr.Message)
 	}
 	return nil
 }

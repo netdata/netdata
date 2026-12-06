@@ -562,9 +562,9 @@ modules:
               ```sql
               ALTER ROLE app_user IN DATABASE shop SET search_path = app, public;
               ```
-          - error: "PostgreSQL cannot plan the statement from its text: could not determine data type of parameter `$1`"
+          - error: "PostgreSQL cannot plan the statement from its recorded text: PostgreSQL cannot tell the type of `$1` from the recorded text"
             when: Query Plan explains a statement such as `SELECT $1 IS NULL`.
-            cause: The statistics view keeps statements with their constants replaced by parameters, and PostgreSQL cannot infer a parameter's type from the text. On PostgreSQL 12–15 this also happens when PL/pgSQL leaves a gap in the recorded parameter numbers, such as `$2` without `$1`.
+            cause: The statistics view keeps statements without the values and parameter types of their executions. It replaces constants with parameters and keeps an application's own parameters, and PostgreSQL cannot infer a parameter's type from the text alone. On PostgreSQL 12–15 this also happens when PL/pgSQL leaves a gap in the recorded parameter numbers, such as `$2` without `$1`.
             fix: |
               Run `EXPLAIN` on the original statement with its parameter types or values.
           - error: "Netdata does not explain this statement: PostgreSQL omitted partition scans during initialization, so the complete generic plan is unavailable"
@@ -618,14 +618,14 @@ modules:
             when: Query Plan shows the estimated plan on Aurora PostgreSQL, with this note at the end of its help text.
             cause: Aurora computes plan IDs and records plans only while `aurora_compute_plan_id` is on, and it is off by default. When the note says the monitoring user cannot execute `pg_catalog.aurora_stat_plans`, the user lacks `EXECUTE` on it.
             fix: Turn on plan capture as described in the Query Plan prerequisites, or grant the monitoring user `EXECUTE` on `aurora_stat_plans`.
-          - error: "not explained: the monitoring user cannot see its text (grant it pg_read_all_stats)"
+          - error: "text hidden (grant the monitoring user pg_read_all_stats)"
             when: The Query Plan statement selector lists statements of other users as unavailable.
             cause: Without `pg_read_all_stats`, the statistics view hides the text of other users' statements.
             fix: |
               ```sql
               GRANT pg_read_all_stats TO netdata;
               ```
-          - error: "not explained: pg_stat_monitor shortened its text (pg_stat_monitor.pgsm_query_max_len)"
+          - error: "not explained: pg_stat_monitor shortened its text"
             when: Query Plan lists a long statement from `pg_stat_monitor` as unavailable.
             cause: pg_stat_monitor keeps statement texts up to `pg_stat_monitor.pgsm_query_max_len` bytes (2048 by default), and a shortened text cannot be planned. Netdata also refuses texts within a few bytes of the limit, because they may have been shortened.
             fix: |
@@ -634,7 +634,7 @@ modules:
               ```ini
               pg_stat_monitor.pgsm_query_max_len = 8192
               ```
-          - error: "not explained: its role cannot assume the monitoring role, so planning it could run its code with more privileges"
+          - error: "Netdata does not explain this statement: its role cannot assume the monitoring role, and planning it as the monitoring role could run that role's functions with the monitoring role's privileges"
             when: A selected statement returns HTTP 400 because its recorded role cannot assume the monitoring role on the target connection.
             cause: The selector previews eligibility in the configured database. The planning transaction checks the recorded role OID and the current grants again in the statement's database.
             fix: |
@@ -1164,10 +1164,10 @@ modules:
 
             <details><summary>Why a statement is not explained</summary>
 
-            The Statement selector leaves out the statements that can never show a plan: statements that are not reads
-            or hold several statements, text Netdata cannot read or that `pg_stat_monitor` recorded in another encoding,
-            and statements whose database is gone, unless the server recorded plans for them. It marks the other
-            statements Netdata does not plan with a short reason. Their recorded plans still show, and their label then
+            The Statement selector leaves out the statements that can never show a plan: statements whose database is
+            gone or whose text `pg_stat_monitor` recorded in another encoding, and, unless the server recorded plans for
+            them, statements that are not reads, hold several statements or have text Netdata cannot read. It marks the
+            other statements Netdata does not plan with a short reason. Their recorded plans still show, and their label then
             says "recorded plans only".
 
             | Statement | What to do |
@@ -1436,14 +1436,14 @@ modules:
 
             | Event | Logged when |
             |:---|:---|
-            | `changed` | The statement's plan differs from the previous capture's: the estimated generic plan or, with several recorded plans in use, the one with the most calls. The event names both plans. |
+            | `changed` | The statement's plan differs from its plan in the last capture that found one: the estimated generic plan or, with several recorded plans in use, the one with the most calls. The event names both plans. |
             | `observed` | A plan without an event that day: a new plan, another of several in use, or a daily confirmation of a plan still in use. |
 
             Every five minutes, after the charts rank the statements, a job captures the plans of up to `max_statements`
             statements: the plans the server recorded (`pg_stat_monitor` records `SELECT` statements only; Aurora
             PostgreSQL also records writes and row locks), or an estimated generic plan for a statement without one that
-            [Query Plan](#query-plan) can explain. A job logs an estimated generic plan of a statement at most once in 24
-            hours, and a recorded plan at most once as `observed` and once as `changed`. Restarting the job or the Agent
+            [Query Plan](#query-plan) can explain. A job logs each estimated generic plan of a statement at most once in
+            24 hours, and each recorded plan at most once as `observed` and once as `changed`. Restarting the job or the Agent
             resets these limits.
 
             Each event's message names the statement, its database and user, and the tables and indexes the plan reads,
@@ -1493,7 +1493,7 @@ modules:
               - name: PGPLAN_EVENT
                 type: string
                 unit: ""
-                description: "`changed` when the statement's plan differs from the previous capture's from the same source: the estimated generic plan, or the recorded plan with the most calls. Other events, including daily confirmations, are `observed`."
+                description: "`changed` when the statement's plan differs from its plan in the last capture from the same source that found one: the estimated generic plan, or the recorded plan with the most calls. Other events, including daily confirmations, are `observed`."
               - name: PGPLAN_JOB
                 type: string
                 unit: ""
