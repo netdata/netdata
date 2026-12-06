@@ -131,7 +131,7 @@ func (s *ebpfSharedMemoryStore) UpdateDCStatApps(
 
 		// The published token is synthetic: an active PID is stamped with this
 		// cycle's token and an idle one holds its previous stamp, which is exactly
-		// the contract the C consumers' `ct > last_consumed_ct` gates expect.
+		// how readers distinguish fresh intervals from repeated samples.
 		// See ebpfFreshnessToken for why the stamp is store-wide and boot-relative.
 		lastCt, seen := s.dcstatPrevCt[app.Pid]
 		publishCt := lastCt

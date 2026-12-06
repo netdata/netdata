@@ -571,11 +571,8 @@ func TestCachestatStoreKeepsBaselineForIdlePID(t *testing.T) {
 // TestDCStatTokensAreComparableAcrossPIDs pins that the published freshness token
 // is drawn from a store-wide sequence, not a per-PID counter.
 //
-// cgroup_ebpfgo_dcstat_sum_pids() keeps ONE watermark per cgroup and compares every
-// member PID's token against it. With per-PID counters a long-lived PID accumulates
-// a high count while a newly added PID starts near zero, so the new PID would sit
-// below the cgroup watermark and its activity would never be counted. This
-// simulates that consumer to prove a late joiner is admitted immediately.
+// Older cgroup readers compare every PID against one group-wide watermark.
+// A newly active PID must also produce a token that those readers accept.
 func TestDCStatTokensAreComparableAcrossPIDs(t *testing.T) {
 	store := NewEbpfSharedMemoryStore()
 	old := libbpfloader.DCStatAppSnapshot{Pid: 100, CacheAccess: 0}
@@ -623,12 +620,8 @@ func TestDCStatTokensAreComparableAcrossPIDs(t *testing.T) {
 // TestDCStatTokensSurviveProducerRestart pins that the freshness token comes from
 // a boot-relative clock rather than a counter starting at zero.
 //
-// cgroups.plugin is compiled into the netdata daemon, so its per-cgroup watermark
-// (cg->dcstat.ct) outlives an ebpf-go.plugin restart, and it only ever moves
-// forward. A restarted plugin whose tokens began at 1 would sit below that stored
-// watermark for as many cycles as the previous instance ran, freezing the cgroup
-// charts for hours. The replacement store's very first token must therefore exceed
-// every token the previous one issued.
+// An existing reader can retain its consumed token across producer restarts.
+// The replacement producer must issue a token beyond the previous sequence.
 func TestDCStatTokensSurviveProducerRestart(t *testing.T) {
 	app := libbpfloader.DCStatAppSnapshot{Pid: 100, CacheAccess: 0}
 

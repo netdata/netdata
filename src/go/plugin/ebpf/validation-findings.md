@@ -45,6 +45,31 @@ Eight matched pairs per cohort repeated that mix without pacing, 120,000 calls p
 
 The ring missed one reference and two slow misses in a single 14-worker burst, exactly matching the kernel reservation deficit. The arena published only 24,452 of 31.68 million worker events. Its drop counter reconciled with attempted minus accepted reservations in every trial. Sampling a small part of the interleaved mix was enough to keep its pooled ratio within 0.524 points of the target. In adjacent three-second idle controls, the ring collector used 29.42, 27.60 and 30.49 CPU ms per wall-second at 4, 14 and 15 workers. The arena used 0.39, 0.37 and 0.36. Keep the dcstat ring on supported kernels and its cumulative per-PID map fallback on ringless kernels.
 
+### Directory-cache counts when an idle PID moves between cgroups
+
+On `master` at `97c551f829`, **the app counted one burst and the two cgroups combined counted it twice** in both live trials. An eight-vCPU Debian 13 amd64 guest on Linux 6.12.111 ran the Agent, `apps.plugin` and `ebpf-dev.plugin` built from that revision. The dcstat ring writer published every six seconds. The app and cgroup readers polled every second.
+
+Both cgroups had previously held the same worker. In each trial it issued 192 successful warm relative `fstatat` calls and 64 absent-name `unlinkat` calls in the source cgroup. Independent PID-filtered kernel probes and the published PID row agreed on 192 references, 64 slow lookups and 64 misses. After the source counted the burst, the idle worker stayed there for another poll, moved to the destination for one observed poll and returned before the next publication. Semaphore-protected reads showed the same PID row bytes and collection timestamp throughout the move. The kernel probes recorded no further worker lookups.
+
+| Reader poll | App references / slow / misses | Source cgroup | Destination cgroup |
+| --- | ---: | ---: | ---: |
+| Source first sees the interval | 192 / 64 / 64 | 192 / 64 / 64 | 0 / 0 / 0 |
+| Worker stays in source | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| Worker moves to destination | 0 / 0 / 0 | 0 / 0 / 0 | 192 / 64 / 64 |
+| Worker returns to source | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| Two further polls in source (each) | 0 / 0 / 0 | 0 / 0 / 0 | 0 / 0 / 0 |
+| **Total over the six-second publication, per trial** | **192 / 64 / 64** | **192 / 64 / 64** | **192 / 64 / 64** |
+
+The destination replay raised the combined cgroup count to **384 references, 128 slow lookups and 128 misses**. Both nonzero cgroup samples showed a 66% hit ratio, which hid the duplicate. On the first poll of a fresh publication after each return, the app and source recorded the new burst of 96 / 32 / 32 and the destination recorded zero.
+
+A local control using the same revision's production accumulation functions reproduced the live poll sequence with a fixed in-memory v6 row. At that revision `apps.plugin` remembered the consumed timestamp per PID. Each cgroup remembered its own latest timestamp, so the destination counted a row the source had already consumed. The source retained its timestamp while empty, which explains the zero on return. [App reader](https://github.com/netdata/netdata/blob/97c551f829364f460da01966737ecdc08ce8cf05/src/collectors/apps.plugin/apps_ebpf_shared_memory.c#L151-L190) · [Cgroup reader](https://github.com/netdata/netdata/blob/97c551f829364f460da01966737ecdc08ce8cf05/src/collectors/cgroups.plugin/cgroup_ebpfgo_dcstat.c#L30-L89)
+
+#### After the per-PID fix
+
+With the Agent's cgroup reader at `4eb966073a`, **both cgroups combined counted 192 references, 64 slow lookups and 64 misses per trial**, matching the worker and the app. We repeated the two Debian trials with the same guest fixture and the baseline `apps.plugin` and `ebpf-dev.plugin` binaries. In each trial the source counted the burst on the first of six one-second polls. The destination recorded zero on its one poll with the idle worker, and the return added zero. All six protected resamples matched the original publication, including the PID row and its timestamp. A fresh burst after the return registered 96 / 32 / 32 in the source and app and zero in the destination.
+
+The reader now remembers the consumed timestamp per PID across cgroups. A temporary gap in monitored membership retains the record while the interval remains published. The C regression also checks a fresh interval in the destination, a PID appearing in overlapping membership lists, and a previously unseen interval older than a peer's. The parent reader failed those duplicate and lagging-PID checks. The fixed reader passed them on Debian. [Cgroup dcstat regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_dcstat.c)
+
 ### Detecting dcstat loss during continuous load
 
 The [on-demand loss check](dcstat-ring-loss.md) reads the host's reference and slow-lookup counters and the ring's producer and consumer positions. Each reference or slow lookup attempts one reservation. For the compact record, a successful reservation advances the producer position by 24 bytes. Comparing two stable, drained boundaries gives the number of failed reservations across the whole job. In an earlier control, four workers issued 480,000 lookups and all were published with unrestricted collector CPU. At a collector quota of 10 ms per 100 ms, 197,779 reservations failed and the published workers accounted for all 282,221 accepted records. That check established the count after the workload stopped. [Original kernel experiment](https://github.com/netdata/netdata/pull/25136)

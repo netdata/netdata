@@ -40,8 +40,6 @@ typedef struct cgroup_ebpfgo_publish_cachestat {
 
 /* Per-interval directory-cache totals for one cgroup. */
 typedef struct cgroup_ebpfgo_publish_dcstat {
-    uint64_t ct;
-
     long long ratio;
     long long reference;
     long long slow;
@@ -585,6 +583,7 @@ void cgroup_ebpfgo_cachestat_update_charts(struct cgroup *cg);
 
 // Controls whether dcstat charts update this tick (set after reading SHM flags).
 void cgroup_ebpfgo_dcstat_set_snapshot_ready(bool ready);
+void cgroup_ebpfgo_dcstat_cleanup(void);
 void cgroup_ebpfgo_dcstat_update_locked(void);
 void cgroup_ebpfgo_dcstat_update_charts(struct cgroup *cg);
 
@@ -608,6 +607,7 @@ static inline void cgroup_ebpfgo_cachestat_cleanup(void) {}
 static inline void cgroup_ebpfgo_cachestat_update_charts(struct cgroup *cg) { (void)cg; }
 
 static inline void cgroup_ebpfgo_dcstat_set_snapshot_ready(bool ready) { (void)ready; }
+static inline void cgroup_ebpfgo_dcstat_cleanup(void) {}
 static inline void cgroup_ebpfgo_dcstat_update_locked(void) {}
 static inline void cgroup_ebpfgo_dcstat_update_charts(struct cgroup *cg) { (void)cg; }
 
