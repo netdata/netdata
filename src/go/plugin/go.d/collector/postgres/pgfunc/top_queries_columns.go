@@ -90,7 +90,7 @@ var topQueriesColumns = []statementColumn{
 	{ColumnMeta: funcapi.ColumnMeta{Name: "sqlcode", Tooltip: "SQL Error Code", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"sqlcode"}, agg: aggLatestError},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "message", Tooltip: "Error Message", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, FullWidth: true}, sources: []string{"message"}, agg: aggLatestError},
 	{ColumnMeta: funcapi.ColumnMeta{Name: "toplevel", Tooltip: "Top-level Statement", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortAscending, Sortable: true, Visible: false, Filter: funcapi.FieldFilterMultiselect}, sources: []string{"toplevel"}, agg: aggKey, format: "%s::pg_catalog.text"},
-	{ColumnMeta: funcapi.ColumnMeta{Name: "bucketStartTime", Tooltip: "Oldest Bucket Start Time", Type: funcapi.FieldTypeString, Transform: funcapi.FieldTransformNone, Sort: funcapi.FieldSortDescending, Sortable: true, Visible: false}, sources: []string{"bucket_start_time"}, agg: aggOldestBucket},
+	{ColumnMeta: funcapi.ColumnMeta{Name: "bucketStartTime", Tooltip: "Oldest Bucket Start Time", Type: funcapi.FieldTypeTimestamp, Transform: funcapi.FieldTransformDatetime, Sort: funcapi.FieldSortDescending, Sortable: true, Visible: false}, sources: []string{"bucket_start_time"}, agg: aggOldestBucket},
 }
 
 // topQueriesChartGroups defines chart groupings for columns. decorateTopQueriesColumns applies them at runtime.

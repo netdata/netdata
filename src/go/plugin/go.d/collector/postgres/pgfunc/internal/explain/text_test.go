@@ -60,8 +60,8 @@ func TestParseText(t *testing.T) {
 		"pg_stat_monitor CTE, initplan and ordinary children": {
 			fixture: "recorded_pgsm24_cte_initplan.txt",
 			want: []Row{
-				{ID: 1, Node: "HashAggregate", NodeType: "HashAggregate", Details: "Group Key: o.status"},
-				{ID: 2, Parent: 1, Depth: 1, Node: "    ->  HashAggregate", NodeType: "HashAggregate",
+				{ID: 1, Node: "HashAggregate", NodeType: "Aggregate", Details: "Group Key: o.status"},
+				{ID: 2, Parent: 1, Depth: 1, Node: "    ->  HashAggregate", NodeType: "Aggregate",
 					Relationship: "CTE c", Details: "Group Key: p3_orders.customer"},
 				{ID: 3, Parent: 2, Depth: 2, Node: "          ->  Seq Scan on p3_orders", NodeType: "Seq Scan",
 					Relation: "p3_orders"},
@@ -93,7 +93,7 @@ func TestParseText(t *testing.T) {
 		"estimated costs": {
 			fixture: "recorded_costs.txt",
 			want: []Row{
-				{ID: 1, Node: "Update on p3_orders  (cost=0.29..8.47 rows=0 width=0)", NodeType: "Update",
+				{ID: 1, Node: "Update on p3_orders  (cost=0.29..8.47 rows=0 width=0)", NodeType: "ModifyTable",
 					Relation: "p3_orders", StartupCost: 0.29, TotalCost: 8.47, PlanRows: "0", Estimated: true},
 				{ID: 2, Parent: 1, Depth: 1,
 					Node:     "  ->  Index Scan using p3_orders_customer on p3_orders  (cost=0.29..8.47 rows=2 width=38)",
@@ -108,7 +108,7 @@ func TestParseText(t *testing.T) {
 				{
 					ID:          1,
 					Node:        "Update on p3_orders  (cost=0.29..8.47 rows=0 width=0) (actual time=0.031..0.031 rows=0 loops=1)",
-					NodeType:    "Update",
+					NodeType:    "ModifyTable",
 					Relation:    "p3_orders",
 					StartupCost: 0.29,
 					TotalCost:   8.47,

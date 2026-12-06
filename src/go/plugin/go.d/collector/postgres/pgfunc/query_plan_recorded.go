@@ -87,6 +87,10 @@ func (s *statsViewReader) choosePlan(
 				"Request info again to refresh the statement choices.", s.recorded.name())
 		}
 	default:
+		if s.recorded.kind == noRecorder {
+			return funcapi.ErrorResponse(404, "plan %s is not available: this server records no plans. %s "+
+				"Choose auto or generic.", choice, s.recorded.note)
+		}
 		i := slices.IndexFunc(request.plans, func(p recordedPlanSummary) bool { return p.id == choice })
 		if i < 0 {
 			return funcapi.ErrorResponse(404, "plan %s is not among the recorded plans of this statement in %s: "+

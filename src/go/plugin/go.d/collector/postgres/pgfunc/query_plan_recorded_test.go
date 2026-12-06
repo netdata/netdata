@@ -613,3 +613,16 @@ func TestFuncQueryPlan_RecordedPlansGonePreview(t *testing.T) {
 		})
 	}
 }
+
+// A server whose statistics view records no plans answers a plan ID with its own reason, not another recorder's name.
+func TestFuncQueryPlan_PlanIDWithoutRecorder(t *testing.T) {
+	pt := newPlanTest(t, Config{})
+	pt.expectVersion("170002")
+	pt.expectStatements(stmtJoin)
+
+	resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:" + stmtJoin.rowID, "plan:123"}})
+	require.Equal(t, 404, resp.Status, resp.Message)
+	assert.Equal(t, "plan 123 is not available: this server records no plans. "+pgssPlansNote+" Choose auto or generic.",
+		resp.Message)
+	assert.Empty(t, pt.databases)
+}

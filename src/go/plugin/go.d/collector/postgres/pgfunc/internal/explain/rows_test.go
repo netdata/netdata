@@ -174,6 +174,11 @@ func TestNodeLabel(t *testing.T) {
 			plan, err := ParseJSON([]byte(`[{"Plan":` + tc.fields + `}]`))
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, nodeLabel(plan.root))
+
+			// The printed label of a recorded text plan reports the node type of the JSON plan.
+			textRows := ParseText(tc.want)
+			require.Len(t, textRows, 1)
+			assert.Equal(t, plan.root.text("Node Type"), textRows[0].NodeType, "node type of the text plan")
 		})
 	}
 }
