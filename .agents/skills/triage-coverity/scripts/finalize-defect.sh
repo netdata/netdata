@@ -14,16 +14,18 @@
 #   COSMETIC                                 -> Intentional + Ignore
 #   NEEDS_HUMAN, CODE_GONE                   -> NO-OP (skipped, exit 0)
 #
-# Scope:
-#   "outstanding"  required scope argument; no disagreement warning
+# Scope: the local scope name, as given to prepare-defect.sh.
+#   "outstanding"  no disagreement warning
 #   anything else  ("dismissed", "fixed", "unclassified", ...) -- caller
 #                  asserts the new verdict disagrees with the existing
 #                  Coverity classification; the script will warn but proceed.
 #
-# Severity is mapped from Coverity's displayImpact field. The script reads it
-# from .local/audits/coverity/raw/outstanding-all.json or
-# .local/audits/coverity/raw/all-in-project-all.json (fallback).
-# If neither file exists, severity defaults to Unspecified.
+# Severity is mapped from the CID's displayImpact, read from the first of
+# .local/audits/coverity/raw/<scope>-all.json, raw/outstanding-all.json and
+# raw/all-in-project-all.json that has one. High/Medium/Low -> 11/12/13, any
+# other value -> Unspecified (10). If none has it, the script fails without
+# posting: pass the scope of the fetch holding the CID, or call
+# update-triage.sh with an explicit severity.
 #
 # Supply a commit SHA only when it identifies a submitted fix for this defect.
 # For true bugs it selects Fix Submitted; otherwise action remains unchanged.
@@ -56,6 +58,12 @@ case "${VERDICT}" in
         ;;
 esac
 
+# The scope forms a table path below; same rule as prepare-defect.sh.
+if [[ ! "${SCOPE}" =~ ^[a-z][a-z0-9_-]*$ ]]; then
+    echo -e "${COV_RED}[ERROR]${COV_NC} scope must match ^[a-z][a-z0-9_-]*\$ (got: '${SCOPE}')" >&2
+    exit 1
+fi
+
 # Verdict -> (classification, action).
 case "${VERDICT}" in
     TRUE_BUG_MEMORY_CORRUPTION|TRUE_BUG_CRASH|TRUE_BUG_RESOURCE_LEAK|TRUE_BUG_LOGIC|TRUE_BUG_UB)
@@ -76,12 +84,26 @@ esac
 # it in the jq filter is safe (cov_require_numeric_cid rejects anything else).
 audit="$(cov_audit_dir)"
 impact=""
-for f in "${audit}/raw/outstanding-all.json" "${audit}/raw/all-in-project-all.json"; do
+tables=("raw/${SCOPE}-all.json" "raw/outstanding-all.json" "raw/all-in-project-all.json")
+for t in "${tables[@]}"; do
+    f="${audit}/${t}"
     if [[ -f "${f}" && -r "${f}" ]]; then
-        impact="$(jq -r --argjson cid "${CID}" '.[] | select(.cid==$cid) | .displayImpact' "${f}" 2>/dev/null || true)"
-        [[ -n "${impact}" && "${impact}" != "null" ]] && break
+        # Use the result only if the whole table parses.
+        if ! impact="$(jq -r --argjson cid "${CID}" \
+            'first(.[] | select(.cid==$cid) | .displayImpact | select(. != null and . != "")) // empty' \
+            "${f}" 2>/dev/null)"; then
+            echo -e "${COV_YELLOW}[WARN]${COV_NC} ignoring unparsable table ${f}" >&2
+            impact=""
+        fi
+        [[ -n "${impact}" ]] && break
     fi
 done
+
+if [[ -z "${impact}" ]]; then
+    echo -e "${COV_RED}[ERROR]${COV_NC} no displayImpact for CID ${CID} in ${tables[*]} (under ${audit})." >&2
+    echo "Pass the scope of the fetch that holds this CID, or call update-triage.sh with an explicit severity." >&2
+    exit 1
+fi
 
 case "${impact}" in
     High)        SEV_ID=11 ;;
@@ -90,7 +112,7 @@ case "${impact}" in
     *)           SEV_ID=10 ;;
 esac
 
-echo -e "${COV_GRAY}CID ${CID}: verdict=${VERDICT} -> class=${CLASS_ID} sev=${SEV_ID} (impact=${impact:-unknown}) act=${ACT_ID}${COV_NC}" >&2
+echo -e "${COV_GRAY}CID ${CID}: verdict=${VERDICT} -> class=${CLASS_ID} sev=${SEV_ID} (impact=${impact}) act=${ACT_ID}${COV_NC}" >&2
 
 # If a commit SHA is given, append it to the comment before posting.
 if [[ -n "${COMMIT_SHA}" ]]; then
