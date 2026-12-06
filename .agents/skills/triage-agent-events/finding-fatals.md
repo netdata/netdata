@@ -74,8 +74,16 @@ constructors. Cross-correlate with
 under pressure) and `AE_HOST_MEMORY_NETDATA` (how much
 netdata was using).
 
-Plenty of free memory and a small netdata RSS mean a limit, not
-RAM, refused the allocation. On agents that have it, the
+Use `AE_FATAL_ERRNO` as a clue, not a verdict. With `ENOMEM`,
+plenty of free memory and a small netdata RSS point to a limit
+rather than RAM: check the requested size and the commit and
+process limits below (Linux also returns `ENOMEM` at
+`vm.max_map_count`). Another errno, such as `EACCES`, points away
+from memory. A file-backed ARAL page whose file cannot be opened,
+sized or mapped also reports `out of memory`, with the path in
+`Additional details`; its errno can be overwritten by logging or
+cleanup, so read the Agent's preceding log lines for that path.
+On agents that have it, the
 `Memory limits:` line in `AE_FATAL_MESSAGE` can help identify
 commit or process limits:
 `overcommit=2` with `commit=` near its limit is strict

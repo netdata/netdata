@@ -22,7 +22,7 @@ typedef struct {
     int overcommit;                 // vm.overcommit_memory, -1 when unknown
     uint64_t committed_kib;
     uint64_t commit_limit_kib;
-    uint64_t vm_size_kib;           // unknown on Windows: its process sampler reports no virtual size
+    uint64_t vm_size_kib;           // unknown on Windows: the sampler's virtual_size is PagefileUsage + WorkingSetSize
     uint64_t vm_data_kib;           // read (Linux) and printed only when RLIMIT_DATA is finite
     uint64_t rlimit_as_kib;
     uint64_t rlimit_data_kib;
