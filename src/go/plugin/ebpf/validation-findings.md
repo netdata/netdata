@@ -439,6 +439,64 @@ The table gives the range across fresh guests. Worker CPU comes from the workloa
 
 Swap CPU is divided by traced reads plus writes. In tracing-enabled runs, the CPU figure per OOM mark includes roughly three seconds of recurring collection by both jobs. At this pace the scoped plugin averaged 7.1–7.9% of one CPU during the OOM phase. Scoped collection used more plugin CPU in both workloads. Worker CPU varied across repeats, including with tracing off.
 
+## Filesystem and disk heatmaps for warm and direct reads
+
+The ext4 heatmap counted every warm and direct read. The disk heatmap stayed flat for warm reads and counted one request per direct read on this device. At 16 lanes, enabling both jobs reduced throughput by 26–29% on warm reads and 9–13% on direct reads compared with tracing off in the same pass.
+
+### What reached each heatmap
+
+Eight fresh Debian 13 amd64 guests on Linux 6.12.111 used the Agent and Go eBPF plugin built from master `2662e4f14e`. The Agent ran in all four modes. The plugin ran in the three tracing-enabled modes. One pass ran both jobs, filesystem only, disk only and tracing off. A second pass reversed that order. Each guest had eight vCPUs. One or 16 synchronous worker threads shared four vCPUs, the Agent and plugin shared three, and the observer used the eighth. Both jobs polled once a second when enabled.
+
+Workers issued aligned 4 KiB reads across a verified 256 MiB file on a private ext4 virtio-blk disk. Warm reads began with every file page resident. Direct reads used `O_DIRECT`. For each of the four workloads, an independent trace paired ext4 read-method entries and returns by thread and matched the scratch device’s block requests from issue to final completion. Separate four-second throughput runs detached the reference probes. [Filesystem method latency](README.md#filesystem-method-latency) · [Block request latency](README.md#block-request-latency)
+
+Each of the 32 traced bursts returned 512 full reads with the expected data. The independent kernel traces recorded 16,384 worker ext4 returns, zero scratch-device requests for the warm half, and 8,192 completed 4 KiB requests for the direct half. The device statistics agreed. The traces had zero lost events or missed returns, and the disk collector recorded zero dropped completions.
+
+Across the four guests with each job enabled, the filesystem map counted all 8,192 method returns and the disk map counted all 4,096 direct requests. All 24 exported buckets matched the map deltas in 31 of the 32 heatmap comparisons. In one filesystem-only direct burst, the Agent chart advanced by 513 while the trace and map counted 512. Its baseline sample was 0.85 s old and lacked one previous observation in the 64 µs bucket. The final chart matched the map in every bucket. One combined guest also recorded 170 background ext4 reads after the warm burst. They were visible in the trace and map after the last chart poll. The filesystem chart covers both ext4 mounts in the guest.
+
+### Comparing the latency buckets
+
+Each range below covers four traced bursts for the indicated heatmap. The difference column gives the minimum number of the 512 observations that would have to move between buckets to make the two distributions agree. The p95 columns give inclusive bucket upper bounds. The kernel trace and the collector take separate timestamps.
+
+| Heatmap | Read path | Lanes | Minimum observations in different buckets | Trace p95 (µs) | Collector p95 (µs) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| ext4 read | Warm | 1 | 31–53 | 4 | 2 |
+| ext4 read | Warm | 16 | 63–185 | 4–16 | 2–8 |
+| ext4 read | Direct | 1 | 1–4 | 256–512 | 256–512 |
+| ext4 read | Direct | 16 | 3–11 | 512–1,024 | 512–1,024 |
+| Disk request | Direct | 1 | 1–4 | 512 | 512 |
+| Disk request | Direct | 16 | 1–10 | 512 | 512 |
+
+Both heatmaps agreed with the independent p95 bucket in every direct burst. For warm ext4 reads, the tracefs entry and return probes placed p95 one power-of-two bucket above the collector in all eight comparisons.
+
+Two additional guests repeated 512 warm reads twice at each concurrency with both jobs running. An independent fentry/fexit probe recorded raw durations by worker thread on the same ext4 method. We attached it before the collector in one guest and after it in the other, bucketed its durations offline, and compared them with the collector map on the worker CPUs. Both counted all 4,096 calls. One observation per single-lane burst and 4–16 per 16-lane burst would have to move to reconcile the distributions. The p95 buckets agreed in seven of eight bursts. In the eighth, the reference counted 493 of 512 reads within 4 µs and the collector counted 483. The p95 rank was 487, giving bounds of 4 and 8 µs. The independent callbacks read the clock at different instants even on the same hook. This limits how precisely the warm distribution can be verified near a boundary.
+
+### Read cost and throughput
+
+Ranges cover two fresh guests per mode. Worker CPU sums the reading threads’ CPU clocks. Plugin CPU is the entire Go process during the read window, divided by successful reads. It includes recurring collection. The application p95 times each synchronous `pread` and uses the upper edge of its latency bin, with at most 1.6% bin width. Throughput is completed 4 KiB reads per second. These process CPU measurements exclude the hypervisor and storage backend.
+
+| Read path | Lanes | Tracing | Thousand reads/s | Read p95 (µs) | Worker CPU (µs/read) | Go plugin CPU (ns/read) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Warm | 1 | Off | 483.3–509.1 | 1.85–2.03 | 1.96–2.07 | 0 |
+| Warm | 1 | Filesystem | 359.5–365.0 | 2.81–2.94 | 2.74–2.78 | 8.6–8.8 |
+| Warm | 1 | Disk | 468.8–474.5 | 1.87–1.97 | 2.11–2.13 | 4.3–6.5 |
+| Warm | 1 | Both | 368.4–387.0 | 2.53–2.72 | 2.58–2.71 | 13.4–14.4 |
+| Warm | 16 | Off | 1,506.9–1,606.2 | 2.46–2.75 | 2.49–2.65 | 0 |
+| Warm | 16 | Filesystem | 1,114.0–1,211.5 | 3.55–3.90 | 3.30–3.59 | 2.3–2.9 |
+| Warm | 16 | Disk | 1,346.8–1,622.9 | 2.53–3.04 | 2.46–2.97 | 1.4–2.5 |
+| Warm | 16 | Both | 1,109.9–1,142.4 | 3.71–3.81 | 3.50–3.60 | 4.0–4.9 |
+| Direct | 1 | Off | 4.8–5.4 | 242–315 | 39.51–42.41 | 0 |
+| Direct | 1 | Filesystem | 5.2–5.3 | 256–287 | 41.63–42.63 | 589.4–700.9 |
+| Direct | 1 | Disk | 4.4–4.5 | 319–328 | 48.75–51.66 | 381.3–547.5 |
+| Direct | 1 | Both | 4.7–4.8 | 295–303 | 44.50–45.39 | 820.8–966.2 |
+| Direct | 16 | Off | 51.2–51.5 | 496–508 | 30.16–32.23 | 0 |
+| Direct | 16 | Filesystem | 46.9–47.5 | 541–573 | 34.51–35.18 | 54.2–71.0 |
+| Direct | 16 | Disk | 46.0–47.9 | 541–557 | 34.45–36.16 | 48.9–77.9 |
+| Direct | 16 | Both | 44.7–47.1 | 541–590 | 35.53–38.49 | 121.4–129.8 |
+
+Across all 32 timed windows the workers verified 57,995,360 reads. Device statistics counted all 1,688,081 direct reads and zero warm reads. In the enabled windows the Agent’s 24 bucket deltas matched the corresponding map deltas, covering 25,057,241 ext4 methods and 816,908 disk requests.
+
+The largest repeatable throughput cost was on warm reads with filesystem tracing. At 16 lanes, worker CPU rose from 2.49–2.65 µs per read with tracing off to 3.50–3.60 µs with both jobs enabled. The Go plugin used 0.40–0.61% of one vCPU across the combined timed windows. Single-lane direct p95 varied from 242 to 315 µs even with tracing off. These two repeats on virtual storage leave the cost on physical NVMe and at higher device queue depths open.
+
 ## VFS read and write accounting under load
 
 At 4,000 completed reads and writes per second, the host, app and cgroup accounted for all 32,000 worker calls, 12,000 errors and 248,000 transferred bytes. Issuing the same operations in a single burst kept the host totals exact. The cgroup reported 29,657 calls, and the app chart had no positive sample for the burst.
