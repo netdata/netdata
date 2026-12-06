@@ -452,6 +452,32 @@ On this eight-vCPU kernel the scoped ring control used **1,067,456 bytes** acros
 
 A separate disposable guest filled the maps with synthetic keys after the timed runs. The image hash started with 55 real keys and accepted 16,329 more. With that hash full, a new worker made 248 checked calls. Its CPU registered **248 failed image inserts and zero failed cgroup inserts**. The previously admitted cgroup and the host counted all the calls, errors and bytes. The cgroup hash started with two real keys and accepted 4,094 more. Moving that worker to a new cgroup and issuing 296 calls produced **296 failures in each map**. The new cgroup had no row and the host remained exact. The kernel returned `E2BIG` on a new key at capacity. The reported memory of each hash was identical before and after filling it. The failure counters measure affected operations, so repeated operations on one unadmitted key each count as a failure.
 
+#### VFS map retention under process and cgroup churn
+
+We ran the stock collector from [#25270](https://github.com/netdata/netdata/pull/25270) (`617d932e09`) in two fresh Debian 13 amd64 guests on Linux 6.12.111. Both hashes filled through real VFS operations. With the image hash full, a newly classified worker's app chart stayed at zero. With the cgroup hash full, a newly discovered cgroup's chart stayed at zero. An already admitted control kept counting in both guests.
+
+For process churn, a helper in one cgroup forked and reaped one child at a time. Each child made one checked 4,096-byte read. For cgroup churn, one long-lived process moved into a new cgroup, made the same read, returned home and removed the empty cgroup. We counted keys in both maps between batches, then sampled each new identity separately near capacity. Elapsed times start at the first churn read and include the time spent sampling between batches.
+
+| Churn | Map occupancy at start → full | First identity refused | Elapsed from start | Departed workload keys still present after drain |
+| --- | ---: | ---: | ---: | ---: |
+| Process images | 672 → 16,384 | Child 15,713 | 40.35 s | 15,712 reaped children |
+| Cgroups | 4 → 4,096 | Cgroup lifetime 4,093 | 10.658–10.759 s | 4,092 deleted cgroups |
+
+In each guest the first guest-wide admission failure and the first on the churn CPU occurred on the same identity. The next eight identities were also refused. The nine refused children produced nine failed image inserts. The nine refused cgroups produced 18 failed cgroup inserts because both the write that moved the process into the new cgroup and its read completed there. Failed inserts count operations. During process churn, the cgroup map stayed at four keys. During cgroup churn, the image map stayed at 672. The same key sets remained at the next idle census, 20.9 seconds after the process drain census and 6.9 seconds after the cgroup drain census. At that point only 10 of the 16,384 image entries matched a live PID and birth time, and only four of the 4,096 cgroup IDs matched an existing directory in the cgroup run.
+
+Each chart probe kept its worker alive through app classification and cgroup discovery. The worker completed 256 reads and 256 writes, including 64 read errors and 128 write errors, with 1,984 bytes returned in each direction. Before churn, both the control and a second classified worker delivered all six expected values to the app and cgroup charts in both guests. After churn we repeated the probe with the original control and a newly started worker. The new worker used an admitted cgroup in the process run and a newly created cgroup in the cgroup run.
+
+| Full map | Worker after churn | Worker CPU kernel calls (read / write) | Whole-host chart calls (read / write) | App chart calls | Cgroup chart calls |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Process images | Control | 256 / 256 | 6,081 / 572 | 512 | 512 |
+| Process images | Fresh worker | 256 / 256 | 6,068 / 518 | 0 | 512 |
+| Cgroups | Control | 256 / 256 | 6,180 / 557 | 512 | 512 |
+| Cgroups | Fresh worker in new cgroup | 256 / 256 | 6,183 / 488 | 512 | 0 |
+
+Both zeroes were visible chart values. The corresponding kernel key was absent before and after the probe, and all 512 calls incremented that map's failed-insert counter on the worker CPU. The surviving scope's calls, errors and bytes matched the worker. Neither probe lost an identity witness or recorded an unstable image.
+
+The host chart includes background I/O. It gained exactly the worker's 128 write errors in each of the eight probes, and the dedicated worker CPU matched all six checked values each time. We also compared timestamped host chart values with independent whole-guest kernel reads. Of 96 bracketed values per guest, all 96 in the process run and 76 in the cgroup run fell inside the bounds at the chart timestamp. The other 20 were read/write call and byte values after the cgroup map filled. All 20 fit when the lower bound used one earlier kernel sample, within 60 ms of the timestamp. The collector reads host totals before it walks the cgroup map and publishes the chart. [Collector](collector/vfs/collector.go) · [Scoped collection](workload/scoped_runtime.go)
+
 #### Attribution limits
 
 A late first classification starts at the opening verified proc read. Work completed before that proof can reach the cgroup alone. An existing app can settle the final count of a worker that disappears between polls when the image’s latest completion precedes the scan fence. A torn counter read can postpone a delta until the next sample. If a change of owner straddles an unreadable boundary, the collector drops the ambiguous interval. The installed lifecycle tests use app charts with an established baseline. An incremental chart first observed after its only burst can show no stored rate. [Attribution logic](workload/vfs_maps.go) · [Regression tests](workload/vfs_maps_test.go)
