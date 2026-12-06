@@ -39,9 +39,6 @@ typedef enum  __attribute__((__packed__)) {
 #if defined(HAVE_ETW)
     NDLM_ETW,
 #endif
-#if defined(HAVE_WEL)
-    NDLM_WEL,
-#endif
 #endif
 } ND_LOG_METHOD;
 
@@ -52,14 +49,8 @@ typedef enum  __attribute__((__packed__)) {
 #define ETW_CONDITION(ndlo) (false)
 #endif
 
-#if defined(HAVE_WEL)
-#define WEL_CONDITION(ndlo) ((ndlo) == NDLM_WEL)
-#else
-#define WEL_CONDITION(ndlo) (false)
-#endif
-
-#define IS_VALID_LOG_METHOD_FOR_EXTERNAL_PLUGINS(ndlo) ((ndlo) == NDLM_JOURNAL || (ndlo) == NDLM_SYSLOG || (ndlo) == NDLM_STDERR || ETW_CONDITION(ndlo) || WEL_CONDITION(ndlo))
-#define IS_FINAL_LOG_METHOD(ndlo) ((ndlo) == NDLM_FILE || (ndlo) == NDLM_JOURNAL || (ndlo) == NDLM_SYSLOG || ETW_CONDITION(ndlo) || WEL_CONDITION(ndlo))
+#define IS_VALID_LOG_METHOD_FOR_EXTERNAL_PLUGINS(ndlo) ((ndlo) == NDLM_JOURNAL || (ndlo) == NDLM_SYSLOG || (ndlo) == NDLM_STDERR || ETW_CONDITION(ndlo))
+#define IS_FINAL_LOG_METHOD(ndlo) ((ndlo) == NDLM_FILE || (ndlo) == NDLM_JOURNAL || (ndlo) == NDLM_SYSLOG || ETW_CONDITION(ndlo))
 
 ND_LOG_METHOD nd_log_method2id(const char *method);
 const char *nd_log_id2method(ND_LOG_METHOD method);
@@ -74,9 +65,6 @@ typedef enum __attribute__((__packed__)) {
 #if defined(OS_WINDOWS)
 #if defined(HAVE_ETW)
     NDLF_ETW, // Event Tracing for Windows
-#endif
-#if defined(HAVE_WEL)
-    NDLF_WEL, // Windows Event Log
 #endif
 #endif
 } ND_LOG_FORMAT;
@@ -151,10 +139,8 @@ struct nd_log {
     } syslog;
 
     struct {
-        bool etw; // when set use etw, otherwise wel
+        bool etw;
         bool initialized;
-        bool provider_enabled;  // track etw provider state
-        SPINLOCK provider_lock; // Protect etw provider state access
     } eventlog;
 
     struct {
@@ -185,9 +171,19 @@ struct log_field {
 #define THREAD_LOG_STACK_MAX 50
 #define THREAD_FIELDS_MAX (sizeof(thread_log_fields) / sizeof(thread_log_fields[0]))
 
-extern __thread struct log_stack_entry *thread_log_stack_base[THREAD_LOG_STACK_MAX];
+// Thread-local aggregates shared across source files are reached through an
+// accessor: GCC 16 on MinGW (UCRT64) can address an extern __thread array or
+// struct through its .refptr stub, i.e. the TLS template instead of the calling
+// thread's copy. The Windows build check rejects any such reference.
+struct log_stack_entry *(*nd_log_thread_stack_base(void))[THREAD_LOG_STACK_MAX] __attribute__((const));
+struct log_field (*nd_log_thread_fields(void))[_NDF_MAX] __attribute__((const));
+#define thread_log_stack_base (*nd_log_thread_stack_base())
+#define thread_log_fields (*nd_log_thread_fields())
 extern __thread size_t thread_log_stack_next;
-extern __thread struct log_field thread_log_fields[_NDF_MAX];
+bool nd_log_stack_entry_is_valid(const struct log_stack_entry *entry);
+ND_LOG_SOURCES nd_log_resolve_source_from_stack(ND_LOG_SOURCES source);
+bool nd_log_source_has_flood_protection(ND_LOG_SOURCES source);
+ND_LOG_SOURCES nd_log_resolve_source_with_flood_protection(ND_LOG_SOURCES source, bool *limit);
 
 // --------------------------------------------------------------------------------------------------------------------
 
@@ -248,10 +244,6 @@ bool nd_logger_file(int fd, FILE *fp, netdata_mutex_t *mutex, ND_LOG_FORMAT form
 #if defined(HAVE_ETW)
 bool nd_log_init_etw(void);
 bool nd_logger_etw(struct nd_log_source *source, struct log_field *fields, size_t fields_max);
-#endif
-#if defined(HAVE_WEL)
-bool nd_log_init_wel(void);
-bool nd_logger_wel(struct nd_log_source *source, struct log_field *fields, size_t fields_max);
 #endif
 #endif
 

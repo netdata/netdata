@@ -57,17 +57,33 @@ extern const char *os_type;
 extern unsigned int system_hz;
 void os_get_system_HZ(void);
 
+// The OS temporary directory, without a trailing slash: TMPDIR/TMP/TEMP or /tmp on Unix,
+// GetTempPath() on Windows (P_tmpdir is the drive root on UCRT64). False if it cannot be determined.
+bool os_tmpdir(char *dst, size_t dst_size);
+
 // Forward declaration needed because this header uses strncpyz() before inlined.h is included.
 static char *strncpyz(char *dst, const char *src, size_t dst_size_minus_1);
 
 #if defined(OS_WINDOWS)
+#define OS_WINDOWS_PATH_TRANSLATION_MAX 8191
+// On UCRT64, package-relative POSIX paths resolve below the detected install prefix
+// (NETDATA_WINDOWS_PATH_PREFIX when detection fails).
 char *os_translate_path(char *dst, const char *src, size_t dst_size);
 char *os_translate_msys_to_windows_path(const char *src);
 // Returns newly allocated UTF-16 storage for Win32 wide-character APIs; caller must freez().
 wchar_t *os_translate_msys_to_windows_pathW(const char *src);
+// Open a file without following Windows reparse points (the Windows equivalent
+// of POSIX O_NOFOLLOW). The returned descriptor uses the CRT open semantics.
+int nd_open_no_follow(const char *path, int flags, int mode);
+// POSIX-style rename semantics, including replacement of an existing target.
+int os_rename(const char *oldpath, const char *newpath);
+int os_windows_path_translation_unittest(void);
 // Returns newly allocated POSIX-style storage; caller must free.
 char *os_translate_windows_to_msys_path(const char *src);
 #else
+static inline int os_rename(const char *oldpath, const char *newpath) {
+    return rename(oldpath, newpath);
+}
 // No translation needed on non-Windows; copy src into dst for consistent semantics.
 static inline char *os_translate_path(char *dst, const char *src, size_t dst_size) {
     if (!dst || !dst_size)

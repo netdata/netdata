@@ -506,7 +506,13 @@ static int test_yaml_parse_errors(void) {
 static int test_yaml_file_operations(void) {
     int failed = 0;
     
-    const char *test_file = "/tmp/netdata_yaml_test.yaml";
+    char tmp_dir[FILENAME_MAX + 1];
+    if (!os_tmpdir(tmp_dir, sizeof(tmp_dir))) {
+        fprintf(stderr, "FAILED: test_yaml_file_operations: cannot determine the temporary directory\n");
+        return 1;
+    }
+    char test_file[FILENAME_MAX + 1];
+    snprintfz(test_file, sizeof(test_file), "%s/netdata_yaml_test.yaml", tmp_dir);
     
     // Create a test JSON object
     struct json_object *root = json_object_new_object();
