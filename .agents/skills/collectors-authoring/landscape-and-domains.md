@@ -52,9 +52,9 @@ Path conventions: internal C plugins → `src/collectors/<name>.plugin/`; Go orc
 ## Build / dev loop
 
 - go.d unit tests: `cd src/go && go test ./plugin/go.d/collector/<name>/...`
-- Single-module dev run: `timeout 15s go run ./cmd/godplugin -m <name> -d`
-  from `src/go`; success means the module registers, starts a job, and keeps
-  running until the timeout stops it.
+- Single-module dev run: `timeout 15s go run ./cmd/godplugin -m <name> -d` from `src/go`. On a host with an installed
+  Agent pass `-c <config-dir>`; success criteria and why:
+  `src/go/plugin/go.d/docs/how-to-write-a-collector.md#validate-locally`.
 - Rust: `cargo test -p <crate>`
 - Whole-project install: `./netdata-installer.sh`
 - For the developer-only eBPF host in the shared Go framework, use
