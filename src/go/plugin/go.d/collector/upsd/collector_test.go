@@ -131,6 +131,21 @@ func TestCollector_Charts(t *testing.T) {
 	assert.NotNil(t, collr.Charts())
 }
 
+func TestCollector_AddsLoadChartsWhenVariableAppears(t *testing.T) {
+	collr := New()
+	ups := upsUnit{name: "test", vars: map[string]string{}}
+
+	collr.collectUPSUnits(map[string]int64{}, []upsUnit{ups})
+	assert.Nil(t, collr.Charts().Get("test.load_percentage"))
+	assert.Nil(t, collr.Charts().Get("test.load_usage"))
+
+	ups.vars[varUpsLoad] = "10"
+	collr.collectUPSUnits(map[string]int64{}, []upsUnit{ups})
+
+	assert.NotNil(t, collr.Charts().Get("test.load_percentage"))
+	assert.NotNil(t, collr.Charts().Get("test.load_usage"))
+}
+
 func TestCollector_Collect(t *testing.T) {
 	tests := map[string]struct {
 		prepareUpsd          func() *Collector
