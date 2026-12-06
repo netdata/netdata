@@ -293,10 +293,8 @@ enum rrdeng_opcode {
     RRDENG_OPCODE_DATABASE_ROTATE,
     RRDENG_OPCODE_JOURNAL_INDEX,
     RRDENG_OPCODE_FLUSH_MAIN,
-    RRDENG_OPCODE_EVICT_MAIN,
-    RRDENG_OPCODE_EVICT_OPEN,
-    RRDENG_OPCODE_EVICT_EXTENT,
-    RRDENG_OPCODE_CTX_SHUTDOWN,
+    // 7-9 were retired; the ids are worker job ids recorded in crash reports (status file, Sentry)
+    RRDENG_OPCODE_CTX_SHUTDOWN = 10,
     RRDENG_OPCODE_CTX_FLUSH_DIRTY,
     RRDENG_OPCODE_CTX_FLUSH_HOT_DIRTY,
     RRDENG_OPCODE_CTX_QUIESCE,
@@ -309,9 +307,9 @@ enum rrdeng_opcode {
 };
 
 // WORKERS IDS:
-// RRDENG_MAX_OPCODE                     : reserved for the cleanup
-// RRDENG_MAX_OPCODE + opcode            : reserved for the callbacks of each opcode
-// RRDENG_MAX_OPCODE + RRDENG_MAX_OPCODE : reserved for the timer
+// RRDENG_OPCODE_MAX                     : "get opcode" (dequeuing a command); so NOOP can have no callback job
+// RRDENG_OPCODE_MAX + opcode            : the completion callback of each opcode that dispatches work
+// RRDENG_OPCODE_MAX + RRDENG_OPCODE_MAX : the timer
 #define RRDENG_TIMER_CB (RRDENG_OPCODE_MAX + RRDENG_OPCODE_MAX)
 #define RRDENG_OPCODES_WAITING             (RRDENG_TIMER_CB + 1)
 #define RRDENG_WORKS_DISPATCHED            (RRDENG_TIMER_CB + 2)
