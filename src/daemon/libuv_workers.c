@@ -63,7 +63,7 @@ void register_libuv_worker_job_names(void) {
 
     // metadata
     worker_register_job_name(UV_EVENT_HOST_CONTEXT_LOAD, "metadata load host context");
-    worker_register_job_name(UV_EVENT_METADATA_STORE, "metadata store host");
+    worker_register_job_name(UV_EVENT_METADATA_STORE, "metadata store pass");
     worker_register_job_name(UV_EVENT_METADATA_ML_LOAD, "metadata load ml models");
     worker_register_job_name(UV_EVENT_CTX_CLEANUP_SCHEDULE, "metadata ctx cleanup schedule");
     worker_register_job_name(UV_EVENT_CTX_CLEANUP, "metadata ctx cleanup");
