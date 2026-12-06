@@ -237,6 +237,13 @@ exits between polls can contribute its final counters if the reader can verify
 the end of its activity. A process that never receives a verified app
 assignment can contribute to the host and cgroup alone.
 
+The VFS reader queues up to four complete app classifications and applies
+them in order. If a fifth arrives before the reader takes the queue, the
+oldest pending scan is evicted. A gap can hide an ownership change, so the
+reader logs how many scans it missed and starts a fresh app counter baseline.
+Work already included in that baseline can still appear in the cgroup and host
+totals.
+
 Both maps retain their keys until the collector detaches. Once a map fills,
 existing keys keep accumulating and an operation on an unrecorded key
 increments that map's insertion-failure counter. Failed identity observations
