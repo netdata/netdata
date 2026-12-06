@@ -4,8 +4,10 @@ package workload
 
 import (
 	"errors"
+	"fmt"
 	"testing"
 
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/process"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/vfs"
 	"github.com/stretchr/testify/require"
@@ -105,6 +107,91 @@ func vfsScopeSample(t *testing.T, sub *Subscription) map[string]vfs.Snapshot {
 		}
 	}))
 	return got
+}
+
+func subscribeVFSMapFeed(
+	t *testing.T, r *vfsMapReader, warn func(string, ...any),
+) (*Subscription, func(classification)) {
+	t.Helper()
+	svc, opened, _ := testFeed()
+	sub, err := svc.SubscribeVFS(t.Context(), r, warn)
+	require.NoError(t, err)
+	t.Cleanup(sub.remove)
+
+	publish := ebpftest.Receive(t, opened)
+	ack := make(chan struct{})
+	enrollment := appEnrollment(ack)
+	enrollment.readerPIDNS = vfsReaderID.PIDNamespace
+	enrollment.readerTID = vfsReaderID.TID
+	publish(enrollment)
+	sub.update()
+	ebpftest.Receive(t, ack)
+	return sub, publish
+}
+
+func publishVFSMapScan(r *vfsMapReader, publish func(classification), owner string, at, calls uint64) {
+	r.apps = []vfs.AppCounter{testVFSApp(vfsWorker, calls, at-1)}
+	addVFSProof(r, vfsWorker, at, calls, true)
+	publish(classification{
+		role: "apps",
+		apps: []appRow{{PID: vfsWorker.process.TGID, From: at - 3, To: at, ID: owner, Name: owner}},
+		end:  at + 1,
+	})
+}
+
+func TestVFSMapQueuedScansPreserveAttributionOrder(t *testing.T) {
+	for name, disconnect := range map[string]bool{"connected": false, "disconnected": true} {
+		t.Run(name, func(t *testing.T) {
+			r := &vfsMapReader{}
+			sub, publish := subscribeVFSMapFeed(t, r, t.Logf)
+			publishVFSMapScan(r, publish, "old", 10, 2)
+			sub.update()
+
+			// The same process image moves at the middle cut. The old owner
+			// receives work through that cut, and the new owner starts there.
+			publishVFSMapScan(r, publish, "old", 20, 6)
+			publishVFSMapScan(r, publish, "new", 30, 12)
+			publishVFSMapScan(r, publish, "new", 40, 20)
+			if disconnect {
+				publish(classification{role: "apps", closed: true})
+			}
+			sub.update()
+			sub.update() // An idle delivery must not replay claimed scans.
+
+			require.Equal(t, map[string]vfs.Snapshot{
+				"old": testVFSActivity(12),
+				"new": testVFSActivity(8),
+			}, vfsScopeSample(t, sub))
+		})
+	}
+}
+
+func TestVFSMapQueuedScansRecoverAfterOverflow(t *testing.T) {
+	r := &vfsMapReader{}
+	var warnings []string
+	sub, publish := subscribeVFSMapFeed(t, r, func(format string, args ...any) {
+		warnings = append(warnings, fmt.Sprintf(format, args...))
+	})
+	publishVFSMapScan(r, publish, "old", 10, 2)
+	sub.update()
+	require.Equal(t, map[string]vfs.Snapshot{"old": testVFSActivity(2)}, vfsScopeSample(t, sub))
+
+	// Five frames overrun the four-scan queue. The unknown ownership
+	// interval cannot contribute to either app, even with witness data.
+	publishVFSMapScan(r, publish, "old", 20, 4)
+	publishVFSMapScan(r, publish, "temporary", 30, 6)
+	publishVFSMapScan(r, publish, "new", 40, 8)
+	publishVFSMapScan(r, publish, "new", 50, 10)
+	publishVFSMapScan(r, publish, "new", 60, 12)
+	sub.update()
+	require.Empty(t, vfsScopeSample(t, sub))
+	require.Equal(t, []string{"vfs missed 1 apps classification scans; app rates may undercount"}, warnings)
+
+	publishVFSMapScan(r, publish, "new", 70, 16)
+	sub.update()
+	publishVFSMapScan(r, publish, "new", 80, 20)
+	sub.update()
+	require.Equal(t, map[string]vfs.Snapshot{"new": testVFSActivity(4)}, vfsScopeSample(t, sub))
 }
 
 func TestVFSMapAttributionAcrossReclassificationAndExit(t *testing.T) {
