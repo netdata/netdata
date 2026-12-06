@@ -15,7 +15,7 @@ import (
 )
 
 func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
-	cluster := openQueryPlanTestCluster(t, queryPlanTestDSNEnv)
+	cluster := openQueryPlanTestCluster(t, testDSNEnv)
 	ctx := context.Background()
 	admin := cluster.admin
 	database, version := cluster.database, cluster.version
@@ -30,7 +30,7 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 		assert.NoError(t, err)
 	})
 
-	dsn := queryPlanTestRoleDSN(t, cluster.dsn, "", role, password)
+	dsn := testRoleDSN(t, cluster.dsn, "", role, password)
 	db := openTestDB(t, dsn, "")
 	table := schema + ".readings"
 	view := schema + ".locked_readings"
@@ -61,20 +61,15 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 	require.NoError(t, db.QueryRowContext(ctx, partitionRead, 4).Scan(&value))
 	require.Equal(t, 4, value)
 
-	c := New()
-	c.DSN = dsn
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(ctx) })
+	c := newTestCollector(t, dsn)
 	require.NoError(t, c.Check(ctx))
 	router, ok := c.funcRouter.(funcapi.RawMethodHandler)
 	require.True(t, ok)
 	info := router.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Info: true})
 	require.Equal(t, 200, info.Status, info.Message)
-	require.Len(t, info.RequiredParams, 1)
-	require.Equal(t, "statement", info.RequiredParams[0].ID)
 	findOption := func(t *testing.T, name string) funcapi.ParamOption {
 		t.Helper()
-		for _, option := range info.RequiredParams[0].Options {
+		for _, option := range queryPlanStatementOptions(t, info) {
 			if strings.Contains(option.Name, name) {
 				require.False(t, option.Disabled, option.Name)
 				require.NotEmpty(t, option.ID)
@@ -86,7 +81,7 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 	}
 	explain := func(id string) *funcapi.FunctionResponse {
 		return router.HandleRaw(ctx, funcapi.RawMethodRequest{
-			Method: "query-plan", Args: []string{"statement:" + id},
+			Method: "query-plan", Args: []string{"statement:" + id, "plan:generic"},
 		})
 	}
 

@@ -18,10 +18,7 @@ import (
 
 // Run against an isolated PostgreSQL cluster; this test creates databases and relations.
 func TestRelationSelectionPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	c := New()
 	c.DSN = dsn
@@ -34,8 +31,7 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 	t.Cleanup(func() { _ = db.Close() })
 	var primaryName string
 	require.NoError(t, db.QueryRow(`SELECT current_database()`).Scan(&primaryName))
-	_, err = db.Exec(`DROP DATABASE IF EXISTS netdata_top_secondary WITH (FORCE)`)
-	require.NoError(t, err)
+	dropTestDatabase(ctx, t, db, "netdata_top_secondary")
 	_, err = db.Exec(`DROP TABLE IF EXISTS a,b,c`)
 	require.NoError(t, err)
 	_, err = db.Exec(`CREATE DATABASE netdata_top_secondary`)
@@ -55,7 +51,7 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 	assert.Empty(t, c.relationsFor(c.db).tables.selected)
 	// Indexes rank by size from the first observation: a_pkey is the largest.
 	assert.Equal(t, []string{"a_pkey"}, selectedNames(c.relationsFor(c.db).indexes))
-	secondary := c.dbConns["netdata_top_secondary"]
+	secondary := c.secondaryDBs["netdata_top_secondary"]
 	require.NotNil(t, secondary)
 	require.NotNil(t, secondary.db)
 	assert.Empty(t, c.relationsFor(secondary.db).tables.selected)
@@ -107,8 +103,8 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 	assert.NotContains(t, mx, tableSeries("table_n_tup_ins", primaryName, "public", "a"))
 	assert.Contains(t, mx, indexSeries("index_size", primaryName, "public", "a", "a_pkey"))
 	// Exercise real bound SQL, including bloat for selected indexes on unselected tables.
-	require.NoError(t, c.doDBQueryBloat(c.db))
-	require.NoError(t, c.doDBQueryColumns(c.db))
+	require.NoError(t, c.collectBloatIn(c.db))
+	require.NoError(t, c.collectNullColumnsIn(c.db))
 	if dir := os.Getenv("NETDATA_POSTGRES_QUERY_PLAN_DIR"); dir != "" {
 		require.NoError(t, os.MkdirAll(dir, 0700))
 		for name, test := range map[string]struct {
@@ -125,8 +121,8 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 			"indexes_top":       {query: queryStatUserIndexes(true), args: []any{r.indexes.oids()}},
 			"bloat_unlimited":   {query: queryBloat(false)},
 			"bloat_top":         {query: queryBloat(true), args: []any{r.tables.oids(), r.indexes.oids()}},
-			"columns_unlimited": {query: queryColumnsStats(false)},
-			"columns_top":       {query: queryColumnsStats(true), args: []any{r.tables.oids()}},
+			"columns_unlimited": {query: queryColumnNullStats(false)},
+			"columns_top":       {query: queryColumnNullStats(true), args: []any{r.tables.oids()}},
 		} {
 			rows, err := db.Query("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) "+test.query, test.args...)
 			require.NoError(t, err)
@@ -143,25 +139,22 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 	}
 	// Mixed unlimited/bounded parameters must encode NULL versus an empty oid array correctly.
 	c.MaxDBTables = 0
-	require.NoError(t, c.doDBQueryBloat(c.db))
-	require.NoError(t, c.doDBQueryStatUserTables(c.db))
+	require.NoError(t, c.collectBloatIn(c.db))
+	require.NoError(t, c.collectTableStatsIn(c.db))
 	c.MaxDBTables, c.MaxDBIndexes = 1, 0
-	require.NoError(t, c.doDBQueryBloat(c.db))
-	require.NoError(t, c.doDBQueryStatUserIndexes(c.db))
+	require.NoError(t, c.collectBloatIn(c.db))
+	require.NoError(t, c.collectIndexStatsIn(c.db))
 	// Selection state and series disappear after authoritative database discovery exclusion.
 	_, err = db.Exec(`ALTER DATABASE netdata_top_secondary ALLOW_CONNECTIONS false`)
 	require.NoError(t, err)
-	require.NoError(t, c.doQueryQueryableDatabases())
-	assert.NotContains(t, c.dbConns, "netdata_top_secondary")
+	require.NoError(t, c.refreshSecondaryDatabases())
+	assert.NotContains(t, c.secondaryDBs, "netdata_top_secondary")
 	assert.NotContains(t, c.relations, secondary.db)
 }
 
 // Run against an isolated PostgreSQL cluster; this test creates a schema.
 func TestColumnStatisticsPostgreSQL(t *testing.T) {
-	dsn := os.Getenv("NETDATA_POSTGRES_TEST_DSN")
-	if dsn == "" {
-		t.Skip("NETDATA_POSTGRES_TEST_DSN must name an isolated test cluster")
-	}
+	dsn := testDSN(t, testDSNEnv)
 	ctx := context.Background()
 	c := New()
 	c.DSN = dsn
@@ -183,8 +176,8 @@ ANALYZE netdata_columns.parent; ANALYZE netdata_columns.child`)
 	t.Cleanup(func() { _, _ = db.Exec(`DROP SCHEMA IF EXISTS netdata_columns CASCADE`) })
 	var dbname string
 	require.NoError(t, db.QueryRow(`SELECT current_database()`).Scan(&dbname))
-	require.NoError(t, c.doDBQueryStatUserTables(db))
-	require.NoError(t, c.doDBQueryColumns(db))
+	require.NoError(t, c.collectTableStatsIn(db))
+	require.NoError(t, c.collectNullColumnsIn(db))
 	for _, table := range []string{"parent", "child"} {
 		m := c.mx.tables[tableKey{db: dbname, schema: "netdata_columns", name: table}]
 		require.NotNil(t, m, table)

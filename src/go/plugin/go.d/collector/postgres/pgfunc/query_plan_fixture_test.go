@@ -72,7 +72,7 @@ func (c *fakePlanConn) do(kind, query string, args []string) ([]string, error) {
 		return []string{c.schemas}, nil
 	case strings.Contains(query, "cardinality(parameter_types)"):
 		return []string{c.params}, nil
-	case query == planSessionSQL:
+	case query == planTransactionSettingsSQL:
 		return []string{"1000"}, nil
 	}
 	return nil, nil
@@ -104,7 +104,7 @@ func (c *fakePlanConn) Close(context.Context) error {
 	return nil
 }
 
-func readPlanJSON(t *testing.T, name string) string {
+func readPlanFixture(t *testing.T, name string) string {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join("testdata", "query_plan", name))
 	require.NoError(t, err)
@@ -113,7 +113,7 @@ func readPlanJSON(t *testing.T, name string) string {
 
 // planTest is a router whose statistics view and plan connections are scripted.
 type planTest struct {
-	router     *router
+	router     *Router
 	db         *sql.DB
 	mock       sqlmock.Sqlmock
 	conn       *fakePlanConn
@@ -146,7 +146,7 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 		mock: mock,
 		conn: &fakePlanConn{
 			version:  "170002",
-			plan:     readPlanJSON(t, "pg17_generic_join.json"),
+			plan:     readPlanFixture(t, "pg17_generic_join.json"),
 			params:   "0",
 			roleRow:  []string{"allowed", "app"},
 			startup:  []string{planTestStartupPath, "default", "netdata"},
@@ -168,7 +168,7 @@ func newPlanTest(t *testing.T, cfg Config) *planTest {
 	if cfg.Timeout == 0 {
 		cfg.Timeout = time.Second
 	}
-	pt.router = newRouter(deps, cfg)
+	pt.router = NewRouter(deps, cfg)
 	return pt
 }
 
@@ -194,7 +194,7 @@ const statsReadSearchPathPattern = `^SET LOCAL search_path TO pg_catalog, pg_tem
 func expectSafeReadTransaction(mock sqlmock.Sqlmock) {
 	mock.ExpectBegin()
 	mock.ExpectExec(statsReadSearchPathPattern).WillReturnResult(sqlmock.NewResult(0, 0))
-	mock.ExpectExec("^" + planClientEncodingSQL + "$").WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec("^" + utf8ClientEncodingSQL + "$").WillReturnResult(sqlmock.NewResult(0, 0))
 }
 
 const planProviderMembershipPattern = `.*c\.relkind = 'v'.*pg_catalog\.pg_depend d ` +
@@ -206,7 +206,7 @@ const planStatementReadVerificationPattern = `^WITH verified AS MATERIALIZED \(.
 	`.*p\.oid = \$1 AND p\.view_oid = \$2 AND p\.can_select.*AS ok`
 
 // The statement columns end with the recorded plan count of the provider.
-const planStatementDataJoinPattern = `, (?:0|s\."recordedPlans"|COALESCE\(ap\.n, 0\)) FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
+const planStatementDataJoinPattern = `, (?:0|s\."recordedPlans"|COALESCE\(ap\.n, 0\)),\s+s\."statementDBID", s\."queryID" FROM verified LEFT JOIN \(.*d\.oid AS "databaseOID".*`
 
 const planStatementListPattern = `pg_catalog\.octet_length\(p\.text\) < pg_catalog\.octet_length\(s\."query"\)` + planStatementDataJoinPattern +
 	`ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT `
@@ -226,7 +226,7 @@ func (pt *planTest) expectRankedRead(limit int) *sqlmock.ExpectedQuery {
 	return pt.expectStatementRead(planStatementListPattern + strconv.Itoa(limit) + `\b`)
 }
 
-func (pt *planTest) expectProvider(src queryStatsSource, extensionOID, viewOID int, selectable bool, version string) {
+func (pt *planTest) expectProvider(src statsView, extensionOID, viewOID int, selectable bool, version string) {
 	rows := sqlmock.NewRows([]string{"extension_oid", "extname", "nspname", "view_oid", "can_select", "extversion"})
 	if src.found() {
 		rows.AddRow(extensionOID, string(src.name), src.schema, viewOID, selectable, version)
@@ -235,22 +235,31 @@ func (pt *planTest) expectProvider(src queryStatsSource, extensionOID, viewOID i
 		WillReturnRows(rows).RowsWillBeClosed()
 }
 
-func (pt *planTest) expectProviderLock(src queryStatsSource) {
+func (pt *planTest) expectProviderLock(src statsView) {
 	lock := `LOCK TABLE "` + src.schema + `"."` + string(src.name) + `" IN ACCESS SHARE MODE`
 	pt.mock.ExpectExec("^" + regexp.QuoteMeta(lock) + "$").WillReturnResult(sqlmock.NewResult(0, 0))
 }
 
-func (pt *planTest) expectVerifiedProvider(src queryStatsSource, view map[string]bool) {
+func (pt *planTest) expectVerifiedProvider(src statsView, view map[string]bool) {
 	pt.expectVerifiedView(src, view)
-	if src.name == queryStatsSourcePgStatStatements {
+	if src.name == extPgStatStatements {
 		pt.expectAuroraPlans(nil)
 	}
 }
 
+// expectPgsmProvider scripts the start of a pg_stat_monitor 2.4 read on PostgreSQL 17: the server version, the
+// verified view and pgsm_query_max_len.
+func (pt *planTest) expectPgsmProvider() {
+	pt.expectVersion("170002")
+	pt.expectVerifiedProvider(pgsmSource, pgsmColumns24)
+	pt.mock.ExpectQuery(`pg_stat_monitor\.pgsm_query_max_len`).
+		WillReturnRows(sqlmock.NewRows([]string{"setting"}).AddRow("8192"))
+}
+
 // expectVerifiedView scripts provider verification up to the view columns.
-func (pt *planTest) expectVerifiedView(src queryStatsSource, view map[string]bool) {
+func (pt *planTest) expectVerifiedView(src statsView, view map[string]bool) {
 	version := "1.11"
-	if src.name == queryStatsSourcePgStatMonitor {
+	if src.name == extPgStatMonitor {
 		version = "2.4"
 	}
 	pt.expectProvider(src, planProviderExtensionOID, planProviderViewOID, true, version)
@@ -299,11 +308,11 @@ func (pt *planTest) expectStatements(stmts ...providerStatement) {
 }
 
 func newStatementRows() *sqlmock.Rows {
-	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "startupName", "verified", "unsupportedEncoding", "previewOnly", "recordedPlans"})
+	return sqlmock.NewRows([]string{"rowId", "query", "database", "user", "sourceBytes", "roleDecision", "roleOID", "databaseOID", "startupName", "verified", "unsupportedEncoding", "previewOnly", "recordedPlans", "statementDBID", "queryID"})
 }
 
 func emptyStatementRows(verified bool) *sqlmock.Rows {
-	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, nil, verified, nil, nil, 0)
+	return newStatementRows().AddRow(nil, nil, nil, nil, nil, "missing", nil, nil, nil, verified, nil, nil, 0, nil, nil)
 }
 
 // providerStatement describes one verified row from the statistics view.
@@ -320,6 +329,8 @@ type providerStatement struct {
 	unsupportedEncoding *string
 	previewOnly         *bool
 	recordedPlans       int
+	statementDBID       *int
+	queryID             *int64
 }
 
 func shopStatement(rowID, text string) providerStatement {
@@ -344,7 +355,8 @@ func statementRows(stmts ...providerStatement) *sqlmock.Rows {
 	rows := newStatementRows()
 	for _, stmt := range stmts {
 		rows.AddRow(stmt.rowID, stmt.text, stmt.database, stmt.roleName, stmt.sourceBytes, stmt.roleDecision,
-			stmt.roleOID, stmt.databaseOID, stmt.startupName, true, stmt.unsupportedEncoding, stmt.previewOnly, stmt.recordedPlans)
+			stmt.roleOID, stmt.databaseOID, stmt.startupName, true, stmt.unsupportedEncoding, stmt.previewOnly, stmt.recordedPlans,
+			stmt.statementDBID, stmt.queryID)
 	}
 	return rows
 }
@@ -404,3 +416,21 @@ func selectorOptions(t *testing.T, resp *funcapi.FunctionResponse) []funcapi.Par
 	require.Equal(t, paramPlan, resp.RequiredParams[1].ID)
 	return resp.RequiredParams[0].Options
 }
+
+func targetRoleCalls(version int, widen bool, roleOID string) []planCall {
+	return []planCall{
+		{kind: "simple", sql: "BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY"},
+		{kind: "simple", sql: utf8ClientEncodingSQL},
+		{kind: "row", sql: planStartupSQL},
+		{kind: "simple", sql: catalogSearchPathSQL},
+		{kind: "row", sql: targetRoleSQL(version, widen), args: []string{roleOID}},
+	}
+}
+
+func pgsmStatement(text string, recordedPlans int) providerStatement {
+	stmt := shopStatement(`[16384, 10, -42, true, "app", "10.0.0.1"]`, text)
+	stmt.recordedPlans = recordedPlans
+	return stmt
+}
+
+var seenAt = time.Date(2026, 12, 4, 10, 20, 0, 0, time.UTC)

@@ -113,6 +113,8 @@ modules:
             In-memory selection state grows with the number of candidates.
             Detailed statistics and size queries cover the selected objects; bloat and column checks run every five minutes.
             Unlimited collection increases detailed query cost and the number of charts.
+            With `functions.query_plan.history` on, every five minutes the job also reads the statement statistics view
+            and estimates a plan for each eligible charted statement that the view lists without a recorded plan.
 
             Each scheduled read scans `pg_stat_statements` once without query text. Two small queries check for changes
             in settings, visibility and resets around the scan. The scan holds the extension’s shared lock, so a
@@ -295,6 +297,11 @@ modules:
             - name: functions.query_plan.timeout
               description: Time limit for one plan request in seconds, including the connection to the statement's database. Set to 0 to use the collector's timeout.
               default_value: ""
+              required: false
+              group: Functions
+            - name: functions.query_plan.history
+              description: Record the plans of the statements with their own charts (`max_statements`) in [Plan History](#plan-history), every five minutes. Follows `functions.query_plan.disabled`, `functions.query_plan.plan_all_statements` and `functions.query_plan.timeout`.
+              default_value: false
               required: false
               group: Functions
 
@@ -993,7 +1000,7 @@ modules:
               options: []
             - id: plan
               name: Plan
-              description: "Which plan of the statement to show. `auto` shows the recorded plan with the most total execution time, or the estimated generic plan when the statement has no recorded plan; the help text then says why none was recorded. `generic` shows the estimated generic plan and returns HTTP 400 for a statement Netdata does not explain. The other choices are the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit`. A requested plan that ranks lower is added as one extra choice. Each is labeled with its plan ID, first plan node, calls, mean execution time, share of the statement's recorded time, and when `pg_stat_monitor` last saw it or Aurora captured it. `pg_stat_monitor` plan IDs change with the literal values in a plan, so a statement run with different values can list many similar plans. A plan ID that is not among the statement's recorded plans returns HTTP 404, for example one chosen for another statement or one that left the view."
+              description: "Which plan of the statement to show. `auto` shows the recorded plan with the most total execution time, or the estimated generic plan when the statement has no recorded plan; the help text then says why none was recorded. `generic` shows the estimated generic plan and returns HTTP 400 for a statement Netdata does not explain. The other choices are the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit`. A requested plan that ranks lower is added as one extra choice. Each is labeled with its plan ID, first plan node, calls, mean execution time, share of the statement's recorded time, and the start of the latest `pg_stat_monitor` bucket containing it or when Aurora captured it. `pg_stat_monitor` plan IDs change with the literal values in a plan, so a statement run with different values can list many similar plans. A plan ID that is not among the statement's recorded plans returns HTTP 404, for example one chosen for another statement or one that left the view."
               type: select
               required: true
               default: auto
@@ -1153,6 +1160,92 @@ modules:
                   :::
           availability: |
             Available when:<br/>• The function is not turned off with `functions.query_plan.disabled` (HTTP 503 otherwise; it is on by default)<br/>• The server runs PostgreSQL 12 or later (HTTP 503 otherwise)<br/>• The preferred statistics extension is installed in the DSN database and the monitoring role has view-level `SELECT` on its statistics view; when it is `pg_stat_monitor`, version 2.4 or later (HTTP 503 otherwise)<br/>• When Query Plan shows the estimated generic plan, returns HTTP 400 if the selected statement fails the default role check, its recorded role is missing, its search path cannot be reconstructed, or PostgreSQL cannot plan it from its text<br/>• On PostgreSQL 12 to 15, when Query Plan shows the estimated generic plan, returns HTTP 400 if the prepared plan omits partition scans during initialization<br/>• When Query Plan shows the estimated generic plan, returns HTTP 503 if the connected database OID differs from the selected database OID, database or monitoring identities cannot be verified, or a widened request fails the privilege check<br/>• Returns HTTP 400 if `plan` is malformed, or is `generic` for a statement Netdata does not explain<br/>• Returns HTTP 404 if the statement is no longer in the statistics view. To reload the statement selector, request `info` with `__job` set to the same collector instance<br/>• Returns HTTP 404 if the selected plan ID is not among the statement's recorded plans (it belongs to another statement or left the statistics view), or if every recorded plan of a statement Netdata does not explain left the view. Request `info` again to refresh the plan choices<br/>• Returns HTTP 503 if the statistics view is unavailable during listing or selection, or, when Query Plan shows the estimated generic plan, if a table the statement reads is locked or the server refuses the plan connection because of a connection limit<br/>• Returns HTTP 504 if the request times out or PostgreSQL cancels a query during listing or planning<br/>• Returns HTTP 500 if a query fails, including, when Query Plan shows the estimated generic plan, the connection to the statement's database<br/>• Returns HTTP 499 if the request is canceled
+          require_cloud: true
+        - id: plan-history
+          name: Plan History
+          description: |
+            Shows plans captured for the busiest statements in the Logs view. Use it to compare plans before and after a slowdown. Capture reports a plan as `changed` when two successive nonempty captures from the same source each find one distinct plan and the plan changes. For recorded plans, capture looks for executions. For generic plans, it compares estimates, which can change even if the statement has not run again. When a capture finds several plans, newly reported plans get an `observed` event. With `pg_stat_monitor`, expiring statistics buckets can occasionally hide a late call to the previous plan. In that case history can report `changed` even though both plans ran.
+
+            A running job logs each fingerprint of a statement at most once per source in 24 hours. Restarting the job or the Agent starts a new comparison and can produce another `observed` event for the same plan. Earlier events remain in the journal.
+
+            Jobs with `functions.query_plan.history` on capture the plans of the statements that have their own charts (`max_statements`) every five minutes, after the charts rank them. Each chart covers one database, role, and query ID across applications and clients. On PostgreSQL 14 and later it covers only top-level executions. Capture stores plans that `pg_stat_monitor` or Aurora PostgreSQL recorded for those executions, including plans for writes and row-locking queries when the server provides them. When the statistics view lists an eligible statement without a recorded plan, capture estimates a generic plan using the same rules as [Query Plan](#query-plan). When `pg_stat_monitor` keeps literal values in the statement text (`pg_stat_monitor.pgsm_normalized_query` off, its default), that plan is for the values in the latest text, which can change between rounds. Aurora PostgreSQL keeps plan statistics until a reset, so its first read is a baseline: a plan gets its first event once it runs after that. Statements without recorded plans are planned only when Query Plan can explain them: capture skips write statements, and the statements of roles that fail Query Plan's default role check unless `functions.query_plan.plan_all_statements` is on.
+
+            Each plan has a fingerprint: its operations, tables, indexes and conditions, without values and estimates. Plans of one statement for different values share a fingerprint, while another scan, index, join method or join order changes it. A partition scanned like the others leaves it unchanged. Values still change the fingerprint when PostgreSQL plans with them: when they select a single partition (or none), or when it simplifies a condition with them. Compare fingerprints only between events from the same source. In recorded text, PostgreSQL can label a `Function Scan` with an alias. Its fingerprint ignores the function name, so changing only that name can go undetected. Generic plans retain the function name when PostgreSQL supplies it.
+
+            With `pg_stat_monitor`, which keeps at most 1023 bytes of a plan, the fingerprint covers the first nodes of the plan, up to 512 bytes of it without values, where partitions scanned alike count once. When a scan falls outside this prefix, the fingerprint compares references to its input separately in each predicate. A change further down a long plan does not count, and values or partitions that push those nodes out of the 1023 bytes give the plan another fingerprint.
+
+            Events of all postgres jobs of the Agent go to one journal in the Agent's log directory, under `postgres/plan-history`. Journal maintenance removes archived files once their newest event is 90 days old. The shared 1 GiB size limit can remove files sooner. Once Plan History is visible, you can read retained events even after all PostgreSQL jobs stop.
+          parameters: []
+          returns:
+            description: |
+              One row per event, newest first. Filter by job, database, user, query ID, event, source and fingerprint; the histogram counts events by kind.
+            columns:
+              - name: MESSAGE
+                type: string
+                unit: ""
+                description: "The event in one line, for example `Recorded plan changed to Aggregate (fingerprint 3f1c…, was 9a2e…) for query ID -42 in database shop as app`."
+              - name: PGPLAN_EVENT
+                type: string
+                unit: ""
+                description: "`changed` when two successive nonempty captures from the same source each find one distinct plan and the plan changes. Other events, including daily confirmations, are `observed`."
+              - name: PGPLAN_JOB
+                type: string
+                unit: ""
+                description: "The postgres job that captured the plan."
+              - name: PGPLAN_DATABASE
+                type: string
+                unit: ""
+                description: "The statement's database."
+              - name: PGPLAN_USER
+                type: string
+                unit: ""
+                description: "The role the statistics record for the statement."
+              - name: PGPLAN_QUERYID
+                type: integer
+                unit: ""
+                description: "The statement's query ID, as in `pg_stat_statements` and the statement charts."
+              - name: PGPLAN_SOURCE
+                type: string
+                unit: ""
+                description: "`generic` for the estimated generic plan, `pg_stat_monitor` or `aurora` for a plan the server recorded."
+              - name: PGPLAN_FINGERPRINT
+                type: string
+                unit: ""
+                description: "The plan's fingerprint, 16 hexadecimal digits."
+              - name: PGPLAN_PREVIOUS_FINGERPRINT
+                type: string
+                unit: ""
+                description: "For a `changed` event, the fingerprint of the plan in use before."
+              - name: PGPLAN_ENGINE_PLAN_ID
+                type: string
+                unit: ""
+                description: "For a recorded plan, the server's plan ID of the plan in `PGPLAN_PLAN`, one of the plans with this fingerprint."
+              - name: PGPLAN_CALLS
+                type: integer
+                unit: "calls"
+                description: "For a recorded plan, the executions the server still counts for the plans with this fingerprint."
+              - name: PGPLAN_TOTAL_TIME
+                type: float
+                unit: "milliseconds"
+                description: "For a recorded plan, the execution time the server still counts for the plans with this fingerprint."
+              - name: PGPLAN_PLAN_TRUNCATED
+                type: string
+                unit: ""
+                description: "`true` when the plan text misses its end: `pg_stat_monitor` keeps at most 1023 bytes of a plan, and an event keeps at most 64 KiB."
+              - name: PGPLAN_PLAN
+                type: string
+                unit: ""
+                description: "The plan as text: a generic plan with each node's estimates, conditions and details, as psql prints it without the output lists; a recorded plan as the server recorded it."
+              - name: PGPLAN_STATEMENT
+                type: string
+                unit: ""
+                description: "The statement text, up to 16 KiB."
+          performance: |
+            Capture runs every five minutes, after the statement charts rank the statements:<br/>• One read of the statistics view, in one transaction, finds the charted statements with one query and reads the recorded plans with one more query for each statement that has them (on Aurora PostgreSQL, one `aurora_stat_plans` call each). The Agent receives a plan's text only the first time its plan ID appears<br/>• The job estimates plans for eligible charted statements listed without recorded plans, one at a time, on a connection of its own to the statement's database: up to `max_statements` (10 by default) planning connections per round<br/>• Capture never uses the metrics connection: it skips the round when the collector cannot spare another connection<br/>• If capture rules out a generic plan before connecting to the statement’s database, it checks for a server-recorded plan at the next ranking. A refusal from the planner delays the next check for a day. Other statement failures delay it for a growing number of rounds, up to a day<br/>• While a job runs, it logs each plan of a statement at most once per source in 24 hours
+          security: |
+            Plan history stores statement text and plans on the Agent's disk. The 90-day retention period runs from the newest event in each archived file, so older entries in the same file can remain longer.<br/>• Recorded plans hold the literal values of the execution the server captured; generic plan conditions and statement text hold the literal values the statement text does<br/>• The Function returns every postgres job's events, to anyone who can use Netdata Cloud Functions for this node<br/>• Capture is off by default; it follows `functions.query_plan.disabled` and `functions.query_plan.plan_all_statements`. Turning it off keeps the existing events until retention removes them
+          availability: |
+            With the PostgreSQL collector enabled, Plan History appears when `go.d.plugin` finds the journal at startup or during a check while a PostgreSQL job is running. If the journal first appears while no job is running, or the last job stops before that check, Plan History stays hidden until a PostgreSQL job runs again or the plugin restarts.<br/>• A job captures plans while `functions.query_plan.history` is on, `functions.query_plan.disabled` is off and `max_statements` is above 0<br/>• Capture needs PostgreSQL 12 or later and `pg_stat_statements` for the statement charts. On PostgreSQL 14 or later the installed `pg_stat_statements` view must expose `toplevel` (extension SQL version 1.9 or later). If the column is missing, run `ALTER EXTENSION pg_stat_statements UPDATE` in the DSN database<br/>• Capture lists statements from `pg_stat_monitor` when it is installed in the DSN database, otherwise from `pg_stat_statements`. The monitoring role needs `USAGE` on the selected extension's schema and view-level `SELECT` on its statistics view<br/>• An installed `pg_stat_monitor` must be version 2.4 or later for any capture. On PostgreSQL 13, `pg_stat_monitor` 2.3.2 prevents capture even when statement charts work<br/>• Recorded plans need server-side plan capture enabled in `pg_stat_monitor` or on Aurora PostgreSQL. Generic estimates for listed statements need read access to the planned tables
           require_cloud: true
     metrics:
       folding:

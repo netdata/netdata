@@ -13,6 +13,7 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/pipeline"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/redfish"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp"
 	snmptopology "github.com/netdata/netdata/go/plugins/plugin/go.d/collector/snmp_topology"
@@ -85,7 +86,8 @@ func TestRedfishRegistration(t *testing.T) {
 }
 
 func TestSNMPFamilyRegistrationUsesSharedDependencies(t *testing.T) {
-	registry, publisher := NewRegistry(t.TempDir())
+	registry, services := NewRegistry(t.TempDir())
+	publisher := services.SNMPPublisher
 	require.NotNil(t, publisher)
 	snmpCreator := requireCreator(t, registry, "snmp")
 	topologyCreator := requireCreator(t, registry, "snmp_topology")
@@ -206,4 +208,33 @@ func fieldPath(t *testing.T, obj any, names ...string) reflect.Value {
 		require.True(t, value.IsValid(), "field path %q not found", strings.Join(names, "."))
 	}
 	return value
+}
+
+func TestPostgresRegistrationUsesTheRegistryPlanHistory(t *testing.T) {
+	_, registered := collectorapi.DefaultRegistry["postgres"]
+	assert.False(t, registered, "postgres needs the plan history of a registry")
+
+	first, firstServices := NewRegistry(t.TempDir())
+	second, secondServices := NewRegistry(t.TempDir())
+	require.NotNil(t, firstServices.PlanHistory)
+	require.NotNil(t, secondServices.PlanHistory)
+	assert.NotSame(t, firstServices.PlanHistory, secondServices.PlanHistory)
+
+	for _, tc := range []struct {
+		registry collectorapi.Registry
+		history  *postgres.PlanHistory
+	}{
+		{registry: first, history: firstServices.PlanHistory},
+		{registry: second, history: secondServices.PlanHistory},
+	} {
+		creator := requireCreator(t, tc.registry, "postgres")
+		assert.NotNil(t, creator.SharedFunctions)
+		require.NotNil(t, creator.AgentFunctions)
+		require.Len(t, creator.AgentFunctions(), 1)
+		assert.Equal(t, "postgres:plan-history", creator.AgentFunctions()[0].FunctionName)
+
+		collr, ok := creator.CreateV2().(*postgres.Collector)
+		require.True(t, ok)
+		assert.Equal(t, reflect.ValueOf(tc.history).Pointer(), pointerField(t, collr, "planHistory"))
+	}
 }

@@ -52,6 +52,11 @@ pub enum DynCfgStatus {
     /// counted in its config tree summary, but no agent code assigns it
     /// today — only plugins report it.
     Incomplete,
+    /// The configuration is enabled but deliberately not running, because
+    /// another agent runs it (high availability collection). Not a failure:
+    /// the agent does not count it as degraded, and it never makes the
+    /// configuration user-disabled. Only plugins report it.
+    Standby,
 }
 
 impl DynCfgStatus {
@@ -66,6 +71,7 @@ impl DynCfgStatus {
             Self::Disabled => "disabled",
             Self::Orphan => "orphan",
             Self::Incomplete => "incomplete",
+            Self::Standby => "standby",
         }
     }
 }
@@ -99,6 +105,7 @@ mod tests {
         assert_eq!(DynCfgStatus::Disabled.name(), "disabled");
         assert_eq!(DynCfgStatus::Orphan.name(), "orphan");
         assert_eq!(DynCfgStatus::Incomplete.name(), "incomplete");
+        assert_eq!(DynCfgStatus::Standby.name(), "standby");
     }
 
     #[test]
@@ -106,6 +113,7 @@ mod tests {
         assert_eq!(format!("{}", DynCfgStatus::None), "none");
         assert_eq!(format!("{}", DynCfgStatus::Accepted), "accepted");
         assert_eq!(format!("{}", DynCfgStatus::Running), "running");
+        assert_eq!(format!("{}", DynCfgStatus::Standby), "standby");
     }
 
     #[test]

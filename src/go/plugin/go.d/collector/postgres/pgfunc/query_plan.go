@@ -5,8 +5,11 @@ package pgfunc
 import (
 	"context"
 	"fmt"
+	"slices"
+	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 const (
@@ -38,10 +41,10 @@ var _ funcapi.RawMethodHandler = (*funcQueryPlan)(nil)
 
 // funcQueryPlan handles the "query-plan" function: a recorded or the estimated generic plan of one statement.
 type funcQueryPlan struct {
-	router *router
+	router *Router
 }
 
-func newFuncQueryPlan(r *router) *funcQueryPlan {
+func newFuncQueryPlan(r *Router) *funcQueryPlan {
 	return &funcQueryPlan{
 		router: r,
 	}
@@ -85,91 +88,88 @@ func (f *funcQueryPlan) HandleRaw(ctx context.Context, req funcapi.RawMethodRequ
 		}
 	}
 
+	// The Functions controller runs the request under MethodTimeout; the timeout here names it in error messages.
 	timeout := f.router.cfg.queryPlanTimeout()
-	ctx, cancel := context.WithTimeout(ctx, timeout.value)
-	defer cancel()
-
-	selection, resp := f.readPlanSelection(ctx, timeout, req.Info, rowID, choice)
+	request, resp := f.resolveRequest(ctx, timeout, req.Info, rowID, choice)
 	if resp != nil {
 		return resp
 	}
 	switch {
 	case req.Info:
 		resp = &funcapi.FunctionResponse{Status: 200, Help: queryPlanHelp}
-	case selection.recorded != nil:
-		resp = recordedPlanResponse(selection)
+	case request.recorded != nil:
+		resp = recordedPlanResponse(request)
 	default:
-		resp = f.explain(ctx, timeout, selection)
+		resp = f.genericPlanResponse(ctx, timeout, request)
 		if resp.Status != 200 {
 			return resp
 		}
-		resp.Help += selection.noRecordedPlanNote()
+		resp.Help += request.noRecordedPlanNote()
 	}
-	resp.RequiredParams = selection.selector()
+	resp.RequiredParams = request.selector()
 	return resp
 }
 
-// readPlanSelection reads the server version, the statement selector and, for a data request, the requested
+// queryPlanRequest holds the ranked previews and, for a data request, the statement and the plan to show.
+type queryPlanRequest struct {
+	options           []funcapi.ParamOption
+	statement         *viewStatement
+	sharedMetricsConn bool
+
+	recorder planRecorder
+	choice   string                // the plan selector value
+	plans    []recordedPlanSummary // the statement's recorded plans
+	recorded *recordedPlanSummary  // the recorded plan to show; nil to explain the statement
+}
+
+// resolveRequest reads the server version, the statement selector and, for a data request, the requested
 // statement and its recorded plans. It releases its connection before returning, so a plan request holds one
 // connection at a time.
-func (f *funcQueryPlan) readPlanSelection(
+func (f *funcQueryPlan) resolveRequest(
 	ctx context.Context,
 	timeout functionTimeout,
 	info bool,
 	rowID string,
 	choice string,
-) (*planSelection, *funcapi.FunctionResponse) {
-	read, resp := f.router.beginStatsRead(ctx, timeout)
+) (*queryPlanRequest, *funcapi.FunctionResponse) {
+	conn, sharedMetricsConn, resp := f.router.conn(ctx, timeout)
 	if resp != nil {
 		return nil, resp
 	}
-	defer read.close()
-
-	var version int
-	var encoding string
-	err := read.tx.QueryRowContext(ctx, `SELECT current_setting('server_version_num'), current_setting('server_encoding')`).Scan(&version, &encoding)
-	if err != nil {
-		return nil, timeout.queryError(ctx, err, "failed to read the listing server version and encoding")
-	}
-	if resp := unsupportedPlanVersion(version); resp != nil {
-		return nil, resp
-	}
-
-	if encoding == "SQL_ASCII" {
-		return nil, funcapi.UnavailableResponse("Query Plan requires a listing database with a declared character encoding. The listing database uses SQL_ASCII.")
-	}
-	source, resp := f.openStatementSource(ctx, read.tx, timeout, version)
+	reader, resp := f.router.openStatsViewReader(ctx, conn, sharedMetricsConn, timeout, groupByRowID)
 	if resp != nil {
 		return nil, resp
 	}
-	listed, err := source.rankedStatements(ctx, f.router.cfg.topQueriesLimit())
+	defer reader.close()
+
+	listed, err := reader.rankedStatements(ctx, f.router.cfg.topQueriesLimit())
 	if err != nil {
-		return nil, source.readError(ctx, timeout, err, "failed to list statements")
+		return nil, reader.readError(ctx, err, "failed to list statements")
 	}
-	selection := &planSelection{
-		options:               make([]funcapi.ParamOption, len(listed)),
-		usedMetricsConnection: read.usingMetrics,
-		recordedSource:        source.recorded,
+	request := &queryPlanRequest{
+		options:           make([]funcapi.ParamOption, len(listed)),
+		sharedMetricsConn: reader.sharedMetricsConn,
+		recorder:          reader.recorded,
 	}
 	for i, stmt := range listed {
-		selection.options[i] = stmt.option(stmt.listingReason())
+		request.options[i] = stmt.option(stmt.refusalReason())
 	}
 	if info {
-		return selection, nil
+		return request, nil
 	}
-	filter := statementFilter{acceptRecorded: choice != planChoiceGeneric}
+	rule := selectionRule{acceptRecorded: choice != planChoiceGeneric}
 	if rowID != "" {
-		selection.statement, resp = source.requestedStatement(ctx, timeout, listed, rowID)
+		request.statement, resp = reader.requestedStatement(ctx, listed, rowID)
 	} else {
-		selection.statement, resp = source.firstEligibleStatement(ctx, timeout, listed, selection.options, filter)
+		request.statement, resp = reader.firstEligibleStatement(ctx, listed, request.options, rule)
 	}
 	if resp != nil {
 		return nil, resp
 	}
-	if resp := source.choosePlan(ctx, timeout, selection, choice, f.router.cfg.topQueriesLimit()); resp != nil {
+	if resp := reader.choosePlan(ctx, request, choice, f.router.cfg.topQueriesLimit()); resp != nil {
 		return nil, resp
 	}
-	return selection, nil
+	return request, nil
 }
 
 func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {
@@ -178,4 +178,56 @@ func unsupportedPlanVersion(version int) *funcapi.FunctionResponse {
 	}
 	return funcapi.UnavailableResponse(fmt.Sprintf(
 		"query plans need PostgreSQL 12 or later; this server runs PostgreSQL %d", version/10000))
+}
+
+// genericPlanResponse shows the statement's estimated generic plan.
+func (f *funcQueryPlan) genericPlanResponse(
+	ctx context.Context,
+	timeout functionTimeout,
+	request *queryPlanRequest,
+) *funcapi.FunctionResponse {
+	stmt := request.statement
+	generic, resp := f.router.planGeneric(ctx, timeout, stmt, request.sharedMetricsConn)
+	if resp != nil {
+		return resp
+	}
+	return planTableResponse(generic.help(stmt), generic.plan.Rows())
+}
+
+// help describes the plan: what it is, the statement, and what it was planned with.
+func (g *genericPlan) help(stmt *viewStatement) string {
+	version := g.startup.version
+	route := "EXPLAIN (GENERIC_PLAN)"
+	if version < pgVersion16 {
+		route = "PREPARE with plan_cache_mode = force_generic_plan"
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s For placeholders such as $1, PostgreSQL infers the type from the recorded SQL. "+
+		"A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index. "+
+		"Planned with %s on PostgreSQL %d.\n\n", genericPlanHelp, route, version/10000)
+	value := g.path.value
+	if value == "" {
+		value = "(empty)"
+	}
+	fmt.Fprintf(&b, "Database: %s. Recorded role: %s. Planning role: %s. search_path: %s. Source: %s. Effective schemas: %s.\n",
+		orUnknown(stmt.database), orUnknown(stmt.roleName), g.startup.planningRole, value, g.path.source, g.schemas)
+	b.WriteString("The search path uses current defaults. The statistics view omits application-session overrides. Row-level security and other planner settings follow the planning session.\n")
+
+	// The plan session sets plan_cache_mode and search_path itself; the route and the line above name them.
+	var settings []string
+	for key, value := range g.plan.Settings() {
+		if key != "plan_cache_mode" && key != "search_path" {
+			settings = append(settings, key+" = "+value)
+		}
+	}
+	if len(settings) > 0 {
+		slices.Sort(settings)
+		fmt.Fprintf(&b, "Planner settings that differ from their defaults: %s.\n", strings.Join(settings, ", "))
+	}
+	if stmt.squashedList {
+		b.WriteString("pg_stat_statements merged a list of constants into one placeholder, so this is the plan " +
+			"for a one-element list.\n")
+	}
+	fmt.Fprintf(&b, "\nStatement: %s", strmutil.TruncateText(stmt.text, maxQueryTextLength))
+	return b.String()
 }

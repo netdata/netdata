@@ -257,7 +257,7 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host) {
 
             RRDMETRIC *rm;
             dfe_start_read(ri->rrdmetrics, rm) {
-                rrdmetric_trigger_updates(rm, __FUNCTION__ );
+                rrdmetric_trigger_updates(rm);
                 loaded_metrics++;
                 metrics++;
             }
@@ -269,7 +269,7 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host) {
                 loaded_and_deleted_instances++;
             }
             else {
-                rrdinstance_trigger_updates(ri, __FUNCTION__);
+                rrdinstance_trigger_updates(ri);
                 loaded_instances++;
                 instances++;
             }
@@ -283,7 +283,7 @@ void rrdhost_load_rrdcontext_data(RRDHOST *host) {
             loaded_and_deleted_contexts++;
         }
         else {
-            rrdcontext_trigger_updates(rc, __FUNCTION__);
+            rrdcontext_trigger_updates(rc);
             rrdcontext_initial_processing_after_loading(rc);
             loaded_contexts++;
         }

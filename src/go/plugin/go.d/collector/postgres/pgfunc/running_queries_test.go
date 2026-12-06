@@ -3,11 +3,15 @@
 package pgfunc
 
 import (
+	"context"
+	"database/sql/driver"
 	"strings"
 	"testing"
 
+	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestRunningQueriesColumns_HasRequiredColumns(t *testing.T) {
@@ -32,7 +36,7 @@ func TestRunningQueriesColumns_HasValidMetadata(t *testing.T) {
 		assert.NotEmpty(t, col.Name, "column must have Name")
 		assert.NotEmpty(t, col.Tooltip, "column %s must have Tooltip", col.Name)
 		assert.NotEqual(t, funcapi.FieldTypeNone, col.Type, "column %s must have Type", col.Name)
-		assert.NotEmpty(t, col.DBColumn, "column %s must have DBColumn", col.Name)
+		assert.NotEmpty(t, col.sqlExpr, "column %s must have sqlExpr", col.Name)
 
 		if col.Type == funcapi.FieldTypeDuration {
 			assert.NotEmpty(t, col.Units, "duration column %s must have Units", col.Name)
@@ -49,6 +53,8 @@ func TestRunningQueriesColumns_HasDefaultSort(t *testing.T) {
 	for _, col := range runningQueriesColumns {
 		if col.defaultSort {
 			defaultSortCol = col.Name
+			assert.Zero(t, col.minVersion, "the default sort column exists on every server version")
+			assert.True(t, col.sortOpt, "the default sort column is a sort option")
 			break
 		}
 	}
@@ -100,8 +106,7 @@ func TestRunningQueriesColumnsForVersion(t *testing.T) {
 	}
 }
 
-func TestFuncRunningQueries_resolveSortColumn(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestResolveSortColumn_RunningQueries(t *testing.T) {
 	cols := runningQueriesColumnsForVersion(pgVersion14)
 
 	tests := map[string]struct {
@@ -136,17 +141,16 @@ func TestFuncRunningQueries_resolveSortColumn(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			result := f.resolveSortColumn(tc.input, cols)
+			result := resolveSortColumn(tc.input, cols).Name
 			assert.Equal(t, tc.expected, result)
 		})
 	}
 }
 
-func TestFuncRunningQueries_buildQuery(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestRunningQueriesSQL(t *testing.T) {
 	cols := runningQueriesColumnsForVersion(pgVersion14)
 
-	query := f.buildQuery(cols, "durationMs")
+	query := runningQueriesSQL(cols, resolveSortColumn("durationMs", cols))
 
 	assert.Contains(t, query, "pg_stat_activity")
 	assert.Contains(t, query, "WHERE state = 'active'")
@@ -158,22 +162,20 @@ func TestFuncRunningQueries_buildQuery(t *testing.T) {
 	assert.Contains(t, query, "EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - query_start)) * 1000")
 }
 
-func TestFuncRunningQueries_buildQuery_SortByQueryStart(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestRunningQueriesSQL_SortByQueryStart(t *testing.T) {
 	cols := runningQueriesColumnsForVersion(pgVersion14)
 
-	query := f.buildQuery(cols, "queryStart")
+	query := runningQueriesSQL(cols, resolveSortColumn("queryStart", cols))
 
 	// Should use query_start for ORDER BY
 	assert.True(t, strings.Contains(query, "ORDER BY query_start DESC"),
 		"expected ORDER BY query_start DESC in query")
 }
 
-func TestFuncRunningQueries_buildSelectClause(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestRunningQueriesSelectClause(t *testing.T) {
 	cols := runningQueriesColumnsForVersion(pgVersion14)
 
-	selectClause := f.buildSelectClause(cols)
+	selectClause := runningQueriesSelectClause(cols)
 
 	// Should contain key DB columns
 	assert.Contains(t, selectClause, "EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - query_start)) * 1000")
@@ -184,8 +186,7 @@ func TestFuncRunningQueries_buildSelectClause(t *testing.T) {
 	assert.Contains(t, selectClause, "query_id::text") // PG14+
 }
 
-func TestFuncRunningQueries_formatValue(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestFormatRunningQueriesValue(t *testing.T) {
 
 	tests := map[string]struct {
 		value    any
@@ -231,32 +232,30 @@ func TestFuncRunningQueries_formatValue(t *testing.T) {
 
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
-			result := f.formatValue(tc.value, tc.col)
+			result := formatRunningQueriesValue(tc.value, tc.col)
 			assert.Equal(t, tc.expected, result)
 		})
 	}
 }
 
-func TestFuncRunningQueries_formatValue_QueryTruncation(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestFormatRunningQueriesValue_QueryTruncation(t *testing.T) {
 
-	// Create a string longer than runningQueriesMaxTextLength (4096)
+	// Create a string longer than maxQueryTextLength (4096)
 	longQuery := strings.Repeat("SELECT * FROM very_long_table_name WHERE id = 1; ", 200)
-	assert.Greater(t, len(longQuery), runningQueriesMaxTextLength)
+	assert.Greater(t, len(longQuery), maxQueryTextLength)
 
 	col := runningQueriesColumn{
 		ColumnMeta: funcapi.ColumnMeta{Name: "query", Type: funcapi.FieldTypeString},
 	}
 
-	result := f.formatValue(longQuery, col)
+	result := formatRunningQueriesValue(longQuery, col)
 	resultStr := result.(string)
 
-	assert.LessOrEqual(t, len(resultStr), runningQueriesMaxTextLength+50, // Allow some buffer for truncation marker
+	assert.LessOrEqual(t, len(resultStr), maxQueryTextLength+50, // Allow some buffer for truncation marker
 		"query text should be truncated")
 }
 
-func TestFuncRunningQueries_formatValue_NonQueryStringNotTruncated(t *testing.T) {
-	f := &funcRunningQueries{}
+func TestFormatRunningQueriesValue_NonQueryStringNotTruncated(t *testing.T) {
 
 	// Long string but NOT the query column
 	longValue := strings.Repeat("a", 5000)
@@ -265,10 +264,57 @@ func TestFuncRunningQueries_formatValue_NonQueryStringNotTruncated(t *testing.T)
 		ColumnMeta: funcapi.ColumnMeta{Name: "datname", Type: funcapi.FieldTypeString},
 	}
 
-	result := f.formatValue(longValue, col)
+	result := formatRunningQueriesValue(longValue, col)
 	resultStr := result.(string)
 
 	assert.Equal(t, len(longValue), len(resultStr), "non-query string columns should not be truncated")
+}
+
+func TestFuncRunningQueries_Handle(t *testing.T) {
+	r, mock := newMockRouter(t)
+	cols := runningQueriesColumnsForVersion(pgVersion14)
+	names := make([]string, len(cols))
+	values := make([]driver.Value, len(cols))
+	for i, col := range cols {
+		names[i] = col.Name
+		switch col.Name {
+		case "durationMs":
+			values[i] = 1.5
+		case "pid":
+			values[i] = int64(4242)
+		case "query":
+			values[i] = "SELECT 1"
+		default:
+			values[i] = nil
+		}
+	}
+
+	// The server version is read once per job.
+	mock.ExpectQuery(`SHOW server_version_num`).WillReturnRows(sqlmock.NewRows([]string{"server_version_num"}).AddRow(pgVersion14))
+	mock.ExpectQuery(`FROM pg_stat_activity`).WillReturnRows(sqlmock.NewRows(names))
+	mock.ExpectQuery(`FROM pg_stat_activity`).WillReturnRows(sqlmock.NewRows(names).AddRow(values...))
+
+	params := funcapi.ResolveParams(Methods()[1].RequiredParams, nil)
+	empty := r.Handle(context.Background(), runningQueriesMethodID, params)
+	require.Equal(t, 200, empty.Status, empty.Message)
+	assert.Equal(t, "No active queries found.", empty.Message)
+	assert.Equal(t, "Currently executing queries from pg_stat_activity", empty.Help)
+	assert.Equal(t, [][]any{}, empty.Data)
+	assert.Equal(t, "durationMs", empty.DefaultSortColumn)
+	assert.Len(t, empty.Columns, len(cols))
+
+	resp := r.Handle(context.Background(), runningQueriesMethodID, params)
+	require.Equal(t, 200, resp.Status, resp.Message)
+	assert.Empty(t, resp.Message)
+	assert.Equal(t, runningQueriesFunctionConfig().Help, resp.Help)
+	assert.Equal(t, "durationMs", resp.DefaultSortColumn)
+	assert.Len(t, resp.Columns, len(cols))
+	data := resp.Data.([][]any)
+	require.Len(t, data, 1)
+	assert.Equal(t, 1.5, data[0][0])
+	assert.Equal(t, "SELECT 1", data[0][1])
+
+	require.NoError(t, mock.ExpectationsWereMet())
 }
 
 func TestRunningQueriesFunctionConfig(t *testing.T) {

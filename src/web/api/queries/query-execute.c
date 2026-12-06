@@ -7,16 +7,6 @@
 // helpers to find our way in RRDR
 
 ALWAYS_INLINE
-static RRDR_VALUE_FLAGS *UNUSED_FUNCTION(rrdr_line_options)(RRDR *r, long rrdr_line) {
-    return &r->o[ rrdr_line * r->d ];
-}
-
-ALWAYS_INLINE
-static NETDATA_DOUBLE *UNUSED_FUNCTION(rrdr_line_values)(RRDR *r, long rrdr_line) {
-    return &r->v[ rrdr_line * r->d ];
-}
-
-ALWAYS_INLINE
 static long rrdr_line_next(RRDR *r, long rrdr_line) {
     rrdr_line++;
 

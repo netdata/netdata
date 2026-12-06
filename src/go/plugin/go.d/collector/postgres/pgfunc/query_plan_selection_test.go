@@ -3,6 +3,8 @@
 package pgfunc
 
 import (
+	"context"
+	"database/sql"
 	"fmt"
 	"strings"
 	"testing"
@@ -238,7 +240,7 @@ func TestFuncQueryPlan_InvalidSelectionBeforeListing(t *testing.T) {
 	for name, req := range tests {
 		t.Run(name, func(t *testing.T) {
 			db := &planConnectionAttempts{}
-			r := newRouter(db, Config{})
+			r := NewRouter(db, Config{})
 			req.Method = queryPlanMethodID
 			resp := r.HandleRaw(t.Context(), req)
 			assert.Equal(t, 400, resp.Status, resp.Message)
@@ -488,4 +490,19 @@ func TestFuncQueryPlan_AutomaticSelectionLargeRow(t *testing.T) {
 			assert.Empty(t, pt.databases)
 		})
 	}
+}
+
+type planConnectionAttempts struct {
+	testDeps
+	listing, target int
+}
+
+func (d *planConnectionAttempts) Conn(context.Context) (*sql.Conn, bool, error) {
+	d.listing++
+	return nil, false, ErrNotReady
+}
+
+func (d *planConnectionAttempts) ConnectDatabase(context.Context, string) (PlanConn, error) {
+	d.target++
+	return nil, ErrNotReady
 }

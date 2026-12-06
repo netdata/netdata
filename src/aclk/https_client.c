@@ -1141,14 +1141,6 @@ void https_req_response_free(https_req_response_t *res) {
     freez(res->payload);
 }
 
-static inline char *UNUSED_FUNCTION(min_non_null)(char *a, char *b) {
-    if (!a)
-        return b;
-    if (!b)
-        return a;
-    return (a < b ? a : b);
-}
-
 #define URI_PROTO_SEPARATOR "://"
 #define URL_PARSER_LOG_PREFIX "ACLK: url_parser "
 

@@ -18,8 +18,6 @@ const (
 	// A selected table also stays against tables below this many rows per second, so a trickle of rows does not
 	// rotate the idle tail of a selection.
 	relationIdleRowsPerSecond = 1.0
-	// Repeated per-database query failures are logged at most once per window.
-	queryWarningEvery = 5 * time.Minute
 )
 
 // OIDs belong to a connection's database. Public chart identities still use names.
@@ -54,32 +52,25 @@ func (c *Collector) relationsFor(db *sql.DB) *databaseRelations {
 	return c.relations[db]
 }
 
-// forEachDatabase passes an empty name for the DSN database.
-func (c *Collector) forEachDatabase(fn func(name string, db *sql.DB)) {
-	fn("", c.db)
-	for name, conn := range c.dbConns {
-		if conn.db != nil {
-			fn(name, conn.db)
-		}
+// selectionArgs returns the argument that limits a table or index query on db to its selected relations, or none when
+// that surface is unlimited. skip reports a limited surface with nothing selected yet: the query need not run.
+func (c *Collector) selectionArgs(db *sql.DB, indexes bool) (args []any, skip bool) {
+	limit := c.MaxDBTables
+	if indexes {
+		limit = c.MaxDBIndexes
 	}
-}
-
-func (c *Collector) warnDatabaseQuery(operation, dbname string, err error) {
-	target := "the DSN database"
-	if dbname != "" {
-		target = "database '" + dbname + "'"
+	if limit <= 0 {
+		return nil, false
 	}
-	c.Limit("postgres:"+operation+":"+dbname, 1, queryWarningEvery).
-		Warningf("querying PostgreSQL %s in %s: %v", operation, target, err)
-}
-
-func (c *Collector) queryEachDatabase(operation string, query func(*sql.DB) error) error {
-	c.forEachDatabase(func(name string, db *sql.DB) {
-		if err := query(db); err != nil {
-			c.warnDatabaseQuery(operation, name, err)
-		}
-	})
-	return nil
+	selection := &c.relationsFor(db).tables
+	if indexes {
+		selection = &c.relationsFor(db).indexes
+	}
+	ids := selection.oids()
+	if len(ids) == 0 {
+		return nil, true
+	}
+	return []any{ids}, false
 }
 
 func (c *Collector) refreshRelations(now time.Time) {
@@ -100,13 +91,14 @@ func (c *Collector) refreshRelations(now time.Time) {
 			if now.Before(s.retryAt) || s.warmed && now.Sub(s.observed) < relationRefreshEvery {
 				continue
 			}
-			rows, reset, err := c.queryRelationActivity(db, surface.indexes)
+			rows, reset, err := c.readRelationActivity(db, surface.indexes)
 			if err != nil {
 				s.retryAt = now.Add(relationRetryEvery)
 				c.warnDatabaseQuery(surface.operation, name, err)
 				continue
 			}
-			if !s.observed.IsZero() && s.reset != reset {
+			// Only table activity carries the database statistics reset time; a reset invalidates table derivatives.
+			if !surface.indexes && !s.observed.IsZero() && s.reset != reset {
 				for _, m := range c.mx.tables {
 					if m.owner == db {
 						m.sampled, m.ioSampled = false, false
@@ -122,7 +114,7 @@ func (c *Collector) refreshRelations(now time.Time) {
 // choose ranks tables by recent row activity, a rate that needs two observations, and indexes by size.
 // A selected object keeps its place unless another scores more than relationRetainFactor times higher;
 // a selected table also keeps it against tables below relationIdleRowsPerSecond.
-func (s *relationSelection) choose(rows map[uint32]relationActivity, reset string, now time.Time, limit int64, bySize bool) {
+func (s *relationSelection) choose(rows map[uint32]relationActivity, reset string, now time.Time, limit int64, indexes bool) {
 	type scored struct {
 		relationActivity
 		score    float64
@@ -132,7 +124,7 @@ func (s *relationSelection) choose(rows map[uint32]relationActivity, reset strin
 	seconds := now.Sub(s.observed).Seconds()
 	for oid, row := range rows {
 		item := scored{relationActivity: row}
-		if bySize {
+		if indexes {
 			item.score = float64(row.size)
 		} else {
 			item.score = s.activityRate(oid, row, reset, seconds)
@@ -140,7 +132,7 @@ func (s *relationSelection) choose(rows map[uint32]relationActivity, reset strin
 		if selected, ok := s.selected[oid]; ok && sameRelation(selected, row) {
 			item.retained = true
 			item.score *= relationRetainFactor
-			if !bySize {
+			if !indexes {
 				item.score = max(item.score, relationIdleRowsPerSecond)
 			}
 		}
@@ -164,7 +156,7 @@ func (s *relationSelection) choose(rows map[uint32]relationActivity, reset strin
 	})
 	selected := make(map[uint32]relationActivity)
 	// A first observation cannot establish recent activity in an oversized database.
-	s.warmed = bySize || !s.observed.IsZero() || int64(len(rows)) <= limit
+	s.warmed = indexes || !s.observed.IsZero() || int64(len(rows)) <= limit
 	if s.warmed {
 		for i, row := range ranked {
 			if int64(i) >= limit {
@@ -174,7 +166,7 @@ func (s *relationSelection) choose(rows map[uint32]relationActivity, reset strin
 		}
 	}
 	s.previous = nil
-	if !bySize {
+	if !indexes {
 		s.previous = rows
 	}
 	s.selected, s.reset, s.observed = selected, reset, now
@@ -209,11 +201,11 @@ func (s *relationSelection) oids() []uint32 {
 	return ids
 }
 
-func (c *Collector) queryRelationActivity(db *sql.DB, indexes bool) (map[uint32]relationActivity, string, error) {
+func (c *Collector) readRelationActivity(db *sql.DB, indexes bool) (map[uint32]relationActivity, string, error) {
 	rows := make(map[uint32]relationActivity)
 	var row relationActivity
 	var reset string
-	err := c.doDBQuery(db, queryRelationActivity(indexes), func(column, value string, end bool) {
+	err := c.queryRowsIn(db, queryRelationActivity(indexes), func(column, value string, end bool) {
 		switch column {
 		case "datname":
 			row.database = value
@@ -276,7 +268,7 @@ func (c *Collector) retireUnselected(db *sql.DB, indexes bool) {
 	if indexes {
 		for key, m := range c.mx.indexes {
 			row, ok := r.indexes.selected[m.oid]
-			if m.owner == db && (!ok || removeSpaces(row.name) != m.name || row.schema != m.schema || row.table != m.table) {
+			if m.owner == db && (!ok || chartSafeName(row.name) != m.name || row.schema != m.schema || row.table != m.table) {
 				delete(c.mx.indexes, key)
 			}
 		}

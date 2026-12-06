@@ -3,7 +3,6 @@
 package pgfunc
 
 import (
-	"fmt"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -28,6 +27,9 @@ type QueryPlanConfig struct {
 	// checks in planRoleDecisionSQL. PostgreSQL may call database functions while planning.
 	PlanAllStatements bool             `yaml:"plan_all_statements" json:"plan_all_statements"`
 	Timeout           confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
+	// History captures the plans of the charted statements after each ranking and writes plan history events.
+	// It follows Disabled, PlanAllStatements and Timeout.
+	History bool `yaml:"history" json:"history"`
 }
 
 // Config is the job configuration the Functions use.
@@ -39,36 +41,25 @@ type Config struct {
 
 const defaultTopQueriesLimit = 500
 
-// functionTimeout bounds one Function request and names the option that sets it.
-type functionTimeout struct {
-	option string
-	value  time.Duration
-}
-
-// String says what the timeout is and which option sets it.
-func (t functionTimeout) String() string {
-	return fmt.Sprintf("the Function timeout is %s (%s)", t.value, t.option)
-}
-
 func (c Config) topQueriesTimeout() functionTimeout {
 	if c.Functions.TopQueries.Timeout == 0 {
-		return c.runningQueriesTimeout()
+		return c.jobTimeout()
 	}
-	return functionTimeout{option: "functions.top_queries.timeout", value: c.Functions.TopQueries.Timeout.Duration()}
+	return functionTimeout{option: "functions.top_queries.timeout", duration: c.Functions.TopQueries.Timeout.Duration()}
 }
 
 func (c Config) queryPlanTimeout() functionTimeout {
 	if c.Functions.QueryPlan.Timeout == 0 {
-		return c.runningQueriesTimeout()
+		return c.jobTimeout()
 	}
 	return functionTimeout{
-		option: "functions.query_plan.timeout",
-		value:  c.Functions.QueryPlan.Timeout.Duration(),
+		option:   "functions.query_plan.timeout",
+		duration: c.Functions.QueryPlan.Timeout.Duration(),
 	}
 }
 
-func (c Config) runningQueriesTimeout() functionTimeout {
-	return functionTimeout{option: "timeout", value: c.Timeout}
+func (c Config) jobTimeout() functionTimeout {
+	return functionTimeout{option: "timeout", duration: c.Timeout}
 }
 
 func (c Config) topQueriesLimit() int {

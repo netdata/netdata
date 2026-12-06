@@ -364,7 +364,7 @@ void rrdcontext_dispatch_queued_contexts_to_hub(RRDHOST *host, usec_t now_ut) {
 
                         worker_is_busy(WORKER_JOB_CLEANUP_DELETE);
 
-                        rrdcontext_dequeue_from_post_processing(rc);
+                        rrdcontext_del_from_pp_queue(rc, false);
                         rrdcontext_delete_from_sql_unsafe(rc);
 
                         STRING *delete_id = string_dup(rc->id);

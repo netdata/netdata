@@ -17,8 +17,6 @@ struct rrdeng_cmd {
     enum rrdeng_opcode opcode;
     void *data;
     struct completion *completion;
-    enum storage_priority priority;
-    dequeue_callback_t dequeue_cb;
 
     struct {
         struct rrdeng_cmd *prev;
@@ -229,7 +227,7 @@ static inline void check_and_schedule_db_rotation(struct rrdengine_instance *ctx
     if (__atomic_load_n(&ctx->atomic.needs_indexing, __ATOMIC_RELAXED)) {
         if (ctx->datafiles.pending_index == false) {
             ctx->datafiles.pending_index = true;
-            rrdeng_enq_cmd(ctx, RRDENG_OPCODE_JOURNAL_INDEX, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+            rrdeng_enq_cmd(ctx, RRDENG_OPCODE_JOURNAL_INDEX, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
         }
     }
 
@@ -240,7 +238,7 @@ static inline void check_and_schedule_db_rotation(struct rrdengine_instance *ctx
 
     if(rrdeng_ctx_tier_cap_exceeded(ctx)) {
         ctx->datafiles.pending_rotate = true;
-        rrdeng_enq_cmd(ctx, RRDENG_OPCODE_DATABASE_ROTATE, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+        rrdeng_enq_cmd(ctx, RRDENG_OPCODE_DATABASE_ROTATE, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
     }
 }
 
@@ -535,33 +533,8 @@ static inline STORAGE_PRIORITY rrdeng_enq_cmd_map_opcode_to_priority(enum rrdeng
     return priority;
 }
 
-ALWAYS_INLINE void rrdeng_enqueue_epdl_cmd(struct rrdeng_cmd *cmd) {
-    epdl_cmd_queued(cmd->data, cmd);
-}
-
-ALWAYS_INLINE void rrdeng_dequeue_epdl_cmd(struct rrdeng_cmd *cmd) {
-    epdl_cmd_dequeued(cmd->data);
-}
-
-ALWAYS_INLINE void rrdeng_req_cmd(requeue_callback_t get_cmd_cb, void *data, STORAGE_PRIORITY priority) {
-    spinlock_lock(&rrdeng_main.cmd_queue.unsafe.spinlock);
-
-    struct rrdeng_cmd *cmd = get_cmd_cb(data);
-    if(cmd) {
-        priority = rrdeng_enq_cmd_map_opcode_to_priority(cmd->opcode, priority);
-
-        if (cmd->priority > priority) {
-            DOUBLE_LINKED_LIST_REMOVE_ITEM_UNSAFE(rrdeng_main.cmd_queue.unsafe.waiting_items_by_priority[cmd->priority], cmd, queue.prev, queue.next);
-            DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(rrdeng_main.cmd_queue.unsafe.waiting_items_by_priority[priority], cmd, queue.prev, queue.next);
-            cmd->priority = priority;
-        }
-    }
-
-    spinlock_unlock(&rrdeng_main.cmd_queue.unsafe.spinlock);
-}
-
 ALWAYS_INLINE void rrdeng_enq_cmd(struct rrdengine_instance *ctx, enum rrdeng_opcode opcode, void *data, struct completion *completion,
-               enum storage_priority priority, enqueue_callback_t enqueue_cb, dequeue_callback_t dequeue_cb) {
+               enum storage_priority priority) {
 
     priority = rrdeng_enq_cmd_map_opcode_to_priority(opcode, priority);
 
@@ -571,14 +544,10 @@ ALWAYS_INLINE void rrdeng_enq_cmd(struct rrdengine_instance *ctx, enum rrdeng_op
     cmd->opcode = opcode;
     cmd->data = data;
     cmd->completion = completion;
-    cmd->priority = priority;
-    cmd->dequeue_cb = dequeue_cb;
 
     spinlock_lock(&rrdeng_main.cmd_queue.unsafe.spinlock);
     DOUBLE_LINKED_LIST_APPEND_ITEM_UNSAFE(rrdeng_main.cmd_queue.unsafe.waiting_items_by_priority[priority], cmd, queue.prev, queue.next);
     rrdeng_main.cmd_queue.unsafe.waiting++;
-    if(enqueue_cb)
-        enqueue_cb(cmd);
     spinlock_unlock(&rrdeng_main.cmd_queue.unsafe.spinlock);
 
     rrdeng_async_wakeup();
@@ -595,7 +564,6 @@ static inline bool rrdeng_cmd_has_waiting_opcodes_in_lower_priorities(STORAGE_PR
 #define opcode_empty (struct rrdeng_cmd) {      \
     .ctx = NULL,                                \
     .opcode = RRDENG_OPCODE_NOOP,               \
-    .priority = STORAGE_PRIORITY_BEST_EFFORT,   \
     .completion = NULL,                         \
     .data = NULL,                               \
 }
@@ -638,11 +606,6 @@ static inline struct rrdeng_cmd rrdeng_deq_cmd(bool from_worker) {
             rrdeng_main.cmd_queue.unsafe.waiting--;
             break;
         }
-    }
-
-    if(cmd && cmd->dequeue_cb) {
-        cmd->dequeue_cb(cmd);
-        cmd->dequeue_cb = NULL;
     }
 
     spinlock_unlock(&rrdeng_main.cmd_queue.unsafe.spinlock);
@@ -1847,7 +1810,7 @@ static void *flush_all_hot_and_dirty_pages_of_section_tp_worker(struct rrdengine
     pgc_flush_all_hot_and_dirty_pages(main_cache, (Word_t)ctx);
 
     for(size_t i = 0; i < pgc_max_flushers() ; i++)
-        rrdeng_enq_cmd(NULL, RRDENG_OPCODE_FLUSH_MAIN, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+        rrdeng_enq_cmd(NULL, RRDENG_OPCODE_FLUSH_MAIN, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
 
     return data;
 }
@@ -1861,7 +1824,7 @@ static void *flush_dirty_pages_of_section_tp_worker(struct rrdengine_instance *c
     pgc_flush_dirty_pages(main_cache, (Word_t)ctx);
 
     for(size_t i = 0; i < pgc_max_flushers() ; i++)
-        rrdeng_enq_cmd(NULL, RRDENG_OPCODE_FLUSH_MAIN, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+        rrdeng_enq_cmd(NULL, RRDENG_OPCODE_FLUSH_MAIN, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
 
     return data;
 }
@@ -2020,7 +1983,7 @@ static void *populate_mrg_tp_worker(
         local_mlt->total = &total;
         local_mlt->populated_datafiles = &populated_datafiles;
         __atomic_add_fetch(local_mlt->total, 1, __ATOMIC_RELAXED);
-        rrdeng_enq_cmd(ctx, RRDENG_OPCODE_MRG_LOAD, local_mlt, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+        rrdeng_enq_cmd(ctx, RRDENG_OPCODE_MRG_LOAD, local_mlt, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
         {
             nd_log_limit_static_thread_var(erl, 10, 0);
             size_t completed = __atomic_load_n(&populated_datafiles, __ATOMIC_RELAXED);
@@ -2190,8 +2153,7 @@ static void *extent_read_tp_worker(struct rrdengine_instance *ctx __maybe_unused
 }
 
 static NOT_INLINE_HOT void epdl_populate_pages_asynchronously(struct rrdengine_instance *ctx, EPDL *epdl, STORAGE_PRIORITY priority) {
-    rrdeng_enq_cmd(ctx, RRDENG_OPCODE_EXTENT_READ, epdl, NULL, priority,
-                   rrdeng_enqueue_epdl_cmd, rrdeng_dequeue_epdl_cmd);
+    rrdeng_enq_cmd(ctx, RRDENG_OPCODE_EXTENT_READ, epdl, NULL, priority);
 }
 
 NOT_INLINE_HOT void pdc_route_asynchronously(struct rrdengine_instance *ctx, struct page_details_control *pdc) {
@@ -2575,8 +2537,8 @@ static void timer_per_sec_cb(uv_timer_t *handle __maybe_unused)
     worker_set_metric(RRDENG_WORKS_DISPATCHED, (NETDATA_DOUBLE)__atomic_load_n(&rrdeng_main.work_cmd.atomics.dispatched, __ATOMIC_RELAXED));
     worker_set_metric(RRDENG_WORKS_EXECUTING, (NETDATA_DOUBLE)__atomic_load_n(&rrdeng_main.work_cmd.atomics.executing, __ATOMIC_RELAXED));
 
-    rrdeng_enq_cmd(NULL, RRDENG_OPCODE_FLUSH_MAIN, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
-    rrdeng_enq_cmd(NULL, RRDENG_OPCODE_CLEANUP, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+    rrdeng_enq_cmd(NULL, RRDENG_OPCODE_FLUSH_MAIN, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
+    rrdeng_enq_cmd(NULL, RRDENG_OPCODE_CLEANUP, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
 
     worker_is_idle();
 }
@@ -3055,7 +3017,7 @@ void dbengine_event_loop(void* arg) {
 
 bool dbengine_shutdown(void)
 {
-    rrdeng_enq_cmd(NULL, RRDENG_OPCODE_SHUTDOWN_EVLOOP, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE, NULL, NULL);
+    rrdeng_enq_cmd(NULL, RRDENG_OPCODE_SHUTDOWN_EVLOOP, NULL, NULL, STORAGE_PRIORITY_INTERNAL_DBENGINE);
 
     int rc = nd_thread_join(rrdeng_main.thread);
     if (rc) {

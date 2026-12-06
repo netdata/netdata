@@ -303,30 +303,6 @@ static void get_iokit_string_property(io_registry_entry_t entry, CFStringRef key
     }
 }
 
-// Get a string property from an IOKit registry entry's parent safely
-static void get_parent_iokit_string_property(io_registry_entry_t entry, CFStringRef key,
-                                             char *buffer, size_t buffer_size,
-                                             const io_name_t plane) {
-    // Initialize buffer to empty
-    if (!buffer || buffer_size == 0 || !entry || !key || !plane) {
-        if (buffer && buffer_size > 0)
-            buffer[0] = '\0';
-
-        return;
-    }
-
-    buffer[0] = '\0';
-
-    io_registry_entry_t parent;
-
-    // Get parent entry
-    kern_return_t result = IORegistryEntryGetParentEntry(entry, plane, &parent);
-    if (result == KERN_SUCCESS) {
-        get_iokit_string_property(parent, key, buffer, buffer_size);
-        IOObjectRelease(parent); // Always release the IO object
-    }
-}
-
 static bool macos_copy_known_model_name(const char *model_id, char *dst, size_t dst_size) {
     if (!model_id || !*model_id || !dst || !dst_size)
         return false;

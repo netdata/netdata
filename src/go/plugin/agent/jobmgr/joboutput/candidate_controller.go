@@ -165,11 +165,16 @@ type candidateOutcome struct {
 	Block candidateBlockPolicy
 	// AdmitWaiting preserves the source-specific dependency/vnode acceptance boundary.
 	AdmitWaiting bool
+	// OwnershipWait marks a wait for collection ownership: the job is
+	// published as standby while it waits.
+	OwnershipWait bool
 	// Retry is supplied only for an eligible automatic retry.
 	Retry      candidateRetryPolicy
 	AfterReady bool
 	// Listed supplies source-specific failed-stock removal policy.
 	Listed bool
+	// Ownership is what the outcome's build resolved about sharing.
+	Ownership ownershipResolution
 }
 
 type candidateEntry struct {
@@ -213,6 +218,9 @@ type candidateRecord struct {
 	Enablement       candidateEnablement
 	Scope            candidateScope
 	Phase            candidatePhase
+	// OwnershipWait tells, in the waiting phase, that the wait is for
+	// collection ownership. A preflight that suspends the activation keeps it.
+	OwnershipWait    bool
 	SearchClosed     bool
 	Entries          map[candidateKey]*candidateEntry
 	Pass             []candidateKey
@@ -235,6 +243,9 @@ type candidateRecord struct {
 	sourceAdmissions map[string]candidateSourceAdmission
 	sourceChanges    map[string]candidateSourceAdmission
 	sourcesOwned     bool
+	// claim is the record's claim on its ownership unit, written only by
+	// prepareOwnershipClaim. The gate registration follows it.
+	claim *OwnershipClaim
 }
 
 type candidateDecision struct {
@@ -261,6 +272,8 @@ type candidateDelta struct {
 	before   *candidateRecord
 	after    *candidateRecord
 	Decision candidateDecision
+	// resolution is what the outcome's build resolved about sharing.
+	resolution ownershipResolution
 }
 
 // Finalize the effect from the prepared state, so revocation cannot leave an old
@@ -388,6 +401,16 @@ func (c *candidateController) view(name string) *candidateView {
 		v.Proposal = cloneCandidateWork(r.Proposal)
 	}
 	return v
+}
+
+// ownershipWait reports whether the job's committed record waits for
+// collection ownership. Status publication calls it for every accepted
+// frame, so it copies nothing.
+func (c *candidateController) ownershipWait(name string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r := c.records[name]
+	return r != nil && !c.closed && r.Phase == candidateWaitingPhase && r.OwnershipWait
 }
 
 func (c *candidateController) valid(name string, token candidateWorkToken) bool {
@@ -1104,6 +1127,7 @@ func (c *candidateController) prepareOutcome(name string, token candidateWorkTok
 		d.Decision.Ignored = true
 		return d, nil
 	}
+	d.resolution = outcome.Ownership
 	tentative := r.Proposal != nil && r.Proposal.Token == token
 	previousBinding := r.Binding
 	work := r.Active
@@ -1138,7 +1162,7 @@ func (c *candidateController) prepareOutcome(name string, token candidateWorkTok
 	}
 	if outcome.Kind == candidateWaiting && !outcome.AdmitWaiting {
 		if !tentative {
-			r.Phase = candidateWaitingPhase
+			r.Phase, r.OwnershipWait = candidateWaitingPhase, outcome.OwnershipWait
 		}
 		return d, nil
 	}
@@ -1181,7 +1205,7 @@ func (c *candidateController) prepareOutcome(name string, token candidateWorkTok
 		if err := c.admitOutcome(d, e.Key, dyncfg.StatusAccepted, true, tentative); err != nil {
 			return nil, err
 		}
-		r.Phase = candidateWaitingPhase
+		r.Phase, r.OwnershipWait = candidateWaitingPhase, outcome.OwnershipWait
 		return d, nil
 	case candidateSourceRevoked, candidateAdmittedInvalid:
 		reason, listed := candidateManualSourceRevoked, outcome.Listed
@@ -1235,7 +1259,7 @@ func (c *candidateController) prepareOutcome(name string, token candidateWorkTok
 		r.Block = outcome.Block
 		r.Phase = candidateBlocked
 		if outcome.Block == candidateBlockAcceptedWait {
-			r.Phase = candidateWaitingPhase
+			r.Phase, r.OwnershipWait = candidateWaitingPhase, false
 		}
 		if outcome.Block == candidateBlockFailedRetry && outcome.Retry.cadence > 0 {
 			e.setRetry(outcome.Retry, now)

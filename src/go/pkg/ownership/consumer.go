@@ -45,9 +45,11 @@ type ConsumerConfig struct {
 	Name string
 	// OnChange, when set, is called from Run's goroutine, outside the
 	// consumer's lock, after the decision of job key may have changed. It
-	// carries no decision: a Set or Remove can race with the call, so the
-	// job reads its current decision with Decision, from the goroutine that
-	// calls Set. Set returns the decision a job starts with.
+	// carries no decision: a Set or Remove can race with the call. The read
+	// of Decision that starts or stops the job MUST be serialized with the
+	// job's Set and Remove calls (in the go.d job manager, the job's lane);
+	// a read from any other goroutine is only a hint. Set returns the
+	// decision a job starts with.
 	OnChange func(key string)
 	Log      *logger.Logger
 
@@ -146,7 +148,9 @@ func newConsumerID() (uint64, error) {
 
 // Set adds the job key holding unit u, or moves it to u, and returns its
 // decision. A unit that breaks the contract is not sent; its jobs collect
-// and an error is logged.
+// with the answer StatusInvalidUnit, which the caller reports with the
+// reason from Unit.Validate. Set writes no log: callers may hold their own
+// locks around it.
 func (c *Consumer) Set(key string, u Unit) Decision {
 	err := u.Validate()
 
@@ -169,7 +173,6 @@ func (c *Consumer) Set(key string, u Unit) Decision {
 
 	if err != nil {
 		job.invalid = true
-		c.log.Errorf("collection ownership: job %q collects without coordination: %v", key, err)
 		return Decision{Collect: true, Answer: StatusInvalidUnit}
 	}
 
@@ -482,7 +485,8 @@ func (c *Consumer) apply(items []protocol.OwnershipRequestItem, statuses []Statu
 		}
 		before := st.decision()
 		if msg := st.answered(statuses[i]); msg != "" {
-			logs = append(logs, func() { c.log.Errorf("collection ownership: unit %q: %s", key.id, msg) })
+			job := st.unit.jobLabel()
+			logs = append(logs, func() { c.log.Errorf("collection ownership: unit %q (job %q): %s", key.id, job, msg) })
 		}
 		if after := st.decision(); after != before {
 			changes = st.appendChanges(changes)
@@ -525,14 +529,14 @@ func (st *unitState) appendChanges(changes []string) []string {
 // nothing is left to send.
 func (c *Consumer) expire() (idle bool) {
 	var changes []string
-	var started []string
+	var started []Unit
 
 	c.mu.Lock()
 	now := c.now()
-	for key, st := range c.units {
+	for _, st := range c.units {
 		if st.answer == StatusNone && !st.collect && now.Sub(st.added) >= NoAnswerGrace {
 			st.collect = true
-			started = append(started, key.id)
+			started = append(started, st.unit)
 			changes = st.appendChanges(changes)
 		}
 	}
@@ -544,8 +548,9 @@ func (c *Consumer) expire() (idle bool) {
 	idle = len(c.units) == 0 && len(c.releases) == 0
 	c.mu.Unlock()
 
-	for _, id := range started {
-		c.log.Warningf("collection ownership: unit %q had no answer for %s; collecting", id, NoAnswerGrace)
+	for _, u := range started {
+		c.log.Warningf("collection ownership: unit %q (job %q) had no answer for %s; collecting",
+			u.ID, u.jobLabel(), NoAnswerGrace)
 	}
 	c.notify(changes)
 	return idle

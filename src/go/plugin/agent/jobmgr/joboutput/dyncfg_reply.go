@@ -287,7 +287,7 @@ func (dcjc *DynCfgJobController) rejectKeeping(
 		current,
 		permit,
 		rejectedResult(failure),
-		dcjc.configStatusCleanup(scope.ID, status),
+		dcjc.configRestatementCleanup(scope.ID, status),
 	)
 }
 
@@ -305,6 +305,6 @@ func (dcjc *DynCfgJobController) satisfy(
 		permit,
 		satisfiedResult(status),
 		afterApply,
-		dcjc.configStatusCleanup(scope.ID, status),
+		dcjc.configRestatementCleanup(scope.ID, status),
 	)
 }

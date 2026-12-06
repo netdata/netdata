@@ -15,6 +15,7 @@ import (
 	functionadapter "github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/functions"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/joboutput"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/ownershipgate"
 	secretadapter "github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/secrets"
 	secretconfig "github.com/netdata/netdata/go/plugins/plugin/agent/secrets"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -31,6 +32,10 @@ type runJobServices struct {
 	Defaults          confgroup.Registry        // per-module config defaults
 	Runtime           runtimecomp.Service       // runtime service dependency
 	InitialVnodes     map[string]*vnodes.Config // file-configured vnodes
+	Ownership         *ownershipgate.Gate       // high availability gate (optional)
+	// wrapOwnership decorates the run's gate; tests use it to check the
+	// gate against the job records.
+	wrapOwnership func(joboutput.OwnershipGate) joboutput.OwnershipGate
 }
 
 type runGenerationConfig struct {
@@ -261,6 +266,15 @@ func newRunGeneration(
 		return nil, err
 	}
 	functionJobs := functions.jobLifecycle()
+	var ownership joboutput.OwnershipGate
+	var ownershipRun *ownershipgate.Run
+	if config.Jobs.Ownership != nil {
+		ownershipRun = config.Jobs.Ownership.NewRun()
+		ownership = ownershipRun
+		if config.Jobs.wrapOwnership != nil {
+			ownership = config.Jobs.wrapOwnership(ownership)
+		}
+	}
 	jobs, err := joboutput.NewFactory(joboutput.FactoryConfig{
 		Epoch:           config.Generation,
 		PluginName:      config.Jobs.PluginName,
@@ -276,6 +290,7 @@ func newRunGeneration(
 		HandlerAttacher: functionJobs,
 		Scheduler:       scheduler,
 		Observer:        metrics,
+		Ownership:       ownership,
 	})
 	if err != nil {
 		return nil, err
@@ -299,6 +314,9 @@ func newRunGeneration(
 	}
 	if err := dynCfgBinding.bind(dynCfgJobs); err != nil {
 		return nil, err
+	}
+	if ownershipRun != nil {
+		ownershipRun.Bind(dynCfgJobs)
 	}
 	if dependencies != nil {
 		dependencies.SetActivationEnabled(dynCfgJobs.ActivationEnabled)

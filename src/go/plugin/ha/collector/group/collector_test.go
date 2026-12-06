@@ -65,22 +65,9 @@ func TestInitCheck(t *testing.T) {
 		modify    func(*Dependencies)
 		wantError bool
 	}{
-		"valid":                 {name: "pollers"},
-		"digits and separators": {name: "dc-1_a"},
-		"empty name":            {name: "", wantError: true},
-		"name with slash":       {name: "a/b", wantError: true},
-		// Distinct jobs must not share a state file on case-insensitive file systems.
-		"uppercase name":       {name: "Pollers", wantError: true},
-		"windows device name":  {name: "con", wantError: true},
-		"numbered device name": {name: "lpt1", wantError: true},
-		"name with leading dash": {
-			name:      "-pollers",
-			wantError: true,
-		},
-		"name too long": {
-			name:      "a234567890123456789012345678901234567890123456789012345678901234x",
-			wantError: true,
-		},
+		// The grammar itself is tested with ownership.ValidateGroupName.
+		"valid":        {name: "pollers"},
+		"invalid name": {name: "Pollers", wantError: true},
 		"no registry": {
 			name:      "pollers",
 			modify:    func(d *Dependencies) { d.Registry = nil },

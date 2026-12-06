@@ -1133,7 +1133,21 @@ func (psb *processSynchronizedBuffer) String() string {
 	return psb.buffer.String()
 }
 
-func (psb *processSynchronizedBuffer) waitContains(t *testing.T, want string) {
+// Len returns the length of the output written so far.
+func (psb *processSynchronizedBuffer) Len() int {
+	psb.mu.Lock()
+	defer psb.mu.Unlock()
+	return psb.buffer.Len()
+}
+
+// From returns the output written after offset.
+func (psb *processSynchronizedBuffer) From(offset int) string {
+	psb.mu.Lock()
+	defer psb.mu.Unlock()
+	return string(psb.buffer.Bytes()[offset:])
+}
+
+func (psb *processSynchronizedBuffer) waitContains(t testing.TB, want string) {
 	t.Helper()
 	timeout := time.NewTimer(3 * time.Second)
 	defer timeout.Stop()

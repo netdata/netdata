@@ -911,6 +911,16 @@ func (pjc *preparedJobCandidate) run(
 		workerResult <- stagedJobResult{err: err}
 		return nil
 	}
+	// An advisory ownership read keeps Init and Check off the target of a job
+	// whose member does not collect; installation reads again.
+	if unit, shared := candidate.OwnershipUnit(); shared && !factory.ownershipCollects(cloned.FullName(), unit) {
+		factory = nil
+		if cleanupErr := cleanupConstructed(context.Background(), candidate); cleanupErr != nil {
+			return joinRetainedCleanup(newOwnershipWait(cloned.FullName(), unit), cleanupErr)
+		}
+		workerResult <- stagedJobResult{err: newOwnershipWait(cloned.FullName(), unit)}
+		return nil
+	}
 	probeErr := probeConstructed(ctx, candidate, candidate.autoDetection)
 	if probeErr != nil {
 		captureJobConfigLifecycle(&candidate)
@@ -923,6 +933,7 @@ func (pjc *preparedJobCandidate) run(
 		var failure *autoDetectionFailure
 		if errors.As(probeErr, &failure) {
 			failure.jobConfigLifecycle = candidate.jobConfigSnapshot
+			failure.resolveOwnership(candidate)
 			workerResult <- stagedJobResult{failure: failure}
 			return nil
 		}
@@ -935,6 +946,7 @@ func (pjc *preparedJobCandidate) run(
 		failure := autoDetectionFailureFor(candidate, withJobConfigFailure(stageErr, "functions", ""))
 		captureJobConfigLifecycle(&candidate)
 		failure.jobConfigLifecycle = candidate.jobConfigSnapshot
+		failure.resolveOwnership(candidate)
 		cleanupErr := cleanupConstructed(context.Background(), candidate)
 		if lifecycle.OwnershipRetained(stageErr) || cleanupErr != nil {
 			return joinRetainedCleanup(stageErr, cleanupErr)

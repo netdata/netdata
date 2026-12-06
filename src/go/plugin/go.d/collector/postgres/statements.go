@@ -55,8 +55,8 @@ var statementFieldNames = [statementFieldCount]string{
 	"shared_hit", "shared_read", "temp_read", "temp_written",
 }
 
-// statementStats is the pg_stat_statements state of one job. It is separate from pgMetrics, which is reset every
-// cycle: snapshots, scores and the values of the last window live across cycles.
+// statementStats is the pg_stat_statements state of one job. It is separate from collectedMetrics, which is reset
+// every cycle: snapshots, scores and the values of the last window live across cycles.
 type statementStats struct {
 	source   *statementSource // nil until detected
 	detectAt time.Time        // next detection attempt while source is nil
@@ -102,7 +102,7 @@ func newStatementStats() statementStats {
 func (c *Collector) collectStatements(now time.Time) {
 	s := &c.stmts
 	// pg_has_role('pg_read_all_stats', ...) needs PostgreSQL 10.
-	if c.pgVersion < pgVersion10 {
+	if c.server.version < pgVersion10 {
 		return
 	}
 	if s.source == nil {
@@ -128,12 +128,11 @@ func (c *Collector) collectStatements(now time.Time) {
 	}
 
 	if err := c.readStatements(now, interval); err != nil {
+		c.warnStatements("reading pg_stat_statements", err)
 		if statementSourceGone(err) {
-			c.warnStatements("reading pg_stat_statements", err)
 			c.forgetStatements(now)
 			return
 		}
-		c.warnStatements("reading pg_stat_statements", err)
 		s.emptyValues()
 		// The first failure is retried at the next update interval, later ones at the read interval.
 		if s.failures++; s.failures > 1 {
@@ -156,10 +155,10 @@ func (c *Collector) forgetStatements(now time.Time) {
 
 var errStatementSnapshotChanged = errors.New("pg_stat_statements source, settings or visibility changed during the snapshot")
 
-// statementReadFacts pairs the installed column set with facts read using that set.
-func (c *Collector) statementReadFacts() (*statementSource, statementFacts, error) {
+// currentStatementSource pairs the installed column set with facts read using that set.
+func (c *Collector) currentStatementSource() (*statementSource, statementFacts, error) {
 	src := c.stmts.source
-	facts, err := c.doQueryStatementFacts(src)
+	facts, err := c.readStatementFacts(src)
 	if err != nil {
 		return nil, facts, err
 	}
@@ -170,30 +169,20 @@ func (c *Collector) statementReadFacts() (*statementSource, statementFacts, erro
 	if err != nil || src == nil {
 		return nil, facts, err
 	}
-	facts, err = c.doQueryStatementFacts(src)
+	facts, err = c.readStatementFacts(src)
 	if err == nil && src.statementSourceID != facts.statementSourceID {
 		err = errStatementSnapshotChanged
 	}
 	return src, facts, err
 }
 
-func (f statementFacts) sameVisibility(other statementFacts) bool {
-	return f.readAllStats == other.readAllStats && f.roleOID == other.roleOID
-}
-
-// Counters and reset metadata live in PostgreSQL shared memory. A SQL transaction alone cannot freeze both.
-func (f statementFacts) sameScan(other statementFacts) bool {
-	return f.statementSourceID == other.statementSourceID && f.deallocReset == other.deallocReset &&
-		f.sameVisibility(other) && f.track == other.track && f.trackPlanning == other.trackPlanning
-}
-
 // readStatementSnapshot fills scratch storage. Only a complete, comparable scan may advance the baseline or scores.
 func (c *Collector) readStatementSnapshot(src *statementSource, facts statementFacts) (int64, error) {
-	entries, err := c.doQueryStatements(src, facts, c.stmts.cur)
+	entries, err := c.readStatementEntries(src, facts, c.stmts.cur)
 	if err != nil {
 		return 0, err
 	}
-	after, err := c.doQueryStatementFacts(src)
+	after, err := c.readStatementFacts(src)
 	if err != nil {
 		return 0, err
 	}
@@ -205,7 +194,7 @@ func (c *Collector) readStatementSnapshot(src *statementSource, facts statementF
 
 func (c *Collector) readStatements(now time.Time, interval time.Duration) error {
 	s := &c.stmts
-	src, facts, err := c.statementReadFacts()
+	src, facts, err := c.currentStatementSource()
 	if err != nil {
 		return err
 	}
@@ -233,9 +222,7 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 	}
 	s.source = src
 	window := facts.now - s.facts.now
-	rebase := !s.baseline || facts.statementSourceID != s.facts.statementSourceID ||
-		!facts.sameVisibility(s.facts) || (!src.toplevel && facts.track != s.facts.track) ||
-		window <= 0 || window > statementMaxWindows*interval.Seconds()
+	rebase := s.needsRebase(src, facts, window, statementMaxWindows*interval.Seconds())
 	if rebase && s.baseline {
 		// Charts keep their place with a gap for the window that cannot be measured.
 		s.emptyValues()
@@ -303,6 +290,16 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 
 	s.finishSnapshot(facts)
 	return nil
+}
+
+// needsRebase reports whether a snapshot can only become the new baseline instead of measuring a window: there is no
+// baseline yet; the source, the server or the entries visible to the role changed; pg_stat_statements.track changed
+// while the source has no toplevel column to tell entries apart; or the window since the baseline is empty or longer
+// than maxWindow seconds.
+func (s *statementStats) needsRebase(src *statementSource, facts statementFacts, window, maxWindow float64) bool {
+	return !s.baseline || facts.statementSourceID != s.facts.statementSourceID ||
+		!facts.sameVisibility(s.facts) || (!src.toplevel && facts.track != s.facts.track) ||
+		window <= 0 || window > maxWindow
 }
 
 func (s *statementStats) finishSnapshot(facts statementFacts) {
@@ -433,7 +430,7 @@ func (c *Collector) rankStatements(now time.Time) {
 	var dbs, users map[uint32]string
 	if len(keys) > 0 {
 		var err error
-		if dbs, users, err = c.doQueryStatementNames(keys); err != nil {
+		if dbs, users, err = c.resolveStatementNames(keys); err != nil {
 			c.warnStatements("resolving statement database and user names", err)
 		}
 	}
@@ -463,4 +460,19 @@ func (c *Collector) rankStatements(now time.Time) {
 	s.selected = selected
 	clear(s.scores)
 	s.scoredAt, s.rankedAt = now, now
+	c.queueCapture(keys)
+}
+
+// statementKey identifies a top-level pg_stat_statements entry.
+type statementKey struct {
+	userid, dbid uint32
+	queryid      int64
+}
+
+// statementCounters are an entry's cumulative counters; times in milliseconds, I/O in blocks.
+type statementCounters struct {
+	calls, plans, rows                           int64
+	sharedHit, sharedRead, tempRead, tempWritten int64
+	execTime, planTime                           float64
+	since                                        float64 // stats_since (1.11+), Unix seconds
 }

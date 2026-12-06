@@ -162,7 +162,7 @@ void daemon_status_file_shutdown_step(const char *step, const char *step_timings
 void daemon_status_file_shutdown_timeout(const char *step, BUFFER *trace);
 
 void daemon_status_file_init(void);
-void daemon_status_file_register_fatal(const char *filename, const char *function, const char *message, const char *errno_str, const char *stack_trace, long line);
+void daemon_status_file_register_fatal(const char *filename, const char *function, const char *message, const char *errno_str, long line);
 
 const char *daemon_status_file_get_install_type(void);
 const char *daemon_status_file_get_architecture(void);

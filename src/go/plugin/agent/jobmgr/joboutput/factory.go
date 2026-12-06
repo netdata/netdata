@@ -75,6 +75,7 @@ type FactoryConfig struct {
 	HandlerAttacher JobHandlerAttacher                            // run-owned Function publication attachment
 	Scheduler       *Scheduler                                    // tick/registration scheduler
 	Observer        lifecycle.RuntimeObserver                     // runtime gauge sink
+	Ownership       OwnershipGate                                 // high availability gate; nil: every job collects
 }
 
 // Factory owns collector construction, validation, and transfer. It does not
@@ -157,6 +158,7 @@ func (fa factoryAttachment) attach(
 	attached.jobConfigIdentity = candidate.jobConfigIdentity
 	attached.jobConfigLifecycle = candidate.jobConfigLifecycle
 	attached.jobConfigSnapshot = candidate.jobConfigSnapshot
+	attached.ownershipUnit = candidate.ownershipUnit
 	if candidate.runtimeStage != nil || candidate.vnodeStage != nil {
 		attached.attachProjections = func() error {
 			var runtimeErr error
@@ -237,6 +239,9 @@ func (f *Factory) ValidateConfig(ctx context.Context, config confgroup.Config) e
 			fmt.Errorf("job output: function_only is set but module %q declares no Functions", config.Module()),
 		)
 	}
+	if err := checkOwnershipOption(config); err != nil {
+		return err
+	}
 	return f.config.ConfigModules.Validate(ctx, config)
 }
 
@@ -269,6 +274,10 @@ func (f *Factory) build(
 		return ConstructedJob{}, err
 	}
 	vnode, err := f.lookupVNode(config)
+	if err != nil {
+		return ConstructedJob{}, err
+	}
+	ownershipUnit, err := f.resolveOwnershipUnit(ctx, config, vnode)
 	if err != nil {
 		return ConstructedJob{}, err
 	}
@@ -347,6 +356,7 @@ func (f *Factory) build(
 		storeSnapshot:      storeSnapshot,
 		jobConfigIdentity:  jobConfigIdentity,
 		jobConfigLifecycle: jobConfigLifecycle,
+		ownershipUnit:      ownershipUnit,
 	}
 	if hasFunctions && f.config.HandlerStager == nil {
 		return constructed, errors.New("job output: function-bearing job has no handler lifecycle")

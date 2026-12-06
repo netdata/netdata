@@ -18,7 +18,7 @@ import (
 )
 
 func TestQueryPlanTargetRolesPostgreSQL(t *testing.T) {
-	cluster := openQueryPlanTestCluster(t, queryPlanTestDSNEnv)
+	cluster := openQueryPlanTestCluster(t, testDSNEnv)
 	ctx := context.Background()
 	dsn, admin, version := cluster.dsn, cluster.admin, cluster.version
 
@@ -54,17 +54,14 @@ func TestQueryPlanTargetRolesPostgreSQL(t *testing.T) {
 	} {
 		exec(t, stmt)
 	}
-	appDB := openTestDB(t, queryPlanTestRoleDSN(t, dsn, "", app, password), "")
+	appDB := openTestDB(t, testRoleDSN(t, dsn, "", app, password), "")
 	statement := "SELECT value FROM " + relation
 	var value int
 	require.NoError(t, appDB.QueryRowContext(ctx, statement).Scan(&value))
 	require.Equal(t, 7, value)
 
-	loginDSN := queryPlanTestRoleDSN(t, dsn, "", login, password)
-	c := New()
-	c.DSN = loginDSN
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(ctx) })
+	loginDSN := testRoleDSN(t, dsn, "", login, password)
+	c := newTestCollector(t, loginDSN)
 	require.NoError(t, c.Check(ctx))
 	var id string
 	for _, row := range functionRows(t, callTopQueries(t, c, "calls")) {
@@ -197,14 +194,12 @@ func TestQueryPlanTargetRolesPostgreSQL(t *testing.T) {
 				},
 				Timeout: collector.Timeout.Duration(),
 			})
-			raw, ok := router.(funcapi.RawMethodHandler)
-			require.True(t, ok)
-			info := raw.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Info: true})
+			info := router.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Info: true})
 			require.Equal(t, 200, info.Status, info.Message)
-			require.Len(t, info.RequiredParams, 1)
 			var selected *funcapi.ParamOption
-			for i := range info.RequiredParams[0].Options {
-				option := &info.RequiredParams[0].Options[i]
+			options := queryPlanStatementOptions(t, info)
+			for i := range options {
+				option := &options[i]
 				if option.ID == id {
 					selected = option
 					break
@@ -213,9 +208,9 @@ func TestQueryPlanTargetRolesPostgreSQL(t *testing.T) {
 			require.NotNil(t, selected, "the recorded statement is in the selector")
 			require.Equal(t, !tc.preview, selected.Disabled, selected.Name)
 			require.Zero(t, dials, "preview never connects to the target")
-			resp := raw.HandleRaw(
+			resp := router.HandleRaw(
 				ctx,
-				funcapi.RawMethodRequest{Method: "query-plan", Args: []string{"statement:" + id}},
+				funcapi.RawMethodRequest{Method: "query-plan", Args: []string{"statement:" + id, "plan:generic"}},
 			)
 			assert.Equal(t, 1, dials, "the explicit selection is checked on the target")
 			assert.Zero(t, statementCalls, "the target refusal precedes all statement-derived protocol calls")

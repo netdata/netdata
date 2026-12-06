@@ -63,8 +63,9 @@ flowchart LR
 2. The consumer sends the new unit at once and renews every unit every renew interval.
 3. Each answer is applied by the rules in [Answers And Consumer Actions](#answers-and-consumer-actions). When a job's
    decision may have changed, `OnChange(key)` tells the plugin. It carries no decision, because a `Set` or `Remove`
-   can race with it: the job reads `Consumer.Decision(key)` from the goroutine that calls `Set`, then starts or stops
-   its collection.
+   can race with it. The `Consumer.Decision(key)` read that starts or stops the job MUST be serialized with the job's
+   `Set` and `Remove` calls (in the go.d job manager, the job's lane, and the gate's lock for the reload sweep's
+   `Remove`); a read from any other goroutine is only a hint.
 4. The plugin reports what it actually collects with `SetCollecting`. The provider gets it as the `collecting` bit at
    the next renewal; a restarted provider can use it to keep ownership where it is. A job moved to another unit starts
    as not collecting.
@@ -122,7 +123,12 @@ with an empty group can therefore be answered for the first group that runs and 
   through the other.
 - Labels: `module` (1 to 64 bytes) and `job` (1 to 255 bytes) name the job for operators; `node_id` is the node the job
   reports into, all zero until known. Labels do not identify the unit; the last writer wins.
-- No field carries secrets or configuration values in clear: identifiers and labels are shown to operators.
+- Identifiers and labels are shown to operators and are not confidential. A consumer MUST NOT put a secret or
+  credential into them and does not copy a target address into them in clear. They hold names as written (plugin,
+  module, job, a manual unit name), node GUIDs and target hashes:
+  - a name is the operator's choice, so a job or unit named after a host shows that host;
+  - a hash derived from configuration (a target hash, a node GUID derived from a hostname) is unkeyed, so it keeps an
+    address out of view but confirms a guess of it.
 
 ## Answers And Consumer Actions
 

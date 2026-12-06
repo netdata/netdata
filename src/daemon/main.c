@@ -1284,7 +1284,7 @@ int netdata_main(int argc, char **argv) {
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("ssl");
 
-    netdata_conf_ssl();
+    netdata_ssl_initialize_openssl();
 
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("environment for plugins");
@@ -1556,13 +1556,6 @@ int netdata_main(int argc, char **argv) {
             }
         }
     }
-
-    // ----------------------------------------------------------------------------------------------------------------
-
-#ifdef HAVE_LIBDATACHANNEL
-    delta_startup_time("webrtc");
-    webrtc_initialize();
-#endif
 
     // ----------------------------------------------------------------------------------------------------------------
     delta_startup_time("mrg cleanup");

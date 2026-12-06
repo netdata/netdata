@@ -78,18 +78,18 @@ type manifestScenario struct {
 
 var manifestScenarios = map[string]manifestScenario{
 	"superuser standby with replication, three cycles": {
-		setup: func(c *Collector) { c.dbSr = matcher.TRUE() },
+		setup: func(c *Collector) { c.dbSelector = matcher.TRUE() },
 		cycles: []func(t *testing.T, m sqlmock.Sqlmock){
 			func(t *testing.T, m sqlmock.Sqlmock) {
 				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
 				mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
 				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryPGIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+				mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
 				mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 				mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
 				expectSuperuserStandbyCycle(t, m, nil)
 				mockExpect(t, m, queryBloat(false), dataVer140004Bloat)
-				mockExpect(t, m, queryColumnsStats(false), dataVer140004ColumnsStats)
+				mockExpect(t, m, queryColumnNullStats(false), dataVer140004ColumnsStats)
 			},
 			func(t *testing.T, m sqlmock.Sqlmock) {
 				expectSuperuserStandbyCycle(t, m, scaleBumps(manifestCounterBumps, 1))
@@ -106,7 +106,7 @@ var manifestScenarios = map[string]manifestScenario{
 				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
 				mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserFalse)
 				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserFalse)
-				mockExpect(t, m, queryPGIsInRecovery(), notInRecovery)
+				mockExpect(t, m, queryIsInRecovery(), notInRecovery)
 				mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 				mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
 
@@ -132,7 +132,7 @@ var manifestScenarios = map[string]manifestScenario{
 				mockExpect(t, m, queryStatIOUserTables(false), dataVer140004StatIOUserTablesDBPostgres)
 				mockExpect(t, m, queryStatUserIndexes(false), dataVer140004StatUserIndexesDBPostgres)
 				mockExpect(t, m, queryBloat(false), dataVer140004Bloat)
-				mockExpect(t, m, queryColumnsStats(false), dataVer140004ColumnsStats)
+				mockExpect(t, m, queryColumnNullStats(false), dataVer140004ColumnsStats)
 			},
 		},
 	},
@@ -202,7 +202,7 @@ func expectSuperuserStandbyCycle(t *testing.T, m sqlmock.Sqlmock, bumps map[stri
 	mockExpect(t, m, queryDatabaseConflicts(), dataVer140004DatabaseConflicts)
 	mockExpect(t, m, queryDatabaseLocks(), dataVer140004DatabaseLocks)
 
-	mockExpect(t, m, queryQueryableDatabaseList(), dataVer140004QueryableDatabaseList)
+	mockExpect(t, m, queryConnectableDatabases(), dataVer140004QueryableDatabaseList)
 	mockExpect(t, m, queryStatUserTables(false), bumpFixture(t, dataVer140004StatUserTablesDBPostgres, bumps["stat_user_tables"]))
 	mockExpect(t, m, queryStatIOUserTables(false), bumpFixture(t, dataVer140004StatIOUserTablesDBPostgres, bumps["statio_user_tables"]))
 	mockExpect(t, m, queryStatUserIndexes(false), dataVer140004StatUserIndexesDBPostgres)
@@ -264,9 +264,7 @@ func readManifestGolden(t *testing.T) map[string][][]manifestChart {
 }
 
 func runManifestScenario(t *testing.T, sc manifestScenario, collectCycle func(t *testing.T, c *Collector) []manifestChart) [][]manifestChart {
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual))
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
+	db, mock := newMock(t)
 
 	collr := New()
 	collr.db = db

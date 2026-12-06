@@ -62,9 +62,6 @@ type serverInstruments struct {
 	queryTimeHist metrix.SnapshotHistogram
 }
 
-// catalogRelkinds are the pg_class relkind codes in chart dimension order.
-var catalogRelkinds = [...]string{"r", "i", "S", "t", "v", "m", "c", "f", "p", "I"}
-
 func newServerInstruments(meter metrix.SnapshotMeter) *serverInstruments {
 	si := &serverInstruments{
 		connUsed:        meter.Gauge("server_connections_used"),
@@ -120,18 +117,6 @@ func newServerInstruments(meter metrix.SnapshotMeter) *serverInstruments {
 		si.activeSessions[i] = meter.Gauge("active_sessions_" + name)
 	}
 	return si
-}
-
-// lockModes are the pg_locks modes in chart dimension order.
-var lockModes = [...]string{
-	"AccessShareLock",
-	"RowShareLock",
-	"RowExclusiveLock",
-	"ShareUpdateExclusiveLock",
-	"ShareLock",
-	"ShareRowExclusiveLock",
-	"ExclusiveLock",
-	"AccessExclusiveLock",
 }
 
 // dbInstruments belong to one database; they live as long as its dbMetrics.

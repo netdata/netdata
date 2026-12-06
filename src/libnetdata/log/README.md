@@ -259,9 +259,9 @@ Example logrotate configuration:
 | `ND_ALERT_NOTIFICATION_TIMESTAMP_USEC` | `alert_notification_timestamp` |  `AlertNotificationTimeUsec`  |  62   | the timestamp the notification delivery is scheduled                                                      |
 |              `ND_REQUEST`              |           `request`            |           `Request`           |  63   | the full request during which the event happened                                                          |
 |               `MESSAGE`                |             `msg`              |           `Message`           |  64   | the event message                                                                                         |
-|            `ND_STACK_TRACE`            |         `stack_trace`          |         `StackTrace`          |  65   | stack trace at time of logging (on fatal errors)                                                          |
+|            `ND_STACK_TRACE`            |               -                |         `StackTrace`          |  65   | stack trace; the logger does not set it (the daemon status file records stack traces)                     |
 
-For `wel` (Windows Event Logs), all logs have an array of 64 fields strings, and their index number provides their meaning.
+For `wel` (Windows Event Logs), all logs have an array of 65 fields strings, and their index number provides their meaning.
 For `etw` (Event Tracing for Windows), Netdata logs in a structured way, and field names are available.
 
 </details>

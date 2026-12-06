@@ -11,7 +11,6 @@ import (
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/jackc/pgx/v5/pgconn"
-	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,7 +75,7 @@ func TestFunctions_QueryErrors(t *testing.T) {
 					require.NoError(t, err)
 					defer func() { _ = conn.Close() }()
 				}
-				r := newRouter(testDeps{db: db}, tc.cfg)
+				r := NewRouter(testDeps{db: db}, tc.cfg)
 
 				ctx, cancel := tc.ctx()
 				defer cancel()
@@ -92,150 +91,10 @@ func TestFunctions_QueryErrors(t *testing.T) {
 	}
 }
 
-func TestFunctionTimeout_ContextErrors(t *testing.T) {
-	live := context.Background()
-	canceled, cancel := context.WithCancel(live)
-	cancel()
-	expired, stop := context.WithDeadline(live, time.Now().Add(-time.Second))
-	defer stop()
-	serverErr := &pgconn.PgError{Code: "57014", Message: "canceling statement due to user request"}
-
-	for _, tc := range []struct {
-		name    string
-		ctx     context.Context
-		err     error
-		status  int
-		message string
-	}{
-		{"caller canceled, server canceled", canceled, serverErr, 499, "query canceled"},
-		{"deadline expired, server canceled", expired, serverErr, 504, "the Function timeout"},
-		{"caller canceled, driver timed out", canceled, context.DeadlineExceeded, 499, "query canceled"},
-		{"driver canceled", live, context.Canceled, 499, "query canceled"},
-		{"driver timed out", live, context.DeadlineExceeded, 504, "the Function timeout"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			resp := (Config{}).runningQueriesTimeout().queryError(tc.ctx, fmt.Errorf("driver: %w", tc.err), "reading rows")
-			require.Equal(t, tc.status, resp.Status, resp.Message)
-			assert.Contains(t, resp.Message, tc.message)
-		})
-	}
-}
-
-func TestFunctions_TopQueriesTimeoutOption(t *testing.T) {
-	db, _, err := sqlmock.New()
-	require.NoError(t, err)
-	defer func() { _ = db.Close() }()
-	db.SetMaxOpenConns(1)
-	conn, err := db.Conn(context.Background())
-	require.NoError(t, err)
-	defer func() { _ = conn.Close() }()
-
-	const timeout = 100 * time.Millisecond
-	cfg := Config{Timeout: time.Minute}
-	cfg.Functions.TopQueries.Timeout = confopt.Duration(timeout)
-	r := newRouter(testDeps{db: db}, cfg)
-
-	start := time.Now()
-	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
-	assert.Equal(t, 504, resp.Status, resp.Message)
-	assert.Contains(t, resp.Message, "(functions.top_queries.timeout)")
-	assert.Less(t, time.Since(start), 2*timeout, "one request waits for the connection within one timeout")
-}
-
-func TestFunctions_TopQueriesNoExtension(t *testing.T) {
-	r, mock := newMockRouter(t)
-	// MethodParams falls back to the declared options. Handle checks again and reports what to install.
-	for range 2 {
-		expectStatsSource(mock, queryStatsSource{})
-	}
-
-	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
-
-	assert.Equal(t, 503, resp.Status, resp.Message)
-	assert.Contains(t, resp.Message, "CREATE EXTENSION pg_stat_statements")
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestFunctions_TopQueriesParamsDetectedFirst(t *testing.T) {
-	sortOptions := func(params []funcapi.ParamConfig) []string {
-		var options []string
-		for _, param := range params {
-			if param.ID == paramSort {
-				for _, opt := range param.Options {
-					options = append(options, opt.ID)
-				}
-			}
-		}
-		return options
-	}
-	cols, err := availableTopQueriesColumns(pgssSource, pgssColumns111)
-	require.NoError(t, err)
-	names := make([]string, len(cols))
-	for i, col := range cols {
-		names[i] = col.Name
-	}
-
-	// The first request, an info request for example, detects the view: its options are those of the view.
-	r, mock := newMockRouter(t)
-	expectStatsSource(mock, pgssSource)
-	expectViewColumns(mock, pgssSource, pgssColumns111)
-	params, err := r.MethodParams(context.Background(), topQueriesMethodID)
-	require.NoError(t, err)
-
-	mock.ExpectQuery(`GROUP BY`).WillReturnRows(sqlmock.NewRows(names))
-	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
-	require.Equal(t, 200, resp.Status, resp.Message)
-
-	for name, options := range map[string][]string{"MethodParams": sortOptions(params), "data response": sortOptions(resp.RequiredParams)} {
-		assert.Contains(t, options, "totalTime", name)
-		assert.NotContains(t, options, "cpuUserTime", "%s: pg_stat_monitor-only sort options are not offered", name)
-	}
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestFunctions_TopQueriesInfoDoesNotKeepAnUnreadableView(t *testing.T) {
-	cols, err := availableTopQueriesColumns(pgssSource, pgssColumns111)
-	require.NoError(t, err)
-	names := make([]string, len(cols))
-	for i, col := range cols {
-		names[i] = col.Name
-	}
-
-	// An info request finds the view unreadable: the declared options apply.
-	r, mock := newMockRouter(t)
-	expectStatsSource(mock, pgssSource)
-	expectViewColumns(mock, pgssSource, nil)
-	params, err := r.MethodParams(context.Background(), topQueriesMethodID)
-	require.NoError(t, err)
-	assert.Nil(t, params)
-
-	// SELECT is granted on the view: the next data request detects it again and returns rows.
-	expectStatsSource(mock, pgssSource)
-	expectViewColumns(mock, pgssSource, pgssColumns111)
-	mock.ExpectQuery(`GROUP BY`).WillReturnRows(sqlmock.NewRows(names))
-	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
-	assert.Equal(t, 200, resp.Status, resp.Message)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
-func TestFunctions_TopQueriesUnsupportedSort(t *testing.T) {
-	// MethodParams could not detect the view, so the request was validated against the declared options.
-	r, mock := newMockRouter(t)
-	expectStatsSource(mock, pgssSource)
-	expectViewColumns(mock, pgssSource, pgssColumns111)
-
-	params := funcapi.ResolveParams(Methods()[0].RequiredParams, map[string][]string{paramSort: {"cpuUserTime"}})
-	resp := r.Handle(context.Background(), topQueriesMethodID, params)
-
-	assert.Equal(t, 400, resp.Status, resp.Message)
-	assert.Contains(t, resp.Message, `"cpuUserTime" is not supported by pg_stat_statements`)
-	require.NoError(t, mock.ExpectationsWereMet())
-}
-
 // callInFrameworkOrder calls a method the way the jobmgr Functions controller does: under one deadline from
 // MethodTimeout, a deadline that passed during MethodParams becomes a 504 and a MethodParams error a 503, the declared
 // required params are merged with the returned ones, then Handle runs.
-func callInFrameworkOrder(ctx context.Context, r *router, method string) *funcapi.FunctionResponse {
+func callInFrameworkOrder(ctx context.Context, r *Router, method string) *funcapi.FunctionResponse {
 	ctx, cancel := funcapi.WithMethodTimeout(ctx, r, method)
 	defer cancel()
 	params, err := r.MethodParams(ctx, method)
@@ -257,9 +116,70 @@ func callInFrameworkOrder(ctx context.Context, r *router, method string) *funcap
 }
 
 func TestFunctions_BeforePoolExists(t *testing.T) {
-	r := newRouter(testDeps{}, Config{Timeout: time.Second})
+	r := NewRouter(testDeps{}, Config{Timeout: time.Second})
 	for _, method := range []string{topQueriesMethodID, runningQueriesMethodID} {
 		resp := r.Handle(context.Background(), method, funcapi.ResolvedParams{})
 		assert.Equal(t, 503, resp.Status, method)
+	}
+}
+
+func TestPgMethods(t *testing.T) {
+	methods := Methods()
+
+	require := assert.New(t)
+	require.Len(methods, 3)
+	require.Equal("top-queries", methods[0].ID)
+	require.Equal("Top Queries", methods[0].Name)
+	require.NotEmpty(methods[0].RequiredParams)
+	require.Equal("running-queries", methods[1].ID)
+	require.Equal("Running Queries", methods[1].Name)
+	require.Equal("query-plan", methods[2].ID)
+	require.Equal("Query Plan", methods[2].Name)
+
+	// Verify at least one default sort option exists
+	var sortParam *funcapi.ParamConfig
+	for i := range methods[0].RequiredParams {
+		if methods[0].RequiredParams[i].ID == "__sort" {
+			sortParam = &methods[0].RequiredParams[i]
+			break
+		}
+	}
+	require.NotNil(sortParam, "expected __sort required param")
+	require.NotEmpty(sortParam.Options)
+
+	hasDefault := false
+	for _, opt := range sortParam.Options {
+		if opt.Default {
+			hasDefault = true
+			require.Equal("totalTime", opt.ID) // camelCase for UI
+			break
+		}
+	}
+	require.True(hasDefault, "should have a default sort option")
+}
+
+// Every sort option of every method has an ID and a label; Top Queries labels share one prefix.
+func TestPgMethods_SortOptionsHaveLabels(t *testing.T) {
+	methods := Methods()
+
+	for _, method := range methods {
+		var sortParam *funcapi.ParamConfig
+		for i := range method.RequiredParams {
+			if method.RequiredParams[i].ID == "__sort" {
+				sortParam = &method.RequiredParams[i]
+				break
+			}
+		}
+		if sortParam == nil {
+			continue // Some methods may not have sort params
+		}
+		for _, opt := range sortParam.Options {
+			assert.NotEmpty(t, opt.ID, "sort option must have ID")
+			assert.NotEmpty(t, opt.Name, "sort option %s must have Name", opt.ID)
+			// Top-queries uses "Top queries by X", running-queries uses plain labels
+			if method.ID == "top-queries" {
+				assert.Contains(t, opt.Name, "Top queries by", "label should have standard prefix for top-queries")
+			}
+		}
 	}
 }

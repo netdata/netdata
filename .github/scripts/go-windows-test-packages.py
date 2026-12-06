@@ -38,6 +38,9 @@ WINDOWS_PATH_MODULES = [
 # selected. Each entry MUST be code that CMake can build for Windows.
 WINDOWS_REQUIRED = [
     'cmd/haplugin',  # High availability data collection MUST work on Windows pollers.
+    'pkg/executable',  # The plugin name in ownership unit identifiers MUST be equal on Windows pollers.
+    'plugin/agent/jobmgr/ownershipgate',  # Shared jobs MUST follow ownership decisions on Windows pollers.
+    'plugin/framework/ownershipunit',  # Ownership unit identifiers MUST be equal on Windows pollers.
     'plugin/ha',
 ]
 

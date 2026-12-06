@@ -17,7 +17,7 @@ import (
 )
 
 func TestQueryPlanSearchPathPostgreSQL(t *testing.T) {
-	cluster := openQueryPlanTestCluster(t, queryPlanTestDSNEnv)
+	cluster := openQueryPlanTestCluster(t, testDSNEnv)
 	ctx := context.Background()
 	dsn := cluster.dsn
 
@@ -39,6 +39,8 @@ func TestQueryPlanSearchPathPostgreSQL(t *testing.T) {
 	appTable := appIdent + ".readings"
 	for _, sql := range []string{
 		"CREATE EXTENSION pg_stat_statements",
+		// Statements from earlier tests can push the one-call marker out of the Top Queries list.
+		"SELECT pg_stat_statements_reset()",
 		"CREATE SCHEMA " + appIdent,
 		"CREATE TABLE " + appTable + " (value integer)",
 		"CREATE TABLE " + publicTable + " (value integer)",
@@ -55,7 +57,7 @@ func TestQueryPlanSearchPathPostgreSQL(t *testing.T) {
 	const statement = "SELECT value FROM readings WHERE value = $1"
 	// Give the qualified read a distinct query ID even though both reads resolve to the same table.
 	qualified := "SELECT value FROM " + appTable + " WHERE value >= $1"
-	appDSN := queryPlanTestRoleDSN(t, dsn, database, app, password)
+	appDSN := testRoleDSN(t, dsn, database, app, password)
 	appDB := openTestDB(t, appDSN, "")
 	workload, err := appDB.Conn(ctx)
 	require.NoError(t, err)
@@ -68,17 +70,14 @@ func TestQueryPlanSearchPathPostgreSQL(t *testing.T) {
 		require.Equal(t, 7, got)
 	}
 
-	monitorDSN := queryPlanTestRoleDSN(t, dsn, database, monitor, password)
+	monitorDSN := testRoleDSN(t, dsn, database, monitor, password)
 	monitorDB := openTestDB(t, monitorDSN, "")
 	var startupPath, startupSource string
 	require.NoError(t, monitorDB.QueryRowContext(ctx,
 		`SELECT setting, source FROM pg_catalog.pg_settings WHERE name = 'search_path'`,
 	).Scan(&startupPath, &startupSource))
 
-	c := New()
-	c.DSN = monitorDSN
-	require.NoError(t, c.Init(ctx))
-	t.Cleanup(func() { c.Cleanup(ctx) })
+	c := newTestCollector(t, monitorDSN)
 	require.NoError(t, c.Check(ctx))
 	raw, ok := c.funcRouter.(funcapi.RawMethodHandler)
 	require.True(t, ok)
@@ -173,9 +172,7 @@ func TestQueryPlanSearchPathPostgreSQL(t *testing.T) {
 				}, nil
 			},
 		}, pgfunc.Config{Timeout: c.Timeout.Duration()})
-		raw, ok := router.(funcapi.RawMethodHandler)
-		require.True(t, ok)
-		resp := raw.HandleRaw(ctx, request(statement))
+		resp := router.HandleRaw(ctx, request(statement))
 		assert.Equal(t, 1, dials)
 		assert.Zero(t, statementCalls, "the target refuses before using statement text")
 		require.Equal(t, 400, resp.Status, resp.Message)

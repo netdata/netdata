@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	_ "embed"
 	"fmt"
-	"sync/atomic"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
@@ -17,7 +16,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/cloudauth/sqladapter"
 )
 
 //go:embed "config_schema.json"
@@ -26,14 +24,39 @@ var configSchema string
 //go:embed "charts.yaml"
 var chartTemplateYAML string
 
-func init() {
-	collectorapi.Register("postgres", collectorapi.Creator{
+// Creator registers the postgres collector. Every job writes plan history to history, and the Plan History Function
+// reads it.
+func Creator(history *PlanHistory) collectorapi.Creator {
+	if history == nil {
+		panic("postgres Creator requires a non-nil plan history")
+	}
+	return collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		CreateV2:        func() collectorapi.CollectorV2 { return New() },
+		CreateV2: func() collectorapi.CollectorV2 {
+			c := New()
+			c.planHistory = history
+			return c
+		},
 		Config:          func() any { return &Config{} },
 		SharedFunctions: pgfunc.Methods,
-		MethodHandler:   pgFunctionHandler,
-	})
+		AgentFunctions: func() []funcapi.FunctionConfig {
+			return []funcapi.FunctionConfig{pgfunc.PlanHistoryFunctionConfig(history.Available)}
+		},
+		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+			if job == nil { // Agent Functions run without a job.
+				return pgfunc.NewPlanHistoryHandler(history.root)
+			}
+			return functionHandler(job)
+		},
+	}
+}
+
+func functionHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+	c, ok := job.Collector().(*Collector)
+	if !ok {
+		return nil
+	}
+	return c.funcRouter
 }
 
 func New() *Collector {
@@ -45,7 +68,7 @@ func New() *Collector {
 			DSN:                "postgres://postgres:postgres@127.0.0.1:5432/postgres",
 			XactTimeHistogram:  []float64{.1, .5, 1, 2.5, 5, 10},
 			QueryTimeHistogram: []float64{.1, .5, 1, 2.5, 5, 10},
-			// charts: 20 x table, 4 x index.
+			// charts: 23 per table, 4 per index.
 			// https://discord.com/channels/847502280503590932/1022693928874549368
 			MaxDBTables:   50,
 			MaxDBIndexes:  250,
@@ -56,147 +79,91 @@ func New() *Collector {
 				},
 			},
 		},
-		store:            store,
-		meter:            meter,
-		srvInst:          newServerInstruments(meter),
-		stmtInst:         newStatementInstruments(meter),
-		stmts:            newStatementStats(),
-		now:              time.Now,
-		functionConnTurn: make(chan struct{}, 1),
-		dbConns:          make(map[string]*dbConn),
-		mx: &pgMetrics{
+		store:         store,
+		meter:         meter,
+		serverInst:    newServerInstruments(meter),
+		stmtInst:      newStatementInstruments(meter),
+		stmts:         newStatementStats(),
+		now:           time.Now,
+		functionConns: functionConns{turn: make(chan struct{}, 1)},
+		secondaryDBs:  make(map[string]*secondaryDB),
+		mx: &collectedMetrics{
 			dbs:       make(map[string]*dbMetrics),
 			indexes:   make(map[indexKey]*indexMetrics),
 			tables:    make(map[tableKey]*tableMetrics),
 			replApps:  make(map[string]*replStandbyAppMetrics),
 			replSlots: make(map[string]*replSlotMetrics),
 		},
-		recheckSettingsEvery: time.Minute * 30,
-		doSlowEvery:          time.Minute * 5,
 	}
 }
 
-type Config struct {
-	Vnode              string                 `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int                    `yaml:"update_every,omitempty" json:"update_every"`
-	AutoDetectionRetry int                    `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	DSN                string                 `yaml:"dsn" json:"dsn"`
-	Timeout            confopt.Duration       `yaml:"timeout,omitempty" json:"timeout"`
-	CloudAuth          cloudauth.Config       `yaml:"cloud_auth" json:"cloud_auth"`
-	DBSelector         string                 `yaml:"collect_databases_matching,omitempty" json:"collect_databases_matching"`
-	XactTimeHistogram  histogramBounds        `yaml:"transaction_time_histogram,omitempty" json:"transaction_time_histogram"`
-	QueryTimeHistogram histogramBounds        `yaml:"query_time_histogram,omitempty" json:"query_time_histogram"`
-	MaxDBTables        int64                  `yaml:"max_db_tables" json:"max_db_tables"`
-	MaxDBIndexes       int64                  `yaml:"max_db_indexes" json:"max_db_indexes"`
-	MaxStatements      int64                  `yaml:"max_statements" json:"max_statements"`
-	Functions          pgfunc.FunctionsConfig `yaml:"functions,omitempty" json:"functions"`
+type Collector struct {
+	collectorapi.Base
+	Config `yaml:",inline" json:""`
+
+	store      metrix.CollectorStore
+	meter      metrix.SnapshotMeter
+	serverInst *serverInstruments
+	stmtInst   *statementInstruments
+
+	// db serves metrics: collect opens it (a failed open or ping is retried next cycle) and keeps it until
+	// Cleanup. Functions get their connections through functionConns.
+	db            *sql.DB
+	functionConns functionConns
+	secondaryDBs  map[string]*secondaryDB
+	relations     map[*sql.DB]*databaseRelations
+
+	server          serverInfo
+	dbSelector      matcher.Matcher
+	slowQueriesTime time.Time
+
+	azureTokenProvider *cloudauth.TokenProvider
+
+	mx    *collectedMetrics
+	stmts statementStats
+	now   func() time.Time
+
+	funcRouter funcapi.MethodHandler
+
+	// planHistory receives plan history events; nil in tests that construct the collector directly.
+	planHistory *PlanHistory
+	// capture is nil unless functions.query_plan.history turns plan capture on.
+	capture *planCaptureLoop
 }
-
-type histogramBounds []float64
-
-// IsZero lets YAML omit an unspecified option while preserving an explicit empty list.
-func (b histogramBounds) IsZero() bool { return b == nil }
-
-type (
-	Collector struct {
-		collectorapi.Base
-		Config `yaml:",inline" json:""`
-
-		store    metrix.CollectorStore
-		meter    metrix.SnapshotMeter
-		srvInst  *serverInstruments
-		stmtInst *statementInstruments
-
-		// db serves metrics and is reopened by collect after a failure. functionDB serves Functions: it is
-		// created in Init, never replaced by a request, keeps no idle connection, and is closed (handle kept)
-		// in Cleanup, so one side holding its single connection cannot stall the other. metricsDB publishes db
-		// to Function requests, which share it until functionsShareMetricsUntil (Unix nanoseconds) after the
-		// server refuses a metrics or Function connection. functionConnTurn admits one Function request at a time
-		// to take a connection (functionDeps.Conn).
-		db                         *sql.DB
-		functionDB                 *sql.DB
-		metricsDB                  atomic.Pointer[sql.DB]
-		functionConnTurn           chan struct{}
-		functionsShareMetricsUntil atomic.Int64
-		dbConns                    map[string]*dbConn
-		relations                  map[*sql.DB]*databaseRelations
-
-		superUser            *bool
-		canExecutePgLsDir    *bool
-		pgIsInRecovery       *bool
-		pgVersion            int
-		dbSr                 matcher.Matcher
-		recheckSettingsTime  time.Time
-		recheckSettingsEvery time.Duration
-		doSlowTime           time.Time
-		doSlowEvery          time.Duration
-
-		azureTokenProvider *cloudauth.TokenProvider
-
-		mx    *pgMetrics
-		stmts statementStats
-		now   func() time.Time
-
-		funcRouter funcapi.MethodHandler
-	}
-	dbConn struct {
-		db         *sql.DB
-		connErrors int
-		// retryAt delays the next connection attempt after the server refused one because of a connection limit.
-		retryAt time.Time
-	}
-)
 
 func (c *Collector) Configuration() any {
 	return c.Config
 }
 
 func (c *Collector) Init(context.Context) error {
-	err := c.validateConfig()
-	if err != nil {
+	if err := c.validateConfig(); err != nil {
 		return fmt.Errorf("config validation: %v", err)
 	}
-	if err := c.CloudAuth.Validate(); err != nil {
-		return fmt.Errorf("config validation: %v", err)
-	}
-	if c.CloudAuth.IsEnabled() {
-		cred, err := c.CloudAuth.NewCredential()
-		if err != nil {
-			return fmt.Errorf("config validation: creating cloud auth credential: %v", err)
-		}
-		provider, err := cloudauth.NewTokenProvider(
-			cred,
-			[]string{sqladapter.AzurePostgreSQLAADScope},
-			cloudauth.DefaultTokenRefreshMargin,
-		)
-		if err != nil {
-			return fmt.Errorf("config validation: creating cloud auth token provider: %v", err)
-		}
-		c.azureTokenProvider = provider
+	if err := c.initCloudAuth(); err != nil {
+		return err
 	}
 
 	sr, err := c.initDBSelector()
 	if err != nil {
 		return fmt.Errorf("config validation: %v", err)
 	}
-	c.dbSr = sr
+	c.dbSelector = sr
 
 	c.mx.xactTimeHist = newRunningTimeHistogram(c.XactTimeHistogram)
 	c.mx.queryTimeHist = newRunningTimeHistogram(c.QueryTimeHistogram)
 
-	functionDB, err := c.newConnectionPool()
+	functionPool, err := c.newConnectionPool()
 	if err != nil {
 		return err
 	}
-	// A Function holds a server session only while its request runs, so on a server or role with few sessions
-	// it cannot keep one that metrics need. Function requests are rare (the UI refreshes them every 10 seconds).
-	functionDB.SetMaxIdleConns(0)
-	c.functionDB = functionDB
+	c.functionConns.setPool(functionPool)
 
-	c.funcRouter = pgfunc.NewRouter(functionDeps{collector: c}, pgfunc.Config{
+	router := pgfunc.NewRouter(functionDeps{collector: c}, pgfunc.Config{
 		Functions: c.Functions,
 		Timeout:   c.Timeout.Duration(),
 	})
+	c.funcRouter = router
+	c.capture = c.initPlanCapture(router)
 
 	return nil
 }
@@ -224,12 +191,8 @@ func (c *Collector) Cleanup(ctx context.Context) {
 	if c.funcRouter != nil {
 		c.funcRouter.Cleanup(ctx)
 	}
-	// functionDB stays set after Close so an in-flight request fails with a closed-database error
-	// instead of a nil dereference; sql.DB.Close tolerates a repeated Cleanup.
-	if c.functionDB != nil {
-		if err := c.functionDB.Close(); err != nil {
-			c.Warningf("cleanup: error closing the PostgreSQL Function connection: %v", err)
-		}
+	if err := c.functionConns.close(); err != nil {
+		c.Warningf("cleanup: error closing the PostgreSQL Function connection: %v", err)
 	}
 	if c.db == nil {
 		return
@@ -241,7 +204,25 @@ func (c *Collector) Cleanup(ctx context.Context) {
 	c.db = nil
 
 	c.relations = nil
-	for dbname, conn := range c.dbConns {
+	for dbname, conn := range c.secondaryDBs {
 		c.removeSecondaryDatabase(dbname, conn)
+	}
+}
+
+// Run captures plans for plan history when the job turns it on: one round after each statement ranking, away from
+// metrics collection. Without capture it only waits for shutdown.
+func (c *Collector) Run(ctx context.Context, ready func()) error {
+	ready()
+	if c.capture == nil {
+		<-ctx.Done()
+		return nil
+	}
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case stmts := <-c.capture.queue:
+			c.captureRound(ctx, stmts)
+		}
 	}
 }

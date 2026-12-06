@@ -105,7 +105,6 @@ void nd_thread_register_cleanup(nd_thread_cleanup_fn fn);
 
 #define ND_THREAD_TAG_MAX 15
 void uv_thread_set_name_np(const char* name);
-void webrtc_set_thread_name(void);
 
 #ifdef NETDATA_INTERNAL_CHECKS
 void nd_thread_rwlock_read_locked(void);
