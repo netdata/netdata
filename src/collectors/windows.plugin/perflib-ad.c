@@ -525,6 +525,7 @@ static void netdata_ad_name_cache(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE 
         return;
 
     if (nameCacheHitRate.current.CounterType != PERF_RAW_FRACTION &&
+        nameCacheHitRate.current.CounterType != PERF_LARGE_RAW_FRACTION &&
         nameCacheHitRate.current.CounterType != PERF_SAMPLE_FRACTION)
         return;
 
