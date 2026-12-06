@@ -739,7 +739,6 @@ groups:
         family: cache
         context: table_index_cache_io_ratio
         units: percentage
-        algorithm: incremental
         priority: 70023
         dimensions:
           - selector: table_idx_blks_read_perc
@@ -758,7 +757,6 @@ groups:
         family: cache
         context: table_toast_cache_io_ratio
         units: percentage
-        algorithm: incremental
         priority: 70025
         dimensions:
           - selector: table_toast_blks_read_perc
@@ -777,7 +775,6 @@ groups:
         family: cache
         context: table_toast_index_cache_io_ratio
         units: percentage
-        algorithm: incremental
         priority: 70027
         dimensions:
           - selector: table_tidx_blks_read_perc
