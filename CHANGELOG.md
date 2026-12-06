@@ -302,6 +302,20 @@
 - Feat(ha): serve collection ownership to local plugins ([#25222](https://github.com/netdata/netdata/issues/25222))
 - Feat(dyncfg): add the standby status ([#25226](https://github.com/netdata/netdata/issues/25226))
 - Remove unsupported WebRTC support ([#25224](https://github.com/netdata/netdata/issues/25224))
+- Feat(go.d): identify the ownership unit of a shared job from its configuration ([#25232](https://github.com/netdata/netdata/issues/25232))
+- Refactor(go.d/jobmgr): name the dependent stop and start plans generically ([#25238](https://github.com/netdata/netdata/issues/25238))
+- Remove #if 0 blocks and unused code ([#25236](https://github.com/netdata/netdata/issues/25236))
+- Fix(go.d/snmp): derive no ownership node GUID from a referenced hostname ([#25240](https://github.com/netdata/netdata/issues/25240))
+- Feat(go.d/postgres): record plan history of charted statements ([#25233](https://github.com/netdata/netdata/issues/25233))
+- Ci: build and test the Go eBPF development plugin independently ([#25242](https://github.com/netdata/netdata/issues/25242))
+- Build(deps): bump filelock from 4.2.1 to 4.3.0 in /packaging/tools/automation/mcp ([#25247](https://github.com/netdata/netdata/issues/25247))
+- Feat(go.d/jobmgr): wait for collection ownership before a shared job collects ([#25243](https://github.com/netdata/netdata/issues/25243))
+- Refactor(go.d/postgres): regroup files and move the plan model and statement checker into internal packages ([#25249](https://github.com/netdata/netdata/issues/25249))
+- Build: update installer Go archives to 1.27.4 ([#25230](https://github.com/netdata/netdata/issues/25230))
+- Fix(go.d/jobmgr): tie ownership registrations to each job's committed claim ([#25250](https://github.com/netdata/netdata/issues/25250))
+- Refactor(go.d/postgres): name identifiers by role and remove dead code ([#25251](https://github.com/netdata/netdata/issues/25251))
+- Refactor(go.d/postgres): second cleanup pass of the Functions package ([#25255](https://github.com/netdata/netdata/issues/25255))
+- Refactor(go.d/postgres): second cleanup pass of the collector package ([#25254](https://github.com/netdata/netdata/issues/25254))
 
 ## [2.13.0] - 2026-11-19
 
