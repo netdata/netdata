@@ -253,6 +253,14 @@ The development socket collector was the only publisher. After warming the worke
 
 The protected PID row held 60 connects over six seconds. The cgroup reader applied that delta on every poll until the next publication, so each positive sample in `cgroup.net_conn_ipv4` was 10 connections/s. The replacement reached the reader before the twelfth poll in the first delayed trial and after it in the second. That one poll explains the difference between 110 and 120. Integrating the stored one-second rates agreed with the raw chart inputs in all four trials. The endpoint counts and the kernel’s IPv4 connect count stayed fixed throughout idle. [Cgroup socket aggregation](https://github.com/netdata/netdata/blob/affc14d088c80813a52560b8be1527bcb566962f/src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c#L35-L49) · [Outbound connection rate chart](https://github.com/netdata/netdata/blob/affc14d088c80813a52560b8be1527bcb566962f/src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c#L120-L125)
 
+#### After expiring the IPv4 connection rate
+
+With the patched Agent at `47da501053`, **the chart counted 60 connections in all four Debian trials**. We repeated the two publication schedules with the same Go writer and TCP workload. Each trial produced 60 client connects, 60 matching server accepts, a 60-connect kernel PID delta and a protected PID row with 60 connects over six seconds. The chart stored six one-second samples at 10 connections/s and then returned to zero.
+
+The delayed publications arrived after 11.728 s and 11.653 s. In both runs, polls 7–11 returned zero while the original 60-connect PID row was still published. On the baseline reader the two delayed runs had charted 110 and 120 connects.
+
+The cgroup reader counts a PID’s IPv4 connect delta while the age of the protected publication is less than the row’s socket interval. At expiry the PID contributes zero, even if the row still holds 60 connects or the PID has just joined the cgroup. The C regression failed on the parent reader and passed with the fix, including the exact expiry boundary, the fallback to the chart interval, and a fresh publication carrying the same count. Because v6 timestamps the merged snapshot, another module can still refresh the timestamp of a cached socket row. [Cgroup socket regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c)
+
 ## Recovery, framing and configuration
 
 | Check | Workload and independent reference | Finding |
