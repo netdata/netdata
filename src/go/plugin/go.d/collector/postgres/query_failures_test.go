@@ -360,7 +360,8 @@ func TestCollector_SettingsReadAgainUntilBothSucceed(t *testing.T) {
 	assert.True(t, h.c.server.settingsCheckedAt.IsZero(), "a failed read leaves the settings due")
 
 	bothRead := h.now
-	mx, err = h.collect(append(settings, primaryCycleQueries(false)...), nil, nil)
+	cycle := primaryCycleQueries(false)
+	mx, err = h.collect(slices.Concat(cycle[:1], settings, cycle[1:]), nil, nil)
 	require.NoError(t, err)
 	assert.Contains(t, mx, "server_connections_utilization")
 	assert.Equal(t, bothRead, h.c.server.settingsCheckedAt)
@@ -444,7 +445,7 @@ func TestCollector_FailedConflictsReadDiscardsItsRows(t *testing.T) {
 	c.UpdateEvery = 1
 	require.NoError(t, c.Init(context.Background()))
 	db, mock := newMock(t)
-	c.db, c.server.version, c.server.inRecovery = db, 140004, new(true)
+	c.db, c.server.version, c.server.inRecovery = db, 140004, true
 	now := time.Unix(1_800_000_000, 0)
 	conflicts := seriesKey("db_confl_lock", "database", "postgres")
 

@@ -21,7 +21,8 @@ import (
 type operation uint8
 
 const (
-	opMaxConnections operation = iota
+	opServerFacts operation = iota
+	opMaxConnections
 	opMaxLocksHeld
 	opConnectionsUsed
 	opConnectionsState
@@ -54,6 +55,7 @@ const (
 )
 
 var operationNames = [opCount]string{
+	opServerFacts:          "server version, role and recovery state",
 	opMaxConnections:       "max connections setting",
 	opMaxLocksHeld:         "max locks held setting",
 	opConnectionsUsed:      "server connections used",

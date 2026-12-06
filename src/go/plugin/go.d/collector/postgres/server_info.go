@@ -8,13 +8,18 @@ import (
 	"time"
 )
 
-// serverInfo holds what collection knows about the server: the version, role attributes and recovery state, read
-// once per job, and the connection and lock settings with the time they were last checked.
+// serverFacts is what collection needs to know about the server to choose its queries.
+type serverFacts struct {
+	version           int  // server_version_num; 0 until the first read
+	superUser         bool // the session's role is a superuser
+	canExecutePgLsDir bool // the role has EXECUTE on pg_ls_dir()
+	inRecovery        bool // the server is a standby
+}
+
+// serverInfo holds what collection knows about the server: its facts, read every cycle, and the connection and lock
+// settings with the time they were last checked.
 type serverInfo struct {
-	version           int
-	superUser         *bool
-	canExecutePgLsDir *bool
-	inRecovery        *bool
+	serverFacts
 
 	settingsCheckedAt time.Time
 	maxConnections    int64 // max_connections less superuser_reserved_connections
@@ -23,28 +28,20 @@ type serverInfo struct {
 
 const recheckSettingsInterval = 30 * time.Minute
 
-func (c *Collector) isSuperUser() bool { return c.server.superUser != nil && *c.server.superUser }
-
+// canQueryReplicationSlotFiles reports whether pg_ls_dir() lists the slot directories for this role. PostgreSQL 10
+// grants EXECUTE on it to PUBLIC but refuses non-superusers inside the function; PostgreSQL 11 and later honor the
+// grant.
 func (c *Collector) canQueryReplicationSlotFiles() bool {
-	return c.isSuperUser() || (c.server.canExecutePgLsDir != nil && *c.server.canExecutePgLsDir)
+	return c.server.superUser || (c.server.version >= pgVersion11 && c.server.canExecutePgLsDir)
 }
 
-func (c *Collector) isInRecovery() bool { return c.server.inRecovery != nil && *c.server.inRecovery }
-
-func queryServerVersion() string {
-	return "SHOW server_version_num;"
-}
-
-func queryIsSuperUser() string {
-	return "SELECT current_setting('is_superuser') = 'on' AS is_superuser;"
-}
-
-func queryCanExecutePgLsDir() string {
-	return "SELECT has_function_privilege(current_user, 'pg_catalog.pg_ls_dir(text)', 'EXECUTE');"
-}
-
-func queryIsInRecovery() string {
-	return "SELECT pg_is_in_recovery();"
+func queryServerFacts() string {
+	return `
+SELECT current_setting('server_version_num')::int                                       AS version,
+       current_setting('is_superuser') = 'on'                                           AS superuser,
+       has_function_privilege(current_user, 'pg_catalog.pg_ls_dir(text)', 'EXECUTE') AS pg_ls_dir,
+       pg_is_in_recovery()                                                              AS in_recovery;
+`
 }
 
 func querySettingsMaxConnections() string {
@@ -58,49 +55,36 @@ SELECT current_setting('max_locks_per_transaction')::INT *
 `
 }
 
-// readServerFacts reads each server fact once per job.
-func (c *Collector) readServerFacts() error {
+// readServerFacts reads the server facts every cycle: the pool reconnects on its own, so a failover, a promotion or an
+// in-place upgrade behind the same address changes them during the job. Collection cannot choose its queries without
+// facts, so a failed first read fails the cycle; a later failure follows runQuery and keeps the facts read before.
+func (c *Collector) readServerFacts(now time.Time) error {
 	if c.server.version == 0 {
-		var s string
-		err := c.queryRow(queryServerVersion(), &s)
-		var ver int
-		if err == nil {
-			ver, err = strconv.Atoi(s)
+		if err := c.queryServerFacts(); err != nil {
+			return fmt.Errorf("querying PostgreSQL %s: %v", opServerFacts, err)
 		}
-		if err != nil {
-			return fmt.Errorf("querying server version error: %v", err)
-		}
-		c.server.version = ver
-		c.Debugf("connected to PostgreSQL v%d", c.server.version)
+		return nil
 	}
+	return c.runQuery(now, opServerFacts, c.queryServerFacts)
+}
 
-	if c.server.superUser == nil {
-		var v bool
-		if err := c.queryRow(queryIsSuperUser(), &v); err != nil {
-			return fmt.Errorf("querying is super user error: %v", err)
-		}
-		c.server.superUser = &v
-		c.Debugf("connected as super user: %v", *c.server.superUser)
+func (c *Collector) queryServerFacts() error {
+	var f serverFacts
+	if err := c.queryRow(queryServerFacts(), &f.version, &f.superUser, &f.canExecutePgLsDir, &f.inRecovery); err != nil {
+		return err
 	}
-
-	if c.server.canExecutePgLsDir == nil && c.server.version >= pgVersion10 {
-		var v bool
-		if err := c.queryRow(queryCanExecutePgLsDir(), &v); err != nil {
-			return fmt.Errorf("querying can execute pg_ls_dir() error: %v", err)
-		}
-		c.server.canExecutePgLsDir = &v
-		c.Debugf("can execute pg_ls_dir(): %v", *c.server.canExecutePgLsDir)
+	switch prev := c.server.serverFacts; {
+	case prev.version == 0:
+		c.Debugf("connected to PostgreSQL v%d (superuser: %v, can execute pg_ls_dir(): %v, in recovery: %v)",
+			f.version, f.superUser, f.canExecutePgLsDir, f.inRecovery)
+	case prev != f:
+		c.Infof("PostgreSQL server changed: version %d -> %d, superuser %v -> %v, can execute pg_ls_dir() %v -> %v, "+
+			"in recovery %v -> %v", prev.version, f.version, prev.superUser, f.superUser,
+			prev.canExecutePgLsDir, f.canExecutePgLsDir, prev.inRecovery, f.inRecovery)
+		// The server behind the address may be another one: read its settings in this cycle.
+		c.server.settingsCheckedAt = time.Time{}
 	}
-
-	if c.server.inRecovery == nil {
-		var v bool
-		if err := c.queryRow(queryIsInRecovery(), &v); err != nil {
-			return fmt.Errorf("querying recovery status error: %v", err)
-		}
-		c.server.inRecovery = &v
-		c.Debugf("the instance is in recovery mode: %v", *c.server.inRecovery)
-	}
-
+	c.server.serverFacts = f
 	return nil
 }
 

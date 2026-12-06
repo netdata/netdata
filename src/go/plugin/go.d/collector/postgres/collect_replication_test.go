@@ -15,27 +15,48 @@ import (
 )
 
 func TestCollector_collectReplication_replSlotFilesGate(t *testing.T) {
-	boolPtr := func(v bool) *bool { return &v }
-
 	tests := map[string]struct {
-		superUser           *bool
-		canExecutePgLsDir   *bool
+		version             int
+		superUser           bool
+		canExecutePgLsDir   bool
 		expectSlotFilesCall bool
 	}{
 		"superuser collects slot files even without pg_ls_dir privilege": {
-			superUser:           boolPtr(true),
-			canExecutePgLsDir:   boolPtr(false),
+			version:             140004,
+			superUser:           true,
+			canExecutePgLsDir:   false,
 			expectSlotFilesCall: true,
 		},
 		"non-superuser with pg_ls_dir privilege collects slot files": {
-			superUser:           boolPtr(false),
-			canExecutePgLsDir:   boolPtr(true),
+			version:             140004,
+			superUser:           false,
+			canExecutePgLsDir:   true,
 			expectSlotFilesCall: true,
 		},
 		"non-superuser without pg_ls_dir privilege skips slot files": {
-			superUser:           boolPtr(false),
-			canExecutePgLsDir:   boolPtr(false),
+			version:             140004,
+			superUser:           false,
+			canExecutePgLsDir:   false,
 			expectSlotFilesCall: false,
+		},
+		"PostgreSQL 11 non-superuser with pg_ls_dir privilege collects slot files": {
+			version:             110022,
+			superUser:           false,
+			canExecutePgLsDir:   true,
+			expectSlotFilesCall: true,
+		},
+		// PostgreSQL 10 grants EXECUTE on pg_ls_dir() to PUBLIC but refuses non-superusers inside the function.
+		"PostgreSQL 10 non-superuser with pg_ls_dir privilege skips slot files": {
+			version:             100023,
+			superUser:           false,
+			canExecutePgLsDir:   true,
+			expectSlotFilesCall: false,
+		},
+		"PostgreSQL 10 superuser collects slot files": {
+			version:             100023,
+			superUser:           true,
+			canExecutePgLsDir:   true,
+			expectSlotFilesCall: true,
 		},
 	}
 
@@ -48,7 +69,7 @@ func TestCollector_collectReplication_replSlotFilesGate(t *testing.T) {
 			collr.MaxDBTables, collr.MaxDBIndexes = 0, 0
 			require.NoError(t, collr.Init(context.Background()))
 
-			collr.server.version = 140004
+			collr.server.version = test.version
 			collr.server.superUser = test.superUser
 			collr.server.canExecutePgLsDir = test.canExecutePgLsDir
 

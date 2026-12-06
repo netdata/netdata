@@ -81,21 +81,20 @@ var manifestScenarios = map[string]manifestScenario{
 		setup: func(c *Collector) { c.dbSelector = matcher.TRUE() },
 		cycles: []func(t *testing.T, m sqlmock.Sqlmock){
 			func(t *testing.T, m sqlmock.Sqlmock) {
-				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-				mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+				expectFacts(t, m, standbyFacts)
 				mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 				mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
-				expectSuperuserStandbyCycle(t, m, nil)
+				expectQueries(t, m, superuserCycleQueries(t, 140004, nil), nil, nil)
 				mockExpect(t, m, queryBloat(false), dataVer140004Bloat)
 				mockExpect(t, m, queryColumnNullStats(false), dataVer140004ColumnsStats)
 			},
 			func(t *testing.T, m sqlmock.Sqlmock) {
-				expectSuperuserStandbyCycle(t, m, scaleBumps(manifestCounterBumps, 1))
+				expectFacts(t, m, standbyFacts)
+				expectQueries(t, m, superuserCycleQueries(t, 140004, scaleBumps(manifestCounterBumps, 1)), nil, nil)
 			},
 			func(t *testing.T, m sqlmock.Sqlmock) {
-				expectSuperuserStandbyCycle(t, m, scaleBumps(manifestCounterBumps, 2))
+				expectFacts(t, m, standbyFacts)
+				expectQueries(t, m, superuserCycleQueries(t, 140004, scaleBumps(manifestCounterBumps, 2)), nil, nil)
 			},
 		},
 	},
@@ -113,15 +112,11 @@ type mockQuery struct {
 }
 
 // primaryCycleQueries lists, in order, the queries a regular user's collection cycle sends to a PostgreSQL 14 primary.
-// The first cycle also reads the server facts and the settings, and runs the slow queries.
+// The first cycle also reads the settings and runs the slow queries.
 func primaryCycleQueries(first bool) []mockQuery {
-	var qs []mockQuery
+	qs := []mockQuery{factsQuery(serverFacts{version: 140004})}
 	if first {
 		qs = append(qs,
-			mockQuery{queryServerVersion(), dataVer140004ServerVersionNum},
-			mockQuery{queryIsSuperUser(), dataVer140004IsSuperUserFalse},
-			mockQuery{queryCanExecutePgLsDir(), dataVer140004IsSuperUserFalse},
-			mockQuery{queryIsInRecovery(), []byte(" pg_is_in_recovery\n-------------------\n f\n")},
 			mockQuery{querySettingsMaxConnections(), dataVer140004SettingsMaxConnections},
 			mockQuery{querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld},
 		)
@@ -224,34 +219,39 @@ func scaleBumps(bumps map[string]map[string]map[string]int64, n int64) map[strin
 	return out
 }
 
-func expectSuperuserStandbyCycle(t *testing.T, m sqlmock.Sqlmock, bumps map[string]map[string]map[string]int64) {
-	mockExpect(t, m, queryServerCurrentConnectionsUsed(), dataVer140004ServerCurrentConnections)
-	mockExpect(t, m, queryServerConnectionsState(), dataVer140004ServerConnectionsState)
-	mockExpect(t, m, queryCheckpoints(140004), dataVer140004Checkpoints)
-	mockExpect(t, m, queryServerUptime(), dataVer140004ServerUptime)
-	mockExpect(t, m, queryTXIDWraparound(), dataVer140004TXIDWraparound)
-	mockExpect(t, m, queryWALWrites(140004), dataVer140004WALWrites)
-	mockExpect(t, m, queryCatalogRelations(), dataVer140004CatalogRelations)
-	mockExpect(t, m, queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers)
-	mockExpect(t, m, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
-	mockExpect(t, m, queryActiveSessions(), dataVer140004ActiveSessions)
+// superuserCycleQueries lists, in order, the queries a superuser's collection cycle sends to a PostgreSQL standby of
+// the given version, after the server facts and settings; on a primary it sends all but the conflicts query. The rows
+// come from the PostgreSQL 14 fixtures, with bumps applied.
+func superuserCycleQueries(t *testing.T, version int, bumps map[string]map[string]map[string]int64) []mockQuery {
+	return []mockQuery{
+		{queryServerCurrentConnectionsUsed(), dataVer140004ServerCurrentConnections},
+		{queryServerConnectionsState(), dataVer140004ServerConnectionsState},
+		{queryCheckpoints(version), dataVer140004Checkpoints},
+		{queryServerUptime(), dataVer140004ServerUptime},
+		{queryTXIDWraparound(), dataVer140004TXIDWraparound},
+		{queryWALWrites(version), dataVer140004WALWrites},
+		{queryCatalogRelations(), dataVer140004CatalogRelations},
+		{queryAutovacuumWorkers(), dataVer140004AutovacuumWorkers},
+		{queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime},
+		{queryActiveSessions(), dataVer140004ActiveSessions},
 
-	mockExpect(t, m, queryWALFiles(140004), dataVer140004WALFiles)
-	mockExpect(t, m, queryWALArchiveFiles(140004), dataVer140004WALArchiveFiles)
+		{queryWALFiles(version), dataVer140004WALFiles},
+		{queryWALArchiveFiles(version), dataVer140004WALArchiveFiles},
 
-	mockExpect(t, m, queryReplicationStandbyAppDelta(140004), dataVer140004ReplStandbyAppDelta)
-	mockExpect(t, m, queryReplicationStandbyAppLag(), dataVer140004ReplStandbyAppLag)
-	mockExpect(t, m, queryReplicationSlotFiles(140004), dataVer140004ReplSlotFiles)
+		{queryReplicationStandbyAppDelta(version), dataVer140004ReplStandbyAppDelta},
+		{queryReplicationStandbyAppLag(), dataVer140004ReplStandbyAppLag},
+		{queryReplicationSlotFiles(version), dataVer140004ReplSlotFiles},
 
-	mockExpect(t, m, queryDatabaseStats(), bumpFixture(t, dataVer140004DatabaseStats, bumps["database_stats"]))
-	mockExpect(t, m, queryDatabaseSize(140004), dataVer140004DatabaseSize)
-	mockExpect(t, m, queryDatabaseConflicts(), dataVer140004DatabaseConflicts)
-	mockExpect(t, m, queryDatabaseLocks(), dataVer140004DatabaseLocks)
+		{queryDatabaseStats(), bumpFixture(t, dataVer140004DatabaseStats, bumps["database_stats"])},
+		{queryDatabaseSize(version), dataVer140004DatabaseSize},
+		{queryDatabaseConflicts(), dataVer140004DatabaseConflicts},
+		{queryDatabaseLocks(), dataVer140004DatabaseLocks},
 
-	mockExpect(t, m, queryConnectableDatabases(), dataVer140004QueryableDatabaseList)
-	mockExpect(t, m, queryStatUserTables(false), bumpFixture(t, dataVer140004StatUserTablesDBPostgres, bumps["stat_user_tables"]))
-	mockExpect(t, m, queryStatIOUserTables(false), bumpFixture(t, dataVer140004StatIOUserTablesDBPostgres, bumps["statio_user_tables"]))
-	mockExpect(t, m, queryStatUserIndexes(false), dataVer140004StatUserIndexesDBPostgres)
+		{queryConnectableDatabases(), dataVer140004QueryableDatabaseList},
+		{queryStatUserTables(false), bumpFixture(t, dataVer140004StatUserTablesDBPostgres, bumps["stat_user_tables"])},
+		{queryStatIOUserTables(false), bumpFixture(t, dataVer140004StatIOUserTablesDBPostgres, bumps["statio_user_tables"])},
+		{queryStatUserIndexes(false), dataVer140004StatUserIndexesDBPostgres},
+	}
 }
 
 // bumpFixture adds increments to integer columns of the rows whose first column equals the row key.

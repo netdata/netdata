@@ -10,7 +10,7 @@ import (
 )
 
 func (c *Collector) collectServerMetrics(now time.Time) error {
-	version, superUser := c.server.version, c.isSuperUser()
+	version, superUser := c.server.version, c.server.superUser
 	return c.runQueries(now, []collectionQuery{
 		{opConnectionsUsed, c.collectConnectionsUsed, true},
 		{opConnectionsState, c.collectConnectionsState, true},

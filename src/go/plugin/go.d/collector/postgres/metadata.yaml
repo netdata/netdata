@@ -161,7 +161,7 @@ modules:
             | Bloat and null-column checks | Every five minutes | Estimates for the selected tables and indexes. |
             | Query statistics | About every 10 seconds | One scan of `pg_stat_statements` without query text. The scan holds the extension's shared lock, so a statement that needs a new entry waits. |
             | Plan history | Every five minutes, when `functions.query_plan.history` is on | Reads the statement statistics view and estimates a plan for each charted statement without a recorded plan. |
-            | Functions | On request | One query per request. Query Plan also reads every plan the server recorded for the selected statement (with `pg_stat_monitor`, one plan text of up to 1023 bytes per set of literal values) and plans the statement. |
+            | Functions | On request | One statistics query per request; Running Queries reads the server version first. Query Plan also reads every plan the server recorded for the selected statement (with `pg_stat_monitor`, one plan text of up to 1023 bytes per set of literal values) and plans the statement. |
 
             Lower `max_db_tables`, `max_db_indexes` or `max_statements` to reduce the cost. Setting a table or index limit
             to 0 removes the selection scan but collects every object, which costs more on large databases.
@@ -174,7 +174,7 @@ modules:
           | `USAGE` on the schema of `pg_stat_statements` or `pg_stat_monitor`, and `SELECT` on its view | Query statistics and the Functions, when the extension sits in a schema the role cannot use. |
           | `USAGE` on the schemas and `SELECT` on the tables a statement reads | Estimated plans in Query Plan and Plan History. |
           | `EXECUTE` on `pg_catalog.aurora_stat_plans` | Recorded plans on Aurora PostgreSQL. |
-          | Superuser, or `EXECUTE` on `pg_catalog.pg_ls_dir(text)` | Files per replication slot. |
+          | Superuser, or `EXECUTE` on `pg_catalog.pg_ls_dir(text)` on PostgreSQL 11 and later | Files per replication slot. |
           | Superuser | WAL file counts. Query Plan refuses `plan_all_statements` for a superuser, so prefer a dedicated role without it. |
 
           The collector needs no write privileges.

@@ -33,10 +33,6 @@ var (
 	dataConfigJSON, _ = os.ReadFile("testdata/config.json")
 	dataConfigYAML, _ = os.ReadFile("testdata/config.yaml")
 
-	dataVer140004ServerVersionNum, _           = os.ReadFile("testdata/v14.4/server_version_num.txt")
-	dataVer140004IsSuperUserFalse, _           = os.ReadFile("testdata/v14.4/is_super_user-false.txt")
-	dataVer140004IsSuperUserTrue, _            = os.ReadFile("testdata/v14.4/is_super_user-true.txt")
-	dataVer140004PGIsInRecoveryTrue, _         = os.ReadFile("testdata/v14.4/pg_is_in_recovery-true.txt")
 	dataVer140004SettingsMaxConnections, _     = os.ReadFile("testdata/v14.4/settings_max_connections.txt")
 	dataVer140004SettingsMaxLocksHeld, _       = os.ReadFile("testdata/v14.4/settings_max_locks_held.txt")
 	dataVer140004ServerCurrentConnections, _   = os.ReadFile("testdata/v14.4/server_current_connections.txt")
@@ -70,10 +66,6 @@ func Test_testDataIsValid(t *testing.T) {
 	for name, data := range map[string][]byte{
 		"dataConfigJSON":                          dataConfigJSON,
 		"dataConfigYAML":                          dataConfigYAML,
-		"dataVer140004ServerVersionNum":           dataVer140004ServerVersionNum,
-		"dataVer140004IsSuperUserFalse":           dataVer140004IsSuperUserFalse,
-		"dataVer140004IsSuperUserTrue":            dataVer140004IsSuperUserTrue,
-		"dataVer140004PGIsInRecoveryTrue":         dataVer140004PGIsInRecoveryTrue,
 		"dataVer140004SettingsMaxConnections":     dataVer140004SettingsMaxConnections,
 		"dataVer140004SettingsMaxLocksHeld":       dataVer140004SettingsMaxLocksHeld,
 		"dataVer140004ServerCurrentConnections":   dataVer140004ServerCurrentConnections,
@@ -271,10 +263,7 @@ func TestCollector_Check(t *testing.T) {
 			prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
 				collr.dbSelector = matcher.TRUE()
 
-				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-				mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+				expectFacts(t, m, standbyFacts)
 
 				mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 				mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
@@ -313,12 +302,9 @@ func TestCollector_Check(t *testing.T) {
 		"Fail when the connection is lost during collection (v14.4)": {
 			wantFail: true,
 			prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-				mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+				expectFacts(t, m, standbyFacts)
 
-				mockExpect(t, m, querySettingsMaxConnections(), dataVer140004ServerVersionNum)
+				mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 				mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
 
 				mockExpect(t, m, queryServerCurrentConnectionsUsed(), dataVer140004ServerCurrentConnections)
@@ -332,19 +318,16 @@ func TestCollector_Check(t *testing.T) {
 				}, nil)
 			},
 		},
-		"Fail when querying the database version returns an error": {
+		"Fail when the first read of the server facts returns an error": {
 			wantFail: true,
 			prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-				mockExpectErr(m, queryServerVersion())
+				mockExpectErr(m, queryServerFacts())
 			},
 		},
 		"Fail when the connection is lost reading the max connections setting": {
 			wantFail: true,
 			prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-				mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-				mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-				mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+				expectFacts(t, m, standbyFacts)
 
 				m.ExpectQuery(querySettingsMaxConnections()).WillReturnError(io.ErrUnexpectedEOF)
 			},
@@ -384,10 +367,7 @@ func TestCollector_Collect(t *testing.T) {
 			{
 				prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
 					collr.dbSelector = matcher.TRUE()
-					mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-					mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+					expectFacts(t, m, standbyFacts)
 
 					mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 					mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
@@ -736,10 +716,10 @@ func TestCollector_Collect(t *testing.T) {
 				},
 			},
 		},
-		"Fail when querying the database version returns an error": {
+		"Fail when the first read of the server facts returns an error": {
 			{
 				prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-					mockExpectErr(m, queryServerVersion())
+					mockExpectErr(m, queryServerFacts())
 				},
 				check: func(t *testing.T, collr *Collector) {
 					assert.Error(t, collectCycle(t, collr))
@@ -750,10 +730,7 @@ func TestCollector_Collect(t *testing.T) {
 		"Fail when the connection is lost reading the max connections setting": {
 			{
 				prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-					mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-					mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+					expectFacts(t, m, standbyFacts)
 
 					m.ExpectQuery(querySettingsMaxConnections()).WillReturnError(pgError("FATAL", "57P01"))
 				},
@@ -766,10 +743,7 @@ func TestCollector_Collect(t *testing.T) {
 		"Fail when the connection is lost querying the server connections": {
 			{
 				prepareMock: func(t *testing.T, collr *Collector, m sqlmock.Sqlmock) {
-					mockExpect(t, m, queryServerVersion(), dataVer140004ServerVersionNum)
-					mockExpect(t, m, queryIsSuperUser(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryCanExecutePgLsDir(), dataVer140004IsSuperUserTrue)
-					mockExpect(t, m, queryIsInRecovery(), dataVer140004PGIsInRecoveryTrue)
+					expectFacts(t, m, standbyFacts)
 
 					mockExpect(t, m, querySettingsMaxConnections(), dataVer140004SettingsMaxConnections)
 					mockExpect(t, m, querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld)
@@ -904,7 +878,7 @@ func TestCollector_VanishedEntitiesStopTheirSeries(t *testing.T) {
 	c := New()
 	require.NoError(t, c.Init(context.Background()))
 	db, mock := newMock(t)
-	c.db, c.server.version, c.server.superUser, c.dbSelector = db, 140004, new(true), matcher.TRUE()
+	c.db, c.server.version, c.server.superUser, c.dbSelector = db, 140004, true, matcher.TRUE()
 
 	// without drops the fixture rows that mention name when vanished is set.
 	without := func(data []byte, name string, vanished bool) []byte {
