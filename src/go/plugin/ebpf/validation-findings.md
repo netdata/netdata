@@ -615,7 +615,7 @@ The largest repeatable throughput cost was on warm reads with filesystem tracing
 
 ## RAID1 writes, MD preflushes and member-disk latency
 
-Plain writes produced zero MD preflushes. With 16 workers, 32 `fdatasync` calls reached the array as 32 preflushes, while each member issued 16–22 physical flushes. The MD chart counted the arrivals at the array. Each disk heatmap counted the flushes its member dispatched alongside the 512 data writes.
+Plain writes produced zero MD preflushes. With 16 workers, 32 `fdatasync` calls reached the array as 32 preflushes, while each virtual member dispatched 16–22 flush requests. The MD chart counted the arrivals at the array. Each disk heatmap counted the flushes its member dispatched alongside the 512 data writes.
 
 Eight fresh Debian 13 amd64 guests on Linux 6.12.111 used binaries built from master `37ec6ca9f3`. Each guest had a healthy 512 MiB RAID1 with two write-back virtio-blk members and four queues per member. The array used no persistent MD metadata, and resync stayed idle. The workload used the raw array, with the guest root and evidence on separate devices. Workers issued synchronous, aligned 4 KiB `O_DIRECT` writes to preallocated, disjoint regions. One or 16 threads shared four vCPUs. The Agent and plugin shared three, and the observer used the eighth. The Agent ran throughout, and the Go plugin ran in the three tracing-enabled modes. The four modes were tracing off, `mdflush` only, `disk` only and both jobs. The second pass reversed the mode order. Enabled jobs polled every second.
 
@@ -625,7 +625,7 @@ Each of the 32 correctness bursts wrote and read back 512 blocks. Periodic sync 
 
 MD preflushes are counted once at the array. The remaining counts are per member across the eight guests. Each burst transferred 2 MiB to each member.
 
-| Write workload | Workers | MD preflushes | Member data requests | Member physical flushes | Dispatched requests per member |
+| Write workload | Workers | MD preflushes | Member data requests | Member flushes dispatched | Dispatched requests per member |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | Plain | 1 | 0 | 512 | 0 | 512 |
 | Plain | 16 | 0 | 512 | 0 | 512 |
@@ -634,11 +634,11 @@ MD preflushes are counted once at the array. The remaining counts are per member
 
 The 16 exported MD counter deltas matched both MD traces. In the disk-enabled guests, the 32 member heatmap deltas counted all 16,791 traced requests. Every exported bucket matched its native map. The trace recorded zero lost events or missed MD probes, and the disk collector recorded zero dropped completions. All three charts stayed flat in the idle controls. Summing the Agent’s one-second stored rates through drain reproduced each raw chart total to within 0.01 request.
 
-The block layer can batch pending flushes. In each periodic burst, every member received 32 zero-byte parent requests. Their completion did not add observations to the heatmap because the member never dispatched those parent requests. The physical flush counts matched the member’s Linux disk statistics. The trace and collector clocked the request at different instants. Across the 32 member heatmaps, 1–9 observations per heatmap would have to move between buckets to reconcile the distributions. The p95 bucket agreed in all 32 comparisons.
+The block layer can batch pending flushes. In each periodic burst, every member received 32 zero-byte parent requests. Their completion did not add observations to the heatmap because the member never dispatched those parent requests. The dispatched flush counts matched each member’s Linux disk statistics. The trace and collector clocked the request at different instants. Across the 32 member heatmaps, 1–9 observations per heatmap would have to move between buckets to reconcile the distributions. The p95 bucket agreed in all 32 comparisons.
 
 ### Workload and collector cost
 
-Each row spans two four-second runs with the independent traces detached. IOPS counts successful application writes per elapsed second, including time spent waiting for scheduled syncs. Write and sync p95 are timed separately around the respective system calls. Worker CPU sums the writing threads' CPU clocks. Go CPU covers the whole plugin process. The BPF column uses a separate repeat with kernel program runtime accounting enabled. Each CPU column is in microseconds per successful application write, numerically equal to CPU-seconds per million writes. Kernel program time can overlap worker CPU.
+Each row spans two runs with the independent traces detached. Workers submitted writes for four seconds and waited for their final operation to finish. IOPS counts successful application writes per elapsed second, including time spent waiting for scheduled syncs. Write and sync p95 use the nearest rank across all workers’ timings for each system call. Worker CPU sums the writing threads' CPU clocks. Go CPU covers the whole plugin process. The BPF column uses a separate repeat with kernel program runtime accounting enabled. Each CPU column is in microseconds per successful application write, numerically equal to CPU-seconds per million writes. Kernel program time can overlap worker CPU.
 
 | Write workload | Workers | Tracing | Thousand writes/s | Write p95 (µs) | Sync p95 (ms) | Worker CPU (µs/write) | Go CPU (µs/write) | BPF CPU (µs/write) |
 | --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
