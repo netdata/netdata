@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"regexp"
 	"runtime"
 	"slices"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/joboutput"
@@ -38,6 +40,7 @@ type gateFakeConsumer struct {
 	collecting map[string]bool
 	reports    map[string][]bool // every SetCollecting of a held key, in order
 	sets       int
+	history    []string       // the unit ID of every Set, in order
 	removes    map[string]int // releases of a held key
 	// onDecision, when set, sees every decision read, outside the lock.
 	onDecision func(key string, d ownership.Decision)
@@ -70,7 +73,15 @@ func (f *gateFakeConsumer) Set(key string, u ownership.Unit) ownership.Decision 
 	}
 	f.keys[key] = u
 	f.sets++
+	f.history = append(f.history, u.ID)
 	return f.decisionLocked(u.ID)
+}
+
+// setUnits returns the unit IDs of the Sets after the first mark ones.
+func (f *gateFakeConsumer) setUnits(mark int) []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.history[mark:])
 }
 
 func (f *gateFakeConsumer) SetCollecting(key string, collecting bool) {
@@ -207,7 +218,8 @@ func (f *gateFakeConsumer) setCount() int {
 	return f.sets
 }
 
-// gateProbe counts collector lifecycle calls and can hold Init.
+// gateProbe counts collector lifecycle calls and can hold Create, Init and
+// Cleanup.
 type gateProbe struct {
 	creates atomic.Int64
 	inits   atomic.Int64
@@ -217,9 +229,103 @@ type gateProbe struct {
 	hold    chan struct{} // Init waits on it when set
 	entered chan struct{}
 
-	createHold    chan struct{} // Create waits on it when set
-	createEntered chan struct{}
-	failCheck     atomic.Bool
+	createHold     chan struct{} // Create waits on it when set
+	createEntered  chan struct{}
+	cleanupHold    chan struct{} // Cleanup waits on it when set
+	cleanupEntered chan struct{}
+	failCheck      atomic.Bool // every Check fails; a job whose option_str is unreachableOption always fails it
+	// nodeGUID, when set, is the node every created collector declares.
+	nodeGUID atomic.Pointer[string]
+
+	// activationDependencies makes the module validate a changed binding
+	// before activation (admission), which yields the job graph claim.
+	activationDependencies bool
+	// dependencyMissing makes the module's named activation dependency
+	// (browser "b") unready; it is declared with activationDependencies.
+	dependencyMissing atomic.Bool
+	admissionHold     chan struct{} // the next admission waits on it when set
+	admissionEntered  chan struct{}
+	lifecycle         []byte // 'B' for every build, 'A' for every admission, in order
+
+	// charts makes the V1 collector emit a chart on every collection.
+	charts bool
+	// v2 makes the module a V2 collector that emits a chart on every
+	// collection; Init, Check and their holds behave as the V1 one's.
+	v2 bool
+}
+
+// waitInit counts an Init and waits while Init is held.
+func (p *gateProbe) waitInit(ctx context.Context) error {
+	p.inits.Add(1)
+	p.mu.Lock()
+	hold, entered := p.hold, p.entered
+	p.mu.Unlock()
+	if hold != nil {
+		entered <- struct{}{}
+		select {
+		case <-hold:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	return nil
+}
+
+// gateV2Collector is the probe's module as a V2 collector.
+type gateV2Collector struct {
+	collectorapi.Base
+	probe  *gateProbe
+	config collectorapi.MockConfiguration
+	store  metrix.CollectorStore
+	value  metrix.SnapshotGauge
+}
+
+func (c *gateV2Collector) Init(ctx context.Context) error { return c.probe.waitInit(ctx) }
+func (c *gateV2Collector) Check(context.Context) error {
+	c.probe.checks.Add(1)
+	if c.probe.failCheck.Load() || c.config.OptionStr == unreachableOption {
+		return errors.New("target is unreachable")
+	}
+	return nil
+}
+func (c *gateV2Collector) Collect(context.Context) error {
+	c.value.Observe(1)
+	return nil
+}
+func (*gateV2Collector) Cleanup(context.Context)              {}
+func (c *gateV2Collector) Configuration() any                 { return &c.config }
+func (c *gateV2Collector) MetricStore() metrix.CollectorStore { return c.store }
+func (*gateV2Collector) ChartTemplateYAML() string {
+	return `version: v1
+groups:
+  - family: gate
+    metrics: [value]
+    charts:
+      - context: gate.value
+        title: Value
+        units: value
+        dimensions:
+          - selector: value
+            name: value
+`
+}
+
+// unreachableOption is the option_str of a job whose Check always fails.
+const unreachableOption = "unreachable"
+
+// gateDeclaringCollector declares a fixed node GUID as its target.
+type gateDeclaringCollector struct {
+	*collectorapi.MockCollectorV1
+	// Config receives the job's configuration: the embedded collector is a
+	// pointer, which the decoder does not inline.
+	Config collectorapi.MockConfiguration `yaml:",inline" json:""`
+	guid   string
+}
+
+func (c *gateDeclaringCollector) TargetIdentity(func(any) error) (ownershipunit.TargetIdentity, error) {
+	return ownershipunit.TargetIdentity{
+		NodeGUID: c.guid,
+	}, nil
 }
 
 func (p *gateProbe) holdCreate() (entered <-chan struct{}, release func()) {
@@ -232,6 +338,22 @@ func (p *gateProbe) holdCreate() (entered <-chan struct{}, release func()) {
 		once.Do(func() {
 			p.mu.Lock()
 			p.createHold = nil
+			p.mu.Unlock()
+			close(hold)
+		})
+	}
+}
+
+func (p *gateProbe) holdCleanup() (entered <-chan struct{}, release func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	hold, in := make(chan struct{}), make(chan struct{}, 1)
+	p.cleanupHold, p.cleanupEntered = hold, in
+	var once sync.Once
+	return in, func() {
+		once.Do(func() {
+			p.mu.Lock()
+			p.cleanupHold = nil
 			p.mu.Unlock()
 			close(hold)
 		})
@@ -254,12 +376,93 @@ func (p *gateProbe) holdInit() (entered <-chan struct{}, release func()) {
 	}
 }
 
+// holdAdmission holds the next admission of the module's jobs.
+func (p *gateProbe) holdAdmission() (entered <-chan struct{}, release func()) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	hold, in := make(chan struct{}), make(chan struct{}, 1)
+	p.admissionHold, p.admissionEntered = hold, in
+	var once sync.Once
+	return in, func() { once.Do(func() { close(hold) }) }
+}
+
+// lifecycleSince returns the builds and admissions after the first mark.
+func (p *gateProbe) lifecycleSince(mark int) string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return string(p.lifecycle[mark:])
+}
+
+func (p *gateProbe) lifecycleMark() int {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return len(p.lifecycle)
+}
+
+// observeLifecycle records a build or an admission, and holds an admission
+// while holdAdmission asks for it.
+func (p *gateProbe) observeLifecycle() {
+	var event byte
+	switch {
+	case calledFrom("(*Factory).buildV1"), calledFrom("(*Factory).buildV2"):
+		event = 'B'
+	case calledFrom("(*Factory).ValidateConfig"):
+		event = 'A'
+	default:
+		return
+	}
+	p.mu.Lock()
+	p.lifecycle = append(p.lifecycle, event)
+	hold, entered := p.admissionHold, p.admissionEntered
+	if event == 'A' {
+		p.admissionHold = nil
+	}
+	p.mu.Unlock()
+	if event == 'A' && hold != nil {
+		entered <- struct{}{}
+		<-hold
+	}
+}
+
 func (p *gateProbe) creator() collectorapi.Creator {
+	creator := p.collectorCreator()
+	if p.v2 {
+		creator.Create = nil
+		creator.CreateV2 = func() collectorapi.CollectorV2 {
+			p.creates.Add(1)
+			p.observeLifecycle()
+			store := metrix.NewCollectorStore()
+			return &gateV2Collector{
+				probe: p,
+				store: store,
+				value: store.Write().SnapshotMeter("").Gauge("value"),
+			}
+		}
+	}
+	if p.activationDependencies {
+		creator.ActivationDependencies = func(map[string]any) ([]collectorapi.ActivationDependency, error) {
+			return []collectorapi.ActivationDependency{{
+				Kind: "browser",
+				Name: "b",
+				Ready: func() error {
+					if p.dependencyMissing.Load() {
+						return errors.New("browser b is not ready")
+					}
+					return nil
+				},
+			}}, nil
+		}
+	}
+	return creator
+}
+
+func (p *gateProbe) collectorCreator() collectorapi.Creator {
 	return collectorapi.Creator{
 		Config:          func() any { return &collectorapi.MockConfiguration{} },
 		JobConfigSchema: collectorapi.MockConfigSchema,
 		Create: func() collectorapi.CollectorV1 {
 			p.creates.Add(1)
+			p.observeLifecycle()
 			p.mu.Lock()
 			hold, entered := p.createHold, p.createEntered
 			p.mu.Unlock()
@@ -268,30 +471,49 @@ func (p *gateProbe) creator() collectorapi.Creator {
 				<-hold
 			}
 			c := &collectorapi.MockCollectorV1{}
-			c.InitFunc = func(ctx context.Context) error {
-				p.inits.Add(1)
-				p.mu.Lock()
-				hold, entered := p.hold, p.entered
-				p.mu.Unlock()
-				if hold != nil {
-					entered <- struct{}{}
-					select {
-					case <-hold:
-					case <-ctx.Done():
-						return ctx.Err()
-					}
+			var declaring *gateDeclaringCollector
+			unreachable := func() bool {
+				if declaring != nil {
+					return declaring.Config.OptionStr == unreachableOption
 				}
-				return nil
+				return c.Config.OptionStr == unreachableOption
 			}
+			c.InitFunc = p.waitInit
 			c.CheckFunc = func(context.Context) error {
 				p.checks.Add(1)
-				if p.failCheck.Load() {
+				if p.failCheck.Load() || unreachable() {
 					return errors.New("target is unreachable")
 				}
 				return nil
 			}
-			c.ChartsFunc = func() *collectorapi.Charts { return &collectorapi.Charts{} }
+			c.CleanupFunc = func(context.Context) {
+				p.mu.Lock()
+				hold, entered := p.cleanupHold, p.cleanupEntered
+				p.mu.Unlock()
+				if hold != nil {
+					entered <- struct{}{}
+					<-hold
+				}
+			}
+			c.ChartsFunc = func() *collectorapi.Charts {
+				if !p.charts {
+					return &collectorapi.Charts{}
+				}
+				return &collectorapi.Charts{{
+					ID:    "value",
+					Title: "Value",
+					Units: "value",
+					Dims:  collectorapi.Dims{{ID: "x"}},
+				}}
+			}
 			c.CollectFunc = func(context.Context) map[string]int64 { return map[string]int64{"x": 1} }
+			if guid := p.nodeGUID.Load(); guid != nil {
+				declaring = &gateDeclaringCollector{
+					MockCollectorV1: c,
+					guid:            *guid,
+				}
+				return declaring
+			}
 			return c
 		},
 	}
@@ -303,6 +525,7 @@ type gateHarness struct {
 	gate       *ownershipgate.Gate
 	probe      *gateProbe
 	output     *processSynchronizedBuffer
+	diagnostic *recordingCompositionDiagnosticObserver
 	generation *runGeneration
 	uid        atomic.Int64
 	runs       uint64
@@ -313,9 +536,36 @@ type gateHarness struct {
 	invariantStop chan struct{}
 	invariantDone chan struct{}
 	sawStandby    atomic.Bool
+	// modules are registered next to the probe's "test" module.
+	modules collectorapi.Registry
+	// ungated runs have no ownership gate: no job is shared.
+	ungated bool
 }
 
 func newGateHarness(t testing.TB, configs ...confgroup.Config) *gateHarness {
+	t.Helper()
+	return newGateHarnessWith(t, nil, configs...)
+}
+
+// newGateHarnessWith is newGateHarness with the probe set up by setup before
+// the first run starts.
+func newGateHarnessWith(t testing.TB, setup func(*gateProbe), configs ...confgroup.Config) *gateHarness {
+	t.Helper()
+	return newGateHarnessWithModules(t, setup, nil, configs...)
+}
+
+// newUngatedHarness is newGateHarnessWith for runs without an ownership
+// gate.
+func newUngatedHarness(t testing.TB, setup func(*gateProbe)) *gateHarness {
+	t.Helper()
+	gate, err := ownershipgate.NewWithConsumer(ownershipgate.Config{PluginName: "go.d"}, newGateFakeConsumer())
+	require.NoError(t, err)
+	return startGateHarnessWith(t, &gateHarness{ungated: true}, gate, nil, setup)
+}
+
+// newGateHarnessWithModules is newGateHarnessWith with modules registered
+// next to the probe's.
+func newGateHarnessWithModules(t testing.TB, setup func(*gateProbe), modules collectorapi.Registry, configs ...confgroup.Config) *gateHarness {
 	t.Helper()
 	consumer := newGateFakeConsumer()
 	clock := &gateClock{
@@ -329,20 +579,22 @@ func newGateHarness(t testing.TB, configs ...confgroup.Config) *gateHarness {
 	consumer.gate = gate
 	h := &gateHarness{
 		clockGate: clock,
+		modules:   modules,
 	}
-	return startGateHarnessWith(t, h, gate, consumer, configs...)
+	return startGateHarnessWith(t, h, gate, consumer, setup, configs...)
 }
 
 // startGateHarness runs gate and its first run generation. consumer is nil
-// when the gate owns a real consumer.
+// when the gate owns a real consumer; setup, when set, prepares the probe.
 func startGateHarness(
 	t testing.TB,
 	gate *ownershipgate.Gate,
 	consumer *gateFakeConsumer,
+	setup func(*gateProbe),
 	configs ...confgroup.Config,
 ) *gateHarness {
 	t.Helper()
-	return startGateHarnessWith(t, &gateHarness{}, gate, consumer, configs...)
+	return startGateHarnessWith(t, &gateHarness{}, gate, consumer, setup, configs...)
 }
 
 func startGateHarnessWith(
@@ -350,11 +602,16 @@ func startGateHarnessWith(
 	h *gateHarness,
 	gate *ownershipgate.Gate,
 	consumer *gateFakeConsumer,
+	setup func(*gateProbe),
 	configs ...confgroup.Config,
 ) *gateHarness {
 	t.Helper()
 	h.t, h.consumer, h.gate = t, consumer, gate
 	h.probe, h.output = &gateProbe{}, newProcessSynchronizedBuffer()
+	h.diagnostic = &recordingCompositionDiagnosticObserver{}
+	if setup != nil {
+		setup(h.probe)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	go func() { defer close(done); gate.Run(ctx) }()
@@ -374,9 +631,11 @@ func (h *gateHarness) startRun(configs ...confgroup.Config) {
 	jobs.Defaults = confgroup.Registry{
 		"test": {UpdateEvery: 1},
 	}
-	jobs.Ownership = h.gate
 	var check *checkingGate
-	if h.consumer != nil {
+	if !h.ungated {
+		jobs.Ownership = h.gate
+	}
+	if h.consumer != nil && !h.ungated {
 		check = &checkingGate{
 			t: t,
 		}
@@ -389,17 +648,16 @@ func (h *gateHarness) startRun(configs ...confgroup.Config) {
 	discovery := testRunDiscoveryServices(t, configs...)
 	discovery.BuildContext.Registry = jobs.Defaults
 	generation, err := newTestRunGeneration(t, runGenerationConfig{
-		Secrets:         testRunSecrets(t),
-		Generation:      h.runs,
-		ShutdownTimeout: 3 * time.Second,
-		UIDs:            lifecycle.NewUIDLedger(),
-		Frames:          frames,
-		Modules: collectorapi.Registry{
-			"test": h.probe.creator(),
-		},
+		Secrets:           testRunSecrets(t),
+		Generation:        h.runs,
+		ShutdownTimeout:   3 * time.Second,
+		UIDs:              lifecycle.NewUIDLedger(),
+		Frames:            frames,
+		Modules:           h.registry(),
 		Jobs:              jobs,
 		Discovery:         discovery,
 		DependencySources: []DependencySource{h.gate},
+		Diagnostics:       h.diagnostic,
 	})
 	require.NoError(t, err)
 	if check != nil {
@@ -411,6 +669,14 @@ func (h *gateHarness) startRun(configs ...confgroup.Config) {
 	h.generation = generation
 	t.Cleanup(func() { h.stopRunOf(generation) })
 	h.startInvariant(generation)
+}
+
+func (h *gateHarness) registry() collectorapi.Registry {
+	registry := collectorapi.Registry{
+		"test": h.probe.creator(),
+	}
+	maps.Copy(registry, h.modules)
+	return registry
 }
 
 func (h *gateHarness) stopRunOf(generation *runGeneration) {

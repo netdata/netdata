@@ -5,10 +5,11 @@ package postgres
 import (
 	"database/sql"
 	"strings"
+	"time"
 )
 
-func (c *Collector) collectNullColumns() {
-	c.queryEachDatabase("column statistics", c.collectNullColumnsIn)
+func (c *Collector) collectNullColumns(now time.Time) {
+	c.queryEachDatabase(now, opNullColumns, c.slowQueryInterval(), c.collectNullColumnsIn)
 }
 
 func (c *Collector) collectNullColumnsIn(db *sql.DB) error {

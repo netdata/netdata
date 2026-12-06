@@ -10,9 +10,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
@@ -71,6 +74,8 @@ type Gate struct {
 	mu   sync.Mutex
 	jobs map[string]*registration // job ID → registration
 	run  *Run                     // current run
+	// checks holds job IDs queued by Recheck, checked whatever their decision.
+	checks map[string]struct{}
 
 	// notifyMu guards only the change bookkeeping, so the consumer's callback
 	// never waits on registration work.
@@ -137,6 +142,7 @@ func newGate(cfg Config, consumer Consumer) *Gate {
 		wake:     make(chan struct{}, 1),
 		jobs:     make(map[string]*registration),
 		dirty:    make(map[string]struct{}),
+		checks:   make(map[string]struct{}),
 	}
 }
 
@@ -291,12 +297,12 @@ func (g *Gate) expire() {
 	}
 }
 
-// drain checks every job whose decision may have changed. A job that does
-// not collect is checked on its lane even when no runtime is installed yet:
-// an installation prepared before the change may still apply. The worker
-// writes no warnings: the consumer reports each unit's uncoordinated answer.
-// Its only line is a debug note for a check that a stopping run rejects,
-// written outside the gate mutex.
+// drain checks every job whose decision may have changed, and every job
+// queued by Recheck. A job that does not collect is checked on its lane even
+// when no runtime is installed yet: an installation prepared before the
+// change may still apply. The worker writes no warnings: the consumer reports
+// each unit's uncoordinated answer. Its only line is a debug note for a check
+// that a stopping run rejects, written outside the gate mutex.
 func (g *Gate) drain(ctx context.Context) {
 	g.notifyMu.Lock()
 	dirty := g.dirty
@@ -305,7 +311,7 @@ func (g *Gate) drain(ctx context.Context) {
 
 	g.mu.Lock()
 	run := g.run
-	var checks []string
+	checks := slices.Collect(maps.Keys(g.checks))
 	for id := range dirty {
 		r := g.jobs[id]
 		if r == nil {
@@ -315,10 +321,11 @@ func (g *Gate) drain(ctx context.Context) {
 		if !ok {
 			continue
 		}
-		if !decision.Collect {
+		if _, queued := g.checks[id]; !decision.Collect && !queued {
 			checks = append(checks, id)
 		}
 	}
+	clear(g.checks)
 	var checker Checker
 	if run != nil {
 		checker = run.checker
@@ -361,12 +368,16 @@ func (g *Gate) warningLocked(r *registration, d ownership.Decision) string {
 }
 
 func (g *Gate) wire(u ownershipunit.Unit) ownership.Unit {
-	return ownership.Unit{
+	wire := ownership.Unit{
 		ID:     u.ID,
 		Group:  u.Group,
 		Module: g.plugin + "/" + u.Label.Module,
 		Job:    u.Label.Job,
 	}
+	if node, err := uuid.Parse(u.Node); u.Node != "" && err == nil {
+		wire.NodeID = node
+	}
+	return wire
 }
 
 func sameUnit(a, b ownershipunit.Unit) bool { return a.ID == b.ID && a.Group == b.Group }

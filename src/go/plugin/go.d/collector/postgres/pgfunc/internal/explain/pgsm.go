@@ -10,13 +10,13 @@ import (
 // PgsmPlanTextLimit is the most plan text pg_stat_monitor keeps, in bytes.
 const PgsmPlanTextLimit = 1023
 
-// pgsmFingerprintBudget is how much of a pg_stat_monitor plan its fingerprint covers, in bytes of plan text with its
+// PgsmFingerprintBudget is how much of a pg_stat_monitor plan its fingerprint covers, in bytes of plan text with its
 // constants replaced (normalizePlanExpr): its first nodes, while they fit. pg_stat_monitor cuts plan text at
 // PgsmPlanTextLimit bytes, so the plans of one statement for longer or shorter constants are cut after other nodes.
 // They share the covered nodes while each text holds them and the line of the node after them whole: what the
 // constants take beyond the one byte the budget counts for each, the names in Append members, and the members alike
 // an earlier one, which the budget does not count, have the rest of the limit less that line.
-const pgsmFingerprintBudget = 512
+const PgsmFingerprintBudget = 512
 
 // The budget counts the column qualifiers of property lines by two rules that recorded fingerprints depend on: each
 // qualifier of a node counted on its own takes one byte whatever its spelling (oneByteQualifier), and the qualifiers
@@ -26,7 +26,7 @@ func oneByteQualifier(string) string { return "r" }
 func omitQualifier(string) string { return "" }
 
 // PgsmFingerprintText returns the part of a pg_stat_monitor plan text its fingerprint covers: whole nodes, the first
-// one always, while the text with its constants replaced stays within pgsmFingerprintBudget bytes. A member of an
+// one always, while the text with its constants replaced stays within PgsmFingerprintBudget bytes. A member of an
 // Append or Merge Append counts its shape (pgsmMemberShape) with its children, and a member alike an earlier one
 // counts nothing, as the fingerprint counts it once: a new partition scanned like the others, or values that select
 // other partitions scanned alike, leave the covered nodes alike. A cut text first loses its incomplete tail
@@ -79,7 +79,7 @@ func PgsmFingerprintText(text string, truncated bool) string {
 				size += len(normalizePlanExpr(line, oneByteQualifier)) + 1
 			}
 		}
-		if size > pgsmFingerprintBudget && start > 0 {
+		if size > PgsmFingerprintBudget && start > 0 {
 			break // this node does not fit
 		}
 		if node.counted {

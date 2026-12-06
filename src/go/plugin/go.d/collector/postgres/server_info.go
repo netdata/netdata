@@ -104,21 +104,31 @@ func (c *Collector) readServerFacts() error {
 	return nil
 }
 
-// recheckSettings rereads the connection limit and the lock table capacity every recheckSettingsInterval.
+// recheckSettings rereads the connection limit and the lock table capacity every recheckSettingsInterval. Until
+// both reads succeed it tries again whenever the failing read is due. A failed read keeps the value read before; a
+// setting never read is 0, and the metrics derived from it are not written.
 func (c *Collector) recheckSettings(now time.Time) error {
-	if now.Sub(c.server.settingsCheckedAt) > recheckSettingsInterval {
+	if now.Sub(c.server.settingsCheckedAt) <= recheckSettingsInterval {
+		return nil
+	}
+	readSetting := func(query string, dest *int64) func() error {
+		return func() error {
+			v, err := c.queryInt(query)
+			if err == nil {
+				*dest = v
+			}
+			return err
+		}
+	}
+	err := c.runQueries(now, []collectionQuery{
+		{opMaxConnections, readSetting(querySettingsMaxConnections(), &c.server.maxConnections), true},
+		{opMaxLocksHeld, readSetting(querySettingsMaxLocksHeld(), &c.server.maxLocksHeld), true},
+	})
+	if err != nil {
+		return err
+	}
+	if c.queries.ok[opMaxConnections] && c.queries.ok[opMaxLocksHeld] {
 		c.server.settingsCheckedAt = now
-		maxConn, err := c.queryInt(querySettingsMaxConnections())
-		if err != nil {
-			return fmt.Errorf("querying settings max connections error: %v", err)
-		}
-		c.server.maxConnections = maxConn
-
-		maxLocks, err := c.queryInt(querySettingsMaxLocksHeld())
-		if err != nil {
-			return fmt.Errorf("querying settings max locks held error: %v", err)
-		}
-		c.server.maxLocksHeld = maxLocks
 	}
 
 	return nil

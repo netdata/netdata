@@ -47,9 +47,6 @@ func (p *Plan) Rows() []Row { return planRows(p.root) }
 // conditions and details sorted (renderPlanText).
 func (p *Plan) Text() string { return renderPlanText(p.root) }
 
-// RootLabel returns the label of the top plan node.
-func (p *Plan) RootLabel() string { return nodeLabel(p.root) }
-
 // Settings returns the planner settings EXPLAIN reported, with values formatted for display.
 func (p *Plan) Settings() map[string]string {
 	settings := make(map[string]string, len(p.settings))

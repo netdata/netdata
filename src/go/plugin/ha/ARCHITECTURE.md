@@ -160,6 +160,10 @@ and the node its jobs report into. This member's answer for a unit decides wheth
   decided as on any member: a unit only it has, which the active member lacks, is its own. A quick restart of the active
   member's coordinator therefore stops nothing: it takes the role back after the hold-down and answers `OWNED` again.
   After a restart long enough for a peer to take over, its consumers stand by as soon as it sees the active peer.
+  - Until then both members collect the unit: the peer takes over once no active member has been visible for the
+    hold-down, and the consumers of the stopped coordinator keep their last decision
+    ([without an answer](../../pkg/ownership/ARCHITECTURE.md#without-an-answer)). A coordinator back before a peer
+    takes over causes no takeover.
 - The collecting flag a consumer reports is not used: a member claims only units its own decisions gave it, so a
   restarted coordinator claims nothing its consumers collect.
 - A renewal that adds or removes a unit, or changes its node, wakes the runtime and waits up to 1 s for its
@@ -173,6 +177,9 @@ and the node its jobs report into. This member's answer for a unit decides wheth
 - Units that report into a node another unit also reports into, by the local consumers or any alive peer's list,
   are most likely one target configured under two identities and collected twice. They are counted in
   `ha.unit_issues` and logged once per change.
+  - Only nodes known from configuration are reported
+    ([ownership units](../framework/ownershipunit/README.md#resolution)), so a target configured twice whose node is
+    known only once its job collects, for example a WMI host under two addresses, is not detected.
 
 ### Size limit
 

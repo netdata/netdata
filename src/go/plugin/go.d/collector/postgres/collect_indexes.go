@@ -6,10 +6,11 @@ import (
 	"database/sql"
 	"maps"
 	"strings"
+	"time"
 )
 
-func (c *Collector) collectIndexes() {
-	c.queryEachDatabase("index statistics", c.collectIndexStatsIn)
+func (c *Collector) collectIndexes(now time.Time) {
+	c.queryEachDatabase(now, opIndexStats, c.updateInterval(), c.collectIndexStatsIn)
 }
 
 func (c *Collector) collectIndexStatsIn(db *sql.DB) error {

@@ -39,15 +39,19 @@ type autoDetectionFailure struct {
 	built  bool
 	shared bool
 	unit   ownershipunit.Unit
+	node   *nodeHolding
 }
 
 // resolveOwnership records the sharing of the constructed job that failed.
 func (f *autoDetectionFailure) resolveOwnership(job ConstructedJob) {
 	f.unit, f.shared = job.OwnershipUnit()
+	f.node = job.nodeHolding
 	f.built = true
 }
 
-// ownership is what the failed build resolved about sharing.
+// ownership is what the failed build resolved about sharing and its node. It
+// never passed the node rule: its node only lets the claim keep the node it
+// already holds when the two are the same.
 func (f *autoDetectionFailure) ownership(config confgroup.Config) ownershipResolution {
 	if !f.built {
 		return ownershipResolution{}
@@ -57,6 +61,7 @@ func (f *autoDetectionFailure) ownership(config confgroup.Config) ownershipResol
 		shared: f.shared,
 		unit:   f.unit,
 		config: config,
+		node:   f.node,
 	}
 }
 
@@ -157,6 +162,7 @@ type ConstructedJob struct {
 	jobConfigLifecycle collectorapi.JobConfigLifecycle
 	jobConfigSnapshot  collectorapi.JobConfigLifecycleSnapshot
 	ownershipUnit      *ownershipunit.Unit // set only for a job shared for high availability
+	nodeHolding        *nodeHolding        // the node the job writes, for the node rule; nil when none
 }
 
 // OwnershipUnit returns the ownership unit of a job shared for high
@@ -609,7 +615,9 @@ func (jg *JobGeneration) StartupResult() error {
 		if failure.AfterReady() {
 			stage = "runtime"
 		}
-		return &runtimeStartupFailure{failure: runtimeFailureFor(jg.resources, failure, stage)}
+		return &runtimeStartupFailure{
+			failure: runtimeFailureFor(jg.resources, failure, stage),
+		}
 	}
 	if err := run.StartupErr(); err != nil {
 		return err
@@ -618,7 +626,9 @@ func (jg *JobGeneration) StartupResult() error {
 		// Complete clears Running under the settlement lock before recording
 		// its failure. Re-read through that lock before interpreting the cut.
 		if failure := run.Failure(); failure != nil {
-			return &runtimeStartupFailure{failure: runtimeFailureFor(jg.resources, failure, "runtime")}
+			return &runtimeStartupFailure{
+				failure: runtimeFailureFor(jg.resources, failure, "runtime"),
+			}
 		}
 		if cause := context.Cause(run.Context()); cause != nil {
 			return cause

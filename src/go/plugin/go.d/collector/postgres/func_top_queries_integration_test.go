@@ -302,6 +302,12 @@ WHERE query LIKE '%pgplans_pgsm_marker%' AND query NOT LIKE '%pg_stat_monitor%' 
 		wantStddev := math.Sqrt(math.Max(rawSumSquares/float64(rawCalls)-mean*mean, 0))
 		assert.InDelta(t, wantStddev, v, 1e-6)
 	}
+
+	var oldestBucket time.Time
+	require.NoError(t, admin.QueryRowContext(ctx, `
+SELECT min(bucket_start_time) FROM pg_stat_monitor
+WHERE query LIKE '%pgplans_pgsm_marker%' AND query NOT LIKE '%pg_stat_monitor%' AND calls > 0`).Scan(&oldestBucket))
+	assert.Equal(t, oldestBucket.UnixMilli(), row["bucketStartTime"], "the oldest bucket start in epoch milliseconds")
 }
 
 func callTopQueries(t *testing.T, c *Collector, sort string) *funcapi.FunctionResponse {

@@ -1,37 +1,49 @@
 {
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
-    "title": "Postgres collector configuration.",
+    "title": "PostgreSQL collector configuration.",
     "type": "object",
     "properties": {
       "update_every": {
         "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
+        "description": "Data collection interval, in seconds.",
         "type": "integer",
         "minimum": 1,
         "default": 1
       },
       "autodetection_retry": {
         "title": "Detection retry",
-        "description": "Recheck interval in seconds. Zero means no recheck will be scheduled.",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
         "type": "integer",
         "minimum": 0,
-        "default": 60
+        "default": 0
       },
       "dsn": {
         "title": "DSN",
-        "description": "Postgres server Data Source Name in [key/value string](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-KEYWORD-VALUE) or [URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS) format.",
+        "description": "PostgreSQL connection string, in [key/value](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-KEYWORD-VALUE) or [URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS) format. Its database is the one the collector reads query statistics from.",
         "type": "string",
-        "default": "postgres://netdata:password@127.0.0.1:5432/postgres"
+        "default": "postgres://postgres:postgres@127.0.0.1:5432/postgres"
+      },
+      "timeout": {
+        "title": "Timeout",
+        "description": "Query timeout, in seconds. It also limits Function requests that set no timeout of their own.",
+        "type": "number",
+        "minimum": 0.5,
+        "default": 2
+      },
+      "vnode": {
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "type": "string"
       },
       "cloud_auth": {
         "title": "Cloud auth",
-        "description": "Optional cloud authentication settings for Azure Database for PostgreSQL.",
+        "description": "Optional cloud authentication for Azure Database for PostgreSQL.",
         "type": "object",
         "properties": {
           "provider": {
             "title": "Provider",
-            "description": "Cloud auth provider. Use `none` to disable cloud authentication.",
+            "description": "Authentication provider for Azure Database for PostgreSQL. `none` uses the credentials in `dsn`; `azure_ad` signs in with a Microsoft Entra ID token.",
             "type": "string",
             "enum": [
               "none",
@@ -62,7 +74,7 @@
                     "properties": {
                       "mode": {
                         "title": "Mode",
-                        "description": "Azure AD credential mode.",
+                        "description": "How Netdata obtains the Microsoft Entra ID token. `service_principal` uses an app registration with a client secret, `managed_identity` the identity of the Azure resource running Netdata, and `default` the Azure SDK credential chain.",
                         "type": "string",
                         "enum": [
                           "service_principal",
@@ -87,17 +99,17 @@
                                 "properties": {
                                   "tenant_id": {
                                     "title": "Tenant ID",
-                                    "description": "Azure tenant ID.",
+                                    "description": "Directory (tenant) ID of the Microsoft Entra tenant that holds the service principal. Required in `service_principal` mode.",
                                     "type": "string"
                                   },
                                   "client_id": {
                                     "title": "Client ID",
-                                    "description": "Service principal client ID.",
+                                    "description": "Application (client) ID of the service principal. Required in `service_principal` mode.",
                                     "type": "string"
                                   },
                                   "client_secret": {
                                     "title": "Client Secret",
-                                    "description": "Service principal client secret.",
+                                    "description": "Client secret of the service principal. Required in `service_principal` mode.",
                                     "type": "string"
                                   }
                                 },
@@ -124,7 +136,7 @@
                                 "properties": {
                                   "client_id": {
                                     "title": "Client ID",
-                                    "description": "Optional client ID of a user-assigned managed identity.",
+                                    "description": "Client ID of a user-assigned managed identity. Leave empty to use the system-assigned identity of the Azure resource.",
                                     "type": "string"
                                   }
                                 }
@@ -154,40 +166,28 @@
           }
         }
       },
-      "timeout": {
-        "title": "Timeout",
-        "description": "Timeout for queries, in seconds.",
-        "type": "number",
-        "minimum": 0.5,
-        "default": 2
-      },
-      "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
-        "type": "string"
-      },
       "collect_databases_matching": {
-        "title": "Database selector",
-        "description": "Select additional databases for table/index metrics using [Netdata simple patterns](https://github.com/netdata/netdata/tree/master/src/libnetdata/simple_pattern#readme). The DSN database is always included; an empty selector disables additional connections. Server and database-level metrics remain available.",
+        "title": "Other databases",
+        "description": "Other databases to collect table and index metrics from, as a [simple pattern](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#simple-patterns-matcher) of database names. Leave empty to collect them from the DSN database only.",
         "type": "string"
       },
       "max_db_tables": {
         "title": "Table limit",
-        "description": "Maximum tables monitored per database, including the DSN database. Above this limit, select TOP tables by recent row activity. Set to 0 for no limit.",
+        "description": "Maximum tables per database with their own charts, including the DSN database. 0 removes the limit.",
         "type": "integer",
         "minimum": 0,
         "default": 50
       },
       "max_db_indexes": {
         "title": "Index limit",
-        "description": "Maximum indexes monitored per database, including the DSN database. Above this limit, select indexes by size, independently of table selection; a selected index stays until another is more than twice as large. Set to 0 for no limit.",
+        "description": "Maximum indexes per database with their own charts, including the DSN database. 0 removes the limit.",
         "type": "integer",
         "minimum": 0,
         "default": 250
       },
       "max_statements": {
         "title": "Statement limit",
-        "description": "Maximum statements with their own query statistics charts, selected by execution and planning time. Unlike the table and index limits, 0 turns per-statement charts off instead of removing the limit; the server-wide query charts stay.",
+        "description": "Maximum statements with their own query statistics charts. 0 turns per-statement charts off; the server-wide query charts stay.",
         "type": "integer",
         "minimum": 0,
         "default": 10
@@ -238,29 +238,29 @@
       },
       "functions": {
         "title": "Functions",
-        "description": "Configuration for Netdata functions exposed by this collector.",
+        "description": "Settings of the Top Queries and Query Plan Functions.",
         "type": "object",
         "properties": {
           "top_queries": {
             "title": "Top Queries",
-            "description": "Configuration for the top-queries function.",
+            "description": "Settings of the Top Queries Function.",
             "type": "object",
             "properties": {
               "disabled": {
                 "title": "Disabled",
-                "description": "Disable the top-queries function.",
+                "description": "Disable the Top Queries Function.",
                 "type": "boolean",
                 "default": false
               },
               "timeout": {
                 "title": "Timeout",
-                "description": "Query timeout in seconds. Set to 0 to use the collector's timeout.",
+                "description": "Query timeout for Top Queries requests, in seconds. 0 uses `timeout`.",
                 "type": "number",
                 "minimum": 0
               },
               "limit": {
                 "title": "Limit",
-                "description": "Maximum number of queries to return, and of the statements and recorded plans the query-plan selectors list. The selectors also list the displayed statement and plan when they rank lower. Set to 0 to use the default (500).",
+                "description": "Maximum rows Top Queries returns, and statements and recorded plans the Query Plan selectors list. 0 uses the default of 500.",
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 5000,
@@ -270,30 +270,30 @@
           },
           "query_plan": {
             "title": "Query Plan",
-            "description": "Configuration for the query-plan function.",
+            "description": "Settings of the Query Plan Function and of Plan History.",
             "type": "object",
             "properties": {
               "disabled": {
                 "title": "Disabled",
-                "description": "Disable the query-plan function.",
+                "description": "Disable the Query Plan Function. Plan History stops recording too.",
                 "type": "boolean",
                 "default": false
               },
               "plan_all_statements": {
                 "title": "Plan statements of any role",
-                "description": "Allow planning for additional recorded roles. The default check verifies that the recorded role can assume the monitoring login in the target database. Widening requires a dedicated monitoring connection whose login, session role and effective role are all free of superuser and server-program/file role memberships. Planning can evaluate database functions with the monitoring role's read privileges.",
+                "description": "Also plan statements recorded for roles that cannot assume the monitoring role. Needs a dedicated monitoring role without superuser, server-file or server-program memberships.",
                 "type": "boolean",
                 "default": false
               },
               "timeout": {
                 "title": "Timeout",
-                "description": "Time limit for one plan request in seconds, including the connection to the statement's database. Set to 0 to use the collector's timeout.",
+                "description": "Time limit for one Query Plan request, in seconds, including the connection to the statement's database. 0 uses `timeout`.",
                 "type": "number",
                 "minimum": 0
               },
               "history": {
                 "title": "Plan history",
-                "description": "Record plans for charted statements (max_statements) in Plan History every five minutes. Capture includes server-recorded writes and row locks. It estimates a generic plan for eligible reads that the statistics view lists without a recorded plan. A generic estimate can change even if the statement has not run again.",
+                "description": "Record the plans of the statements with their own charts (`max_statements`) in Plan History, every five minutes.",
                 "type": "boolean",
                 "default": false
               }
@@ -327,16 +327,18 @@
           ]
         },
         {
+          "title": "Filters",
+          "fields": [
+            "collect_databases_matching"
+          ]
+        },
+        {
           "title": "Limits",
           "fields": [
             "max_db_tables",
             "max_db_indexes",
             "max_statements"
           ]
-        },
-        {
-          "title": "Filters",
-          "fields": ["collect_databases_matching"]
         },
         {
           "title": "Histograms",
@@ -354,21 +356,20 @@
       ]
     },
     "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
-    },
-    "autodetection_retry": {
-      "ui:help": "This option determines how frequently (in seconds) Netdata will retry data collection jobs that failed initially, with the value of 60 meaning it retries to start data collection jobs every 60 seconds, while setting it to 0 disables this retry mechanism entirely."
+      "ui:placeholder": "postgres-primary",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     },
     "dsn": {
-      "ui:placeholder": "postgres://username:password@host:port/dbname",
-      "ui:widget": "password"
+      "ui:widget": "password",
+      "ui:help": "Examples:\n\n- `postgresql://netdata@127.0.0.1:5432/postgres`: TCP, with the password (if any) in a password file.\n- `host=/var/run/postgresql dbname=postgres user=netdata`: the local Unix socket.\n- `postgresql://netdata:${env:PG_PASSWORD}@db.example.com:5432/postgres?sslmode=require`: the password from an environment variable, over TLS.\n\nPercent-encode reserved characters in a URI password (`@` as `%40`)."
     },
     "cloud_auth": {
       "provider": {
         "ui:widget": "radio",
         "ui:options": {
           "inline": true
-        }
+        },
+        "ui:help": "`azure_ad` needs a PostgreSQL role created for the service principal or managed identity. The DSN names that role and carries no password."
       },
       "azure_ad": {
         "mode": {
@@ -394,23 +395,39 @@
     "functions": {
       "top_queries": {
         "disabled": {
-          "ui:help": "WARNING: Query text may contain unmasked sensitive literals (PII). Requires pg_stat_statements extension."
+          "ui:help": "Top Queries reads `pg_stat_statements`, or `pg_stat_monitor` when it is installed. Query text can contain sensitive literal values."
+        },
+        "limit": {
+          "ui:help": "The Query Plan selectors also list the displayed statement and plan when they rank lower."
         }
       },
       "query_plan": {
         "disabled": {
-          "ui:help": "The query-plan function shows a plan of a selected statement: one pg_stat_monitor or Aurora PostgreSQL recorded, or one it plans in a read-only transaction without running the statement. It shows the statement text and the plan conditions, which can contain literal values (PII)."
+          "ui:help": "Query Plan shows a plan of a selected statement: one that pg_stat_monitor or Aurora PostgreSQL recorded, or the estimated generic plan, which it plans in a read-only transaction without running the statement. Statement text and plan conditions can contain literal values."
         },
         "plan_all_statements": {
-          "ui:help": "Only enable this if you trust the authors of views and functions in the monitored database with the monitoring role's read access. Widening is refused if the monitoring login, session role or effective role is a superuser or belongs to a superuser, server-program or server-file role."
+          "ui:help": "By default, Query Plan plans only statements recorded for roles that can assume the monitoring role. Planning can run functions that views and expressions call, with the monitoring role's read privileges, so enable this only if you trust the authors of the views and functions in the monitored databases.\n\nStatements of other roles stay refused while the monitoring login, session role or effective role is a superuser or belongs to a superuser, `pg_execute_server_program`, `pg_read_server_files` or `pg_write_server_files`."
         },
         "timeout": {
           "ui:help": "PostgreSQL stops planning at this limit, and waits for a table lock for at most half of it, so a request fails instead of queuing behind a schema change."
         },
         "history": {
-          "ui:help": "Capture needs max_statements above 0, follows the disabled, plan_all_statements and timeout settings, and uses one connection per eligible statement it plans. Capture needs access to Query Plan's preferred statistics view. If pg_stat_monitor is installed in the DSN database, capture requires version 2.4 or later. A running job logs each plan of a statement at most once per source in 24 hours. Restarting the job or the Agent resets that limit. Plan and statement text can contain literal values (PII). Journal files share a 1 GiB size limit. Archived files expire 90 days after their newest event, so older entries in the same file can remain longer."
+          "ui:help": "Recording needs `max_statements` above 0 and follows the Query Plan `disabled`, `plan_all_statements` and `timeout` settings. With `pg_stat_monitor` installed in the DSN database, it needs version 2.4 or later. It takes the plans the server recorded (pg_stat_monitor records SELECT statements only; Aurora PostgreSQL also records writes and row locks) and estimates a generic plan for eligible reads that have none. A generic estimate can change even when the statement has not run again.\n\nA job logs each plan of a statement at most once per source in 24 hours; restarting the job or the Agent resets that limit. All jobs share a 1 GiB journal, and archived files expire 90 days after their newest event. Plan and statement text can contain literal values."
         }
       }
+    },
+    "collect_databases_matching": {
+      "ui:placeholder": "!test_* *",
+      "ui:help": "The collector opens one more connection to each matching database that allows connections, is not a template, and the monitoring role may connect to. Server-wide and per-database metrics do not depend on this selector."
+    },
+    "max_db_tables": {
+      "ui:help": "Above the limit, the collector keeps the tables with the most recent rows read, fetched, inserted, updated and deleted, chosen again about every five minutes. Tables outside the selection have no charts, and a new table waits for the next selection."
+    },
+    "max_db_indexes": {
+      "ui:help": "Above the limit, the collector keeps the largest indexes, chosen independently of the tables about every five minutes. A selected index stays until another is more than twice as large."
+    },
+    "max_statements": {
+      "ui:help": "The collector charts the statements that spent the most execution and planning time, chosen again about every five minutes. Unlike the table and index limits, 0 does not mean unlimited. Plan History records the plans of these statements."
     }
   }
 }

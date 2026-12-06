@@ -41,6 +41,13 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 	_, err = seed.Exec(`CREATE TABLE a(id int PRIMARY KEY); CREATE TABLE b(id int PRIMARY KEY); CREATE TABLE c(id int PRIMARY KEY)`)
 	_ = seed.Close()
 	require.NoError(t, err)
+	// Before PostgreSQL 15 a backend reuses a statistics file up to 500 ms old, which can predate the new database: the
+	// first collection would read no statistics reset time for it and the second a reset, which discards the baseline.
+	require.Eventually(t, func() bool {
+		var commits int64
+		err := db.QueryRow(`SELECT xact_commit FROM pg_stat_database WHERE datname = 'netdata_top_secondary'`).Scan(&commits)
+		return err == nil && commits > 0
+	}, 10*time.Second, 100*time.Millisecond)
 	_, err = db.Exec(`CREATE TABLE a(id int PRIMARY KEY, value text); CREATE TABLE b(id int PRIMARY KEY, value text); CREATE TABLE c(id int PRIMARY KEY, value text); INSERT INTO a SELECT n, repeat('x',100) FROM generate_series(1,1000) n; ANALYZE a`)
 	require.NoError(t, err)
 	if os.Getenv("NETDATA_POSTGRES_QUERY_PLAN_DIR") != "" {
@@ -147,7 +154,7 @@ func TestRelationSelectionPostgreSQL(t *testing.T) {
 	// Selection state and series disappear after authoritative database discovery exclusion.
 	_, err = db.Exec(`ALTER DATABASE netdata_top_secondary ALLOW_CONNECTIONS false`)
 	require.NoError(t, err)
-	require.NoError(t, c.refreshSecondaryDatabases())
+	require.NoError(t, c.refreshSecondaryDatabases(c.now()))
 	assert.NotContains(t, c.secondaryDBs, "netdata_top_secondary")
 	assert.NotContains(t, c.relations, secondary.db)
 }

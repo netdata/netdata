@@ -234,7 +234,11 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 
 	settle(t)
 	exec(t, db, "DROP INDEX sample.readings_value")
-	run(t) // a recorded plan is in use only once executions use it
+	// A recorded plan is in use only once executions use it, and the statement's plan is the one with the most calls in
+	// pg_stat_monitor's retained buckets: the sequential scan runs more often than the index scan did above.
+	for range 4 {
+		run(t)
+	}
 	rank(t, statementRankEvery)
 
 	// The writer appends in order: once the change is in the journal, so is any event of the rounds before it.
@@ -254,6 +258,8 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 	assert.NotEqual(t, first["PGPLAN_FINGERPRINT"], changed["PGPLAN_FINGERPRINT"])
 	assert.Contains(t, changed["PGPLAN_PLAN"], "Seq Scan")
 	assert.NotContains(t, changed["PGPLAN_PLAN"], "readings_value")
+	assert.Contains(t, changed["PGPLAN_PREVIOUS_PLAN"], "readings_value")
+	assert.Contains(t, changed["MESSAGE"], " changed: ")
 }
 
 // A chart combines applications sharing a statement and counts only top-level executions on PostgreSQL 14+.

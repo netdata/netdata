@@ -44,12 +44,12 @@ func TestPlanRows_TreeShape(t *testing.T) {
 			want: []shape{
 				{node: "Nested Loop Semi Join", details: "Inner Unique: false"},
 				{
-					node:         "->  HashAggregate",
+					node:         "->  CTE big: HashAggregate",
 					relationship: "CTE big",
 					details:      "Group Key: orders.customer_id; Planned Partitions: 0",
 				},
 				{node: "      ->  Seq Scan on app.orders", relationship: "Outer"},
-				{node: "->  Aggregate", relationship: "InitPlan 2"},
+				{node: "->  InitPlan 2: Aggregate", relationship: "InitPlan 2"},
 				{node: "      ->  Seq Scan on app.customers", relationship: "Outer"},
 				{
 					node:         "->  Hash Join",
@@ -174,6 +174,11 @@ func TestNodeLabel(t *testing.T) {
 			plan, err := ParseJSON([]byte(`[{"Plan":` + tc.fields + `}]`))
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, nodeLabel(plan.root))
+
+			// The printed label of a recorded text plan reports the node type of the JSON plan.
+			textRows := ParseText(tc.want)
+			require.Len(t, textRows, 1)
+			assert.Equal(t, plan.root.text("Node Type"), textRows[0].NodeType, "node type of the text plan")
 		})
 	}
 }
@@ -231,7 +236,45 @@ func TestNodeIdentity(t *testing.T) {
 			textRows := ParseText("Append\n" + text)
 			require.Len(t, textRows, 2)
 			assert.Equal(t, tc.want, textRows[1].identity)
-			assert.Equal(t, text, textRows[1].Node)
+			assert.Equal(t, "->  "+tc.text, textRows[1].Node, "estimates have their own columns")
+		})
+	}
+}
+
+func TestAccessPaths(t *testing.T) {
+	tests := map[string]struct {
+		rows func(t *testing.T) []Row
+		want []string
+	}{
+		"text plan: scans in plan order, each once": {
+			rows: func(*testing.T) []Row {
+				return ParseText("Hash Join  (cost=1.00..2.00 rows=1 width=4)\n" +
+					"  ->  Seq Scan on orders o  (cost=0.00..1.00 rows=1 width=4)\n" +
+					"  ->  Hash  (cost=1.00..1.00 rows=1 width=4)\n" +
+					"        ->  Bitmap Heap Scan on orders o2  (cost=0.00..1.00 rows=1 width=4)\n" +
+					"              ->  Bitmap Index Scan on orders_customer_idx  (cost=0.00..1.00 rows=1 width=0)\n" +
+					"        ->  Seq Scan on orders o3  (cost=0.00..1.00 rows=1 width=4)\n")
+			},
+			want: []string{"Seq Scan on orders", "Bitmap Heap Scan on orders", "Bitmap Index Scan on orders_customer_idx"},
+		},
+		"JSON plan: index and relation with schema": {
+			rows: func(t *testing.T) []Row {
+				plan, err := ParseJSON([]byte(`[{"Plan": {"Node Type": "Limit", "Plans": [{"Node Type": "Index Scan",
+					"Parent Relationship": "Outer", "Index Name": "orders_pkey", "Relation Name": "orders", "Schema": "app",
+					"Alias": "o"}]}}]`))
+				require.NoError(t, err)
+				return plan.Rows()
+			},
+			want: []string{"Index Scan using orders_pkey on app.orders"},
+		},
+		"no table read": {
+			rows: func(*testing.T) []Row { return ParseText("Result  (cost=0.00..0.01 rows=1 width=4)\n") },
+			want: nil,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, AccessPaths(tc.rows(t)))
 		})
 	}
 }

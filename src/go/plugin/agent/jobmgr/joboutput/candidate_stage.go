@@ -36,7 +36,7 @@ type preparedJobCandidate struct {
 	config       confgroup.Config
 	attempt      jobmgr.ProcessAttempt
 	result       stagedJobResult
-	vnodeCurrent func() bool
+	vnodeCurrent func(*nodeHolding) bool
 
 	ctx      context.Context
 	cancel   context.CancelCauseFunc
@@ -413,7 +413,9 @@ func (sjo *stagedJobOwner) Start(ctx context.Context) error {
 	if sjo.retiring {
 		run.Stop(sjo.retirementErrorLocked("job output: retired before startup"))
 	}
-	sjo.startRequests <- stagedJobStartRequest{run: run}
+	sjo.startRequests <- stagedJobStartRequest{
+		run: run,
+	}
 	sjo.mu.Unlock()
 	return nil
 }
@@ -705,14 +707,18 @@ func (f *Factory) newCandidate(
 	detached.Scheduler = nil
 	detached.Observer = nil
 	detached.Attempts = nil
-	var vnodeCurrent func() bool
+	var vnodeCurrent func(*nodeHolding) bool
 	if vnode.Vnode != nil {
 		name := config.Vnode()
 		lookup := f.config.Vnode
 		incarnation := vnode.Incarnation
-		vnodeCurrent = func() bool {
+		// A vnode edit that changes how its jobs are shared rebuilds a job
+		// built before it, as a replaced vnode does. The build's holding
+		// carries the ownership it was built with.
+		vnodeCurrent = func(holding *nodeHolding) bool {
 			current, ok := lookup(name)
-			return ok && current.Vnode != nil && current.Incarnation == incarnation
+			return ok && current.Vnode != nil && current.Incarnation == incarnation &&
+				!holding.reshared(vnodeOwnershipOf(current))
 		}
 		detached.Vnode = func(candidate string) (jobruntime.VnodeSnapshot, bool) {
 			return vnode, candidate == name
@@ -827,17 +833,23 @@ func (pjc *preparedJobCandidate) Release() {
 		attempt.Cut(context.Canceled)
 	}
 	if !started {
-		pjc.publish(stagedJobResult{err: context.Canceled})
+		pjc.publish(stagedJobResult{
+			err: context.Canceled,
+		})
 	}
 }
 
 func (pjc *preparedJobCandidate) start() {
 	if cause := context.Cause(pjc.ctx); cause != nil {
-		pjc.publish(stagedJobResult{err: cause})
+		pjc.publish(stagedJobResult{
+			err: cause,
+		})
 		return
 	}
 	if err := pjc.attempts.SupersedeProcessAttempt(pjc.ctx, pjc.identity); err != nil {
-		pjc.publish(stagedJobResult{err: err})
+		pjc.publish(stagedJobResult{
+			err: err,
+		})
 		return
 	}
 	workerResult := make(chan stagedJobResult, 1)
@@ -852,7 +864,9 @@ func (pjc *preparedJobCandidate) start() {
 		},
 	})
 	if err != nil {
-		pjc.publish(stagedJobResult{err: err})
+		pjc.publish(stagedJobResult{
+			err: err,
+		})
 		return
 	}
 	pjc.mu.Lock()
@@ -862,7 +876,9 @@ func (pjc *preparedJobCandidate) start() {
 		attempt.Cut(cause)
 	}
 	if err := attempt.Await(context.Background()); err != nil {
-		pjc.publish(stagedJobResult{err: err})
+		pjc.publish(stagedJobResult{
+			err: err,
+		})
 		return
 	}
 	pjc.mu.Lock()
@@ -896,7 +912,9 @@ func (pjc *preparedJobCandidate) run(
 	startupTimeout := factory.startupTimeout
 	cloned, err := config.Clone()
 	if err != nil {
-		workerResult <- stagedJobResult{err: err}
+		workerResult <- stagedJobResult{
+			err: err,
+		}
 		return nil
 	}
 	candidate, err := factory.build(ctx, cloned)
@@ -908,7 +926,9 @@ func (pjc *preparedJobCandidate) run(
 		if lifecycle.OwnershipRetained(err) {
 			return err
 		}
-		workerResult <- stagedJobResult{err: err}
+		workerResult <- stagedJobResult{
+			err: err,
+		}
 		return nil
 	}
 	// An advisory ownership read keeps Init and Check off the target of a job
@@ -918,7 +938,9 @@ func (pjc *preparedJobCandidate) run(
 		if cleanupErr := cleanupConstructed(context.Background(), candidate); cleanupErr != nil {
 			return joinRetainedCleanup(newOwnershipWait(cloned.FullName(), unit), cleanupErr)
 		}
-		workerResult <- stagedJobResult{err: newOwnershipWait(cloned.FullName(), unit)}
+		workerResult <- stagedJobResult{
+			err: newOwnershipWait(cloned.FullName(), unit),
+		}
 		return nil
 	}
 	probeErr := probeConstructed(ctx, candidate, candidate.autoDetection)
@@ -937,7 +959,9 @@ func (pjc *preparedJobCandidate) run(
 			workerResult <- stagedJobResult{failure: failure}
 			return nil
 		}
-		workerResult <- stagedJobResult{err: probeErr}
+		workerResult <- stagedJobResult{
+			err: probeErr,
+		}
 		return nil
 	}
 	stageErr := factory.stageCandidateHandlers(&candidate)
@@ -951,7 +975,9 @@ func (pjc *preparedJobCandidate) run(
 		if lifecycle.OwnershipRetained(stageErr) || cleanupErr != nil {
 			return joinRetainedCleanup(stageErr, cleanupErr)
 		}
-		workerResult <- stagedJobResult{failure: failure}
+		workerResult <- stagedJobResult{
+			failure: failure,
+		}
 		return nil
 	}
 	if err := admission.Admit(); err != nil {
@@ -999,8 +1025,9 @@ func (pjc *preparedJobCandidate) publish(result stagedJobResult) {
 
 // inspect validates a completed candidate without transferring ownership. A
 // retained result can have been cut by a later preflight or invalidated by a
-// Store change or vnode removal while it waited for its predecessor to release
-// the runtime. Ordinary vnode edits remain valid and catch up after attachment.
+// Store change, or by a vnode edit that removed, replaced or reshared its
+// vnode, while it waited for its predecessor to release the runtime. Other
+// vnode edits leave it valid; it catches up after attachment.
 func (pjc *preparedJobCandidate) inspect() (stagedJobResult, error) {
 	if pjc == nil {
 		return stagedJobResult{}, errors.New("job output: nil candidate stage")
@@ -1018,6 +1045,8 @@ func (pjc *preparedJobCandidate) inspect() (stagedJobResult, error) {
 	result := pjc.result
 	pjc.mu.Unlock()
 	if result.err != nil || result.failure != nil {
+		// What such a result resolved about the job's ownership is admitted
+		// by admitOwnership, which rebuilds it when its vnode reshared.
 		return result, result.err
 	}
 	if result.owner == nil {
@@ -1037,12 +1066,25 @@ func (pjc *preparedJobCandidate) inspect() (stagedJobResult, error) {
 	if cause != nil {
 		return stagedJobResult{}, cause
 	}
-	if pjc.vnodeCurrent != nil && !pjc.vnodeCurrent() {
-		return stagedJobResult{}, transientJobConstruction(withJobConfigFailure(
-			errors.New("job output: configured vnode removed or replaced during preparation"), "vnode", "missing_vnode",
-		))
+	if !pjc.vnodeIsCurrent(result.candidate.nodeHolding) {
+		return stagedJobResult{}, staleVnodeError()
 	}
 	return result, validateStoreSnapshot(result.storeSnapshot)
+}
+
+// vnodeIsCurrent reports whether the configured vnode the candidate was built
+// with is still current: not removed, replaced or reshared since.
+func (pjc *preparedJobCandidate) vnodeIsCurrent(holding *nodeHolding) bool {
+	return pjc.vnodeCurrent == nil || pjc.vnodeCurrent(holding)
+}
+
+// errStaleVnode marks a candidate built with a configured vnode that was
+// removed, replaced or reshared since. The candidate is not applied; a fresh
+// build reads the vnode as it is now, so a removed vnode is then missing.
+var errStaleVnode = errors.New("job output: configured vnode removed, replaced or reshared during preparation")
+
+func staleVnodeError() error {
+	return errStaleVnode
 }
 
 func (pjc *preparedJobCandidate) take() (stagedJobResult, error) {

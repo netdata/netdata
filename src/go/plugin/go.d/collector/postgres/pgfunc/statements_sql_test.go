@@ -52,7 +52,7 @@ func TestBuildTopQueriesSQL(t *testing.T) {
 				`(pg_catalog.array_agg(pg_catalog.array_to_string(s.relations, ', ') ORDER BY s.bucket_start_time DESC))[1] AS "relations"`,
 				`COALESCE((pg_catalog.array_agg(s.elevel ORDER BY s.bucket_start_time DESC) FILTER (WHERE s.elevel OPERATOR(pg_catalog.>) 0))[1], 0) AS "elevel"`,
 				`(pg_catalog.array_agg(s.message ORDER BY s.bucket_start_time DESC) FILTER (WHERE s.elevel OPERATOR(pg_catalog.>) 0))[1] AS "message"`,
-				`pg_catalog.min(s.bucket_start_time)::pg_catalog.text AS "bucketStartTime"`,
+				`(pg_catalog.date_part('epoch', pg_catalog.min(s.bucket_start_time)::pg_catalog.timestamptz) OPERATOR(pg_catalog.*) 1000)::pg_catalog.int8 AS "bucketStartTime"`,
 				`q.k_client_ip::pg_catalog.text AS "clientIp"`,
 				`ORDER BY q."totalTime" DESC NULLS LAST`,
 			},

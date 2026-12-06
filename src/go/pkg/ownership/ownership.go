@@ -107,8 +107,8 @@ type Unit struct {
 	NodeID [16]byte
 }
 
-// jobLabel names the job that holds the unit for operator messages: the
-// last job registered on the unit, as on the provider.
+// jobLabel names the job that holds the unit for operator messages: the job
+// the unit reports, as on the provider.
 func (u Unit) jobLabel() string { return u.Module + "/" + u.Job }
 
 // key identifies the provider's lease for a unit. The provider may map an

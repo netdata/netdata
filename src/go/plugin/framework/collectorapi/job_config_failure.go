@@ -41,6 +41,8 @@ func (f JobConfigFailure) Valid() bool {
 		"quarantined",
 		"superseded",
 		"stale_secret_generation",
+		"stale_vnode",
+		"stale_ownership",
 		"dependent_stopped":
 	default:
 		return false

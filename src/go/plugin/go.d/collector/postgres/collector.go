@@ -84,6 +84,7 @@ func New() *Collector {
 		serverInst:    newServerInstruments(meter),
 		stmtInst:      newStatementInstruments(meter),
 		stmts:         newStatementStats(),
+		queries:       newQueryStatus(),
 		now:           time.Now,
 		functionConns: functionConns{turn: make(chan struct{}, 1)},
 		secondaryDBs:  make(map[string]*secondaryDB),
@@ -119,9 +120,10 @@ type Collector struct {
 
 	azureTokenProvider *cloudauth.TokenProvider
 
-	mx    *collectedMetrics
-	stmts statementStats
-	now   func() time.Time
+	mx      *collectedMetrics
+	stmts   statementStats
+	queries queryStatus
+	now     func() time.Time
 
 	funcRouter funcapi.MethodHandler
 
@@ -169,7 +171,8 @@ func (c *Collector) Init(context.Context) error {
 }
 
 // Check runs a full collection without writing the metric store, so autodetection fails on the same errors as
-// collection does. It skips the pg_stat_statements snapshot: the first Collect takes the baseline.
+// collection does: the connection and the server facts must work, a collection query that fails on its own is
+// skipped. It skips the pg_stat_statements snapshot: the first Collect takes the baseline.
 func (c *Collector) Check(context.Context) error {
 	return c.collect()
 }

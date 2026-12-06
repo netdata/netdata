@@ -122,7 +122,10 @@ with an empty group can therefore be answered for the first group that runs and 
   spelling (see [Provider Rules](#provider-rules)), so a release through one spelling never ends what a job renews
   through the other.
 - Labels: `module` (1 to 64 bytes) and `job` (1 to 255 bytes) name the job for operators; `node_id` is the node the job
-  reports into, all zero until known. Labels do not identify the unit; the last writer wins.
+  reports into, all zero when the consumer does not know it. Labels do not identify the unit; the last writer wins.
+  - A unit reports one of its jobs: the last one set, or, after that job leaves the unit, the remaining job with the
+    smallest key. Its jobs can write different nodes (one manual name across vnodes or devices), so a unit carries
+    one representative `node_id`, and the high availability group's shared-node warning covers only that node.
 - Identifiers and labels are shown to operators and are not confidential. A consumer MUST NOT put a secret or
   credential into them and does not copy a target address into them in clear. They hold names as written (plugin,
   module, job, a manual unit name), node GUIDs and target hashes:

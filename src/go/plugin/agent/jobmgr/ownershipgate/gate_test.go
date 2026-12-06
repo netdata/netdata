@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
@@ -275,6 +276,43 @@ func TestGateInstalledChecksAnsweredStandby(t *testing.T) {
 		"the installed job is not checked")
 }
 
+func TestGateReconcileRegistersChangedNode(t *testing.T) {
+	gate, consumer, clock := newTestGate(t)
+	run := gate.NewRun()
+	nodeOf := func() string {
+		consumer.mu.Lock()
+		defer consumer.mu.Unlock()
+		return uuid.UUID(consumer.keys["job"].NodeID).String()
+	}
+	at := func(node string) ownershipunit.Unit {
+		u := unit("a")
+		u.Node = node
+		return u
+	}
+	const nodeA, nodeB, nodeC = "11111111-1111-1111-1111-111111111111",
+		"22222222-2222-2222-2222-222222222222",
+		"33333333-3333-3333-3333-333333333333"
+
+	run.Reconcile("job", at(nodeA), "config-1", false)
+	consumer.set("manual:a", true)
+	run.Installed("job")
+
+	run.Reconcile("job", at(nodeB), "config-2", false)
+	require.Equal(t, nodeB, nodeOf(), "a held claim registers the new node")
+	require.True(t, run.Collects("job", at(nodeB)), "the unit keeps its decision")
+	_, collecting := consumer.state()
+	require.Equal(t, map[string]bool{"job": true}, collecting, "the installed runtime keeps reporting")
+
+	run.Reconcile("job", at(nodeC), "config-3", true)
+	require.Equal(t, nodeC, nodeOf(), "a dormant claim registers the new node")
+	want := map[string]Claim{"job": {
+		Unit:     at(nodeC),
+		Claimant: "config-3",
+		Deadline: clock.Now().Add(DormantClaimGrace),
+	}}
+	require.Equal(t, want, gate.Claims())
+}
+
 func TestGateIgnoresRetiredRun(t *testing.T) {
 	gate, consumer, _ := newTestGate(t)
 	old := gate.NewRun()
@@ -401,19 +439,69 @@ func TestGateSubscriptionBelongsToOneRun(t *testing.T) {
 }
 
 func TestGateWireUnit(t *testing.T) {
+	const node = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+	tests := map[string]struct {
+		node string
+		want ownership.Unit
+	}{
+		"node unknown": {
+			want: ownership.Unit{ID: "manual:a", Group: "g", Module: "go.d/test", Job: "a"},
+		},
+		"node from configuration": {
+			node: node,
+			want: ownership.Unit{
+				ID:     "manual:a",
+				Group:  "g",
+				Module: "go.d/test",
+				Job:    "a",
+				NodeID: [16]byte{0x3f, 0x25, 0x04, 0xe0, 0x4f, 0x89, 0x11, 0xd3, 0x9a, 0x0c, 0x03, 0x05, 0xe8, 0x2c, 0x33, 0x01},
+			},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			gate, consumer, _ := newTestGate(t)
+			run := gate.NewRun()
+			u := unit("a")
+			u.Group = "g"
+			u.Node = test.node
+
+			wait(run, "job", u)
+
+			consumer.mu.Lock()
+			defer consumer.mu.Unlock()
+			require.Equal(t, test.want, consumer.keys["job"])
+		})
+	}
+}
+
+func TestGateRecheckChecksQueuedJobs(t *testing.T) {
 	gate, consumer, _ := newTestGate(t)
+	retired := gate.NewRun()
 	run := gate.NewRun()
-	u := unit("a")
-	u.Group = "g"
-	wait(run, "job", u)
-	consumer.mu.Lock()
-	defer consumer.mu.Unlock()
-	require.Equal(t, ownership.Unit{
-		ID:     "manual:a",
-		Group:  "g",
-		Module: "go.d/test",
-		Job:    "a",
-	}, consumer.keys["job"])
+	checker := &recordingChecker{}
+	run.Bind(checker)
+	wait(run, "lost", unit("a"))
+	consumer.set("manual:a", false)
+
+	// Both notifications are queued before the worker starts, so one drain
+	// sees the job both queued and dirty.
+	retired.Recheck("retired-run")
+	run.Recheck("unregistered", "lost")
+	gate.OnChange("lost")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { defer close(done); gate.Run(ctx) }()
+	defer func() { cancel(); <-done }()
+
+	require.Eventually(
+		t,
+		func() bool { return slices.Equal(checker.snapshot(), []string{"lost", "unregistered"}) },
+		5*time.Second,
+		time.Millisecond,
+		"queued jobs are checked once each, registered or not",
+	)
 }
 
 // heldWriter blocks every write of an uncoordinated-job warning until it is

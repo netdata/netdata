@@ -146,16 +146,17 @@ func TestFactoryResolveOwnershipUnit(t *testing.T) {
 			want:   &ownershipunit.Unit{ID: "job:test:module:job", Label: label},
 			probes: 1,
 		},
-		"manual name needs no probe": {
+		"manual name probes only for the node": {
 			declares: true,
 			config:   map[string]any{"address": address, "ha": map[any]any{"name": "core-router"}},
 			want:     &ownershipunit.Unit{ID: "manual:core-router", Label: label},
+			probes:   1,
 		},
-		"shared vnode": {
+		"shared vnode needs no probe": {
 			declares: true,
 			config:   map[string]any{"address": address, "vnode": "router"},
 			vnode:    sharedVnode(&ownershipunit.Option{Enabled: new(true)}),
-			want:     &ownershipunit.Unit{ID: "node:" + ownershipTestGUID, Label: label},
+			want:     &ownershipunit.Unit{ID: "node:" + ownershipTestGUID, Node: ownershipTestGUID, Label: label},
 		},
 		"unshared vnode": {
 			declares: true,

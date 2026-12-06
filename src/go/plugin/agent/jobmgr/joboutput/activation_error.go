@@ -17,7 +17,10 @@ const (
 	activationFailureProposal
 	activationFailureTransient
 	activationFailureBusy
-	activationFailureStaleStore
+	// activationFailureStale: the candidate was prepared against state that
+	// changed since, a Store generation, a configured vnode or the node index
+	// its ownership decision read. A fresh build reads the current state.
+	activationFailureStale
 	activationFailureSuperseded
 	activationFailureDeadline
 	activationFailureQuarantined
@@ -28,6 +31,17 @@ const (
 type activationFailure struct {
 	err  error
 	kind activationFailureKind
+}
+
+// rebuilds reports whether the activation builds again once its wait ends:
+// it was busy, stale or superseded, and nothing it pursues failed.
+func (f activationFailure) rebuilds() bool {
+	switch f.kind {
+	case activationFailureBusy, activationFailureStale, activationFailureSuperseded:
+		return true
+	default:
+		return false
+	}
 }
 
 func classifyActivationError(err error) activationFailure {
@@ -46,8 +60,8 @@ func classifyActivationError(err error) activationFailure {
 		failure.kind = activationFailureQuarantined
 	case errors.Is(err, jobmgr.ErrProcessAttemptBusy):
 		failure.kind = activationFailureBusy
-	case errors.Is(err, ErrStaleStoreGeneration):
-		failure.kind = activationFailureStaleStore
+	case errors.Is(err, ErrStaleStoreGeneration), errors.Is(err, errStaleVnode), errors.Is(err, errStaleOwnership):
+		failure.kind = activationFailureStale
 	case errors.Is(err, jobmgr.ErrProcessAttemptSuperseded):
 		failure.kind = activationFailureSuperseded
 	case errors.Is(err, jobmgr.ErrProcessAttemptDeadline):

@@ -58,6 +58,8 @@ type OwnershipGate interface {
 	// Release drops the job's registration; the unit is released when no
 	// other job holds it.
 	Release(id string)
+	// Recheck queues the ownership check of the jobs without blocking.
+	Recheck(ids ...string)
 }
 
 // ownershipWaitMessage answers a restart whose rebuilt job waits for
@@ -149,6 +151,26 @@ func (dcjc *DynCfgJobController) ownershipStatus(id string, status dyncfg.Status
 	return status
 }
 
+// prepareOwnershipAdmission commits the wait an ownership admission chose:
+// the standby wait, or the node rule's refusal.
+func (dcjc *DynCfgJobController) prepareOwnershipAdmission(
+	ctx context.Context,
+	attempt acceptedActivationAttempt,
+	current lifecycle.ReadyResource,
+	scope lifecycle.ResourceTransactionScope,
+	permit lifecycle.LongLivedPermit,
+	admission ownershipAdmission,
+) (lifecycle.PreparedResourceTransaction, error) {
+	switch admission.verdict {
+	case ownershipStandby:
+		return dcjc.prepareOwnershipWait(ctx, attempt, current, scope, permit, admission.resolution)
+	case ownershipRefused:
+		return dcjc.prepareNodeConflictWait(ctx, attempt, current, scope, permit, admission)
+	default:
+		return nil, errors.New("job output: ownership admission commits no wait")
+	}
+}
+
 // prepareOwnershipWait commits a shared job that does not collect: accepted
 // in the graph, published as standby, with its activation parked on the
 // ownership dependency. No job configuration failure is recorded, and a
@@ -159,8 +181,9 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 	current lifecycle.ReadyResource,
 	scope lifecycle.ResourceTransactionScope,
 	permit lifecycle.LongLivedPermit,
-	unit ownershipunit.Unit,
+	resolution ownershipResolution,
 ) (lifecycle.PreparedResourceTransaction, error) {
+	unit := resolution.unit
 	token := attempt.spec.work.Token
 	delta, err := dcjc.candidates.prepareOutcome(
 		scope.ID,
@@ -170,7 +193,7 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 			Listed:        true,
 			AdmitWaiting:  true,
 			OwnershipWait: true,
-			Ownership:     sharedResolution(attempt.spec.work.Config, unit),
+			Ownership:     resolution,
 		},
 		dcjc.scheduler.retries.now(),
 	)
@@ -200,7 +223,8 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 		return nil, err
 	}
 	gate := dcjc.ownershipGate()
-	// The commit registered unit; the wait only reads the decision.
+	// The commit registered unit and held the node; the wait only reads the
+	// decision.
 	wait := func() {
 		if !dcjc.scheduler.accepted.waitForOwnership(scope.ID, attempt.token) || gate == nil {
 			return
@@ -218,8 +242,9 @@ func (dcjc *DynCfgJobController) prepareOwnershipWait(
 }
 
 // ownershipInstalled records an installed shared successor with the gate.
-// The installing commit already reconciled the job's claim: an unshared
-// successor released the unit of its shared predecessor.
+// The installing commit already reconciled the job's claim: it registered
+// the unit and held the node, and an unshared successor released the unit of
+// its shared predecessor.
 func (dcjc *DynCfgJobController) ownershipInstalled(id string, successor PreparedJob) func() {
 	gate := dcjc.ownershipGate()
 	if gate == nil || successor.state == nil {
@@ -256,9 +281,14 @@ func (dcjc *DynCfgJobController) CheckOwnership(ctx context.Context, id string) 
 }
 
 // planOwnershipCheck stops an installed shared job whose member no longer
-// collects its unit, keeps it enabled, and re-arms accepted activation in the
-// same transaction. The re-armed activation reaches the gate and commits the
-// standby wait or installs again. Every other job is left alone.
+// collects its unit, or an installed job whose vnode changed how it is
+// shared since the job was built, keeps it enabled, and re-arms accepted
+// activation in the same transaction. The re-armed activation reaches the
+// gate and commits the standby wait or installs again.
+//
+// A job that is not installed and whose claim was resolved from a vnode
+// reshared since is re-armed on its record (prepareOwnershipRearm). Every
+// other job is left alone.
 func (dcjc *DynCfgJobController) planOwnershipCheck(id string) jobmgr.WorkPlan {
 	return jobmgr.WorkPlan{
 		Claims:     []string{DynCfgJobGraphClaim},
@@ -274,8 +304,17 @@ func (dcjc *DynCfgJobController) planOwnershipCheck(id string) jobmgr.WorkPlan {
 					return nil, err
 				}
 				gate := dcjc.ownershipGate()
-				if gate == nil || current == nil || !exists {
+				if gate == nil || !exists {
 					return dcjc.noop(scope, current, permit, noResponseResult())
+				}
+				if current == nil {
+					if !dcjc.claimResharedSinceBuild(id) {
+						return dcjc.noop(scope, current, permit, noResponseResult())
+					}
+					return dcjc.prepareOwnershipRearm(ctx, scope, permit, id)
+				}
+				if dcjc.claimResharedSinceBuild(id) {
+					return dcjc.prepareDependentStop(ctx, record, current, scope, permit, false, nil)
 				}
 				if collect, registered := gate.Granted(id); collect || !registered {
 					return dcjc.noop(scope, current, permit, noResponseResult())
@@ -284,4 +323,20 @@ func (dcjc *DynCfgJobController) planOwnershipCheck(id string) jobmgr.WorkPlan {
 			},
 		},
 	}
+}
+
+// prepareOwnershipRearm re-arms a job that is not installed and whose claim
+// was resolved from a vnode reshared since (claimResharedSinceBuild). The record decides how
+// (prepareRearm): a job in automatic retry backoff builds at once, a blocked
+// or dormant job commits its record as it is, which turns the stale claim
+// dormant, and a build in flight or a waiting activation is left to the
+// build it runs or the vnode notification wakes. Every path is the record's
+// ordinary transition, so quarantine, the containment fuse, framework blocks
+// and the provider's minimum retry delay still decide when the job builds.
+func (dcjc *DynCfgJobController) prepareOwnershipRearm(ctx context.Context, scope lifecycle.ResourceTransactionScope, permit lifecycle.LongLivedPermit, id string) (lifecycle.PreparedResourceTransaction, error) {
+	delta, err := dcjc.candidates.prepareRearm(id, dcjc.scheduler.retries.now())
+	if err != nil {
+		return nil, err
+	}
+	return dcjc.prepareCandidateDecision(ctx, scope, nil, permit, delta)
 }

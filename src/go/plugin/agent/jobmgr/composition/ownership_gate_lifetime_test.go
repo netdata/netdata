@@ -85,23 +85,38 @@ func TestOwnershipLifetimeUnsharedFailedReplayReleases(t *testing.T) {
 // observeCandidates commits one inventory of the job's discovered candidates.
 func (h *gateHarness) observeCandidates(version uint64, candidates ...joboutput.DiscoveredJobCandidate) {
 	h.t.Helper()
+	h.observeInventory(version, false, candidates...)
+}
+
+// observeInventory commits one inventory of the job's discovered candidates;
+// autoEnable enables the job the way a discovery source does.
+func (h *gateHarness) observeInventory(version uint64, autoEnable bool, candidates ...joboutput.DiscoveredJobCandidate) {
+	h.t.Helper()
+	h.observeInventoryOf(gateJobID, version, autoEnable, candidates...)
+}
+
+// observeInventoryOf commits one inventory of the discovered candidates of
+// the job id.
+func (h *gateHarness) observeInventoryOf(id string, version uint64, autoEnable bool, candidates ...joboutput.DiscoveredJobCandidate) {
+	h.t.Helper()
 	sources := map[string]uint64{}
 	for _, candidate := range candidates {
 		sources[candidate.Source] = 1
 	}
 	plan, err := h.generation.dyncfg.PlanInventory(joboutput.DiscoveredJobInventoryBatch{
-		FullName: gateJobID,
+		FullName: id,
 		Observations: []joboutput.DiscoveredJobInventory{{
-			FullName:   gateJobID,
+			FullName:   id,
 			Version:    version,
 			Sources:    sources,
 			Candidates: candidates,
+			AutoEnable: autoEnable,
 		}},
 	})
 	require.NoError(h.t, err)
 	require.NoError(h.t, h.generation.kernel.SubmitPreparedAndWait(h.t.Context(), jobmgr.Request{
-		UID:     fmt.Sprintf("lifetime-inventory-%d", version),
-		LaneKey: gateJobID,
+		UID:     fmt.Sprintf("lifetime-inventory-%s-%d", id, version),
+		LaneKey: id,
 		Source:  lifecycle.SourceJobManager,
 		Route:   "internal/discovery/inventory",
 	}, plan))

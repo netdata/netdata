@@ -14,6 +14,7 @@ import (
 	"github.com/sourcegraph/conc/pool"
 
 	"github.com/netdata/netdata/go/plugins/logger"
+	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/sd/model"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/iprange"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/snmputils"
@@ -40,6 +41,8 @@ func NewDiscoverer(cfg Config) (*Discoverer, error) {
 			slog.String("discoverer", "snmp"),
 		),
 		cfgSource: cfg.Source,
+		statusDir: pluginconfig.VarLibDir(),
+		pipeline:  cfg.PipelineName,
 		started:   make(chan struct{}),
 		cfgHash:   cfgHash,
 		subnets:   subnets,
@@ -86,6 +89,8 @@ type (
 		model.Base
 
 		cfgSource string // pipeline configuration source
+		statusDir string // directory of the status file; no file when empty
+		pipeline  string // pipeline name
 		started   chan struct{}
 		cfgHash   uint64
 
@@ -123,7 +128,7 @@ func (d *Discoverer) Discover(ctx context.Context, in chan<- []model.TargetGroup
 	d.discoverNetworks(ctx, in)
 
 	if d.rescanInterval <= 0 {
-		filepersister.Save(statusFileName(), d.status)
+		filepersister.Save(d.statusFile(), d.status)
 		return
 	}
 
@@ -159,7 +164,7 @@ func (d *Discoverer) discoverNetworks(ctx context.Context, in chan<- []model.Tar
 
 		if d.status.updated.Swap(false) || d.status.ConfigHash != d.cfgHash {
 			d.status.ConfigHash = d.cfgHash
-			filepersister.Save(statusFileName(), d.status)
+			filepersister.Save(d.statusFile(), d.status)
 		}
 	}()
 

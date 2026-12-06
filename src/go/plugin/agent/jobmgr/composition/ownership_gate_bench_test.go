@@ -40,7 +40,7 @@ func BenchmarkOwnershipGateFollowsUnit(b *testing.B) {
 			provider.SetGroups("dc1")
 			provider.SetVerdict("dc1", gateUnitID, ownership.StatusStandby)
 			gate := startMemoryProviderGate(b, provider)
-			h := startGateHarness(b, gate, nil, sharedJobConfigs(jobs)...)
+			h := startGateHarness(b, gate, nil, nil, sharedJobConfigs(jobs)...)
 			benchmarkFollowUnit(b, h, jobs,
 				func() { provider.SetVerdict("dc1", gateUnitID, ownership.StatusOwned) },
 				func() { provider.SetVerdict("dc1", gateUnitID, ownership.StatusStandby) })

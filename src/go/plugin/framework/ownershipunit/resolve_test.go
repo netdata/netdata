@@ -96,13 +96,25 @@ func TestResolve(t *testing.T) {
 		"manual name wins over everything": {
 			job:        Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: &Option{Name: "r1", Group: "dc1"}},
 			declare:    declaring(TargetIdentity{NodeGUID: guid, Input: target.Input}),
-			want:       Unit{ID: "manual:r1", Group: "dc1", Label: label},
+			want:       Unit{ID: "manual:r1", Group: "dc1", Node: guid, Label: label},
+			wantShared: true,
+		},
+		"manual name with a declaration error leaves the node unknown": {
+			job:        Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: &Option{Name: "r1"}},
+			declare:    func() (TargetIdentity, error) { return TargetIdentity{}, errors.New("bad address") },
+			want:       Unit{ID: "manual:r1", Label: label},
+			wantShared: true,
+		},
+		"manual name with an invalid declared node leaves the node unknown": {
+			job:        Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: &Option{Name: "r1"}},
+			declare:    declaring(TargetIdentity{NodeGUID: "not-a-guid"}),
+			want:       Unit{ID: "manual:r1", Label: label},
 			wantShared: true,
 		},
 		"declared node": {
 			job:        Job{Plugin: "go.d", Module: "snmp", Name: "core", Option: enabled},
 			declare:    declaring(TargetIdentity{NodeGUID: strings.ToUpper(guid), Input: target.Input}),
-			want:       Unit{ID: "node:" + guid, Label: label},
+			want:       Unit{ID: "node:" + guid, Node: guid, Label: label},
 			wantShared: true,
 		},
 		"declared target": {
@@ -126,13 +138,13 @@ func TestResolve(t *testing.T) {
 			job: Job{Plugin: "go.d", Module: "snmp", Name: "core",
 				Vnode: &Vnode{Name: "router", GUID: guid, Option: &Option{Enabled: new(true), Group: "dc1"}}},
 			declare:    declaring(target),
-			want:       Unit{ID: "node:" + guid, Group: "dc1", Label: label},
+			want:       Unit{ID: "node:" + guid, Group: "dc1", Node: guid, Label: label},
 			wantShared: true,
 		},
 		"shared vnode with manual name": {
 			job: Job{Plugin: "go.d", Module: "snmp", Name: "core",
 				Vnode: &Vnode{Name: "router", GUID: guid, Option: &Option{Name: "r1"}}},
-			want:       Unit{ID: "manual:r1", Label: label},
+			want:       Unit{ID: "manual:r1", Node: guid, Label: label},
 			wantShared: true,
 		},
 		"unshared vnode": {
@@ -190,21 +202,86 @@ func TestResolve(t *testing.T) {
 	}
 }
 
-// A collector is asked only when its declaration decides the unit.
+// A collector is asked only for a shared job that does not report into a
+// vnode: to decide the unit, or for a manual name to name the node.
 func TestResolve_DeclaresOnlyWhenNeeded(t *testing.T) {
-	calls := 0
-	declare := func() (TargetIdentity, error) { calls++; return TargetIdentity{}, nil }
-	jobs := map[string]Job{
-		"not shared":  {Plugin: "go.d", Module: "m", Name: "j"},
-		"manual name": {Plugin: "go.d", Module: "m", Name: "j", Option: &Option{Name: "x"}},
-		"vnode": {Plugin: "go.d", Module: "m", Name: "j",
-			Vnode: &Vnode{Name: "v", GUID: "3f2504e0-4f89-11d3-9a0c-0305e82c3301", Option: &Option{Enabled: new(true)}}},
+	tests := map[string]struct {
+		job       Job
+		wantCalls int
+	}{
+		"not shared": {
+			job: Job{Plugin: "go.d", Module: "m", Name: "j"},
+		},
+		"manual name": {
+			job:       Job{Plugin: "go.d", Module: "m", Name: "j", Option: &Option{Name: "x"}},
+			wantCalls: 1,
+		},
+		"shared": {
+			job:       Job{Plugin: "go.d", Module: "m", Name: "j", Option: &Option{Enabled: new(true)}},
+			wantCalls: 1,
+		},
+		"vnode": {
+			job: Job{Plugin: "go.d", Module: "m", Name: "j",
+				Vnode: &Vnode{Name: "v", GUID: "3f2504e0-4f89-11d3-9a0c-0305e82c3301", Option: &Option{Enabled: new(true)}}},
+		},
+		"vnode with manual name": {
+			job: Job{Plugin: "go.d", Module: "m", Name: "j",
+				Vnode: &Vnode{Name: "v", GUID: "3f2504e0-4f89-11d3-9a0c-0305e82c3301", Option: &Option{Name: "x"}}},
+		},
 	}
-	for name, job := range jobs {
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			_, _, err := Resolve(job, declare)
+			calls := 0
+			declare := func() (TargetIdentity, error) { calls++; return TargetIdentity{}, nil }
+
+			_, _, err := Resolve(test.job, declare)
+
 			require.NoError(t, err)
+			assert.Equal(t, test.wantCalls, calls)
 		})
 	}
-	assert.Zero(t, calls)
+}
+
+func TestVnodeUnit(t *testing.T) {
+	const guid = "3f2504e0-4f89-11d3-9a0c-0305e82c3301"
+	tests := map[string]struct {
+		vnode      Vnode
+		want       Unit
+		wantShared bool
+		wantErr    string
+	}{
+		"not shared": {
+			vnode: Vnode{Name: "router", GUID: guid},
+		},
+		"disabled": {
+			vnode: Vnode{Name: "router", GUID: guid, Option: &Option{Enabled: new(false), Name: "r1"}},
+		},
+		"node unit, compact GUID": {
+			vnode:      Vnode{Name: "router", GUID: "3f2504e04f8911d39a0c0305e82c3301", Option: &Option{Enabled: new(true), Group: "dc1"}},
+			want:       Unit{ID: "node:" + guid, Group: "dc1", Node: guid},
+			wantShared: true,
+		},
+		"manual name": {
+			vnode:      Vnode{Name: "router", GUID: guid, Option: &Option{Name: "r1"}},
+			want:       Unit{ID: "manual:r1", Node: guid},
+			wantShared: true,
+		},
+		"invalid GUID": {
+			vnode:   Vnode{Name: "router", GUID: "not-a-guid", Option: &Option{Enabled: new(true)}},
+			wantErr: "vnode: node GUID is not a valid UUID",
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			got, shared, err := test.vnode.Unit()
+
+			if test.wantErr != "" {
+				require.EqualError(t, err, test.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, test.wantShared, shared)
+			assert.Equal(t, test.want, got)
+		})
+	}
 }

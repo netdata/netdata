@@ -127,11 +127,20 @@ func (dcjc *DynCfgJobController) prepareMutationAfterApplyAndFallback(
 		return nil, err
 	}
 	// Admission can yield the graph claim after Check. Validate every captured
-	// dependency and candidate ownership only after all yielding work has finished.
+	// dependency and the ownership the commit applies only after all yielding
+	// work has finished.
 	if candidate != nil {
 		if _, err := candidate.inspect(); err != nil {
-			return nil, &candidatePreflightError{cause: err}
+			return nil, &candidatePreflightError{
+				cause: err,
+			}
 		}
+	}
+	if err := dcjc.verifyOwnership(reply.candidate); err != nil {
+		if successor != nil {
+			err = rollbackSuccessorMutation(successor, err)
+		}
+		return nil, err
 	}
 	mutation, err := dcjc.graph.PrepareMutation([]dyncfg.GraphChange{{ID: scope.ID, Config: postimage}})
 	if errors.Is(err, dyncfg.ErrGraphNoChange) {
@@ -250,7 +259,11 @@ func (dcjc *DynCfgJobController) prepareMutationWithActivationFallbacks(
 		}
 		busy.afterApply = composeAfterApply(commit, busy.afterApply)
 		if work := reply.candidate.after.Active; work != nil {
-			blocked, err := dcjc.candidates.prepareOutcome(scope.ID, work.Token, candidateOutcome{Kind: candidateFrameworkBlocked, Block: candidateBlockQuarantined, Listed: true}, dcjc.scheduler.retries.now())
+			blocked, err := dcjc.candidates.prepareOutcome(scope.ID, work.Token, candidateOutcome{
+				Kind:   candidateFrameworkBlocked,
+				Block:  candidateBlockQuarantined,
+				Listed: true,
+			}, dcjc.scheduler.retries.now())
 			if err != nil {
 				return nil, rollbackSuccessorMutation(successor, err)
 			}
@@ -260,7 +273,8 @@ func (dcjc *DynCfgJobController) prepareMutationWithActivationFallbacks(
 			}
 			commit, err := dcjc.prepareCandidateCommit(blocked, false, restartObservationTransition{
 				settlement: &activationRestartSettlement{
-					work: work.Token, result: rejectedResult(testFailure(jobmgr.ErrProcessAttemptQuarantined)),
+					work:   work.Token,
+					result: rejectedResult(testFailure(jobmgr.ErrProcessAttemptQuarantined)),
 				},
 			})
 			if err != nil {
@@ -415,7 +429,14 @@ func (dcjc *DynCfgJobController) prepareProbeFailure(
 		if err != nil {
 			return nil, err
 		}
-		delta.resolution = failure.ownership(config)
+		admission, err := dcjc.admitOwnership(scope.ID, builtOutcome{
+			config:  config,
+			failure: failure,
+		})
+		if err != nil {
+			return nil, &candidatePreflightError{cause: err}
+		}
+		delta.resolution = admission.resolution
 		reply.candidate = delta
 	}
 	var afterApply func()

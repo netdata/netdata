@@ -219,7 +219,7 @@ func TestQueryPlanTargetRolesPostgreSQL(t *testing.T) {
 			case 200:
 				rows := functionRows(t, resp)
 				require.NotEmpty(t, rows)
-				assert.Equal(t, relation, rows[0]["relation"])
+				assert.Equal(t, relation, rows[0]["Relation"])
 			case 400:
 				if tc.targetSetup != "" {
 					assert.Contains(

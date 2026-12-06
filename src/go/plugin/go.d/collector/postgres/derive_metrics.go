@@ -2,12 +2,15 @@
 
 package postgres
 
+// resetMetrics starts a cycle: it clears the previous cycle's observations and query results.
 func (c *Collector) resetMetrics() {
+	c.queries.beginCycle()
 	c.mx.serverMetrics = serverMetrics{}
 	for name, m := range c.mx.dbs {
 		c.mx.dbs[name] = &dbMetrics{
 			inst:         m.inst,
 			name:         m.name,
+			listed:       m.listed,
 			ratioSent:    m.ratioSent,
 			xactCommit:   incDelta{prev: m.xactCommit.prev},
 			xactRollback: incDelta{prev: m.xactRollback.prev},
@@ -37,19 +40,28 @@ func (c *Collector) resetMetrics() {
 	}
 }
 
-// deriveMetrics computes the values that need the previous cycle's observation, advances those baselines and drops
-// databases, standby applications and slots this cycle did not observe. It ends every successful collection,
-// Check included, so the first Collect after Check measures deltas from Check's observation; the transactions ratio
-// instead follows what was sent (ratioSent), as the Agent's percentage-of-incremental-row algorithm did.
+// deriveMetrics computes the values that need the previous observation, advances those baselines and drops the
+// databases, standby applications and slots that a successful listing no longer shows; a failed listing drops
+// nothing. It ends every successful collection, Check included, so the first Collect after Check measures deltas from
+// Check's observation; the transactions ratio instead follows what was sent (ratioSent), as the Agent's
+// percentage-of-incremental-row algorithm did.
 func (c *Collector) deriveMetrics() {
-	if c.server.version >= pgVersion10 {
+	ok := &c.queries.ok
+	if ok[opXactQueryRunningTime] {
 		c.mx.xactTimeHist.commitSample()
 		c.mx.queryTimeHist.commitSample()
 	}
 
 	for name, m := range c.mx.dbs {
-		if !m.updated {
+		if ok[opDatabaseStats] {
+			m.listed = m.statsRead
+		}
+		if !m.listed {
 			delete(c.mx.dbs, name)
+			continue
+		}
+		// A database whose statistics were not read keeps its baselines: the next delta spans the gap.
+		if !m.statsRead {
 			continue
 		}
 		m.blksReadPerc = calcDeltaPercentage(m.blksRead, m.blksHit)
@@ -68,14 +80,19 @@ func (c *Collector) deriveMetrics() {
 		deriveTableIO(m)
 	}
 
-	for name, m := range c.mx.replApps {
-		if !m.updated {
-			delete(c.mx.replApps, name)
+	// The delta and lag queries list the same pg_stat_replication rows.
+	if ok[opStandbyWALDelta] || ok[opStandbyWALLag] {
+		for name, m := range c.mx.replApps {
+			if delta, lag := m.listed(ok); !delta && !lag {
+				delete(c.mx.replApps, name)
+			}
 		}
 	}
-	for name, m := range c.mx.replSlots {
-		if !m.updated {
-			delete(c.mx.replSlots, name)
+	if ok[opReplicationSlotFiles] {
+		for name, m := range c.mx.replSlots {
+			if !m.updated {
+				delete(c.mx.replSlots, name)
+			}
 		}
 	}
 }

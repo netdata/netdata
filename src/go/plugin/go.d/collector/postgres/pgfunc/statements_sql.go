@@ -211,7 +211,10 @@ func aggregateExpr(col statementColumn, viewCols map[string]bool) string {
 	case aggLatestError:
 		return col.latestExpr(errored, viewCols)
 	case aggOldestBucket:
-		return fmt.Sprintf("pg_catalog.min(%s)::pg_catalog.text", value)
+		// Epoch milliseconds for the datetime transform. pg_stat_monitor before 2.0 returns the bucket start as text
+		// without a time zone, in its backend's local time; the cast reads it in the session time zone.
+		return fmt.Sprintf("(pg_catalog.date_part('epoch', pg_catalog.min(%s)::pg_catalog.timestamptz) "+
+			"OPERATOR(pg_catalog.*) 1000)::pg_catalog.int8", value)
 	case aggDistinctCount:
 		return fmt.Sprintf("pg_catalog.count(DISTINCT %s)", value)
 	default:

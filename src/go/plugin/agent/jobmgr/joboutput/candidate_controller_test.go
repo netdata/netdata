@@ -1776,3 +1776,29 @@ func TestCandidateControllerInvalidBatch(t *testing.T) {
 		})
 	}
 }
+
+// A re-arm brings forward only the retries the record pursues: a lower
+// source masked by a higher one keeps its own deadline.
+func TestCandidateControllerRearmKeepsMaskedRetry(t *testing.T) {
+	c := newCandidateController(1)
+	user := candidateTestConfig("user", "user")
+	stock := candidateTestConfig("stock", "stock").SetSourceType(confgroup.TypeStock)
+	inv := candidateTestInventory(1, true, stock)
+	stockWork := candidateInventory(t, c, inv, 0).Decision.Work
+	require.NotNil(t, stockWork)
+	candidateResult(t, c, stockWork, candidateOutcome{Kind: candidateFailed, Listed: true, Retry: candidateRetryPolicy{cadence: 100}}, 0)
+
+	inv = candidateTestInventory(2, true, user, stock)
+	userWork := candidateInventory(t, c, inv, 1).Decision.Work
+	require.NotNil(t, userWork)
+	require.Equal(t, user, userWork.Config)
+	candidateResult(t, c, userWork, candidateOutcome{Kind: candidateFailed, Listed: true, Retry: candidateRetryPolicy{cadence: 10}}, 1)
+	require.Equal(t, candidateRetryWait, c.snapshot("test_job").Phase)
+
+	rearm, err := c.prepareRearm("test_job", 2)
+	applyCandidateDelta(t, rearm, err)
+	require.NotNil(t, rearm.Decision.Work)
+	assert.Equal(t, user, rearm.Decision.Work.Config)
+	stockEntry := c.snapshot("test_job").Entries[stockWork.Token.Candidate]
+	assert.Equal(t, int64(100), stockEntry.Due, "the masked stock retry moved")
+}

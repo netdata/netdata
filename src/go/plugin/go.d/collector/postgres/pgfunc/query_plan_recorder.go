@@ -5,7 +5,6 @@ package pgfunc
 import (
 	"context"
 	"database/sql"
-	"strconv"
 	"strings"
 	"time"
 
@@ -155,11 +154,16 @@ func missingColumns(have map[string]bool, want []string) []string {
 	return missing
 }
 
+// name names the recorder in messages about its recorded plans; a server without a recorder has none.
 func (r planRecorder) name() string {
-	if r.kind == auroraRecorder {
+	switch r.kind {
+	case pgStatMonitorRecorder:
+		return "pg_stat_monitor"
+	case auroraRecorder:
 		return "Aurora PostgreSQL (aurora_stat_plans)"
+	default:
+		return ""
 	}
-	return "pg_stat_monitor"
 }
 
 // planSource names the plan history source of recorded plans.
@@ -221,9 +225,11 @@ func (r planRecorder) planCountSQL() (cte, join, count string) {
 	}
 }
 
-// statementPlansSQL groups the recorded plans of one statement ($3, its Row ID) by plan ID. Plans with the same ID have
-// the same text in both sources: pg_stat_monitor hashes the text, and Aurora keeps one row per plan.
-func (r planRecorder) statementPlansSQL(limit int) string {
+// statementPlansSQL groups the recorded plans of one statement ($3, its Row ID) by plan ID, ranked by total time, each
+// with its text. It reads every plan ID, because one plan shape can span many: pg_stat_monitor records one per set of
+// literal values. Plans with the same ID have the same text in both sources: pg_stat_monitor hashes the text, and
+// Aurora keeps one row per plan.
+func (r planRecorder) statementPlansSQL() string {
 	var group string
 	switch r.kind {
 	case pgStatMonitorRecorder:
@@ -241,61 +247,51 @@ func (r planRecorder) statementPlansSQL(limit int) string {
   WHERE ` + auroraPlanTypeFilter + ` AND ` + rowIDSQL(r.keys, "a.") + ` = $3
   GROUP BY a.planid`
 	}
-	// Only the top plan and the requested one need their text.
-	return verifiedStatsReadSQL + `SELECT p.planid, p.calls, p.total_time, p.rows, p.seen,
-  pg_catalog.split_part(p.plan_text, E'\n', 1), CASE WHEN p.rank = 1 OR p.planid = $4 THEN p.plan_text END,
+	return verifiedStatsReadSQL + `SELECT p.planid, p.calls, p.total_time, p.rows, p.seen, p.plan_text,
   pg_catalog.octet_length(p.plan_text), p.all_time, verified.ok
 FROM verified LEFT JOIN (
-  SELECT g.*, pg_catalog.row_number() OVER (ORDER BY g.total_time DESC NULLS LAST, g.planid) AS rank,
-    pg_catalog.sum(g.total_time) OVER () AS all_time
+  SELECT g.*, pg_catalog.sum(g.total_time) OVER () AS all_time
   FROM (` + group + `) g
   WHERE ` + planTextFilter + `
-) p ON verified.ok AND (p.rank <= ` + strconv.Itoa(limit) + ` OR p.planid = $4)
-ORDER BY p.rank`
+) p ON verified.ok
+ORDER BY p.total_time DESC NULLS LAST, p.planid`
 }
 
-// recordedPlanSummary is a plan the provider recorded for the selected statement, with the statistics of its
+// recordedPlan is one plan ID the provider recorded for the selected statement, with the statistics of its
 // executions.
-type recordedPlanSummary struct {
+type recordedPlan struct {
 	id        string // the engine plan ID
 	calls     int64
 	totalTime float64 // milliseconds
 	rows      int64
 	seen      time.Time // pg_stat_monitor: start of the latest bucket; Aurora: capture time
-	firstLine string
-	text      string // read for the top plan and the requested one
+	text      string
 	textBytes int64
 	allTime   float64 // total time of all recorded plans of the statement
 }
 
-// readStatementPlans returns the statement's recorded plans ranked by total time, up to limit, plus the requested plan
-// when it ranks lower.
-func (s *statsViewReader) readStatementPlans(
-	ctx context.Context,
-	rowID, requested string,
-	limit int,
-) ([]recordedPlanSummary, error) {
+// readStatementPlans returns the statement's recorded plan IDs ranked by total time.
+func (s *statsViewReader) readStatementPlans(ctx context.Context, rowID string) ([]recordedPlan, error) {
 	rows, err := s.tx.QueryContext(
 		ctx,
-		s.recorded.statementPlansSQL(limit),
+		s.recorded.statementPlansSQL(),
 		s.view.extensionOID,
 		s.view.viewOID,
 		rowID,
-		requested,
 	)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = rows.Close() }()
 
-	var plans []recordedPlanSummary
+	var plans []recordedPlan
 	for rows.Next() {
-		var id, firstLine, text sql.NullString
+		var id, text sql.NullString
 		var calls, planRows, textBytes sql.NullInt64
 		var totalTime, allTime sql.NullFloat64
 		var seen sql.NullTime
 		var verified bool
-		err := rows.Scan(&id, &calls, &totalTime, &planRows, &seen, &firstLine, &text, &textBytes, &allTime, &verified)
+		err := rows.Scan(&id, &calls, &totalTime, &planRows, &seen, &text, &textBytes, &allTime, &verified)
 		if err != nil {
 			return nil, err
 		}
@@ -305,13 +301,12 @@ func (s *statsViewReader) readStatementPlans(
 		if !id.Valid {
 			continue
 		}
-		plans = append(plans, recordedPlanSummary{
+		plans = append(plans, recordedPlan{
 			id:        id.String,
 			calls:     calls.Int64,
 			totalTime: totalTime.Float64,
 			rows:      planRows.Int64,
 			seen:      seen.Time,
-			firstLine: strings.ToValidUTF8(firstLine.String, "�"),
 			text:      strings.ToValidUTF8(text.String, "�"),
 			textBytes: textBytes.Int64,
 			allTime:   allTime.Float64,

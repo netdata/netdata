@@ -76,7 +76,7 @@ func TestPipelinePanicCancelsAndJoinsDiscoverer(t *testing.T) {
 				Config: []byte(`{}`),
 			},
 			Services: []ServiceRuleConfig{{ID: "test", Match: "true", ConfigTemplate: "- null"}},
-		}, func(DiscovererPayload, string) ([]model.Discoverer, error) {
+		}, func(DiscovererPayload, model.PipelineInfo) ([]model.Discoverer, error) {
 			return []model.Discoverer{discoverer}, nil
 		})
 		if err != nil {

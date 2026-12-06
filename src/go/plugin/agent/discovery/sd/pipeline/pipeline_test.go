@@ -29,7 +29,7 @@ func Test_defaultConfigs(t *testing.T) {
 	require.NoError(t, err)
 
 	require.NotEmpty(t, entries)
-	factory := func(_ DiscovererPayload, _ string) ([]model.Discoverer, error) {
+	factory := func(_ DiscovererPayload, _ model.PipelineInfo) ([]model.Discoverer, error) {
 		return []model.Discoverer{newMockDiscoverer("", newMockTargetGroup("test"))}, nil
 	}
 
@@ -70,7 +70,7 @@ func TestNew(t *testing.T) {
 			err := yaml.Unmarshal([]byte(test.config), &cfg)
 			require.Nilf(t, err, "cfg unmarshal")
 
-			_, err = New(cfg, func(_ DiscovererPayload, _ string) ([]model.Discoverer, error) {
+			_, err = New(cfg, func(_ DiscovererPayload, _ model.PipelineInfo) ([]model.Discoverer, error) {
 				return []model.Discoverer{newMockDiscoverer("", newMockTargetGroup("test"))}, nil
 			})
 
@@ -81,6 +81,24 @@ func TestNew(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestNew_PassesPipelineInfoToFactory(t *testing.T) {
+	bs, err := os.ReadFile("../../../../go.d/config/go.d/sd/net_listeners.conf")
+	require.NoError(t, err)
+	var cfg Config
+	require.NoError(t, yaml.Unmarshal(bs, &cfg))
+	cfg.Name = "net_listeners"
+	cfg.Source = "file=/etc/netdata/go.d/sd/net_listeners.conf"
+
+	var got model.PipelineInfo
+	_, err = New(cfg, func(_ DiscovererPayload, info model.PipelineInfo) ([]model.Discoverer, error) {
+		got = info
+		return []model.Discoverer{newMockDiscoverer("", newMockTargetGroup("test"))}, nil
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, model.PipelineInfo{Name: cfg.Name, Source: cfg.Source}, got)
 }
 
 func TestPipeline_Test(t *testing.T) {

@@ -27,6 +27,14 @@ func collectCycle(t *testing.T, c *Collector) error {
 	return nil
 }
 
+// runCollectionQuery runs a server-wide collection query the way collect does, so the cycle writes its metrics, and
+// requires it to succeed.
+func runCollectionQuery(t *testing.T, c *Collector, op operation, run func() error) {
+	t.Helper()
+	require.NoError(t, c.runQuery(c.now(), op, run))
+	require.True(t, c.queries.ok[op], "%s", op)
+}
+
 // publishCycle finishes a collection whose queries the test ran itself: it derives the cycle's values and writes
 // them in one store cycle, then returns the series that cycle committed.
 func publishCycle(t *testing.T, c *Collector) map[string]float64 {

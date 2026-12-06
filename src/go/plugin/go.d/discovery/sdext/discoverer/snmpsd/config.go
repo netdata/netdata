@@ -15,6 +15,8 @@ import (
 type (
 	Config struct {
 		Source string `yaml:"-" json:"-"`
+		// PipelineName names the pipeline; each pipeline keeps its own status file.
+		PipelineName string `yaml:"-" json:"-"`
 
 		// RescanInterval defines how often to scan the networks for devices (default: 30m)
 		// Zero means use default. Negative means disable rescanning (run once).
