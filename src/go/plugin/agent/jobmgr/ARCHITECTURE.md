@@ -1039,16 +1039,19 @@ or declared against declared.
   edit commits, under `dyncfg:jobs`, because a GUID edit of a vnode without `ha` moves its jobs without a rebuild. The
   entry goes when the vnode's last job leaves.
 - **Reshared jobs.** A job of a vnode that an edit reshared keeps writing the vnode it last followed until its rebuild
-  commits (see Vnode edits below), so the index keeps it under that old node and sharing as well, besides the
-  vnode's entry under its new ownership. The old entry goes with the job's holding (the rebuild commits, the claim
-  turns dormant, the job is refused, disabled or removed), or when a later edit makes the job current again. A job
-  refused on the old node is woken by the edit, refused again, and admitted when that holding goes. Jobs of the
-  edited vnode are never compared with each other, so a sibling that rebuilds first is not refused for one that
-  still writes the old ownership. A tracked vnode is never removed: the job's committed configuration names it, so
-  the removal answers `409`.
+  commits (see Vnode edits below), so the index keeps it under the vnode's node and sharing before the edit as well,
+  besides the vnode's entry under its new ownership. The old entry goes with the job's holding (the rebuild commits, the
+  claim turns dormant, the job is refused, disabled or removed), or when a later edit makes the job current again. A job
+  refused on the old node is woken by the edit, refused again, and admitted when that holding goes. Jobs of the edited
+  vnode are never compared with each other, so a sibling that rebuilds first is not refused for one that still writes
+  the old ownership. A tracked vnode is never removed: the job's committed configuration names it, so the removal
+  answers `409`.
 - **Limit: unshared GUID edits.** A job of a vnode without `ha` applies a GUID edit at its next collection, but the
   edit moves its index entry at the commit. A shared job refused on the old GUID can therefore be admitted up to one
-  collection of that job before it stops writing the old GUID.
+  collection of that job before it stops writing the old GUID. When a second edit reshares the vnode before the job
+  applied the first, the job keeps writing the GUID it last applied while the index keeps it at the GUID of the first
+  edit; the GUID it writes is unprotected until the ownership check the reshare queued stops the job, which runs in
+  the job's lane after the work already queued there.
 - **Cost.** A check reads the holdings that write the job's node: declared jobs on it, jobs of vnodes cached on it,
   and reshared jobs that still write it. It copies no vnode snapshot; only the first job of a vnode reads the
   vnode's GUID and `ha` from configuration. A vnode job costs one holding, and each held vnode one cache entry.

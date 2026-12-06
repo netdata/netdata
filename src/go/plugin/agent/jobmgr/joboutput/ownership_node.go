@@ -152,13 +152,14 @@ func waitingHolding(config confgroup.Config, unit ownershipunit.Unit) *nodeHoldi
 //
 // A vnode job keeps writing the vnode it last followed until its rebuild
 // commits when an edit reshares the vnode (pinVnodeLookup). The index keeps
-// such a job under that ownership as well (stale), from the commit that
-// reshared the vnode until the claim's commit hook sets or drops its holding,
-// or a vnode commit makes it current again. So a node's entries are its
-// declared holdings, the jobs of the vnodes currently on it, and the jobs
-// that still write it from an old vnode ownership. A job of an unshared
-// vnode applies an edit at its next collection, which the index does not
-// wait for.
+// such a job under the vnode's ownership before the edit as well (stale),
+// from the commit that reshared the vnode until the claim's commit hook sets
+// or drops its holding, or a vnode commit makes it current again. So a node's
+// entries are its declared holdings, the jobs of the vnodes currently on it,
+// and the jobs that still write it from an old vnode ownership. A job of an
+// unshared vnode applies an edit at its next collection, which the index does
+// not wait for; when the reshare comes before the job applied that edit, the
+// job keeps writing the GUID it last applied, which the index does not list.
 //
 // epoch counts the writes that change what an ownership decision reads: a
 // holding set, changed or dropped, and a vnode whose ownership changed. A decision records it when it
