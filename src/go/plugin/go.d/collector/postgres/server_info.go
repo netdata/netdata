@@ -12,7 +12,7 @@ import (
 type serverFacts struct {
 	version           int  // server_version_num; 0 until the first read
 	superUser         bool // the session's role is a superuser
-	canExecutePgLsDir bool // the role may execute pg_ls_dir() (a grant PostgreSQL 10 and later honor)
+	canExecutePgLsDir bool // the role has EXECUTE on pg_ls_dir()
 	inRecovery        bool // the server is a standby
 }
 
@@ -28,8 +28,11 @@ type serverInfo struct {
 
 const recheckSettingsInterval = 30 * time.Minute
 
+// canQueryReplicationSlotFiles reports whether pg_ls_dir() lists the slot directories for this role. PostgreSQL 10
+// grants EXECUTE on it to PUBLIC but refuses non-superusers inside the function; PostgreSQL 11 and later honor the
+// grant.
 func (c *Collector) canQueryReplicationSlotFiles() bool {
-	return c.server.superUser || c.server.canExecutePgLsDir
+	return c.server.superUser || (c.server.version >= pgVersion11 && c.server.canExecutePgLsDir)
 }
 
 func queryServerFacts() string {

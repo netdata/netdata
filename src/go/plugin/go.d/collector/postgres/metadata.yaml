@@ -174,7 +174,7 @@ modules:
           | `USAGE` on the schema of `pg_stat_statements` or `pg_stat_monitor`, and `SELECT` on its view | Query statistics and the Functions, when the extension sits in a schema the role cannot use. |
           | `USAGE` on the schemas and `SELECT` on the tables a statement reads | Estimated plans in Query Plan and Plan History. |
           | `EXECUTE` on `pg_catalog.aurora_stat_plans` | Recorded plans on Aurora PostgreSQL. |
-          | Superuser, or `EXECUTE` on `pg_catalog.pg_ls_dir(text)` | Files per replication slot. |
+          | Superuser, or `EXECUTE` on `pg_catalog.pg_ls_dir(text)` on PostgreSQL 11 and later | Files per replication slot. |
           | Superuser | WAL file counts. Query Plan refuses `plan_all_statements` for a superuser, so prefer a dedicated role without it. |
 
           The collector needs no write privileges.
