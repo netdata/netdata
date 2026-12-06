@@ -336,6 +336,44 @@ All sixteen raw chart totals matched the PID counts exactly. The sums of the sto
 
 The grouped regression uses distinct counts for the four fields and checks the exact expiry boundary, a fresh publication with equal counts, late cgroup membership and interval fallback. It failed on the parent reader and passed with the fix. The replay used the socket collector as the sole publisher. Shared memory v6 timestamps the merged publication, so another module can refresh the timestamp of a cached socket row. [Cgroup socket regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c)
 
+## VFS read and write accounting under load
+
+At 4,000 completed reads and writes per second, the host, app and cgroup accounted for all 32,000 worker calls, 12,000 errors and 248,000 transferred bytes. Issuing the same operations in a single burst kept the host totals exact. The cgroup reported 29,657 calls, and the app chart had no positive sample for the burst.
+
+The installed Debian 13 amd64 Agent ran on Linux 6.12.111 in an eight-vCPU guest. The target was master `6051fb95e4`. The binaries were built at `38e53cd8d3`. The intervening changes affected only documentation and the separate PostgreSQL collector. Four workers in one app and one cgroup each used a dedicated vCPU and a private 31-byte memory file. The Agent and plugins shared three other vCPUs. The observer used the eighth. In each group of eight calls the workers checked the return values of four reads and four writes, including vectored I/O, a short transfer in each direction, EOF, one failed read and two failed writes. Each group transferred 31 bytes in each direction.
+
+### Delivery to host, app and cgroup charts
+
+The benchmark ran each 32,000-call control once per tracing mode. The larger workloads ran twice per mode, reversing their order on the second pass. In all 20 traced trials, the kernel counters on the four worker CPUs matched all six worker totals exactly, covering 65,024,000 calls. The host charts included other guest I/O. All 2,016 distinct host samples with kernel readings on both sides of their collection timestamp fell within those bounds.
+
+The percentages below combine both directions and pool repeats. The cgroup columns use the difference between cumulative chart values before and after the workload. The app columns sum the available one-second stored rates. Some app counters restarted after capture loss. A displayed 0% means the stored intervals contained no positive sample. The Agent also returned gaps. Across every scoped trial, subtracting cgroup calls from worker calls gave exactly the activity ring failures on the worker CPUs.
+
+| Schedule | Calls per trial | Worker ring drops per trial | Cgroup calls | Cgroup errors | Cgroup bytes | App calls | App errors | App bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Steady | 32,000 | 0 | 100.00% | 100.00% | 100.00% | 100.00% | 100.00% | 100.00% |
+| Burst | 32,000 | 2,343 | 92.68% | 92.69% | 92.67% | 0.00% | 0.00% | 0.00% |
+| Steady | 432,000 | 95,575 / 174,776 | 68.71% | 68.71% | 68.71% | 35.05% | 35.05% | 35.05% |
+| Burst | 432,000 | 367,039 / 6,499 | 56.77% | 56.77% | 56.77% | 0.00% | 0.00% | 0.00% |
+| Steady | 7,680,000 | 3,760,771 / 2,307,280 | 60.49% | 60.49% | 60.49% | 0.06% | 0.06% | 0.06% |
+| Burst | 7,680,000 | 6,076,626 / 4,553,550 | 30.79% | 30.79% | 30.79% | 0.00% | 0.00% | 0.00% |
+
+The 432,000-call paced trials ran at 48,000 calls/s in all three modes. At the larger steady load, scoped workers achieved about 575,000 calls/s against a 960,000/s target. The two large scoped bursts both achieved about 2.14 million calls/s, yet their cgroup delivery differed substantially, at 20.88% and 40.71%. Capture loss invalidates pending app assignments. The reader can keep charging delivered events to the cgroup while waiting for a verified app scan. The guest logged both capture failures and missed app scans. [Scoped reader](workload/scoped_runtime.go)
+
+### Worker and collector CPU
+
+Each cell gives **worker / eBPF plugin CPU seconds per million completed worker calls**, using the mean for repeated trials. Worker CPU sums the four process clocks and includes kernel tracing and timed waits in paced runs. Plugin CPU covers all its threads from before the workload through at least three seconds after the last worker finished. The 13–17 second measurement windows include background collection. During separate idle observations, host-only collection used 1.5–2.2 ms of plugin CPU per wall-second and scoped collection used 34.8–38.7 ms. This fixed cost weighs more heavily in the 32,000-call controls.
+
+| Schedule | Calls per trial | Tracing off | Host only | Scoped |
+| --- | ---: | ---: | ---: | ---: |
+| Steady | 32,000 | 7.172 / 0.000 | 7.878 / 0.746 | 8.824 / 56.950 |
+| Burst | 32,000 | 0.775 / 0.000 | 1.166 / 1.035 | 2.075 / 15.807 |
+| Steady | 432,000 | 6.822 / 0.000 | 6.631 / 0.050 | 7.636 / 4.079 |
+| Burst | 432,000 | 0.760 / 0.000 | 1.012 / 0.059 | 2.129 / 4.388 |
+| Steady | 7,680,000 | 6.196 / 0.000 | 5.891 / 0.004 | 6.864 / 0.805 |
+| Burst | 7,680,000 | 0.803 / 0.000 | 0.951 / 0.003 | 1.832 / 0.316 |
+
+In the large bursts, enabling host-only tracing raised worker CPU from 0.803 to 0.951 seconds per million calls. Enabling app and cgroup attribution raised it to 1.832. The scoped plugin used another 0.316 seconds per million completed workload calls, including the calls that lost their attribution record. These measurements cover memory-backed I/O with four concurrent workers. [VFS collection and attribution](README.md#vfs-operations)
+
 ## Recovery, framing and configuration
 
 | Check | Workload and independent reference | Finding |
