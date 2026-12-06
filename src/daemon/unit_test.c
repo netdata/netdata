@@ -3637,11 +3637,14 @@ int test_sqlite(void) {
         fprintf(stderr,"Failed to test SQLite: prepare of now_usec() failed\n");
         return 1;
     }
+    usec_t before = now_realtime_usec();
     rc = sqlite3_step(res);
-    int64_t usec = (rc == SQLITE_ROW) ? sqlite3_column_int64(res, 0) : 0;
+    usec_t after = now_realtime_usec();
+    bool is_integer = (rc == SQLITE_ROW && sqlite3_column_type(res, 0) == SQLITE_INTEGER);
+    int64_t usec = is_integer ? sqlite3_column_int64(res, 0) : 0;
     sqlite3_finalize(res);
-    if (rc != SQLITE_ROW || usec <= 0) {
-        fprintf(stderr,"Failed to test SQLite: now_usec() returned rc %d, value %" PRId64 "\n", rc, usec);
+    if (!is_integer || usec < (int64_t)before || usec > (int64_t)after) {
+        fprintf(stderr,"Failed to test SQLite: now_usec() returned rc %d, integer %d, value %" PRId64 "\n", rc, is_integer, usec);
         return 1;
     }
 
