@@ -1,6 +1,6 @@
 # Supported AI Clients
 
-AI clients like **Claude Desktop**, **Cursor**, **Visual Studio Code**, **JetBrains IDEs**, **Netdata Web Client**, **Claude Code**, and **Gemini CLI** act as Model Context Protocol (MCP) clients that connect to Netdata's MCP server to bring real observability data into your AI workflows. This enables natural‑language analysis with context from your systems and applications and, for CLI tools, optional automation.
+AI clients like **Claude Desktop**, **Cursor**, **Visual Studio Code**, **JetBrains IDEs**, **Claude Code**, and **Gemini CLI** act as Model Context Protocol (MCP) clients that connect to Netdata's MCP server to bring real observability data into your AI workflows. This enables natural‑language analysis with context from your systems and applications and, for CLI tools, optional automation.
 
 > **Looking for the other direction?** To let Netdata Cloud connect *out* to your own MCP servers (GitHub, PagerDuty, Atlassian, custom) and pull that context into Netdata AI, see [MCP Connections](/docs/netdata-ai/mcp/mcp-connections.md).
 
@@ -206,7 +206,6 @@ See dedicated configuration guides for each client:
 - Cursor
 - Visual Studio Code
 - JetBrains IDEs
-- Netdata Web Client
 - Claude Code
 - Gemini CLI
 
