@@ -185,131 +185,187 @@ modules:
             enabled: true
           list:
             - name: update_every
-              description: Data collection interval (seconds).
+              description: "Data collection interval, in seconds."
               default_value: 1
               required: false
-              group: Collection
+              group: Base
             - name: autodetection_retry
-              description: Autodetection retry interval (seconds). Set 0 to disable.
+              description: "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries."
               default_value: 0
               required: false
-              group: Collection
-
+              group: Base
             - name: dsn
-              description: Postgres connection string (DSN). See [DSN syntax](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING).
-              default_value: postgres://postgres:postgres@127.0.0.1:5432/postgres
+              description: "PostgreSQL connection string, in [key/value](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-KEYWORD-VALUE) or [URI](https://www.postgresql.org/docs/current/libpq-connect.html#LIBPQ-CONNSTRING-URIS) format. Its database is the one the collector reads query statistics from."
+              default_value: "postgres://postgres:postgres@127.0.0.1:5432/postgres"
               required: true
-              group: Target
+              group: Base
+              detailed_description: |
+                The URI form covers the common cases:
+
+                | Scenario | DSN |
+                |:---|:---|
+                | TCP, password (if any) in a password file | `postgresql://netdata@127.0.0.1:5432/postgres` |
+                | Local Unix socket | `host=/var/run/postgresql dbname=postgres user=netdata` |
+                | Password from an environment variable, over TLS | `postgresql://netdata:${env:PG_PASSWORD}@db.example.com:5432/postgres?sslmode=require` |
+
+                Percent-encode reserved characters in a URI password (`@` as `%40`).
+            - name: timeout
+              description: "Query timeout, in seconds. It also limits Function requests that set no timeout of their own."
+              default_value: 2
+              required: false
+              group: Base
+            - name: vnode
+              description: "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes)."
+              default_value: ""
+              required: false
+              group: Base
             - name: cloud_auth.provider
-              description: Cloud auth provider (`none` or `azure_ad`).
+              description: "Authentication provider for Azure Database for PostgreSQL. `none` uses the credentials in `dsn`; `azure_ad` signs in with a Microsoft Entra ID token."
               default_value: none
               required: false
               group: Cloud Auth
             - name: cloud_auth.azure_ad.mode
-              description: Azure AD credential mode (`service_principal`, `managed_identity`, or `default`). Required when `cloud_auth.provider` is `azure_ad`.
-              default_value: ""
+              description: "How Netdata obtains the Microsoft Entra ID token. `service_principal` uses an app registration with a client secret, `managed_identity` the identity of the Azure resource running Netdata, and `default` the Azure SDK credential chain."
+              default_value: default
               required: true
-              group: Cloud Auth/Azure
+              group: Cloud Auth
+              detailed_description: |
+                Required in the configuration file whenever `cloud_auth.provider` is `azure_ad`; the configuration form
+                preselects `default`. The `default` chain tries environment credentials, a managed identity, and local
+                developer sign-ins in turn, which suits development more than production. `azure_ad` needs a PostgreSQL
+                role created for the service principal or managed identity. The DSN names that role and carries no
+                password.
             - name: cloud_auth.azure_ad.mode_service_principal.tenant_id
-              description: Azure tenant ID. Required for `service_principal` mode.
+              description: "Directory (tenant) ID of the Microsoft Entra tenant that holds the service principal. Required in `service_principal` mode."
               default_value: ""
               required: false
-              group: Cloud Auth/Azure
+              group: Cloud Auth
             - name: cloud_auth.azure_ad.mode_service_principal.client_id
-              description: Azure client ID. Required for `service_principal` mode.
+              description: "Application (client) ID of the service principal. Required in `service_principal` mode."
               default_value: ""
               required: false
-              group: Cloud Auth/Azure
+              group: Cloud Auth
             - name: cloud_auth.azure_ad.mode_service_principal.client_secret
-              description: Azure client secret for `service_principal` mode.
+              description: "Client secret of the service principal. Required in `service_principal` mode."
               default_value: ""
               required: false
-              group: Cloud Auth/Azure
+              group: Cloud Auth
             - name: cloud_auth.azure_ad.mode_managed_identity.client_id
-              description: Optional client ID of a user-assigned managed identity (`managed_identity` mode).
+              description: "Client ID of a user-assigned managed identity. Leave empty to use the system-assigned identity of the Azure resource."
               default_value: ""
               required: false
-              group: Cloud Auth/Azure
-            - name: timeout
-              description: Query timeout (seconds).
-              default_value: 2
-              required: false
-              group: Target
-
+              group: Cloud Auth
             - name: collect_databases_matching
-              description: Select additional databases for table/index metrics. The DSN database is always included; an empty selector disables additional connections. Server and database-level metrics remain available. Uses [simple patterns](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#simple-patterns-matcher).
+              description: "Other databases to collect table and index metrics from, as a [simple pattern](https://github.com/netdata/netdata/tree/master/src/go/pkg/matcher#simple-patterns-matcher) of database names. Leave empty to collect them from the DSN database only."
               default_value: ""
               required: false
               group: Filters
-
+              detailed_description: |
+                The collector opens one more connection to each matching database that allows connections, is not a
+                template, and the monitoring role may connect to. Server-wide and per-database metrics cover every
+                database either way. For example, `!test_* *` selects every database except those whose names start with
+                `test_`.
             - name: max_db_tables
-              description: Maximum tables monitored per database, including the DSN database. Above the limit, select TOP tables by recent row activity (0 = no limit).
+              description: "Maximum tables per database with their own charts, including the DSN database. 0 removes the limit."
               default_value: 50
               required: false
               group: Limits
+              detailed_description: |
+                Above the limit, the collector keeps the tables with the most recent rows read, fetched, inserted,
+                updated and deleted, chosen again about every five minutes. Tables outside the selection have no charts,
+                and a new table waits for the next selection.
             - name: max_db_indexes
-              description: Maximum indexes monitored per database, including the DSN database. Above the limit, select indexes by size, independently of tables; a selected index stays until another is more than twice as large (0 = no limit).
+              description: "Maximum indexes per database with their own charts, including the DSN database. 0 removes the limit."
               default_value: 250
               required: false
               group: Limits
+              detailed_description: |
+                Above the limit, the collector keeps the largest indexes, chosen independently of the tables about every
+                five minutes. A selected index stays until another is more than twice as large.
             - name: max_statements
-              description: Maximum statements with their own query statistics charts, selected by execution and planning time. Unlike the table and index limits, 0 turns per-statement charts off instead of removing the limit; the server-wide query charts stay.
+              description: "Maximum statements with their own query statistics charts. 0 turns per-statement charts off; the server-wide query charts stay."
               default_value: 10
               required: false
               group: Limits
-
+              detailed_description: |
+                The collector charts the statements that spent the most execution and planning time, chosen again about
+                every five minutes. Unlike the table and index limits, 0 does not mean unlimited. Plan History records
+                the plans of these statements.
             - name: transaction_time_histogram
-              description: Upper bounds in seconds for the running time of transactions. An empty list counts all observations in a single `+Inf` bucket.
-              default_value: "[0.1, 0.5, 1, 2.5, 5, 10]"
+              description: "Upper bounds in seconds for the running time of transactions. An empty list counts all observations in a single `+Inf` bucket."
+              default_value: "[0.1,0.5,1,2.5,5,10]"
               required: false
               group: Histograms
             - name: query_time_histogram
-              description: Upper bounds in seconds for the running time of active queries. An empty list counts all observations in a single `+Inf` bucket.
-              default_value: "[0.1, 0.5, 1, 2.5, 5, 10]"
+              description: "Upper bounds in seconds for the running time of active queries. An empty list counts all observations in a single `+Inf` bucket."
+              default_value: "[0.1,0.5,1,2.5,5,10]"
               required: false
               group: Histograms
-
             - name: functions.top_queries.disabled
-              description: Disable the [top-queries](#top-queries) function.
+              description: "Disable the Top Queries Function."
               default_value: false
               required: false
               group: Functions
+              detailed_description: |
+                Top Queries reads `pg_stat_statements`, or `pg_stat_monitor` when it is installed. Query text can
+                contain sensitive literal values.
             - name: functions.top_queries.timeout
-              description: Query timeout (seconds). Uses collector timeout if not set.
+              description: "Query timeout for Top Queries requests, in seconds. 0 uses `timeout`."
               default_value: ""
               required: false
               group: Functions
             - name: functions.top_queries.limit
-              description: Maximum number of queries to return, and of the statements and recorded plans the [query-plan](#query-plan) selectors list. The selectors also list the displayed statement and plan when they rank lower.
+              description: "Maximum rows Top Queries returns, and statements and recorded plans the Query Plan selectors list. 0 uses the default of 500."
               default_value: 500
               required: false
               group: Functions
+              detailed_description: |
+                The Query Plan selectors also list the displayed statement and plan when they rank lower.
             - name: functions.query_plan.disabled
-              description: Disable the query-plan function.
+              description: "Disable the Query Plan Function. Plan History stops recording too."
               default_value: false
               required: false
               group: Functions
+              detailed_description: |
+                Query Plan shows a plan of a selected statement: one that pg_stat_monitor or Aurora PostgreSQL recorded,
+                or the estimated generic plan, which it plans in a read-only transaction without running the statement.
+                Statement text and plan conditions can contain literal values.
             - name: functions.query_plan.plan_all_statements
-              description: Allow plans for other recorded roles when the monitoring login, session role and effective role all pass the widening check. Planning can evaluate database functions with the monitoring role's read privileges. Use a dedicated monitoring login.
+              description: "Also plan statements recorded for roles that cannot assume the monitoring role. Needs a dedicated monitoring role without superuser, server-file or server-program memberships."
               default_value: false
               required: false
               group: Functions
-            - name: functions.query_plan.timeout
-              description: Time limit for one plan request in seconds, including the connection to the statement's database. Set to 0 to use the collector's timeout.
-              default_value: ""
-              required: false
-              group: Functions
-            - name: functions.query_plan.history
-              description: Record the plans of the statements with their own charts (`max_statements`) in [Plan History](#plan-history), every five minutes. Follows `functions.query_plan.disabled`, `functions.query_plan.plan_all_statements` and `functions.query_plan.timeout`.
-              default_value: false
-              required: false
-              group: Functions
+              detailed_description: |
+                By default, Query Plan plans only statements recorded for roles that can assume the monitoring role.
+                Planning can run functions that views and expressions call, with the monitoring role's read privileges,
+                so enable this only if you trust the authors of the views and functions in the monitored databases.
 
-            - name: vnode
-              description: Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).
+                Statements of other roles stay refused while the monitoring login, session role or effective role is a
+                superuser or belongs to a superuser, `pg_execute_server_program`, `pg_read_server_files` or
+                `pg_write_server_files`.
+            - name: functions.query_plan.timeout
+              description: "Time limit for one Query Plan request, in seconds, including the connection to the statement's database. 0 uses `timeout`."
               default_value: ""
               required: false
-              group: Virtual Node
+              group: Functions
+              detailed_description: |
+                PostgreSQL stops planning at this limit, and waits for a table lock for at most half of it, so a request
+                fails instead of queuing behind a schema change.
+            - name: functions.query_plan.history
+              description: "Record the plans of the statements with their own charts (`max_statements`) in Plan History, every five minutes."
+              default_value: false
+              required: false
+              group: Functions
+              detailed_description: |
+                Recording needs `max_statements` above 0 and follows the Query Plan `disabled`, `plan_all_statements`
+                and `timeout` settings. With `pg_stat_monitor` installed in the DSN database, it needs version 2.4 or
+                later. It takes the plans that pg_stat_monitor or Aurora PostgreSQL recorded, including writes and row
+                locks, and estimates a generic plan for eligible reads that have none. A generic estimate can change
+                even when the statement has not run again.
+
+                A job logs each plan of a statement at most once per source in 24 hours; restarting the job or the Agent
+                resets that limit. All jobs share a 1 GiB journal, and archived files expire 90 days after their newest
+                event. Plan and statement text can contain literal values.
         examples:
           folding:
             title: Config
@@ -540,6 +596,13 @@ modules:
 
             Query text is truncated at 4096 characters for display purposes.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the PostgreSQL collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
               name: Filter By
               description: Select the primary sort column. Options include total time, mean time, calls, rows, shared blocks hit/read, and temp blocks written. Defaults to total time to focus on most resource-intensive queries.
@@ -756,31 +819,31 @@ modules:
                 type: string
                 unit: ""
                 description: "Name of the application that executed the query. Available with pg_stat_monitor only."
-              - name: Client IP
+              - name: Client IP Address
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "IP address of the client that executed the query. Available with pg_stat_monitor only."
-              - name: Command Type
+              - name: Query Type
                 type: string
                 unit: ""
                 description: "Type of SQL command (SELECT, INSERT, UPDATE, DELETE, etc.), from the most recent bucket. Available with pg_stat_monitor only."
-              - name: Comments
+              - name: Query Comments
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "SQL comments extracted from the query, from the most recent bucket that recorded any. Available with pg_stat_monitor only."
-              - name: Relations
+              - name: Involved Tables
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Tables/relations involved in the query, from the most recent bucket. Available with pg_stat_monitor only."
-              - name: CPU User Time
+              - name: User CPU Time
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
                 description: "CPU time spent in user mode. Available with pg_stat_monitor only."
-              - name: CPU System Time
+              - name: System CPU Time
                 type: duration
                 unit: "milliseconds"
                 visibility: hidden
@@ -790,7 +853,7 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "PostgreSQL error level from the most recent bucket that recorded an error, 0 when none did. Available with pg_stat_monitor only."
-              - name: SQL Code
+              - name: SQL Error Code
                 type: string
                 unit: ""
                 visibility: hidden
@@ -800,13 +863,13 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "Error message from the most recent bucket that recorded an error. Available with pg_stat_monitor only."
-              - name: Top Level
+              - name: Top-level Statement
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Whether this is a top-level statement (true) or nested inside a function (false). Available with pg_stat_statements 1.9+ (PostgreSQL 14+) and with pg_stat_monitor."
               - name: Oldest Bucket Start Time
-                type: string
+                type: timestamp
                 unit: ""
                 visibility: hidden
                 description: "Start time of the oldest retained bucket included in the row's totals. Available with pg_stat_monitor only."
@@ -868,8 +931,15 @@ modules:
 
             Query text is truncated at 4096 characters for display purposes.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the PostgreSQL collection job.
+              required: false
+              default: First available job
+              options: []
             - id: __sort
-              name: Sort By
+              name: Filter By
               description: Select the sort column. Defaults to query duration (longest running first).
               type: select
               required: true
@@ -977,12 +1047,12 @@ modules:
                 unit: ""
                 visibility: hidden
                 description: "TCP port of client (-1 for Unix socket, NULL for internal process)."
-              - name: Backend Xid
+              - name: Backend XID
                 type: string
                 unit: ""
                 visibility: hidden
                 description: "Top-level transaction identifier of this backend."
-              - name: Backend Xmin
+              - name: Backend xmin
                 type: string
                 unit: ""
                 visibility: hidden
@@ -1018,6 +1088,13 @@ modules:
 
             For the actual plans of slow executions, with measured times and rows, enable [auto_explain](https://www.postgresql.org/docs/current/auto-explain.html) on the server, which writes them to the PostgreSQL log.
           parameters:
+            - id: __job
+              name: Instance
+              type: select
+              description: Select the PostgreSQL collection job.
+              required: false
+              default: First available job
+              options: []
             - id: statement
               name: Statement
               description: "The statement whose plan to show. Lists the statements of `pg_stat_statements` or `pg_stat_monitor` by total execution time, up to `functions.top_queries.limit`. If the displayed statement falls outside that ranking, the selector adds it as one extra choice so the dashboard can refresh its plan. Netdata lists write statements, explicit row-locking queries such as `SELECT ... FOR UPDATE` or `SELECT ... FOR SHARE`, `SELECT INTO` queries, and multi-statement entries as unavailable, as well as statements that fail another check such as the default role check, unless the server recorded plans for them. Such a statement offers only its recorded plans: its label ends with “(recorded plans only; not explained:” and the reason, and its `generic` plan choice is disabled. Each unavailable entry shows its command keyword and the reason. Long statements whose preview cannot establish eligibility show their Top Queries row ID and “full text checked before explaining”. Netdata checks the entire statement before it explains one; a recorded plan shows without that check. Omit the statement field to check candidates in ranked order, up to the configured limit, and show the first one that has a recorded plan or that Netdata can explain (only the latter when `plan` is `generic`). If none is eligible, the request returns HTTP 404. You can still request a statement outside the ranked list by its exact ID. When supplying the field, use one nonempty statement ID. An empty or malformed selection returns HTTP 400."

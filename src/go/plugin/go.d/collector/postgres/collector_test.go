@@ -4,6 +4,7 @@ package postgres
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"math"
@@ -216,6 +217,48 @@ func TestArtifacts(t *testing.T) {
 			}
 		}
 	}
+
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{Defaults: true})
+}
+
+// The DynCfg form submits every schema default, so the defaults must decode to the configuration a job gets without
+// them: the constructor's, with the framework defaults for the job-level options the module does not override.
+func TestConfigSchemaDefaultsMatchConstructor(t *testing.T) {
+	var schema struct {
+		JSONSchema map[string]any `json:"jsonSchema"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(configSchema), &schema))
+	defaults := schemaDefaults(schema.JSONSchema)
+	require.NotEmpty(t, defaults)
+	data, err := json.Marshal(defaults)
+	require.NoError(t, err)
+	var fromSchema Config
+	require.NoError(t, json.Unmarshal(data, &fromSchema))
+
+	want := New().Config
+	want.UpdateEvery = collectorapi.UpdateEvery
+	want.AutoDetectionRetry = collectorapi.AutoDetectionRetry
+	// The form names the provider the constructor leaves empty; both mean no cloud authentication.
+	assert.Equal(t, want.CloudAuth.ProviderName(), fromSchema.CloudAuth.ProviderName())
+	fromSchema.CloudAuth.Provider = want.CloudAuth.Provider
+	assert.Equal(t, want, fromSchema)
+}
+
+// schemaDefaults returns the defaults of an object schema's properties, nested objects included. Properties of
+// conditional sections are left out: they apply only when the form shows them.
+func schemaDefaults(object map[string]any) map[string]any {
+	defaults := map[string]any{}
+	properties, _ := object["properties"].(map[string]any)
+	for name, raw := range properties {
+		property, _ := raw.(map[string]any)
+		if value, ok := property["default"]; ok {
+			defaults[name] = value
+		} else if nested := schemaDefaults(property); len(nested) > 0 {
+			defaults[name] = nested
+		}
+	}
+	return defaults
 }
 
 func TestCollector_Check(t *testing.T) {
