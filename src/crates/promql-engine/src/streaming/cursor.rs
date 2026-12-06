@@ -482,9 +482,11 @@ mod tests {
     }
 
     #[test]
-    fn cursor_owner_policy_follows_the_cursor_not_its_runtime_snapshot() {
-        fn tracked<T: SeriesSource<Owner = crate::storage::TrackResources>>() {}
-        tracked::<CursorSource<StrictCursor>>();
+    fn cursor_source_owns_no_second_lease_while_cursor_policy_is_preserved() {
+        fn tracked_cursor<T: SampleCursor<Owner = crate::storage::TrackResources>>() {}
+        fn self_accounted_source<T: SeriesSource<Owner = crate::storage::SelfAccounting>>() {}
+        tracked_cursor::<StrictCursor>();
+        self_accounted_source::<CursorSource<StrictCursor>>();
         assert_eq!(std::mem::size_of::<crate::storage::SelfAccounting>(), 0);
         assert_eq!(
             std::mem::size_of::<crate::storage::TrackResources>(),
@@ -835,7 +837,7 @@ mod tests {
 }
 
 impl<C: SampleCursor> SeriesSource for CursorSource<C> {
-    type Owner = <C as SampleCursor>::Owner;
+    type Owner = crate::storage::SelfAccounting;
 
     fn seek_consuming(
         &mut self,

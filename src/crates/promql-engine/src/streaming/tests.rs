@@ -332,6 +332,10 @@ fn borrowed_cursor_reuses_one_open_handle_across_clipped_pages_and_replay() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
         let mut reader = open_cursor(&input, bounds(0, 7), &control, &account).unwrap();
+        assert_eq!(
+            account.snapshot().memory[MemoryKind::ProviderHeld as usize].current,
+            (page_size * size_of::<Sample>()) as u64
+        );
         let mut output = Vec::new();
         let mut collect = |s: SampleRef<'_>, interval_ms: i64| -> Result<(), ExecutionError> {
             assert_eq!(interval_ms, 0);
