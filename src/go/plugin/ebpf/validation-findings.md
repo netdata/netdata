@@ -262,6 +262,21 @@ The shipped Go writer can publish nonzero per-PID retransmit deltas. The develop
 
 The v6 timestamp belongs to the whole publication. When another module republishes a cached socket row, the reader sees the same bytes and interval it would see for a new socket sample with identical traffic. Such a publication can still extend the old rate. The Debian comparison used the socket collector as the sole publisher. [v6 socket row and snapshot header](../../../collectors/ebpf.plugin/ebpfgo.plugin/apps_ebpf_shared_pid_row.h) · [Development publisher’s retained samples](pidpublish/service.go)
 
+### Outbound IPv4 TCP connections after a delayed publication
+
+On Debian 13 amd64 (Linux 6.12.111), master `affc14d088` charted **60 connections in both normally scheduled trials, and 110 and 120 when the next publication was delayed**. In each trial a worker made 60 successful IPv4 TCP connections to a listening peer outside its cgroup, then stayed idle. The peer accepted the same 60 connections, matched by client and server port. The kernel probe counts calls to `tcp_v4_connect` at entry. All measured calls succeeded in this workload. [Per-PID IPv4 connect probe](https://github.com/netdata/netdata/blob/affc14d088c80813a52560b8be1527bcb566962f/src/go/plugin/ebpf/bpf/socket.bpf.c#L384-L390)
+
+The development socket collector was the only publisher. After warming the worker and chart, we started each measured burst from a quiet publication. The worker stayed alone in its cgroup, and we polled once a second through the return to zero. For the delayed trials we paused the writer after it published the burst and resumed it after its next six-second deadline.
+
+| Trial in run order | Time to next publication | Client connects | Server accepts | Kernel PID delta | Published PID delta | Nonzero one-second samples | Stored chart total |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Normal 1 | 6.000 s | 60 | 60 | 60 | 60 | 6 | 60 |
+| Delayed 1 | 11.653 s | 60 | 60 | 60 | 60 | 11 | 110 |
+| Delayed 2 | 11.846 s | 60 | 60 | 60 | 60 | 12 | 120 |
+| Normal 2 | 6.000 s | 60 | 60 | 60 | 60 | 6 | 60 |
+
+The protected PID row held 60 connects over six seconds. The cgroup reader applied that delta on every poll until the next publication, so each positive sample in `cgroup.net_conn_ipv4` was 10 connections/s. The replacement reached the reader before the twelfth poll in the first delayed trial and after it in the second. That one poll explains the difference between 110 and 120. Integrating the stored one-second rates agreed with the raw chart inputs in all four trials. The endpoint counts and the kernel’s IPv4 connect count stayed fixed throughout idle. [Cgroup socket aggregation](https://github.com/netdata/netdata/blob/affc14d088c80813a52560b8be1527bcb566962f/src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c#L35-L49) · [Outbound connection rate chart](https://github.com/netdata/netdata/blob/affc14d088c80813a52560b8be1527bcb566962f/src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c#L120-L125)
+
 ## Recovery, framing and configuration
 
 | Check | Workload and independent reference | Finding |
