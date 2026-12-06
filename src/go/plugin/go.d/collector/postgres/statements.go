@@ -70,7 +70,8 @@ type statementStats struct {
 
 	scores    map[statementKey]float64 // milliseconds spent since scoredAt
 	scoredAt  time.Time
-	rankedAt  time.Time // zero until the first ranking
+	rankedAt  time.Time             // zero until the first ranking
+	own       map[statementKey]bool // Netdata's own statements, as last read
 	selected  map[statementKey]*selectedStatement
 	serverOn  bool // the server measure set is written
 	server    [serverStatementFieldCount]float64
@@ -279,7 +280,14 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 	}
 
 	if ranking && (s.rankedAt.IsZero() || now.Sub(s.rankedAt) >= statementRankEvery) {
-		c.rankStatements(now)
+		// A text the DSN database's encoding cannot hold fails every read: the ranking keeps the last list, as
+		// Netdata's own statements rarely change.
+		if own, err := c.readOwnStatements(src); err != nil {
+			c.warnStatements("reading the texts of Netdata's own statements, ranking with the last list, if any", err)
+		} else {
+			s.own = own
+		}
+		c.rankStatements(now, s.own)
 	}
 	for key, st := range s.selected {
 		st.values = emptyStatementValues()
@@ -385,8 +393,9 @@ func (s *statementStats) emptyValues() {
 	}
 }
 
-// rankStatements selects the statements with their own charts by time spent since the last ranking.
-func (c *Collector) rankStatements(now time.Time) {
+// rankStatements selects the statements with their own charts by time spent since the last ranking. Netdata's own
+// statements (own) take no slot, so they get no charts and no Plan History capture.
+func (c *Collector) rankStatements(now time.Time, own map[statementKey]bool) {
 	s := &c.stmts
 	seconds := now.Sub(s.scoredAt).Seconds()
 	type scored struct {
@@ -396,6 +405,9 @@ func (c *Collector) rankStatements(now time.Time) {
 	}
 	var ranked []scored
 	for key := range s.cur {
+		if own[key] {
+			continue
+		}
 		item := scored{key: key}
 		if seconds > 0 {
 			item.score = s.scores[key] / seconds

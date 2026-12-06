@@ -11,13 +11,13 @@ import (
 )
 
 // planConn runs plan requests on the wire protocol directly, which decides whether a text may hold several
-// statements.
+// statements. Like the pools' sessions, it starts every statement it sends with the marker (markStatement).
 type planConn struct {
 	conn *pgconn.PgConn
 }
 
 func (p planConn) SimpleQuery(ctx context.Context, query string) ([]string, error) {
-	results, err := p.conn.Exec(ctx, query).ReadAll()
+	results, err := p.conn.Exec(ctx, markStatement(query)).ReadAll()
 	if err != nil {
 		return nil, err
 	}
@@ -61,11 +61,11 @@ func (p planConn) execParams(ctx context.Context, query string, args []string) *
 	for i, a := range args {
 		params[i] = []byte(a)
 	}
-	return p.conn.ExecParams(ctx, query, params, nil, nil, nil).Read()
+	return p.conn.ExecParams(ctx, markStatement(query), params, nil, nil, nil).Read()
 }
 
 func (p planConn) Parse(ctx context.Context, query string) error {
-	_, err := p.conn.Prepare(ctx, "", query, nil)
+	_, err := p.conn.Prepare(ctx, "", markStatement(query), nil)
 	return err
 }
 

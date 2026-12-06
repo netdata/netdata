@@ -102,9 +102,10 @@ func (c *Collector) ping(db *sql.DB) error {
 // connMaxLifetime is the age at which a pool closes a connection and opens a new one on next use.
 const connMaxLifetime = 10 * time.Minute
 
-// newPool opens a single-connection pool over connector, without dialing.
+// newPool opens a single-connection pool over connector, without dialing. Its sessions mark every statement they
+// send (markedConn).
 func newPool(connector driver.Connector) *sql.DB {
-	db := sql.OpenDB(connector)
+	db := sql.OpenDB(markingConnector{connector})
 	db.SetMaxOpenConns(1)
 	db.SetMaxIdleConns(1)
 	db.SetConnMaxLifetime(connMaxLifetime)

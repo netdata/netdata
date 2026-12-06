@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package postgres
+
+import (
+	"context"
+	"database/sql"
+	"database/sql/driver"
+	"io"
+	"testing"
+
+	"github.com/jackc/pgx/v5/stdlib"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+// Every statement a pool sends starts with the marker that tells Netdata's own statements apart in the statistics
+// views, including the statements that start and end a transaction.
+func TestPoolMarksStatements(t *testing.T) {
+	ctx := context.Background()
+	var sent []string
+	db := newPool(recordingConnector{sent: &sent})
+	t.Cleanup(func() { _ = db.Close() })
+
+	_, err := db.ExecContext(ctx, "SET statement_timeout = 1000")
+	require.NoError(t, err)
+	rows, err := db.QueryContext(ctx, "SELECT 1")
+	require.NoError(t, err)
+	require.NoError(t, rows.Close())
+	stmt, err := db.PrepareContext(ctx, "SELECT $1::int")
+	require.NoError(t, err)
+	require.NoError(t, stmt.Close())
+
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
+	require.NoError(t, err)
+	rows, err = tx.QueryContext(ctx, "SELECT 2")
+	require.NoError(t, err)
+	require.NoError(t, rows.Close())
+	require.NoError(t, tx.Rollback())
+	tx, err = db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	require.NoError(t, err)
+	require.NoError(t, tx.Commit())
+	tx, err = db.BeginTx(ctx, nil)
+	require.NoError(t, err)
+	require.NoError(t, tx.Rollback())
+
+	_, err = db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelLinearizable})
+	assert.Error(t, err, "an isolation level PostgreSQL does not have")
+
+	assert.Equal(t, []string{
+		"/* netdata */ SET statement_timeout = 1000",
+		"/* netdata */ SELECT 1",
+		"prepare: /* netdata */ SELECT $1::int",
+		"/* netdata */ BEGIN ISOLATION LEVEL READ COMMITTED READ ONLY",
+		"/* netdata */ SELECT 2",
+		"/* netdata */ ROLLBACK",
+		"/* netdata */ BEGIN ISOLATION LEVEL SERIALIZABLE",
+		"/* netdata */ COMMIT",
+		"/* netdata */ BEGIN",
+		"/* netdata */ ROLLBACK",
+	}, sent)
+}
+
+// recordingConnector is a server whose sessions record the statements they receive.
+type recordingConnector struct{ sent *[]string }
+
+func (c recordingConnector) Connect(context.Context) (driver.Conn, error) {
+	return recordingSession(c), nil
+}
+
+func (recordingConnector) Driver() driver.Driver { return stdlib.GetDefaultDriver() }
+
+// recordingSession records statements; it starts a transaction with its own text, as a driver does.
+type recordingSession struct{ sent *[]string }
+
+func (s recordingSession) record(query string) { *s.sent = append(*s.sent, query) }
+
+func (s recordingSession) Prepare(query string) (driver.Stmt, error) {
+	s.record("prepare: " + query)
+	return recordingStmt{}, nil
+}
+
+func (recordingSession) Close() error { return nil }
+
+func (s recordingSession) Begin() (driver.Tx, error) {
+	return s.BeginTx(context.Background(), driver.TxOptions{})
+}
+
+func (s recordingSession) BeginTx(context.Context, driver.TxOptions) (driver.Tx, error) {
+	s.record("begin")
+	return recordingTx(s), nil
+}
+
+func (s recordingSession) ExecContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Result, error) {
+	s.record(query)
+	return driver.RowsAffected(0), nil
+}
+
+func (s recordingSession) QueryContext(_ context.Context, query string, _ []driver.NamedValue) (driver.Rows, error) {
+	s.record(query)
+	return noRows{}, nil
+}
+
+type recordingTx struct{ sent *[]string }
+
+func (tx recordingTx) Commit() error   { *tx.sent = append(*tx.sent, "commit"); return nil }
+func (tx recordingTx) Rollback() error { *tx.sent = append(*tx.sent, "rollback"); return nil }
+
+type recordingStmt struct{}
+
+func (recordingStmt) Close() error                               { return nil }
+func (recordingStmt) NumInput() int                              { return -1 }
+func (recordingStmt) Exec([]driver.Value) (driver.Result, error) { return driver.RowsAffected(0), nil }
+func (recordingStmt) Query([]driver.Value) (driver.Rows, error)  { return noRows{}, nil }
+
+type noRows struct{}
+
+func (noRows) Columns() []string         { return nil }
+func (noRows) Close() error              { return nil }
+func (noRows) Next([]driver.Value) error { return io.EOF }
