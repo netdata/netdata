@@ -1,0 +1,249 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package workload
+
+import (
+	"errors"
+	"testing"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/process"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/vfs"
+	"github.com/stretchr/testify/require"
+)
+
+type vfsMapReader struct {
+	batch             vfs.WitnessBatch
+	apps              []vfs.AppCounter
+	cgroups           []vfs.CgroupCounter
+	appErr, cgroupErr error
+}
+
+func (r *vfsMapReader) Drain() (vfs.WitnessBatch, error) {
+	batch := r.batch
+	r.batch.Witnesses = nil
+	return batch, nil
+}
+
+func (r *vfsMapReader) SetWitnessReader(process.ProcReader) error { return nil }
+
+func (r *vfsMapReader) ReadApps() ([]vfs.AppCounter, error) { return r.apps, r.appErr }
+
+func (r *vfsMapReader) ReadCgroups() ([]vfs.CgroupCounter, error) {
+	return r.cgroups, r.cgroupErr
+}
+
+func (r *vfsMapReader) ScopeFailures() (vfs.ScopeFailures, error) { return vfs.ScopeFailures{}, nil }
+
+var (
+	vfsReaderID = process.ProcReader{PIDNamespace: 1, TID: 7}
+	vfsWorker   = appImage{process.ProcessIdentity{TGID: 10, StartBootNS: 13}, 9}
+)
+
+func newVFSMapSubscription(reader *vfsMapReader) *Subscription {
+	return &Subscription{runtime: scopedRuntime{
+		counts: newScopedCounts(),
+		vfs:    newVFSScopes(reader),
+		job:    "vfs",
+		warn:   func(string, ...any) {},
+	}}
+}
+
+func testVFSActivity(calls uint64) vfs.Snapshot {
+	return vfs.Snapshot{
+		Calls:     [vfs.OperationCount]uint64{vfs.Read: calls},
+		Errors:    [vfs.OperationCount]uint64{vfs.Read: calls / 2},
+		ReadBytes: calls * 3,
+	}
+}
+
+func testVFSApp(image appImage, calls, at uint64) vfs.AppCounter {
+	return vfs.AppCounter{
+		Process: image.process, ImageID: image.generation, LastNS: at,
+		Counts: testVFSActivity(calls), CountsValid: true,
+	}
+}
+
+func addVFSProof(r *vfsMapReader, image appImage, to, calls uint64, valid bool) {
+	addVFSBracket(r, image, to, calls, calls, valid)
+}
+
+func addVFSBracket(r *vfsMapReader, image appImage, to, first, closing uint64, valid bool) {
+	for i, calls := range []uint64{first, closing} {
+		r.batch.Witnesses = append(r.batch.Witnesses, vfs.Witness{
+			Event: process.Event{
+				Kind: process.ProcWitness, SubjectPID: image.process.TGID, TimeNS: to - 2 + uint64(i),
+				Process: image.process, ImageID: image.generation, Reader: vfsReaderID,
+			},
+			Counts: testVFSActivity(calls), CountsValid: valid,
+		})
+	}
+}
+
+func applyVFSScan(t *testing.T, s *Subscription, image appImage, group string, at uint64) {
+	t.Helper()
+	var rows []appRow
+	if group != "" {
+		rows = []appRow{{PID: image.process.TGID, From: at - 3, To: at, ID: group, Name: group}}
+	}
+	s.runtime.applyApps(t.Context(), &appClassification{
+		message: classification{end: at + 1, apps: rows},
+	}, 0, false)
+}
+
+func vfsScopeSample(t *testing.T, sub *Subscription) map[string]vfs.Snapshot {
+	t.Helper()
+	got := make(map[string]vfs.Snapshot)
+	require.NoError(t, sub.Collect(func() error { return nil }, func(s Series) {
+		for _, label := range s.Labels {
+			if label.Key == "app_id" || label.Key == "scope_target" {
+				got[label.Value] = vfs.Snapshot{
+					Calls:     [vfs.OperationCount]uint64{vfs.Read: s.Total(process.VFSRead)},
+					Errors:    [vfs.OperationCount]uint64{vfs.Read: s.Total(process.VFSReadError)},
+					ReadBytes: s.Total(process.VFSReadBytes),
+				}
+			}
+		}
+	}))
+	return got
+}
+
+func TestVFSMapAttributionAcrossReclassificationAndExit(t *testing.T) {
+	r := &vfsMapReader{apps: []vfs.AppCounter{testVFSApp(vfsWorker, 4, 10)}}
+	sub := newVFSMapSubscription(r)
+	require.NoError(t, sub.runtime.setWitnessReader(t.Context(), vfsReaderID))
+	sub.runtime.setCgroups(t.Context(), &classification{cgroups: []cgroupRow{
+		{ID: "container", Cgroup: 12},
+		{ID: "service", Cgroup: 17, Service: true},
+	}})
+
+	// A repeated initial reading includes activity since attachment. App
+	// totals begin at enrollment and only advance through verified cuts.
+	r.apps = []vfs.AppCounter{testVFSApp(vfsWorker, 8, 24)}
+	addVFSProof(r, vfsWorker, 20, 6, true)
+	applyVFSScan(t, sub, vfsWorker, "old", 20)
+	expect := map[string]vfs.Snapshot{"old": testVFSActivity(2), "container": {}, "service": {}}
+	require.Equal(t, expect, vfsScopeSample(t, sub))
+
+	// Kernel cgroup at completion controls the two cgroup series, even
+	// when the process later moves. Its application changes only at proof.
+	r.cgroups = []vfs.CgroupCounter{
+		{ID: 12, Counts: testVFSActivity(6), CountsValid: true},
+		{ID: 17, Counts: testVFSActivity(4), CountsValid: true},
+	}
+	r.apps = []vfs.AppCounter{testVFSApp(vfsWorker, 16, 34)}
+	addVFSProof(r, vfsWorker, 30, 10, true)
+	applyVFSScan(t, sub, vfsWorker, "new", 30)
+	expect = map[string]vfs.Snapshot{
+		"old": testVFSActivity(6), "new": {}, "container": testVFSActivity(6), "service": testVFSActivity(4),
+	}
+	require.Equal(t, expect, vfsScopeSample(t, sub))
+
+	// The old image has stopped running, so no closing stat is available
+	// for it in the next complete scan. Include its last six completions.
+	applyVFSScan(t, sub, vfsWorker, "", 40)
+	expect = map[string]vfs.Snapshot{
+		"new": testVFSActivity(6), "container": testVFSActivity(6), "service": testVFSActivity(4),
+	}
+	require.Equal(t, expect, vfsScopeSample(t, sub))
+	applyVFSScan(t, sub, vfsWorker, "", 50)
+	delete(expect, "new")
+	require.Equal(t, expect, vfsScopeSample(t, sub))
+
+	// Reuse of the numeric PID is a new image. A late first proof starts at
+	// the opening witness, so earlier unclassified work is not backfilled.
+	reused := appImage{process.ProcessIdentity{TGID: vfsWorker.process.TGID, StartBootNS: 55}, vfsWorker.generation}
+	r.apps = append(r.apps, testVFSApp(reused, 12, 57))
+	addVFSBracket(r, reused, 60, 10, 12, true)
+	applyVFSScan(t, sub, reused, "reused", 60)
+	expect["reused"] = testVFSActivity(2)
+	require.Equal(t, expect, vfsScopeSample(t, sub))
+}
+
+func TestVFSMapAttributionSkipsUnknownAppIntervals(t *testing.T) {
+	r := &vfsMapReader{}
+	sub := newVFSMapSubscription(r)
+	require.NoError(t, sub.runtime.setWitnessReader(t.Context(), vfsReaderID))
+	addVFSProof(r, vfsWorker, 10, 4, true)
+	applyVFSScan(t, sub, vfsWorker, "old", 10)
+	require.Equal(t, testVFSActivity(4), vfsScopeSample(t, sub)["old"])
+
+	// An unstable witness can verify identity without settling a move.
+	// Increments straddling this cut cannot be assigned to either owner.
+	addVFSProof(r, vfsWorker, 20, 0, false)
+	applyVFSScan(t, sub, vfsWorker, "new", 20)
+	require.Equal(t, map[string]vfs.Snapshot{"new": {}}, vfsScopeSample(t, sub))
+	addVFSProof(r, vfsWorker, 30, 8, true)
+	applyVFSScan(t, sub, vfsWorker, "new", 30)
+	require.Equal(t, vfs.Snapshot{}, vfsScopeSample(t, sub)["new"])
+
+	r.apps = []vfs.AppCounter{testVFSApp(vfsWorker, 12, 44)}
+	// A missing row's live counter was sampled too late to settle the
+	// previous assignment. Never move the unknown delta to the next owner.
+	applyVFSScan(t, sub, vfsWorker, "", 40)
+	require.Empty(t, vfsScopeSample(t, sub))
+	addVFSProof(r, vfsWorker, 50, 14, true)
+	applyVFSScan(t, sub, vfsWorker, "third", 50)
+	require.Equal(t, vfs.Snapshot{}, vfsScopeSample(t, sub)["third"])
+	addVFSProof(r, vfsWorker, 60, 16, true)
+	applyVFSScan(t, sub, vfsWorker, "third", 60)
+	require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["third"])
+
+	// A replacement publisher cannot backfill activity across the gap.
+	require.NoError(t, sub.runtime.setWitnessReader(t.Context(), process.ProcReader{}))
+	r.apps = []vfs.AppCounter{testVFSApp(vfsWorker, 24, 64)}
+	require.NoError(t, sub.runtime.setWitnessReader(t.Context(), vfsReaderID))
+	addVFSProof(r, vfsWorker, 70, 26, true)
+	applyVFSScan(t, sub, vfsWorker, "replacement", 70)
+	require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["replacement"])
+}
+
+func TestVFSMapCgroupDiscoveryAndUnreadableBoundary(t *testing.T) {
+	r := &vfsMapReader{cgroups: []vfs.CgroupCounter{{ID: 12, Counts: testVFSActivity(2), CountsValid: true}}}
+	sub := newVFSMapSubscription(r)
+	require.Empty(t, vfsScopeSample(t, sub))
+	classify := func(name string) {
+		sub.runtime.setCgroups(t.Context(), &classification{cgroups: []cgroupRow{{Cgroup: 12, ID: name}}})
+	}
+	classify("known")
+	require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["known"])
+	require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["known"])
+
+	// Dropping the boundary when the native snapshot fails may hide work
+	// belonging to the former scope. The next good reading rebaselines it.
+	r.cgroupErr = errors.New("map read failed")
+	classify("new")
+	require.Equal(t, map[string]vfs.Snapshot{"new": {}}, vfsScopeSample(t, sub))
+	r.cgroupErr = nil
+	r.cgroups[0].Counts = testVFSActivity(4)
+	require.Equal(t, vfs.Snapshot{}, vfsScopeSample(t, sub)["new"])
+	r.cgroups[0].Counts = testVFSActivity(6)
+	require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["new"])
+}
+
+func TestVFSMapWitnessWithoutActivityDoesNotRetainBaseline(t *testing.T) {
+	r := &vfsMapReader{}
+	sub := newVFSMapSubscription(r)
+	require.NoError(t, sub.runtime.setWitnessReader(t.Context(), vfsReaderID))
+	addVFSProof(r, vfsWorker, 10, 0, true)
+	applyVFSScan(t, sub, vfsWorker, "idle", 10)
+	applyVFSScan(t, sub, vfsWorker, "", 20)
+	require.Empty(t, sub.runtime.vfs.appBaselines)
+}
+
+func TestVFSMapCgroupGapBeforeAdmission(t *testing.T) {
+	r := &vfsMapReader{}
+	sub := newVFSMapSubscription(r)
+	classify := func(name string) {
+		sub.runtime.setCgroups(t.Context(), &classification{cgroups: []cgroupRow{{Cgroup: 12, ID: name}}})
+	}
+	classify("old")
+	r.cgroupErr = errors.New("map read failed")
+	classify("new")
+	require.Empty(t, sub.runtime.vfs.cgroupBaselines)
+
+	r.cgroupErr = nil
+	r.cgroups = []vfs.CgroupCounter{{ID: 12, Counts: testVFSActivity(4), CountsValid: true}}
+	require.Equal(t, vfs.Snapshot{}, vfsScopeSample(t, sub)["new"])
+	r.cgroups[0].Counts = testVFSActivity(6)
+	require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["new"])
+}

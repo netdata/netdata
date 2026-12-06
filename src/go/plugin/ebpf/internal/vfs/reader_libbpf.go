@@ -119,6 +119,10 @@ func (r *reader) Read() (Snapshot, error) {
 	if status := C.nd_vfs_read(r.handle, &raw[0], &failedKey); status != 0 {
 		return Snapshot{}, fmt.Errorf("read vfs_counts key %d: %w", failedKey, syscall.Errno(-status))
 	}
+	return decodeSnapshot(&raw), nil
+}
+
+func decodeSnapshot(raw *[C.ND_VFS_OPERATIONS]C.struct_nd_vfs_counts) Snapshot {
 	snapshot := Snapshot{
 		ReadBytes:  uint64(raw[C.ND_VFS_READ].bytes),
 		WriteBytes: uint64(raw[C.ND_VFS_WRITE].bytes),
@@ -127,7 +131,7 @@ func (r *reader) Read() (Snapshot, error) {
 		snapshot.Calls[operation] = uint64(raw[key].calls)
 		snapshot.Errors[operation] = uint64(raw[key].errors)
 	}
-	return snapshot, nil
+	return snapshot
 }
 
 func (r *reader) FsyncError() error { return r.fsyncErr }
@@ -137,16 +141,125 @@ func (r *reader) Close() {
 	r.handle = nil
 }
 
-func (r *reader) Drain() (process.Batch, error) {
+func (r *reader) Drain() (WitnessBatch, error) {
 	if r.handle == nil {
-		return process.Batch{}, errClosed
+		return WitnessBatch{}, errClosed
 	}
-	var raw C.struct_nd_scope_batch
+	var raw C.struct_nd_vfs_witness_batch
 	count := C.nd_vfs_drain(r.handle, &raw)
 	if count < 0 {
-		return process.Batch{}, fmt.Errorf("drain scoped vfs events: %w", syscall.Errno(-count))
+		return WitnessBatch{}, fmt.Errorf("drain vfs witnesses: %w", syscall.Errno(-count))
 	}
-	return process.DecodeScopeBatch(unsafe.Pointer(&raw), int(count)), nil
+	batch := WitnessBatch{Batch: process.Batch{
+		WitnessLoss: uint64(raw.loss),
+		Produced:    uint64(raw.produced),
+		Consumed:    uint64(raw.consumed),
+		More:        raw.consumed != raw.produced,
+	}}
+	if count != 0 {
+		batch.Witnesses = make([]Witness, count)
+	}
+	for i, record := range unsafe.Slice(raw.records, int(count)) {
+		batch.Witnesses[i] = Witness{
+			Event: process.Event{
+				Kind:   process.ProcWitness,
+				TimeNS: uint64(record.event.time_ns),
+				Process: process.ProcessIdentity{
+					TGID:        uint32(record.event.tgid),
+					StartBootNS: uint64(record.event.group_birth_ns),
+				},
+				ImageID: uint64(record.event.image_id),
+				Reader: process.ProcReader{
+					PIDNamespace: uint32(record.event.reader_pidns),
+					TID:          uint32(record.event.reader_tid),
+				},
+				SubjectPID: uint32(record.event.subject_pid),
+			},
+			CountsValid: record.counts_valid != 0,
+		}
+		if batch.Witnesses[i].CountsValid {
+			batch.Witnesses[i].Counts = decodeSnapshot(&record.operations)
+		}
+	}
+	return batch, nil
+}
+
+func (r *reader) ReadApps() ([]AppCounter, error) {
+	if r.handle == nil {
+		return nil, errClosed
+	}
+	var key C.struct_nd_vfs_image
+	var previous *C.struct_nd_vfs_image
+	var raw [C.ND_VFS_READ_BATCH]C.struct_nd_vfs_app_sample
+	var result []AppCounter
+	for {
+		count := int(C.nd_vfs_read_apps(r.handle, previous, &raw[0]))
+		if count < 0 {
+			return nil, fmt.Errorf("read vfs_app_counts: %w", syscall.Errno(-count))
+		}
+		for i := range count {
+			row := &raw[i]
+			result = append(result, AppCounter{
+				Process: process.ProcessIdentity{
+					TGID:        uint32(row.key.tgid),
+					StartBootNS: uint64(row.key.group_birth_ns),
+				},
+				ImageID:     uint64(row.key.image_id),
+				Counts:      decodeSnapshot(&row.sample.operations),
+				CountsValid: bool(row.sample.valid),
+				LastNS:      uint64(row.sample.last_ns),
+			})
+		}
+		if count < len(raw) {
+			return result, nil
+		}
+		key = raw[count-1].key
+		previous = &key
+	}
+}
+
+func (r *reader) ReadCgroups() ([]CgroupCounter, error) {
+	if r.handle == nil {
+		return nil, errClosed
+	}
+	var key C.uint64_t
+	var previous *C.uint64_t
+	var raw [C.ND_VFS_READ_BATCH]C.struct_nd_vfs_cgroup_sample
+	var result []CgroupCounter
+	for {
+		count := int(C.nd_vfs_read_cgroups(r.handle, previous, &raw[0]))
+		if count < 0 {
+			return nil, fmt.Errorf("read vfs_cg_counts: %w", syscall.Errno(-count))
+		}
+		for i := range count {
+			row := &raw[i]
+			result = append(result, CgroupCounter{
+				ID:          uint64(row.key),
+				Counts:      decodeSnapshot(&row.sample.operations),
+				CountsValid: bool(row.sample.valid),
+			})
+		}
+		if count < len(raw) {
+			return result, nil
+		}
+		key = raw[count-1].key
+		previous = &key
+	}
+}
+
+func (r *reader) ScopeFailures() (ScopeFailures, error) {
+	if r.handle == nil {
+		return ScopeFailures{}, errClosed
+	}
+	var raw [C.ND_VFS_SCOPE_COUNTERS]C.uint64_t
+	if status := C.nd_vfs_read_failures(r.handle, &raw[0]); status != 0 {
+		return ScopeFailures{}, fmt.Errorf("read vfs_scope_loss: %w", syscall.Errno(-status))
+	}
+	return ScopeFailures{
+		CgroupFailures: uint64(raw[C.ND_VFS_CGROUP_INSERT_FAILURE]),
+		AppFailures:    uint64(raw[C.ND_VFS_APP_INSERT_FAILURE]),
+		UnstableApps:   uint64(raw[C.ND_VFS_UNSTABLE_APP]),
+	}, nil
 }
 
 func (r *reader) SetWitnessReader(reader process.ProcReader) error {

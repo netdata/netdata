@@ -225,11 +225,23 @@ dimensions in the grouped charts above.
 Set `collect_pids: true` to publish the same measurements for verified apps,
 unified v2 cgroups and services. A blocked read appears when it returns. If the
 worker moved to another cgroup while waiting, that cgroup receives the call
-and its bytes. Host counters include every observed completion. Scoped counts
-can fall short if the event ring fills or classification is unavailable. A VFS
-completion also uses one of the 131,072 pending observations available for app
-classification. Exceeding that limit discards the incomplete app scan. The
-host and cgroup counters continue collecting.
+and its bytes. Host counters include every observed completion.
+
+With scopes enabled, the prototype accumulates calls, errors and returned
+bytes in two kernel maps. One holds up to 4,096 cgroup IDs. The other holds
+up to 16,384 process images, identified by PID, original leader birth time and
+exec generation. The ring carries identity observations from the classifier's
+proc reads. Each observation includes a counter snapshot, so a change of app
+can close the previous app's interval. A previously classified process that
+exits between polls can contribute its final counters if the reader can verify
+the end of its activity. A process that never receives a verified app
+assignment can contribute to the host and cgroup alone.
+
+Both maps retain their keys until the collector detaches. Once a map fills,
+existing keys keep accumulating and an operation on an unrecorded key
+increments that map's insertion-failure counter. Failed identity observations
+can leave a gap in app attribution. See the [Debian comparison](validation-findings.md#vfs-kernel-map-prototype)
+for the measured cost and coverage.
 
 ## System V shared-memory calls
 
