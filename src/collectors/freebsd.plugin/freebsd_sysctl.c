@@ -2161,7 +2161,7 @@ int do_net_inet_udp_stats(int update_every, usec_t dt) {
                 rrddim_set_by_pointer(st, rd_in_errors,       udpstat.udps_hdrops + udpstat.udps_badlen);
                 rrddim_set_by_pointer(st, rd_no_ports,        udpstat.udps_noport);
                 rrddim_set_by_pointer(st, rd_recv_buf_errors, udpstat.udps_fullsock);
-                rrddim_set_by_pointer(st, rd_in_csum_errors,  udpstat.udps_badsum + udpstat.udps_nosum);
+                rrddim_set_by_pointer(st, rd_in_csum_errors,  udpstat.udps_badsum);
                 rrddim_set_by_pointer(st, rd_ignored_multi,   udpstat.udps_filtermcast);
                 rrdset_done(st);
             }
@@ -2435,9 +2435,9 @@ int do_net_inet_ip_stats(int update_every, usec_t dt) {
                     rd_all    = rrddim_add(st, "ReasmReqds", "all",     1, 1, RRD_ALGORITHM_INCREMENTAL);
                 }
 
-                rrddim_set_by_pointer(st, rd_ok,     ipstat.ips_fragments);
+                rrddim_set_by_pointer(st, rd_ok,     ipstat.ips_reassembled);
                 rrddim_set_by_pointer(st, rd_failed, ipstat.ips_fragdropped);
-                rrddim_set_by_pointer(st, rd_all,    ipstat.ips_reassembled);
+                rrddim_set_by_pointer(st, rd_all,    ipstat.ips_fragments);
                 rrdset_done(st);
             }
 
@@ -2730,7 +2730,7 @@ int do_net_inet6_icmp6_stats(int update_every, usec_t dt) {
                 u_long  msgs_out;
             } icmp6_total = {0, 0};
 
-            for (i = 0; i <= ICMP6_MAXTYPE; i++) {
+            for (i = 0; i < (int)_countof(icmp6stat.icp6s_inhist); i++) {
                 icmp6_total.msgs_in += icmp6stat.icp6s_inhist[i];
                 icmp6_total.msgs_out += icmp6stat.icp6s_outhist[i];
             }
@@ -2764,8 +2764,8 @@ int do_net_inet6_icmp6_stats(int update_every, usec_t dt) {
                     rd_sent     = rrddim_add(st, "sent",     NULL, -1, 1, RRD_ALGORITHM_INCREMENTAL);
                 }
 
-                rrddim_set_by_pointer(st, rd_received, icmp6_total.msgs_out);
-                rrddim_set_by_pointer(st, rd_sent,     icmp6_total.msgs_in);
+                rrddim_set_by_pointer(st, rd_received, icmp6_total.msgs_in);
+                rrddim_set_by_pointer(st, rd_sent,     icmp6_total.msgs_out);
                 rrdset_done(st);
             }
 
@@ -2795,8 +2795,8 @@ int do_net_inet6_icmp6_stats(int update_every, usec_t dt) {
                     rd_sent     = rrddim_add(st, "sent",     NULL, -1, 1, RRD_ALGORITHM_INCREMENTAL);
                 }
 
-                rrddim_set_by_pointer(st, rd_received, icmp6stat.icp6s_outhist[ND_REDIRECT]);
-                rrddim_set_by_pointer(st, rd_sent, icmp6stat.icp6s_inhist[ND_REDIRECT]);
+                rrddim_set_by_pointer(st, rd_received, icmp6stat.icp6s_inhist[ND_REDIRECT]);
+                rrddim_set_by_pointer(st, rd_sent,     icmp6stat.icp6s_outhist[ND_REDIRECT]);
                 rrdset_done(st);
             }
 
@@ -2841,7 +2841,7 @@ int do_net_inet6_icmp6_stats(int update_every, usec_t dt) {
                 rrddim_set_by_pointer(st, rd_out_errors,        icmp6stat.icp6s_error);
                 rrddim_set_by_pointer(st, rd_in_csum_errors,    icmp6stat.icp6s_checksum);
                 rrddim_set_by_pointer(st, rd_in_dest_unreachs,  icmp6stat.icp6s_inhist[ICMP6_DST_UNREACH]);
-                rrddim_set_by_pointer(st, rd_in_pkt_too_bigs,   icmp6stat.icp6s_badlen);
+                rrddim_set_by_pointer(st, rd_in_pkt_too_bigs,   icmp6stat.icp6s_inhist[ICMP6_PACKET_TOO_BIG]);
                 rrddim_set_by_pointer(st, rd_in_time_excds,     icmp6stat.icp6s_inhist[ICMP6_TIME_EXCEEDED]);
                 rrddim_set_by_pointer(st, rd_in_parm_problems,  icmp6stat.icp6s_inhist[ICMP6_PARAM_PROB]);
                 rrddim_set_by_pointer(st, rd_out_dest_unreachs, icmp6stat.icp6s_outhist[ICMP6_DST_UNREACH]);
