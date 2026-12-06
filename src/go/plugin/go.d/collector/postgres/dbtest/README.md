@@ -6,7 +6,7 @@ containers, runs the whole test package against each, and removes the containers
 
 ## Run it
 
-From any directory:
+From the repository root:
 
 ```bash
 src/go/plugin/go.d/collector/postgres/dbtest/run.sh
@@ -19,9 +19,9 @@ What a run does:
   - starts a Percona Server for PostgreSQL 17 with `pg_stat_monitor` and `pg_stat_statements` preloaded;
   - for each PostgreSQL major version (default 12 to 17), starts the official `postgres:<version>` image with
     `pg_stat_statements` preloaded, runs every test of the package against it and the Percona server, and removes it.
-- Removes every container it started when it ends, fails or is interrupted.
-- Writes one log per run (`pg<version>-max<max>.log`) and `summary.txt` to a new temporary directory, printed at the
-  end, and exits non-zero when any run failed.
+- Removes every container it started, with its data volume, when it ends, fails or is interrupted.
+- Writes the test output of each run (`pg<version>-max<max>.log`) and `summary.txt` to a new temporary directory, or
+  to `DIR` with `-o DIR`, prints the directory at the end, and exits non-zero when any run failed.
 
 A full run takes a few minutes; only one PostgreSQL server runs beside the Percona server at a time.
 

@@ -57,7 +57,7 @@ cleanup() {
 	local rc=$? name
 	set +e
 	for name in "${containers[@]+"${containers[@]}"}"; do
-		run docker rm -f "$name" >/dev/null 2>&1
+		run docker rm -f -v "$name" >/dev/null 2>&1
 	done
 	if [ -n "${out:-}" ]; then
 		log "logs: $out"
@@ -157,7 +157,8 @@ start_server() {
 	return 1
 }
 
-# stop_server NAME removes a container this run started; a name already removed is skipped.
+# stop_server NAME removes a container this run started, with the data volume its image declares; a name already
+# removed is skipped. A container that could not be removed stays listed, so the EXIT cleanup tries again.
 stop_server() {
 	local kept=() name found=""
 	for name in "${containers[@]+"${containers[@]}"}"; do
@@ -168,8 +169,8 @@ stop_server() {
 		fi
 	done
 	[ -n "$found" ] || return 0
+	run docker rm -f -v "$1" >/dev/null || return
 	containers=("${kept[@]+"${kept[@]}"}")
-	run docker rm -f "$1" >/dev/null
 }
 
 # host_port NAME prints the host port Docker published for the container's 5432.
@@ -184,7 +185,8 @@ psql_in() {
 	run docker exec -i "$1" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d postgres
 }
 
-# run_tests VERSION MAX PGSM_PORT runs the test binary against a new server of VERSION; the status is the binary's.
+# run_tests VERSION MAX PGSM_PORT runs the test binary against a new server of VERSION; the status is the binary's,
+# or 1 when the tests passed but the server could not be removed.
 run_tests() {
 	local version="$1" max="$2" pgsm_port="$3" name port rc=0
 	local logfile="$out/pg$version-max$max.log"
@@ -212,7 +214,9 @@ SQL
 			"$bin" -test.count=1 -test.v -test.timeout="$TEST_TIMEOUT" ${regex:+"-test.run=$regex"}
 	) >"$logfile" 2>&1 || rc=$?
 	log "postgres:$version max=$max exit=$rc pass=$(grep -c -e '--- PASS' "$logfile") fail=$(grep -c -e '--- FAIL' "$logfile") skip=$(grep -c -e '--- SKIP' "$logfile")"
-	stop_server "$name"
+	if ! stop_server "$name" && [ "$rc" -eq 0 ]; then
+		rc=1
+	fi
 	return "$rc"
 }
 
@@ -228,7 +232,7 @@ for max in "${maxes[@]}"; do
 		-c "pg_stat_statements.max=$max"; then
 		summary+=("pg_stat_monitor server max=$max: did not start")
 		status=1
-		stop_server "$pgsm"
+		stop_server "$pgsm" || true
 		continue
 	fi
 	psql_in "$pgsm" <<'SQL'
@@ -246,7 +250,10 @@ SQL
 			stop_server "$prefix-pg$version" || true
 		fi
 	done
-	stop_server "$pgsm"
+	if ! stop_server "$pgsm"; then
+		summary+=("pg_stat_monitor server max=$max: not removed")
+		status=1
+	fi
 done
 
 printf '%s\n' "${summary[@]}" | tee "$out/summary.txt" >&3
