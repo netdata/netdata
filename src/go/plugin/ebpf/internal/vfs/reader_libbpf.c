@@ -64,6 +64,7 @@ struct nd_vfs_reader {
     struct bpf_link *witness_link;
     struct bpf_link *cgroup_release;
     struct bpf_link *image_links[ND_VFS_IMAGE_LIFETIME_COUNT];
+    struct bpf_program *lifetime_probes[ND_VFS_IMAGE_LIFETIME_COUNT + 1];
     struct ring_buffer *events;
     struct nd_vfs_witness *witnesses;
     size_t witness_count;
@@ -546,6 +547,7 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsyn
             if (status)
                 goto fail;
             reader->image_links[i] = link;
+            reader->lifetime_probes[i] = lifetime.programs[i];
         }
         if (cgroup_free) {
             *target_name = "css_free_rwork_fn";
@@ -554,6 +556,7 @@ int nd_vfs_open(struct nd_vfs_reader **out, bool scoped, bool witness, bool fsyn
             if (status)
                 goto fail;
             reader->cgroup_release = link;
+            reader->lifetime_probes[ND_VFS_IMAGE_LIFETIME_COUNT] = cgroup_free;
         }
     }
 
@@ -615,10 +618,22 @@ int nd_vfs_read(struct nd_vfs_reader *reader, struct nd_vfs_counts counts[ND_VFS
     return 0;
 }
 
-int nd_vfs_read_failures(struct nd_vfs_reader *reader, uint64_t totals[ND_VFS_SCOPE_COUNTERS])
+int nd_vfs_read_failures(struct nd_vfs_reader *reader, uint64_t totals[ND_VFS_SCOPE_COUNTERS], uint64_t *missed)
 {
     if (!reader->scoped_counts)
         return -ENOTSUP;
+    *missed = 0;
+    for (size_t i = 0; i < sizeof(reader->lifetime_probes) / sizeof(reader->lifetime_probes[0]); i++) {
+        struct bpf_program *probe = reader->lifetime_probes[i];
+        if (!probe)
+            continue;
+        struct bpf_prog_info info = {0};
+        uint32_t len = sizeof(info);
+        int status = bpf_prog_get_info_by_fd(bpf_program__fd(probe), &info, &len);
+        if (status)
+            return status;
+        *missed += info.recursion_misses;
+    }
     uint32_t failed_key;
     return nd_percpu_u64_array_read(&reader->scope_scratch, reader->scoped_counts, totals,
                                      ND_VFS_SCOPE_COUNTERS, &failed_key);

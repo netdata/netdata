@@ -55,7 +55,7 @@ int nd_vfs_terminal_apps(struct nd_vfs_reader *reader, const uint32_t *previous_
                          struct nd_vfs_app_sample samples[ND_VFS_READ_BATCH], uint32_t *matched);
 int nd_vfs_delete_app(struct nd_vfs_reader *reader, const struct nd_vfs_image *key);
 int nd_vfs_delete_cgroup(struct nd_vfs_reader *reader, uint64_t key);
-int nd_vfs_read_failures(struct nd_vfs_reader *reader, uint64_t totals[ND_VFS_SCOPE_COUNTERS]);
+int nd_vfs_read_failures(struct nd_vfs_reader *reader, uint64_t totals[ND_VFS_SCOPE_COUNTERS], uint64_t *missed);
 int nd_vfs_set_witness_reader(struct nd_vfs_reader *reader, uint32_t pidns, uint32_t tid);
 void nd_vfs_close(struct nd_vfs_reader *reader);
 

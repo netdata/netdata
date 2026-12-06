@@ -315,7 +315,8 @@ func (r *reader) ScopeFailures() (ScopeFailures, error) {
 		return ScopeFailures{}, errClosed
 	}
 	var raw [C.ND_VFS_SCOPE_COUNTERS]C.uint64_t
-	if status := C.nd_vfs_read_failures(r.handle, &raw[0]); status != 0 {
+	var missed C.uint64_t
+	if status := C.nd_vfs_read_failures(r.handle, &raw[0], &missed); status != 0 {
 		return ScopeFailures{}, fmt.Errorf("read vfs_scope_loss: %w", syscall.Errno(-status))
 	}
 	return ScopeFailures{
@@ -323,6 +324,7 @@ func (r *reader) ScopeFailures() (ScopeFailures, error) {
 		AppFailures:           uint64(raw[C.ND_VFS_APP_INSERT_FAILURE]),
 		UnstableApps:          uint64(raw[C.ND_VFS_UNSTABLE_APP]),
 		ImageLifetimeFailures: uint64(raw[C.ND_VFS_IMAGE_LIFETIME_FAILURE]),
+		MissedLifetimeProbes:  uint64(missed),
 	}, nil
 }
 

@@ -33,8 +33,7 @@ func TestVFSImageLifetime(t *testing.T) {
 		require.NoError(t, err)
 		defer reader.Close()
 		worker, reap := startVFSLifetimeWorker(t, fixture, "leader-exit")
-		before := readVFSLifetimeImages(t, reader, worker.pid)
-		require.Len(t, before, 1)
+		before := liveVFSImage(t, reader, worker.pid)
 
 		worker.send(t, 'l')
 		worker.expect(t, 'l')
@@ -44,23 +43,21 @@ func TestVFSImageLifetime(t *testing.T) {
 			end := bytes.LastIndexByte(stat, ')')
 			return err == nil && end >= 0 && end+2 < len(stat) && stat[end+2] == 'Z'
 		}, 5*time.Second, 10*time.Millisecond, "the process leader must be a zombie before its sibling writes")
-		live := readVFSLifetimeImages(t, reader, worker.pid)
-		require.Len(t, live, 1)
-		require.Equal(t, before[0].Process, live[0].Process)
-		require.Equal(t, before[0].ImageID, live[0].ImageID)
-		require.Zero(t, live[0].TerminalNS)
-		require.ErrorIs(t, reader.DeleteApp(live[0].Process, live[0].ImageID), syscall.EBUSY)
+		live := liveVFSImage(t, reader, worker.pid)
+		require.Equal(t, before.Process, live.Process)
+		require.Equal(t, before.ImageID, live.ImageID)
+		require.Zero(t, live.TerminalNS)
+		require.ErrorIs(t, reader.DeleteApp(live.Process, live.ImageID), syscall.EBUSY)
 
 		worker.send(t, 'b')
 		worker.expect(t, 'd')
-		after := readVFSLifetimeImages(t, reader, worker.pid)
-		require.Len(t, after, 1)
-		requireVFSLifetimeTransfers(t, before[0], after[0], 5)
+		after := liveVFSImage(t, reader, worker.pid)
+		requireVFSLifetimeTransfers(t, before, after, 5)
 		worker.send(t, 'q')
 		worker.expect(t, 'd')
 		reap()
-		final := waitVFSTerminalImage(t, reader, after[0])
-		requireVFSLifetimeTransfers(t, before[0], final, 12)
+		final := waitVFSTerminalImage(t, reader, after)
+		requireVFSLifetimeTransfers(t, before, final, 12)
 		deleteVFSFinalImage(t, reader, final)
 	})
 
@@ -69,28 +66,26 @@ func TestVFSImageLifetime(t *testing.T) {
 		require.NoError(t, err)
 		defer reader.Close()
 		worker, reap := startVFSLifetimeWorker(t, fixture, "sibling-exec")
-		before := readVFSLifetimeImages(t, reader, worker.pid)
-		require.Len(t, before, 1)
+		before := liveVFSImage(t, reader, worker.pid)
 
 		worker.send(t, 'x')
 		worker.expect(t, 'x')
-		previous := waitVFSTerminalImage(t, reader, before[0])
-		requireVFSLifetimeTransfers(t, before[0], previous, 3)
+		previous := waitVFSTerminalImage(t, reader, before)
+		requireVFSLifetimeTransfers(t, before, previous, 3)
 		deleteVFSFinalImage(t, reader, previous)
-		current := readVFSLifetimeImages(t, reader, worker.pid)
-		require.Len(t, current, 1)
-		require.Equal(t, previous.Process, current[0].Process, "exec preserves TGID and group birth")
-		require.NotEqual(t, previous.ImageID, current[0].ImageID)
-		require.Zero(t, current[0].TerminalNS)
-		require.ErrorIs(t, reader.DeleteApp(current[0].Process, current[0].ImageID), syscall.EBUSY)
+		current := liveVFSImage(t, reader, worker.pid)
+		require.Equal(t, previous.Process, current.Process, "exec preserves TGID and group birth")
+		require.NotEqual(t, previous.ImageID, current.ImageID)
+		require.Zero(t, current.TerminalNS)
+		require.ErrorIs(t, reader.DeleteApp(current.Process, current.ImageID), syscall.EBUSY)
 
 		worker.send(t, 'b')
 		worker.expect(t, 'd')
 		worker.send(t, 'q')
 		worker.expect(t, 'd')
 		reap()
-		final := waitVFSTerminalImage(t, reader, current[0])
-		requireVFSLifetimeTransfers(t, current[0], final, 12)
+		final := waitVFSTerminalImage(t, reader, current)
+		requireVFSLifetimeTransfers(t, current, final, 12)
 		deleteVFSFinalImage(t, reader, final)
 	})
 
@@ -225,6 +220,20 @@ func readVFSLifetimeImages(t *testing.T, reader vfs.ScopedReader, pid int) []vfs
 		}
 	}
 	return matching
+}
+
+// Starting the fixture can leave a terminal row for the forked child that
+// executed it. At each handshake exactly one generation can still issue I/O.
+func liveVFSImage(t *testing.T, reader vfs.ScopedReader, pid int) vfs.AppCounter {
+	t.Helper()
+	var live []vfs.AppCounter
+	for _, row := range readVFSLifetimeImages(t, reader, pid) {
+		if row.TerminalNS == 0 {
+			live = append(live, row)
+		}
+	}
+	require.Len(t, live, 1)
+	return live[0]
 }
 
 func waitVFSTerminalImage(t *testing.T, reader vfs.ScopedReader, key vfs.AppCounter) vfs.AppCounter {

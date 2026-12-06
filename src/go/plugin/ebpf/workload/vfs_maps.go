@@ -26,6 +26,11 @@ type vfsBaseline struct {
 	skip   bool
 }
 
+type vfsCgroupBaseline struct {
+	vfsBaseline
+	discoveryStarted bool
+}
+
 type vfsAppTail struct {
 	owner    *scopeTotals
 	baseline vfsBaseline
@@ -38,7 +43,7 @@ type vfsScopes struct {
 	appBaselines     map[appImage]vfsBaseline
 	appTails         map[appImage]vfsAppTail
 	appScanEnd       uint64
-	cgroupBaselines  map[uint64]vfsBaseline
+	cgroupBaselines  map[uint64]vfsCgroupBaseline
 	rebaseApps       bool
 	hasAppScan       bool
 	rebaseCgroups    bool
@@ -51,7 +56,7 @@ func newVFSScopes(reader vfsCounterReader) *vfsScopes {
 		reader:          reader,
 		witnesses:       make(map[uint32][]vfs.Witness),
 		appBaselines:    make(map[appImage]vfsBaseline),
-		cgroupBaselines: make(map[uint64]vfsBaseline),
+		cgroupBaselines: make(map[uint64]vfsCgroupBaseline),
 	}
 }
 
@@ -111,9 +116,13 @@ func (v *vfsScopes) skipAppDelta(image appImage) {
 	v.appBaselines[image] = base
 }
 
-func (v *vfsScopes) clearApps() {
+func (v *vfsScopes) clearApps(assigned map[appImage]*scopeTotals) error {
+	// The lost or replaced publisher supplies no new cut. The previously
+	// accepted scan can still cover activity after its closing witnesses.
+	err := v.finishOmittedApps(assigned, nil, v.appScanEnd)
 	clear(v.witnesses)
 	v.rebaseApps = true
+	return err
 }
 
 func (v *vfsScopes) baselineApps() error {
@@ -351,6 +360,8 @@ func (v *vfsScopes) readCgroups(c *scopedCounts) (vfsCgroupRead, error) {
 	var read vfsCgroupRead
 	for _, row := range rows {
 		base, known := v.cgroupBaselines[row.ID]
+		group, observed := c.cgroups[row.ID]
+		base.discoveryStarted = base.discoveryStarted || observed
 		if v.rebaseCgroups || (v.skipNewCgroups && !known) {
 			base.skip = true
 		}
@@ -359,18 +370,17 @@ func (v *vfsScopes) readCgroups(c *scopedCounts) (vfsCgroupRead, error) {
 			read.unreadable = append(read.unreadable, row.ID)
 			continue
 		}
-		terminalWithBaseline := row.TerminalNS != 0 && base.totals != (vfs.Snapshot{})
 		delta := base.advance(row.Counts)
-		v.cgroupBaselines[row.ID] = base
 		if delta != (vfs.Snapshot{}) {
-			// A terminal row may complete initial directory discovery. It
-			// cannot reopen the discovery window after it has expired.
-			if terminalWithBaseline {
-				c.cgroups[row.ID].addVFS(delta)
-			} else {
-				c.cgroupFor(row.ID).addVFS(delta)
+			// A baseline seeded across a gap does not start discovery. A
+			// terminal row can start its first window, but cannot reopen it.
+			if !observed && (row.TerminalNS == 0 || !base.discoveryStarted) {
+				group = c.cgroupFor(row.ID)
+				base.discoveryStarted = base.discoveryStarted || group != nil
 			}
+			group.addVFS(delta)
 		}
+		v.cgroupBaselines[row.ID] = base
 		if row.TerminalNS != 0 {
 			read.terminal = append(read.terminal, row.ID)
 		}
@@ -417,6 +427,7 @@ func (v *vfsScopes) setCgroups(c *scopedCounts, m *classification) error {
 	for id, g := range before {
 		if next, ok := c.cgroups[id]; !ok || next != g {
 			if base, known := v.cgroupBaselines[id]; known {
+				base.discoveryStarted = true
 				base.skip = true
 				v.cgroupBaselines[id] = base
 			} else {
@@ -437,9 +448,9 @@ func (v *vfsScopes) reportFailures(warn func(string, ...any)) {
 	}
 	old := v.reportedFailures
 	if f != old {
-		warn("VFS scope map capture failures: %d cgroup inserts, %d app inserts, %d unstable app identities, %d app lifetime failures",
+		warn("VFS scope map capture failures: %d cgroup inserts, %d app inserts, %d unstable app identities, %d app lifetime failures, %d skipped lifetime probe invocations",
 			f.CgroupFailures-old.CgroupFailures, f.AppFailures-old.AppFailures, f.UnstableApps-old.UnstableApps,
-			f.ImageLifetimeFailures-old.ImageLifetimeFailures)
+			f.ImageLifetimeFailures-old.ImageLifetimeFailures, f.MissedLifetimeProbes-old.MissedLifetimeProbes)
 		v.reportedFailures = f
 	}
 }

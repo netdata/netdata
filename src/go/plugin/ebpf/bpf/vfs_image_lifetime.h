@@ -9,7 +9,8 @@ struct task_struct___vfs_lifetime {
     struct signal_struct *signal;
 } __attribute__((preserve_access_index));
 
-// The kernel address is an index only. Userspace cannot read the map.
+// The collector uses the signal address only inside BPF programs. Its map
+// descriptor is write-only. A privileged map inspector can reopen it by ID.
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
     __uint(max_entries, ND_VFS_MAX_APPS);

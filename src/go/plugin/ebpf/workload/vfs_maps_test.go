@@ -513,3 +513,79 @@ func TestVFSMapTerminalCgroupHonorsWithdrawal(t *testing.T) {
 	require.Empty(t, sub.runtime.counts.cgroups, "terminal I/O after withdrawal did not create an unresolved owner")
 	require.Empty(t, vfsScopeSample(t, sub))
 }
+
+func TestVFSMapSettlesCoveredTerminalAppWhenAssignmentsClear(t *testing.T) {
+	for _, reason := range []string{"disconnect", "replacement", "witness loss"} {
+		t.Run(reason, func(t *testing.T) {
+			for _, covered := range []bool{true, false} {
+				name := "after accepted cut"
+				if covered {
+					name = "within accepted cut"
+				}
+				t.Run(name, func(t *testing.T) {
+					r := &vfsMapReader{}
+					sub := newVFSMapSubscription(r)
+					require.NoError(t, sub.runtime.setWitnessReader(t.Context(), vfsReaderID))
+					addVFSProof(r, vfsWorker, 20, 6, true)
+					applyVFSScan(t, sub, vfsWorker, "known", 20)
+					require.Equal(t, testVFSActivity(6), vfsScopeSample(t, sub)["known"])
+
+					last, terminal := uint64(22), uint64(23)
+					if covered {
+						last, terminal = 20, 21
+					}
+					r.apps = []vfs.AppCounter{testVFSApp(vfsWorker, 8, last)}
+					r.apps[0].TerminalNS = terminal
+					switch reason {
+					case "disconnect":
+						require.NoError(t, sub.runtime.setWitnessReader(t.Context(), process.ProcReader{}))
+					case "replacement":
+						replacement := process.ProcReader{PIDNamespace: 1, TID: vfsReaderID.TID + 1}
+						require.NoError(t, sub.runtime.setWitnessReader(t.Context(), replacement))
+					case "witness loss":
+						r.batch.WitnessLoss++
+						_, err := sub.runtime.drain()
+						require.NoError(t, err)
+					}
+
+					if covered {
+						require.Equal(t, map[string]vfs.Snapshot{"known": testVFSActivity(8)}, vfsScopeSample(t, sub))
+						require.Equal(t, []appImage{vfsWorker}, r.deletedApps)
+					} else {
+						require.Empty(t, vfsScopeSample(t, sub))
+					}
+					require.Empty(t, vfsScopeSample(t, sub), "the verified tail was delivered once")
+				})
+			}
+		})
+	}
+}
+
+func TestVFSMapCgroupCanCompleteInitialDiscoveryAfterRebase(t *testing.T) {
+	r := &vfsMapReader{cgroups: []vfs.CgroupCounter{{ID: 12, Counts: testVFSActivity(4), CountsValid: true}}}
+	sub := newVFSMapSubscription(r)
+	sub.runtime.invalidateCgroups(1)
+	require.Empty(t, vfsScopeSample(t, sub), "rebase seeds counts without starting discovery")
+	require.Empty(t, sub.runtime.counts.cgroups)
+
+	r.cgroups[0].Counts = testVFSActivity(6)
+	r.cgroups[0].TerminalNS = 10
+	sub.runtime.setCgroups(t.Context(), &classification{cgroups: []cgroupRow{{Cgroup: 12, ID: "known"}}})
+	require.Equal(t, map[string]vfs.Snapshot{"known": testVFSActivity(2)}, vfsScopeSample(t, sub))
+	require.Equal(t, []uint64{12}, r.deletedCgroups)
+}
+
+func TestVFSMapTerminalCgroupDoesNotReopenExpiredDiscovery(t *testing.T) {
+	r := &vfsMapReader{cgroups: []vfs.CgroupCounter{{ID: 12, Counts: testVFSActivity(4), CountsValid: true}}}
+	sub := newVFSMapSubscription(r)
+	for range 2 {
+		sub.runtime.setCgroups(t.Context(), &classification{})
+	}
+	require.Empty(t, sub.runtime.counts.cgroups)
+
+	r.cgroups[0].Counts = testVFSActivity(6)
+	r.cgroups[0].TerminalNS = 10
+	sub.runtime.setCgroups(t.Context(), &classification{cgroups: []cgroupRow{{Cgroup: 12, ID: "late"}}})
+	require.Equal(t, map[string]vfs.Snapshot{"late": {}}, vfsScopeSample(t, sub))
+	require.Equal(t, []uint64{12}, r.deletedCgroups)
+}
