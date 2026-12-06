@@ -110,9 +110,10 @@ modules:
             [service discovery](/src/collectors/SERVICE-DISCOVERY.md) creates them automatically:
 
             - The `net_listeners` discoverer matches processes listening on TCP port 5432, or whose command name is
-              `postgres`. It creates jobs named `local` that try, in order, the Unix socket in `/var/run/postgresql` as
-              user `postgres`, the same socket as user `netdata`, and `postgresql://netdata@<address>/postgres` over
-              TCP; the first that connects runs. The rule lives in `go.d/sd/net_listeners.conf`.
+              `postgres`. It creates three jobs named `local`: the Unix socket in `/var/run/postgresql` as user
+              `postgres`, the same socket as user `netdata`, and `postgresql://netdata@<address>/postgres` over TCP.
+              The Agent keeps one that connects, not necessarily the first. The rule lives in
+              `go.d/sd/net_listeners.conf`.
             - The `docker` discoverer matches containers exposing port 5432 or using a `postgres` or `postgresql` image,
               and creates a job that connects with `postgres://netdata:postgres@<address>/postgres`. The rule lives in
               `go.d/sd/docker.conf`.
@@ -185,7 +186,8 @@ modules:
         list:
           - title: Create a monitoring user
             description: |
-              The collector needs a role that can read the statistics of every role. As a role with `CREATEROLE`, run:
+              The collector needs a role that can read the statistics of every role. As a superuser, or another role
+              allowed to grant `pg_monitor` (on PostgreSQL 15 and earlier, `CREATEROLE` is enough), run:
 
               ```sql
               CREATE USER netdata;
@@ -1182,9 +1184,9 @@ modules:
 
             | Code | When |
             |:---|:---|
-            | 400 | A malformed `plan`, `generic` for a statement Netdata does not explain, or a statement PostgreSQL cannot plan from its text. |
-            | 404 | The statement, or the selected recorded plan, is no longer in the statistics view. Request `info` again to refresh the choices. |
-            | 503 | The Function is off; PostgreSQL is older than 12; the statistics extension is missing, unreadable, or `pg_stat_monitor` older than 2.4; a table the statement reads is locked; no connection is free; or the planning connection could not be verified. |
+            | 400 | A malformed request, or a statement Netdata does not explain with no recorded plan to show instead: it is refused, its role or search path cannot be resolved, or PostgreSQL cannot plan it from its text. `generic` gets 400 for a refused statement even when it has recorded plans. |
+            | 404 | The statement, or its recorded plans, left the statistics view; the plan ID is not among the statement's recorded plans, or the server records no plans; or, with no statement given, the ranked list has none to show. Request `info` again to refresh the choices. |
+            | 503 | The Function is off; PostgreSQL is older than 12; the statistics extension is missing, unreadable, or `pg_stat_monitor` older than 2.4; a table the statement reads is locked; no connection is free; the planning connection could not be verified; or `plan_all_statements` is refused because the monitoring role is privileged. |
             | 504 | Listing or planning exceeded `functions.query_plan.timeout`, or PostgreSQL canceled it. |
             | 500 | A query failed, including the connection to the statement's database. |
 
