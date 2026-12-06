@@ -395,9 +395,29 @@ The prototype delivered every call, error and byte to both scoped charts in both
 | Maps 1 | Burst | 32,000 | 32,000 / 12,000 / 248,000 | 1.942 | 10.573 |
 | Maps 2 | Burst | 32,000 | 32,000 / 12,000 / 248,000 | 1.857 | 11.913 |
 
-The first paced map run exposed a separate source of app loss. The collector twice logged two missed app scans and established a fresh baseline. The app published 12,236 reads and 12,236 writes, 3,059 read errors and 6,118 write errors, and 94,829 bytes in each direction. All six cgroup counters were exact. In the second map burst, the app published the full increase in all six counters and held it over several polls. A missed scan **after delivery** then reset the app series. The stored read and write samples each integrated to approximately 16,000. Subtracting the last cumulative sample across that reset would hide the delivered burst.
+In the second map burst, the app published the full increase in all six counters and held it over several polls. A missed scan **after delivery** then reset the app series. The stored read and write samples each integrated to approximately 16,000. Subtracting the last cumulative sample across that reset would hide the delivered burst.
 
 The two trials per backend used opposite workload orders. Worker CPU sums the four process clocks. Plugin CPU includes background collection through drain over 14.0–15.1 seconds, divided by only 32,000 worker calls. Both burst runs used less worker CPU with maps. The wide plugin CPU range, including the paced runs, limits any comparison of collector cost. The dedicated worker CPU kernel counters matched all six worker totals in all eight runs. Of 906 whole-host chart values with bracketing kernel reads, four fell below the lower bound at one idle timestamp in the second ring run. The whole-host observations include guest traffic.
+
+#### Where 7,528 paced calls left the app total
+
+The development collector keeps the VFS counter maps and the ring for identity. In the first paced map trial, the four workers completed 4,000 groups of eight calls. The kernel counters on their CPUs and the cgroup chart accounted for every group. The app dropped 941 groups when VFS lost two intermediate classifications and adopted the current image counters as a fresh baseline.
+
+| Paced trial | Read calls | Write calls | Read errors | Write errors | Read bytes | Write bytes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Workers, kernel on worker CPUs, and cgroup | 16,000 | 16,000 | 4,000 | 8,000 | 124,000 | 124,000 |
+| App after recovery | 12,236 | 12,236 | 3,059 | 6,118 | 94,829 | 94,829 |
+| Missing from app | 3,764 | 3,764 | 941 | 1,882 | 29,171 | 29,171 |
+
+**Original Debian run.** The first warning about two missed scans occurred during idle, at 13:35:16.001 UTC. The app counter was zero before paced work began at 13:35:17.617. From 13:35:17.400 through 13:35:19.478 the witness ring consumer position stayed fixed while apps.plugin continued reading proc entries. At the last observation 193,536 bytes were pending in the 1 MiB ring. By 13:35:19.499 the reader had caught up. The app sample timestamped 13:35:19.498 still showed zero. At 13:35:20.001 VFS reported two more missed scans. Both map insertion failure counters, the unstable-image counter and the witness-loss counter stayed flat through the workload.
+
+At the scheduled pace, 941 groups take 1.882 seconds, placing the end of the missing work at the observed catch-up. Nine positive stored app samples integrated to 12,236 calls per direction, matching the raw app counters. A later direct read of one worker’s unchanged image retained all 1,000 of its paced groups. The original capture had no Go runtime trace or per-worker recovery baselines.
+
+**How a late reader drops app attribution.** The Go feed publishes each complete classification, keeps its latest snapshot and gives each subscriber one pending notification. If three frames arrive before VFS processes that notification, it sees the newest snapshot and detects the two skipped scans. A skipped scan could have reassigned a process. VFS therefore clears its app assignments and witnesses, then uses the current image counters as the baseline for new attribution. The next verified scan credits only subsequent increases. Cgroups keep their own counter history. [Classification receiver](workload/feed.go) · [Publisher and subscriber](workload/service.go) · [Gap recovery](workload/scoped_runtime.go) · [Image baselines](workload/vfs_maps.go)
+
+**Unforced Debian replay.** While the workers were active, the Go runtime recorded a 2.296-second stop-the-world pause at the start of garbage collection. It began as the feed receiver grew a slice while decoding the app rows. apps.plugin finished scans 18, 19 and 20 about one second apart. When Go resumed, the receiver delivered all three within a millisecond on the same connection. VFS went directly from scan 17 to 20. The four images still held all 32,000 calls. Recovery skipped 13,256 calls, and the app published 272 before its series reset and 18,472 afterwards. Together these account for all 32,000. A Go runtime thread accumulated 4.83 seconds of guest run-queue wait around the stall. The trace establishes the pause and the batched delivery, but leaves the reason for the long pause unresolved. A separate idle gap in the same replay occurred when the VFS subscriber was runnable for 1.85 seconds before it ran, while the feed continued publishing.
+
+**Controlled Debian replay.** Delaying only the VFS subscriber’s classification updates for 2.6 seconds left both classifier publication and chart collection running. When VFS applied scan 38 after 35, the four image counters contained 3,016, 3,016, 3,024 and 3,024 calls above their previous baselines. Recovery adopted all 12,080 calls as baseline. The app published 7,264 calls before the reset and 12,656 afterwards, giving **19,920 credited + 12,080 skipped = 32,000**. Both the unforced and controlled replays reproduce the point where work leaves the app total. The number of calls skipped depends on when recovery runs.
 
 #### Reclassification and exit between polls
 
