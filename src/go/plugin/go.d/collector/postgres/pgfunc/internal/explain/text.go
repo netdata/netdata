@@ -209,8 +209,38 @@ func parseTextNode(line, label string, id, parent, depth int) Row {
 		}
 	}
 	row.identity, row.Index, row.Relation = textPlanTarget(label)
-	row.NodeType = strings.TrimSuffix(row.identity.name, " Backward")
+	row.NodeType = textNodeType(row.identity.baseName())
 	return row
+}
+
+// textNodeType maps a printed node name, without its modes and scan direction, back to the "Node Type" of a JSON
+// plan, the reverse of nodeName, so that text and JSON plans report the same node types.
+func textNodeType(name string) string {
+	switch {
+	case textPlanModifyNodes[name] && !strings.HasPrefix(name, "Foreign "):
+		return "ModifyTable"
+	case textPlanModifyNodes[name]:
+		return "Foreign Scan"
+	case strings.HasPrefix(name, "Custom Scan ("):
+		return "Custom Scan"
+	case name == "SetOp" || name == "HashSetOp" ||
+		strings.HasPrefix(name, "SetOp ") || strings.HasPrefix(name, "HashSetOp "):
+		return "SetOp"
+	case strings.HasSuffix(name, " Join"):
+		switch {
+		case strings.HasPrefix(name, "Nested Loop "):
+			return "Nested Loop"
+		case strings.HasPrefix(name, "Merge "):
+			return "Merge Join"
+		case strings.HasPrefix(name, "Hash "):
+			return "Hash Join"
+		}
+	}
+	switch strings.TrimPrefix(strings.TrimPrefix(name, "Partial "), "Finalize ") {
+	case "Aggregate", "GroupAggregate", "HashAggregate", "MixedAggregate":
+		return "Aggregate"
+	}
+	return name
 }
 
 // textLineIdentity reads the node identity from a printed node line.

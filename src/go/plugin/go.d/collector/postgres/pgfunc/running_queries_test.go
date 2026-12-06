@@ -7,6 +7,7 @@ import (
 	"database/sql/driver"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -227,6 +228,11 @@ func TestFormatRunningQueriesValue(t *testing.T) {
 			value:    int64(100),
 			col:      runningQueriesColumn{ColumnMeta: funcapi.ColumnMeta{Type: funcapi.FieldTypeDuration}},
 			expected: float64(100),
+		},
+		"timestamp converts to epoch milliseconds": {
+			value:    time.Date(2026, 12, 6, 12, 17, 26, 597932000, time.FixedZone("", 2*60*60)),
+			col:      runningQueriesColumn{ColumnMeta: funcapi.ColumnMeta{Type: funcapi.FieldTypeTimestamp}},
+			expected: time.Date(2026, 12, 6, 10, 17, 26, 597000000, time.UTC).UnixMilli(),
 		},
 	}
 

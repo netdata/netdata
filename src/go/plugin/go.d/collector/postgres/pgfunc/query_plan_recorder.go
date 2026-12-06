@@ -155,11 +155,16 @@ func missingColumns(have map[string]bool, want []string) []string {
 	return missing
 }
 
+// name names the recorder in messages about its recorded plans; a server without a recorder has none.
 func (r planRecorder) name() string {
-	if r.kind == auroraRecorder {
+	switch r.kind {
+	case pgStatMonitorRecorder:
+		return "pg_stat_monitor"
+	case auroraRecorder:
 		return "Aurora PostgreSQL (aurora_stat_plans)"
+	default:
+		return ""
 	}
-	return "pg_stat_monitor"
 }
 
 // planSource names the plan history source of recorded plans.

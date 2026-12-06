@@ -287,7 +287,7 @@ func topQueriesScanSpec(col statementColumn) sqlquery.ScanColumnSpec {
 				return strmutil.TruncateText(s, maxQueryTextLength)
 			}
 		}
-	case funcapi.FieldTypeInteger:
+	case funcapi.FieldTypeInteger, funcapi.FieldTypeTimestamp:
 		spec.Type = sqlquery.ScanValueInteger
 	case funcapi.FieldTypeFloat, funcapi.FieldTypeDuration:
 		spec.Type = sqlquery.ScanValueFloat
