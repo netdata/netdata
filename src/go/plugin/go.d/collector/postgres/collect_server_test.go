@@ -94,7 +94,7 @@ func TestCollector_ActiveSessions(t *testing.T) {
 			require.NoError(t, c.Init(context.Background()))
 			defer c.Cleanup(context.Background())
 			db, mock := newMock(t)
-			c.db, c.server.version, c.server.superUser = db, test.pgVersion, new(false)
+			c.db, c.server.version, c.server.superUser = db, test.pgVersion, false
 
 			renderer := newChartRenderer()
 			// Render consecutive samples through the same chart engine.

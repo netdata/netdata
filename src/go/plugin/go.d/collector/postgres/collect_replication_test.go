@@ -15,26 +15,24 @@ import (
 )
 
 func TestCollector_collectReplication_replSlotFilesGate(t *testing.T) {
-	boolPtr := func(v bool) *bool { return &v }
-
 	tests := map[string]struct {
-		superUser           *bool
-		canExecutePgLsDir   *bool
+		superUser           bool
+		canExecutePgLsDir   bool
 		expectSlotFilesCall bool
 	}{
 		"superuser collects slot files even without pg_ls_dir privilege": {
-			superUser:           boolPtr(true),
-			canExecutePgLsDir:   boolPtr(false),
+			superUser:           true,
+			canExecutePgLsDir:   false,
 			expectSlotFilesCall: true,
 		},
 		"non-superuser with pg_ls_dir privilege collects slot files": {
-			superUser:           boolPtr(false),
-			canExecutePgLsDir:   boolPtr(true),
+			superUser:           false,
+			canExecutePgLsDir:   true,
 			expectSlotFilesCall: true,
 		},
 		"non-superuser without pg_ls_dir privilege skips slot files": {
-			superUser:           boolPtr(false),
-			canExecutePgLsDir:   boolPtr(false),
+			superUser:           false,
+			canExecutePgLsDir:   false,
 			expectSlotFilesCall: false,
 		},
 	}

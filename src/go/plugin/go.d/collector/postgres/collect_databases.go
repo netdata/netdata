@@ -12,7 +12,7 @@ func (c *Collector) collectDatabases(now time.Time) error {
 		{opDatabaseStats, c.collectDatabaseStats, true},
 		{opDatabaseSize, c.collectDatabaseSize, true},
 		// Recovery conflicts happen only on a standby.
-		{opDatabaseConflicts, c.collectDatabaseConflicts, c.isInRecovery()},
+		{opDatabaseConflicts, c.collectDatabaseConflicts, c.server.inRecovery},
 		{opDatabaseLocks, c.collectDatabaseLocks, true},
 	})
 }

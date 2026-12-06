@@ -170,7 +170,7 @@ func (c *Collector) writeDatabaseMetrics(m *dbMetrics) {
 		di.tempBytes.ObserveTotal(float64(m.tempBytes))
 		di.deadlocks.ObserveTotal(float64(m.deadlocks))
 		// Recovery conflicts happen only on a standby.
-		if c.isInRecovery() {
+		if c.server.inRecovery {
 			di.conflicts.ObserveTotal(float64(m.conflicts))
 		}
 	}

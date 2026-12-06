@@ -295,9 +295,17 @@ func TestFuncRunningQueries_Handle(t *testing.T) {
 		}
 	}
 
-	// The server version is read once per job.
+	// Each request reads the server version: an upgrade or a failover behind the address changes the columns. The
+	// first request finds PostgreSQL 13, which has no query_id; the second finds PostgreSQL 14.
+	cols13 := runningQueriesColumnsForVersion(pgVersion13)
+	require.Less(t, len(cols13), len(cols))
+	names13 := make([]string, len(cols13))
+	for i, col := range cols13 {
+		names13[i] = col.Name
+	}
+	mock.ExpectQuery(`SHOW server_version_num`).WillReturnRows(sqlmock.NewRows([]string{"server_version_num"}).AddRow(pgVersion13))
+	mock.ExpectQuery(`FROM pg_stat_activity`).WillReturnRows(sqlmock.NewRows(names13))
 	mock.ExpectQuery(`SHOW server_version_num`).WillReturnRows(sqlmock.NewRows([]string{"server_version_num"}).AddRow(pgVersion14))
-	mock.ExpectQuery(`FROM pg_stat_activity`).WillReturnRows(sqlmock.NewRows(names))
 	mock.ExpectQuery(`FROM pg_stat_activity`).WillReturnRows(sqlmock.NewRows(names).AddRow(values...))
 
 	params := funcapi.ResolveParams(Methods()[1].RequiredParams, nil)
@@ -307,7 +315,7 @@ func TestFuncRunningQueries_Handle(t *testing.T) {
 	assert.Equal(t, "Currently executing queries from pg_stat_activity", empty.Help)
 	assert.Equal(t, [][]any{}, empty.Data)
 	assert.Equal(t, "durationMs", empty.DefaultSortColumn)
-	assert.Len(t, empty.Columns, len(cols))
+	assert.Len(t, empty.Columns, len(cols13))
 
 	resp := r.Handle(context.Background(), runningQueriesMethodID, params)
 	require.Equal(t, 200, resp.Status, resp.Message)

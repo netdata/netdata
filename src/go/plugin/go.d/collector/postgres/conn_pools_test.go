@@ -110,8 +110,9 @@ func TestPostgresFunctions_ShareMetricsConnectionWhenRefused(t *testing.T) {
 	c.db = metrics
 	c.functionConns.metrics.Store(metrics) // as collect does when it connects
 
-	mock.ExpectQuery(`SHOW server_version_num`).WillReturnRows(sqlmock.NewRows([]string{"server_version_num"}).AddRow("170002"))
 	for range 3 {
+		mock.ExpectQuery(`SHOW server_version_num`).
+			WillReturnRows(sqlmock.NewRows([]string{"server_version_num"}).AddRow("170002"))
 		mock.ExpectQuery(`pg_stat_activity`).WillReturnRows(sqlmock.NewRows([]string{"pid"}))
 	}
 	runningQueries := func() {
