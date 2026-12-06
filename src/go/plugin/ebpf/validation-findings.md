@@ -296,6 +296,14 @@ On Debian 13 amd64 (Linux 6.12.111), master `38e53cd8d3` charted **60 outbound I
 
 The socket collector was the sole publisher. In the delayed trials we paused it after it published the burst, through its next deadline. On polls 7–12 the protected row and its timestamp stayed fixed. The endpoints and kernel counters also stayed fixed, but the cgroup reader continued to report 10 connections/s from that row. The first poll after the replacement publication returned zero. Integrating the stored one-second rates agreed with dividing the raw chart inputs by the six-second interval in all four trials. [Cgroup socket aggregation](https://github.com/netdata/netdata/blob/38e53cd8d3699dbf47c57531038c7c06a6c04ab4/src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c#L35-L49) · [Outbound IPv6 connection chart](https://github.com/netdata/netdata/blob/38e53cd8d3699dbf47c57531038c7c06a6c04ab4/src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c#L127-L132)
 
+#### After expiring the IPv6 connection rate
+
+With the patched Agent at `1c52e76baa`, **the chart counted 60 connections in all four Debian trials**. We repeated the native `::1` workload with the same Go writer and apps plugin as the baseline. In each trial, 60 client connects matched 60 accepts outside the cgroup, a kernel PID delta of 60 and a published PID row of 60 over six seconds. The chart stored six one-second samples at 10 connections/s, then returned to zero. The IPv4 control stayed at zero.
+
+The next publication arrived after 5.999 s and 6.000 s in the normal trials and after 11.727 s and 11.654 s in the delayed trials. In both delayed trials, polls 7–11 reported zero while the original 60-connect row and its timestamp were still visible. The same workload had charted 120 connections in each delayed trial on master.
+
+The regression checks distinct IPv4 and IPv6 counts at the exact expiry boundary, after a fresh publication with equal counts, when a PID joins after expiry, and when the socket interval falls back to the cgroup interval. Shared memory v6 timestamps the merged publication. Another module republishing a cached socket row can still extend its apparent lifetime. [Cgroup socket regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c)
+
 ## Recovery, framing and configuration
 
 | Check | Workload and independent reference | Finding |
