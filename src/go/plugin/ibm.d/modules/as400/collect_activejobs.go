@@ -110,7 +110,7 @@ func (a *Collector) collectActiveJobsWithQuery(
 		}
 
 		if target.Number == "*" && matchedRows > 1 {
-			a.Warningf("active job %s matched %d jobs; skipping metrics", key, matchedRows)
+			a.logOnce("active_job_ambiguous_"+key, "active job %s matched %d jobs; skipping metrics", key, matchedRows)
 			continue
 		}
 

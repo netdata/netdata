@@ -14,10 +14,9 @@ import (
 func TestCollectActiveJobsSkipsAmbiguousWildcard(t *testing.T) {
 	target := activeJobTarget{Number: "*", User: "APPMGR", Name: "MYAPP"}
 	c := New()
+	c.initOnce()
 	c.CollectActiveJobs = c.CollectActiveJobs.WithDefault(true)
 	c.activeJobTargets = []activeJobTarget{target}
-	c.activeJobs = make(map[string]*activeJobMetrics)
-	c.mx = &metricsData{activeJobs: make(map[string]activeJobInstanceMetrics)}
 
 	query := func(_ context.Context, _, _ string, assign func(string, string, bool)) error {
 		assign("JOB_NUMBER", "123456", false)
@@ -146,5 +145,44 @@ func TestWildcardActiveJobChartUpdatesLabelsWithoutChangingID(t *testing.T) {
 			t.Errorf("poll %d: labels = %v, want job_number=%s and job_status=%s",
 				i+1, labels, poll.number, poll.status)
 		}
+	}
+}
+
+func TestWildcardActiveJobsWithUnderscoresGetDistinctCharts(t *testing.T) {
+	c := New()
+	c.initOnce()
+	if err := c.Collector.Init(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	c.RegisterContexts(contexts.GetAllContexts()...)
+	c.SetImpl(activeJobChartExporter(c.exportActiveJobMetrics))
+
+	c.activeJobs["*/U/JOB_A"] = &activeJobMetrics{
+		qualifiedName: "U/JOB_A", jobNumber: "123456",
+	}
+	c.activeJobs["*/U_JOB/A"] = &activeJobMetrics{
+		qualifiedName: "U_JOB/A", jobNumber: "654321",
+	}
+	c.mx.activeJobs["*/U/JOB_A"] = activeJobInstanceMetrics{ThreadCount: 3}
+	c.mx.activeJobs["*/U_JOB/A"] = activeJobInstanceMetrics{ThreadCount: 9}
+
+	metrics := c.Collector.Collect(t.Context())
+	got := make(map[string]int64)
+	for _, chart := range *c.Charts() {
+		if chart.Ctx != "as400.activejob_threads" {
+			continue
+		}
+		if len(chart.Dims) != 1 {
+			t.Fatalf("chart %q has %d dimensions, want 1", chart.ID, len(chart.Dims))
+		}
+		for _, label := range chart.Labels {
+			if label.Key == "job_name" {
+				got[label.Value] = metrics[chart.Dims[0].ID]
+			}
+		}
+	}
+
+	if len(got) != 2 || got["U/JOB_A"] != 3 || got["U_JOB/A"] != 9 {
+		t.Fatalf("got thread metrics %v, want U/JOB_A=3 and U_JOB/A=9", got)
 	}
 }

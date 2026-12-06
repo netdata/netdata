@@ -41,3 +41,24 @@ func TestParseActiveJobTargetsAcceptsMixedEntries(t *testing.T) {
 		}
 	}
 }
+
+func TestParseActiveJobTargetsRejectsInvalidEntries(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		entry string
+	}{
+		{"wildcard user", "*/*/MYAPP"},
+		{"wildcard job name", "*/APPMGR/*"},
+		{"partial wildcard job name", "*/APPMGR/MY*"},
+		{"wildcard inside job number", "12345*/APPMGR/MYAPP"},
+		{"short job number", "12345/APPMGR/MYAPP"},
+		{"long job number", "1234567/APPMGR/MYAPP"},
+		{"letter in job number", "12345A/APPMGR/MYAPP"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := parseActiveJobTargets([]string{tc.entry}); err == nil {
+				t.Errorf("parseActiveJobTargets accepted invalid entry %q", tc.entry)
+			}
+		})
+	}
+}

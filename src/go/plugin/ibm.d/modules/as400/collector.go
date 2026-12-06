@@ -752,14 +752,17 @@ func (c *Collector) exportActiveJobMetrics() {
 			Job_type:   jobType,
 		}
 
-		if strings.HasPrefix(jobName, "*/") {
-			labels = contexts.ActiveJobLabels{Job_name: jobNameLabel}
+		if target, wildcard := strings.CutPrefix(jobName, "*/"); wildcard {
+			// Encode the configured target before chart ID normalization.
+			labels = contexts.ActiveJobLabels{Job_name: fmt.Sprintf("wildcard_%x", target)}
 			mutableLabels := struct {
+				Job_name   string
 				Job_number string
 				Job_status string
 				Subsystem  string
 				Job_type   string
 			}{
+				Job_name:   jobNameLabel,
 				Job_status: jobStatus,
 				Subsystem:  subsystem,
 				Job_type:   jobType,
