@@ -277,16 +277,16 @@ single-span schedule. It releases each page on the next delivery and reports the
 examined. Both routes use the same rolling fold and group reduction. [Grouped reduction](../../src/streaming/group.rs)
 
 Direct ordinary-clock raw-selector `sum` and `avg` now use that same grouped scheduler. Each member resumes the shared
-instant selector with one typed predecessor and its physical pause state; the cursor retains any unread page suffix.
-Pending typed values return their complete resume state after reduction, and fault drain restores one pending state
+instant selector with one compact typed predecessor and its physical pause state; the cursor retains any unread page suffix.
+Reduction borrows `RawSelector.seed` directly without a raw pending vector, and fault drain restores the unconsumed seed
 before visiting every remaining tick. Thin lookback retains the required Seek-before-Next operation. Raw labels remain
 intact until aggregate `by`/`without` projection. Fixed `@`, offsets, maps, subqueries and nested aggregates remain
-outside this tranche. [Raw-group qualification](streaming-raw-groups-qualification.json)
+outside this tranche. [Historical raw-group qualification](streaming-raw-groups-qualification.json)
 
-The 142-case tranche passes both optimized profiles and pages 1/17/1024 without prior-result loss. High-cardinality
-owned memory still exceeds frozen on generated raw groups, and the wide copied-store acquisition path still expands
-2,048 extents against frozen's 20. Stage 3 therefore remains open for memory and acquisition work; this correctness
-qualification is not a production cutover or stage-exit claim.
+The 142-case tranche passes both optimized profiles and pages 1/17/1024 without prior-result loss. Native predecessor
+ownership, real-provider M-page pins and the wide copied-store acquisition path remain stage-3 cost checks even where
+float fixture Workspace is below frozen. The historical linked receipt describes its own pending-based source; it is not
+the current layout, a production cutover or a stage-exit claim.
 
 An outer `avg_over_time` can read those groups on a subquery's independent grid. Each group has a
 computed-series reader. When a child tick completes, the outer average consumes its value and releases

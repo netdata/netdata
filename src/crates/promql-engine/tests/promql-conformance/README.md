@@ -13094,13 +13094,13 @@ instant and range requests. Fixed `@`, offsets, maps, subqueries and nested aggr
 owners. Raw labels stay intact until the shared aggregate grouping projection; explicit `__name__`, `__type__` and
 `__unit__` keys therefore participate before name removal.
 
-The same `instant_select` body drives whole schedules and grouped one-tick resume. A raw member retains one typed
+The same `instant_select` body drives whole schedules and grouped one-tick resume. A raw member retains one compact typed
 projected predecessor plus its physical pause state; the cursor retains the unread page suffix as the future candidate.
 A sample-stopped thin-lookback continuation performs its required Seek before Next, while EOF continuation adds no
-seek. Pending entries carry the complete typed state and return it to the member after reduction. Before fault drain,
-restore one unconsumed pending state, then visit every remaining aligned tick without `ready`, output or new pending rows.
+seek. Reduction borrows `RawSelector.seed` directly and allocates no raw pending vector. Before fault drain, restore the
+unconsumed seed, then visit every remaining aligned tick without `ready`, output or new pending rows.
 
-[Qualification](streaming-raw-groups-qualification.json) binds signed source `fb2df384a0` and both optimized binary
+[Historical qualification](streaming-raw-groups-qualification.json) binds signed source `fb2df384a0` and both optimized binary
 profiles. Evidence includes:
 
 - Both full optimized ledgers: **1,274 passed, zero failed, two ignored** per profile.
@@ -13114,11 +13114,18 @@ profiles. Evidence includes:
 - The 124-request standing identity cohort in all twelve configurations, plus both-profile C/C++ embedding, caller
   sanitizers and panic-abort rejection.
 
-The pending layout is 104 bytes per entry. A float owns no additional Workspace value payload; the measured native
-example with two positive spans and two buckets owns 376 bytes. Retained pending storage at 2,048 members is therefore
-212,992 bytes for floats and 983,040 bytes for that native shape. These are entry/value bytes, not total query memory.
+The historical `fb2df384a0` pending layout was 104 bytes per entry. A float owned no additional Workspace value payload;
+its measured native example with two positive spans and two buckets owned 376 bytes. Retained pending storage at 2,048
+members was therefore 212,992 bytes for floats and 983,040 bytes for that native shape. These historical entry/value bytes
+are not the current representation or total query memory.
 
-High-cardinality cost remains a stage-3 blocker. At 2,048 members, raw streaming Workspace exceeds frozen at G=1 and
-G=M for floats and native histograms; process max RSS is lower in some cells and higher in others. The copied-store
-wide extent row still expands 2,048 extents on streaming versus 20 on frozen with zero cached OS reads. Do not claim
-stage exit, a memory ceiling or a production latency result from the correctness panel.
+The current implementation removes raw pending storage and compacts the retained resume state. On the measured AMD64
+query fixture, the raw member is 128 bytes, its resumable reader is 240 bytes and the observed catalog series is 72 bytes;
+the moving-window member remains 320 bytes with no heap box. `ResumePoint` preserves typed value ownership, source time,
+units and interval, while physical last-time and the reseek bit remain separate. These are per-type layout measurements,
+not provider page pins or whole-query peaks.
+
+The historical high-cardinality costs above belong to `fb2df384a0`. Current float fixture Workspace improvements do not
+close stage 3: native predecessors still own their exact typed values, real-provider cursors still pin M pages concurrently,
+and the copied-store wide extent row still expands 2,048 extents on streaming versus 20 on frozen with zero cached OS reads.
+Do not claim stage exit, a memory ceiling or a production latency result from the correctness panel or historical receipt.
