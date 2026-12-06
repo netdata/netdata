@@ -73,6 +73,16 @@ type Subscription struct {
 // Subscribe registers a live reader. The job starts Run after publishing its
 // own readiness and closes the reader after Run returns.
 func (s *Service) Subscribe(ctx context.Context, reader Reader, warn func(string, ...any), job string) (*Subscription, error) {
+	return s.subscribe(ctx, reader, nil, warn, job)
+}
+
+// SubscribeVFS shares classification with the event-based jobs. VFS reads
+// scoped activity from cumulative maps and uses the ring for proc witnesses.
+func (s *Service) SubscribeVFS(ctx context.Context, reader vfsCounterReader, warn func(string, ...any)) (*Subscription, error) {
+	return s.subscribe(ctx, nil, newVFSScopes(reader), warn, "vfs")
+}
+
+func (s *Service) subscribe(ctx context.Context, reader Reader, vfs *vfsScopes, warn func(string, ...any), job string) (*Subscription, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -95,6 +105,7 @@ func (s *Service) Subscribe(ctx context.Context, reader Reader, warn func(string
 		updates: make(chan struct{}, 1),
 		runtime: scopedRuntime{
 			reader: reader,
+			vfs:    vfs,
 			counts: newScopedCounts(),
 			warn:   warn,
 			job:    job,
