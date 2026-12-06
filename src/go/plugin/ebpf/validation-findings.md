@@ -412,7 +412,7 @@ Seven fresh Debian 13 amd64 guests on Linux 6.12.111 ran the Agent and plugins f
 
 ### Swap after a cgroup move
 
-In each of four cycles, a classified worker populated 24 MiB of anonymous memory in cgroup A. A separately classified process in a third cgroup requested 12 MiB of reclaim from A. The worker then moved to B, read every page and verified its contents. An independent trace recorded the outer swap read and write calls and their issuers. The worker's pagemap identified the pages that were swapped out, and `/proc/kpagecgroup` identified their memory cgroup after refault.
+In each of four cycles, a classified worker populated 24 MiB of anonymous memory in cgroup A. A separately classified process in a third cgroup requested 12 MiB of reclaim from A. The worker then moved to B and verified the marker byte on every page. An independent trace recorded the outer swap read and write calls and their issuers. The worker's pagemap identified the pages that were swapped out, and `/proc/kpagecgroup` identified their memory cgroup after refault.
 
 All 92,547 page observations across the 28 cycles still identified A as the owner after the worker refaulted in B. In both scoped runs, the host and A's charts matched the traced calls. App reads followed the migrated worker and app writes followed the reclaimer. B and the reclaimer's cgroup recorded zero in both directions. The host-only charts also matched the trace across both runs, with 24,948 reads and 26,444 writes combined.
 
@@ -425,7 +425,7 @@ All 92,547 page observations across the 28 cycles still identified A as the owne
 
 Each guest then ran six OOM cycles in a separate, swap-disabled 32 MiB subtree. A 16 MiB victim and a 24 MiB allocator had distinct app names and sibling cgroups. The harness kept each victim alive for three seconds so apps.plugin could classify it before the allocator triggered pressure. The kernel trace recorded both the allocating PID and the victim PID at each `oom:mark_victim` event. All 42 marks across the seven guests identified the intended victim. The victim cgroup's local kill counter corroborated all six selections per guest. The allocator's stayed at zero.
 
-The host chart counted all 24 marks in the four tracing-enabled runs. In each scoped run, the raw cumulative host, victim app and victim cgroup series each advanced six times by exactly one. Each of the first five increments was visible before the following mark. The sixth appeared during collection and drain. The allocator app and cgroup stayed at zero. No chart added another mark during idle. After the victims exited, the app stopped publishing samples. Both scoped rings drained and their loss counters stayed at zero in both pressure phases. [Swap ownership](README.md#swap-requests) · [OOM victim accounting](README.md#oom-victims)
+The host chart counted all 24 marks in the four tracing-enabled runs. In each scoped run, the raw cumulative host, victim app and victim cgroup series each advanced six times by exactly one. Each of the first five increments was visible before the following mark. The sampler saw the sixth on all three charts within one second after the workload ended. The allocator app and cgroup stayed at zero. No chart added another mark during idle. After the victims exited, the victim app series stopped appearing in the as-collected export. Its chart remained in the Agent inventory. Both scoped rings drained and their loss counters stayed at zero in both pressure phases. [Swap ownership](README.md#swap-requests) · [OOM victim accounting](README.md#oom-victims)
 
 ### Worker and plugin CPU under memory pressure
 
@@ -437,7 +437,7 @@ The table gives the range across fresh guests. Worker CPU comes from the workloa
 | Host-only | 2 | 16.5–28.0 | 0.6–0.9 | 101.2–106.2 | 10.3–13.3 |
 | Scoped | 2 | 16.9–17.6 | 15.9–16.3 | 116.2–164.2 | 220.9–243.4 |
 
-Swap CPU is divided by traced reads plus writes. Each OOM mark includes roughly three seconds of recurring collection by both jobs. At this pace the scoped plugin averaged 7.1–7.9% of one CPU during the OOM phase. Scoped collection used more plugin CPU in both workloads. Worker CPU varied across repeats, including with tracing off.
+Swap CPU is divided by traced reads plus writes. In tracing-enabled runs, the CPU figure per OOM mark includes roughly three seconds of recurring collection by both jobs. At this pace the scoped plugin averaged 7.1–7.9% of one CPU during the OOM phase. Scoped collection used more plugin CPU in both workloads. Worker CPU varied across repeats, including with tracing off.
 
 ## VFS read and write accounting under load
 
