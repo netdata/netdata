@@ -6,6 +6,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"fmt"
+	"maps"
 	"testing"
 	"time"
 
@@ -71,12 +72,10 @@ func TestFuncTopQueries_Handle(t *testing.T) {
 	}
 	first, second := row(1, 10, "SELECT 1"), row(2, 10, "SELECT 1")
 
-	// A cold read discovers the columns. Both reads work as standalone queries.
-	for i, sort := range []string{"totalTime", "calls"} {
-		if i == 0 {
-			expectStatsSource(mock, pgssSource)
-			expectViewColumns(mock, pgssSource, pgssColumns111)
-		}
+	// Every read detects the view and its columns.
+	for _, sort := range []string{"totalTime", "calls"} {
+		expectStatsSource(mock, pgssSource)
+		expectViewColumns(mock, pgssSource, pgssColumns111)
 		mock.ExpectQuery(`GROUP BY s\.dbid, s\.userid, s\.queryid, s\.toplevel\s.*ORDER BY q\."` + sort + `" DESC`).
 			WillReturnRows(sqlmock.NewRows(names).AddRow(first...).AddRow(second...))
 	}
@@ -146,6 +145,56 @@ func TestFuncTopQueries_NoQueryPlanLinkWhenQueryPlanIsOff(t *testing.T) {
 	require.NoError(t, mock.ExpectationsWereMet())
 }
 
+func TestFuncTopQueries_RowIDFollowsTheView(t *testing.T) {
+	withoutToplevel := maps.Clone(pgssColumns111)
+	delete(withoutToplevel, "toplevel")
+
+	type detection struct {
+		src   statsView
+		cols  map[string]bool
+		rowID string // the Row ID expression the request must use
+	}
+	tests := map[string]struct {
+		first, second detection
+	}{
+		"SELECT on toplevel granted after the first request": {
+			first:  detection{src: pgssSource, cols: withoutToplevel, rowID: `json_build_array\(q\.k_dbid, q\.k_userid, q\.k_queryid\)`},
+			second: detection{src: pgssSource, cols: pgssColumns111, rowID: `json_build_array\(q\.k_dbid, q\.k_userid, q\.k_queryid, q\.k_toplevel\)`},
+		},
+		"pg_stat_monitor installed beside pg_stat_statements": {
+			first: detection{src: pgssSource, cols: pgssColumns111, rowID: `json_build_array\(q\.k_dbid, q\.k_userid, q\.k_queryid, q\.k_toplevel\)`},
+			second: detection{
+				src:   pgsmSource,
+				cols:  pgsmColumns24,
+				rowID: `json_build_array\(q\.k_dbid, q\.k_userid, q\.k_queryid, q\.k_toplevel, q\.k_application_name, q\.k_client_ip\)`,
+			},
+		},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			r, mock := newMockRouter(t)
+			for _, d := range []detection{tc.first, tc.second} {
+				cols, err := availableColumns(d.src, d.cols)
+				require.NoError(t, err)
+				names := make([]string, len(cols))
+				for i, col := range cols {
+					names[i] = col.Name
+				}
+				expectStatsSource(mock, d.src)
+				expectViewColumns(mock, d.src, d.cols)
+				mock.ExpectQuery(d.rowID).WillReturnRows(sqlmock.NewRows(names))
+			}
+
+			for range 2 {
+				resp := r.Handle(context.Background(), topQueriesMethodID, funcapi.ResolvedParams{})
+				require.Equal(t, 200, resp.Status, resp.Message)
+			}
+			require.NoError(t, mock.ExpectationsWereMet(), "each request uses the identity of the view it finds")
+		})
+	}
+}
+
 func TestFuncTopQueries_DetectsAgain(t *testing.T) {
 	cols, err := availableColumns(pgssSource, pgssColumns111)
 	require.NoError(t, err)
@@ -163,7 +212,7 @@ func TestFuncTopQueries_DetectsAgain(t *testing.T) {
 		second      func(mock sqlmock.Sqlmock)
 		wantInFirst string
 	}{
-		"extension updated, a cached column was renamed": {
+		"extension updated between the column read and the query": {
 			first: func(mock sqlmock.Sqlmock) {
 				expectStatsSource(mock, pgssSource)
 				expectViewColumns(mock, pgssSource, pgssColumns18)
@@ -300,6 +349,9 @@ func TestFunctions_TopQueriesParamsDetectedFirst(t *testing.T) {
 	params, err := r.MethodParams(context.Background(), topQueriesMethodID)
 	require.NoError(t, err)
 
+	// The data request lists the options detected before and detects the view again for its rows.
+	expectStatsSource(mock, pgssSource)
+	expectViewColumns(mock, pgssSource, pgssColumns111)
 	mock.ExpectQuery(`GROUP BY`).WillReturnRows(sqlmock.NewRows(names))
 	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
 	require.Equal(t, 200, resp.Status, resp.Message)
@@ -327,9 +379,12 @@ func TestFunctions_TopQueriesInfoDoesNotKeepAnUnreadableView(t *testing.T) {
 	require.NoError(t, err)
 	assert.Nil(t, params)
 
-	// SELECT is granted on the view: the next data request detects it again and returns rows.
-	expectStatsSource(mock, pgssSource)
-	expectViewColumns(mock, pgssSource, pgssColumns111)
+	// SELECT is granted on the view: the next data request detects it for its options and for its rows, and
+	// returns rows.
+	for range 2 {
+		expectStatsSource(mock, pgssSource)
+		expectViewColumns(mock, pgssSource, pgssColumns111)
+	}
 	mock.ExpectQuery(`GROUP BY`).WillReturnRows(sqlmock.NewRows(names))
 	resp := callInFrameworkOrder(context.Background(), r, topQueriesMethodID)
 	assert.Equal(t, 200, resp.Status, resp.Message)
