@@ -101,7 +101,8 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
                             ebpf_dir / 'internal/syscalls/counters.h', ebpf_dir / 'internal/irq/layout.h',
                             ebpf_dir / 'internal/mdflush/layout.h', ebpf_dir / 'internal/disk/layout.h',
                             ebpf_dir / 'internal/filesystem/layout.h', ebpf_dir / 'internal/process/counters.h',
-                            ebpf_dir / 'bpf/process_identity.h', ebpf_dir / 'internal/shm/counters.h',
+                            ebpf_dir / 'bpf/process_identity.h', ebpf_dir / 'bpf/vfs_image_lifetime.h',
+                            ebpf_dir / 'bpf/vfs_cgroup_lifetime.h', ebpf_dir / 'internal/shm/counters.h',
                             ebpf_dir / 'internal/swap/counters.h', ebpf_dir / 'internal/vfs/counters.h',
                             ebpf_dir / 'internal/vfs/targets.h', ebpf_dir / 'internal/oomkill/counters.h']
             for probe_input in probe_inputs:

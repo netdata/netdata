@@ -166,6 +166,9 @@ static __always_inline struct nd_vfs_image vfs_image(const struct nd_process_eve
     };
 }
 
+#include "vfs_image_lifetime.h"
+#include "vfs_cgroup_lifetime.h"
+
 static __always_inline void vfs_scoped_complete(__u32 operation, __s64 result)
 {
     if (bpf_core_field_exists(((struct task_struct *)0)->cgroups)) {
@@ -176,12 +179,13 @@ static __always_inline void vfs_scoped_complete(__u32 operation, __s64 result)
     }
 
     struct nd_process_event event = {};
-    if (process_stable_image(bpf_get_current_task_btf(), &event) || !event.tgid) {
+    const struct task_struct *task = bpf_get_current_task_btf();
+    if (process_stable_image(task, &event) || !event.tgid) {
         count_event(&vfs_scope_loss, ND_VFS_UNSTABLE_APP);
         return;
     }
     struct nd_vfs_image image = vfs_image(&event);
-    vfs_count_scope(vfs_scope_entry(&vfs_app_counts, &image, ND_VFS_APP_INSERT_FAILURE), operation, result, 1);
+    vfs_count_scope(vfs_image_entry(task, &image), operation, result, 1);
 }
 
 // The loader checks the BTF layout before selecting a fixed return slot.
@@ -216,7 +220,8 @@ static __always_inline void vfs_witness_counts(struct nd_vfs_witness *record)
     struct nd_vfs_totals *totals = bpf_map_lookup_elem(&vfs_app_counts, &image);
     if (!totals) {
         // The key was absent after the witness timestamp, so its counts
-        // were zero at that boundary. Counter entries are never removed.
+        // were zero at that boundary for this live image. The final signal
+        // release or a change of generation precedes reclamation.
         record->counts_valid = 1;
         return;
     }

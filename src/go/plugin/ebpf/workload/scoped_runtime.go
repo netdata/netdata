@@ -4,6 +4,7 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -371,7 +372,11 @@ func (sub *Subscription) collect(read func() error, observe func(Series), withBa
 		return err
 	}
 	if s.vfs != nil {
-		if _, err := s.vfs.readCgroups(s.counts); err != nil {
+		if err := s.vfs.reclaimApps(s.counts); err != nil {
+			s.warn("%v", err)
+		}
+		read, err := s.vfs.readCgroups(s.counts)
+		if err := errors.Join(err, s.vfs.reclaimCgroups(read.terminal)); err != nil {
 			s.warn("%v", err)
 		}
 		s.vfs.reportFailures(s.warn)

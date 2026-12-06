@@ -197,25 +197,87 @@ func (r *reader) ReadApps() ([]AppCounter, error) {
 		if count < 0 {
 			return nil, fmt.Errorf("read vfs_app_counts: %w", syscall.Errno(-count))
 		}
-		for i := range count {
-			row := &raw[i]
-			result = append(result, AppCounter{
-				Process: process.ProcessIdentity{
-					TGID:        uint32(row.key.tgid),
-					StartBootNS: uint64(row.key.group_birth_ns),
-				},
-				ImageID:     uint64(row.key.image_id),
-				Counts:      decodeSnapshot(&row.sample.operations),
-				CountsValid: bool(row.sample.valid),
-				LastNS:      uint64(row.sample.last_ns),
-			})
-		}
+		result = appendAppSamples(result, raw[:count])
 		if count < len(raw) {
 			return result, nil
 		}
 		key = raw[count-1].key
 		previous = &key
 	}
+}
+
+func appendAppSamples(result []AppCounter, raw []C.struct_nd_vfs_app_sample) []AppCounter {
+	for i := range raw {
+		row := &raw[i]
+		result = append(result, AppCounter{
+			Process:     process.ProcessIdentity{TGID: uint32(row.key.tgid), StartBootNS: uint64(row.key.group_birth_ns)},
+			ImageID:     uint64(row.key.image_id),
+			Counts:      decodeSnapshot(&row.sample.operations),
+			CountsValid: bool(row.sample.valid),
+			LastNS:      uint64(row.sample.last_ns),
+			TerminalNS:  uint64(row.sample.terminal_ns),
+		})
+	}
+	return result
+}
+
+func (r *reader) ReadTerminalApps() ([]AppCounter, error) {
+	if r.handle == nil {
+		return nil, errClosed
+	}
+	var bucket, next, matched C.uint32_t
+	var previous *C.uint32_t
+	var raw [C.ND_VFS_READ_BATCH]C.struct_nd_vfs_app_sample
+	var result []AppCounter
+	for {
+		status := C.nd_vfs_terminal_apps(r.handle, previous, &next, &raw[0], &matched)
+		if status < 0 {
+			errno := syscall.Errno(-status)
+			// HASH batch walks can return ENOSPC for a single crowded
+			// bucket. Older kernels may only support single-key walks.
+			if errno != syscall.ENOSPC && errno != syscall.EINVAL && errno != syscall.EOPNOTSUPP {
+				return nil, fmt.Errorf("read terminal VFS images: %w", errno)
+			}
+			rows, err := r.ReadApps()
+			if err != nil {
+				return nil, err
+			}
+			result = result[:0]
+			for _, row := range rows {
+				if row.TerminalNS != 0 {
+					result = append(result, row)
+				}
+			}
+			return result, nil
+		}
+		result = appendAppSamples(result, raw[:matched])
+		if status == 0 {
+			return result, nil
+		}
+		bucket = next
+		previous = &bucket
+	}
+}
+
+func (r *reader) DeleteApp(id process.ProcessIdentity, generation uint64) error {
+	if r.handle == nil {
+		return errClosed
+	}
+	key := C.struct_nd_vfs_image{tgid: C.uint(id.TGID), group_birth_ns: C.ulonglong(id.StartBootNS), image_id: C.ulonglong(generation)}
+	if status := C.nd_vfs_delete_app(r.handle, &key); status != 0 {
+		return fmt.Errorf("retire VFS image %d/%d/%d: %w", id.TGID, id.StartBootNS, generation, syscall.Errno(-status))
+	}
+	return nil
+}
+
+func (r *reader) DeleteCgroup(id uint64) error {
+	if r.handle == nil {
+		return errClosed
+	}
+	if status := C.nd_vfs_delete_cgroup(r.handle, C.uint64_t(id)); status != 0 {
+		return fmt.Errorf("retire VFS cgroup %d: %w", id, syscall.Errno(-status))
+	}
+	return nil
 }
 
 func (r *reader) ReadCgroups() ([]CgroupCounter, error) {
@@ -235,6 +297,7 @@ func (r *reader) ReadCgroups() ([]CgroupCounter, error) {
 			row := &raw[i]
 			result = append(result, CgroupCounter{
 				ID:          uint64(row.key),
+				TerminalNS:  uint64(row.sample.terminal_ns),
 				Counts:      decodeSnapshot(&row.sample.operations),
 				CountsValid: bool(row.sample.valid),
 			})
@@ -256,9 +319,10 @@ func (r *reader) ScopeFailures() (ScopeFailures, error) {
 		return ScopeFailures{}, fmt.Errorf("read vfs_scope_loss: %w", syscall.Errno(-status))
 	}
 	return ScopeFailures{
-		CgroupFailures: uint64(raw[C.ND_VFS_CGROUP_INSERT_FAILURE]),
-		AppFailures:    uint64(raw[C.ND_VFS_APP_INSERT_FAILURE]),
-		UnstableApps:   uint64(raw[C.ND_VFS_UNSTABLE_APP]),
+		CgroupFailures:        uint64(raw[C.ND_VFS_CGROUP_INSERT_FAILURE]),
+		AppFailures:           uint64(raw[C.ND_VFS_APP_INSERT_FAILURE]),
+		UnstableApps:          uint64(raw[C.ND_VFS_UNSTABLE_APP]),
+		ImageLifetimeFailures: uint64(raw[C.ND_VFS_IMAGE_LIFETIME_FAILURE]),
 	}, nil
 }
 

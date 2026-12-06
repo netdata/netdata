@@ -39,6 +39,10 @@ func (r *scopedReader) Drain() (native.WitnessBatch, error) {
 
 func (r *scopedReader) ReadApps() ([]native.AppCounter, error) { return nil, nil }
 
+func (r *scopedReader) ReadTerminalApps() ([]native.AppCounter, error)  { return nil, nil }
+func (r *scopedReader) DeleteApp(process.ProcessIdentity, uint64) error { return nil }
+func (r *scopedReader) DeleteCgroup(uint64) error                       { return nil }
+
 func (r *scopedReader) ReadCgroups() ([]native.CgroupCounter, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()

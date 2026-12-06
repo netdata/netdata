@@ -180,6 +180,17 @@ fsync startup diagnostic from each reader, zero sync calls and errors, and
 zero sync completions in each scoped map. It also checks the other five operations and
 completion-time cgroup attribution.
 
+The lifetime check keeps a thread doing I/O after its leader exits, replaces a
+process image through a nonleader exec, and removes a cgroup after its last I/O.
+It checks that live counters survive a deletion attempt and that each terminal
+row remains readable until acknowledged. Run it in the same disposable guest.
+
+```sh
+cc -O2 -Wall -Wextra -Werror -pthread plugin/ebpf/tests/kernelcoverage/testdata/vfs/lifetime.c -o vfs-lifetime
+sudo env NETDATA_EBPF_TEST_VFS_LIFETIME=1 NETDATA_EBPF_TEST_VFS_LIFETIME_WORKER="$PWD/vfs-lifetime" \
+    ./coverage.test -test.v -test.run '^TestVFSImageLifetime$'
+```
+
 ## Swap requests and workload ownership
 
 Use a quiet disposable guest with one idle swap device, a writable unified

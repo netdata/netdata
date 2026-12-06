@@ -3,6 +3,7 @@
 package workload
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/process"
@@ -13,6 +14,9 @@ type vfsCounterReader interface {
 	Drain() (vfs.WitnessBatch, error)
 	SetWitnessReader(process.ProcReader) error
 	ReadApps() ([]vfs.AppCounter, error)
+	ReadTerminalApps() ([]vfs.AppCounter, error)
+	DeleteApp(process.ProcessIdentity, uint64) error
+	DeleteCgroup(uint64) error
 	ReadCgroups() ([]vfs.CgroupCounter, error)
 	ScopeFailures() (vfs.ScopeFailures, error)
 }
@@ -22,10 +26,18 @@ type vfsBaseline struct {
 	skip   bool
 }
 
+type vfsAppTail struct {
+	owner    *scopeTotals
+	baseline vfsBaseline
+	end      uint64
+}
+
 type vfsScopes struct {
 	reader           vfsCounterReader
 	witnesses        map[uint32][]vfs.Witness
 	appBaselines     map[appImage]vfsBaseline
+	appTails         map[appImage]vfsAppTail
+	appScanEnd       uint64
 	cgroupBaselines  map[uint64]vfsBaseline
 	rebaseApps       bool
 	hasAppScan       bool
@@ -44,7 +56,7 @@ func newVFSScopes(reader vfsCounterReader) *vfsScopes {
 }
 
 // A snapshot from an earlier witness can arrive after a baseline read. Keep
-// the later cursor in that case. These kernel keys persist until detach.
+// the later cursor in that case. Terminal keys keep their counts until settled.
 func (b *vfsBaseline) advance(totals vfs.Snapshot) vfs.Snapshot {
 	if totals.ReadBytes < b.totals.ReadBytes || totals.WriteBytes < b.totals.WriteBytes {
 		return vfs.Snapshot{}
@@ -143,6 +155,13 @@ func (v *vfsScopes) setApps(c *scopedCounts, rows []appRow, end uint64) error {
 		}
 		found[image] = vfsAssignment{key: key, first: first, closing: closing}
 	}
+	var retryErr error
+	for image, assignment := range found {
+		if _, pending := v.appTails[image]; pending && assignment.key.id != "" {
+			retryErr = v.settleOmittedApps()
+			break
+		}
+	}
 	for _, g := range c.apps {
 		g.active = false
 	}
@@ -152,6 +171,12 @@ func (v *vfsScopes) setApps(c *scopedCounts, rows []appRow, end uint64) error {
 			// Conflicting witnesses supply no owner for this interval.
 			delete(c.apps, image)
 			continue
+		}
+		// A later verified assignment closes the old, still unproved cut.
+		// Its owner must be able to settle a subsequent omission separately.
+		if tail, pending := v.appTails[image]; pending {
+			tail.owner.outstanding--
+			delete(v.appTails, image)
 		}
 		g := c.group(a.key, nil)
 		previous := c.apps[image]
@@ -181,6 +206,7 @@ func (v *vfsScopes) setApps(c *scopedCounts, rows []appRow, end uint64) error {
 	err := v.finishOmittedApps(c.apps, next, end)
 	c.apps = next
 	v.hasAppScan = true
+	v.appScanEnd = max(v.appScanEnd, end)
 	for pid, ws := range v.witnesses {
 		keep := ws[:0]
 		for _, w := range ws {
@@ -194,53 +220,135 @@ func (v *vfsScopes) setApps(c *scopedCounts, rows []appRow, end uint64) error {
 			v.witnesses[pid] = keep
 		}
 	}
-	return err
+	return errors.Join(retryErr, err)
 }
 
 func (v *vfsScopes) finishOmittedApps(previous, next map[appImage]*scopeTotals, end uint64) error {
-	for image := range previous {
-		if next[image] == nil {
-			return v.settleOmittedApps(previous, next, end)
+	var added, overflow bool
+	for image, owner := range previous {
+		if _, pending := v.appTails[image]; pending || next[image] != nil {
+			continue
 		}
+		if len(v.appTails) >= maxScopeEntries {
+			v.skipAppDelta(image)
+			overflow = true
+			continue
+		}
+		if v.appTails == nil {
+			v.appTails = make(map[appImage]vfsAppTail)
+		}
+		v.appTails[image] = vfsAppTail{owner: owner, baseline: v.appBaselines[image], end: end}
+		owner.outstanding++
+		added = true
 	}
-	return nil
+	var err error
+	if added {
+		err = v.settleOmittedApps()
+	}
+	if overflow {
+		err = errors.Join(err, fmt.Errorf("VFS exceeded %d pending app counter cuts", maxScopeEntries))
+	}
+	return err
 }
 
-func (v *vfsScopes) settleOmittedApps(previous, next map[appImage]*scopeTotals, end uint64) error {
+func (v *vfsScopes) settleOmittedApps() error {
+	if len(v.appTails) == 0 {
+		return nil
+	}
 	rows, err := v.reader.ReadApps()
 	if err != nil {
-		for image := range previous {
-			if _, counted := v.appBaselines[image]; counted && next[image] == nil {
+		for image, tail := range v.appTails {
+			if baseline, counted := v.appBaselines[image]; counted && baseline == tail.baseline {
 				v.skipAppDelta(image)
 			}
 		}
 		return fmt.Errorf("reading VFS counters for apps missing from the completed scan: %w", err)
 	}
+	var retry map[appImage]vfsAppTail
 	for _, row := range rows {
 		image := appImage{row.Process, row.ImageID}
-		g := previous[image]
-		if g == nil || next[image] != nil {
+		tail, found := v.appTails[image]
+		if !found {
 			continue
 		}
-		// In particular, a process that exited between polls can no longer
-		// provide a witness. Settle its accepted activity through this scan.
-		if row.CountsValid && row.LastNS <= end {
-			g.addVFS(v.appDelta(image, row.Counts))
-		} else {
-			v.skipAppDelta(image)
+		delete(v.appTails, image)
+		if !row.CountsValid && row.TerminalNS != 0 {
+			if retry == nil {
+				retry = make(map[appImage]vfsAppTail)
+			}
+			retry[image] = tail
+			continue
 		}
+		v.settleAppTail(image, row, tail)
 	}
+	for _, tail := range v.appTails {
+		tail.owner.outstanding--
+	}
+	v.appTails = retry
 	return nil
+}
+
+func (v *vfsScopes) settleAppTail(image appImage, row vfs.AppCounter, tail vfsAppTail) {
+	// Later reads can still settle the old cut when all activity belongs
+	// before it. The terminal fence also proves this if LastNS saturated.
+	current := v.appBaselines[image] == tail.baseline
+	if row.CountsValid && (row.LastNS <= tail.end || (row.TerminalNS != 0 && row.TerminalNS <= tail.end)) {
+		tail.owner.addVFS(tail.baseline.advance(row.Counts))
+		if current {
+			v.appDelta(image, row.Counts)
+		}
+	} else if current {
+		v.skipAppDelta(image)
+	}
+	tail.owner.outstanding--
+}
+
+func (v *vfsScopes) reclaimApps(c *scopedCounts) error {
+	rows, err := v.reader.ReadTerminalApps()
+	if err != nil {
+		return errors.Join(fmt.Errorf("reading terminal VFS app counters: %w", err), v.settleOmittedApps())
+	}
+	var firstError error
+	for _, row := range rows {
+		image := appImage{row.Process, row.ImageID}
+		if !row.CountsValid || row.TerminalNS == 0 {
+			continue
+		}
+		if tail, pending := v.appTails[image]; pending {
+			v.settleAppTail(image, row, tail)
+			delete(v.appTails, image)
+		}
+		// Pending scans may still carry older cuts. A currently classified
+		// image can settle its final delta through the next accepted omission.
+		if c.reader.TID != 0 && (row.TerminalNS > v.appScanEnd || c.apps[image] != nil) {
+			continue
+		}
+		if err := v.reader.DeleteApp(image.process, image.generation); err != nil {
+			if firstError == nil {
+				firstError = fmt.Errorf("reclaiming VFS counter for app image %v: %w", image, err)
+			}
+			continue
+		}
+		delete(v.appBaselines, image)
+	}
+	// Retry failed omission reads even after the publisher has gone away.
+	// This also releases a pin when the omitted image never had a native row.
+	return errors.Join(firstError, v.settleOmittedApps())
+}
+
+type vfsCgroupRead struct {
+	unreadable []uint64
+	terminal   []uint64
 }
 
 // Capture cgroup deltas before applying a change in discovery metadata.
 // Unknown IDs still use the normal pending-directory discovery window.
-func (v *vfsScopes) readCgroups(c *scopedCounts) ([]uint64, error) {
+func (v *vfsScopes) readCgroups(c *scopedCounts) (vfsCgroupRead, error) {
 	rows, err := v.reader.ReadCgroups()
 	if err != nil {
-		return nil, fmt.Errorf("reading VFS cgroup counters: %w", err)
+		return vfsCgroupRead{}, fmt.Errorf("reading VFS cgroup counters: %w", err)
 	}
-	var unreadable []uint64
+	var read vfsCgroupRead
 	for _, row := range rows {
 		base, known := v.cgroupBaselines[row.ID]
 		if v.rebaseCgroups || (v.skipNewCgroups && !known) {
@@ -248,31 +356,55 @@ func (v *vfsScopes) readCgroups(c *scopedCounts) ([]uint64, error) {
 		}
 		if !row.CountsValid {
 			v.cgroupBaselines[row.ID] = base
-			unreadable = append(unreadable, row.ID)
+			read.unreadable = append(read.unreadable, row.ID)
 			continue
 		}
+		terminalWithBaseline := row.TerminalNS != 0 && base.totals != (vfs.Snapshot{})
 		delta := base.advance(row.Counts)
 		v.cgroupBaselines[row.ID] = base
 		if delta != (vfs.Snapshot{}) {
-			c.cgroupFor(row.ID).addVFS(delta)
+			// A terminal row may complete initial directory discovery. It
+			// cannot reopen the discovery window after it has expired.
+			if terminalWithBaseline {
+				c.cgroups[row.ID].addVFS(delta)
+			} else {
+				c.cgroupFor(row.ID).addVFS(delta)
+			}
+		}
+		if row.TerminalNS != 0 {
+			read.terminal = append(read.terminal, row.ID)
 		}
 	}
 	v.rebaseCgroups = false
 	v.skipNewCgroups = false
-	return unreadable, nil
+	return read, nil
+}
+
+func (v *vfsScopes) reclaimCgroups(terminal []uint64) error {
+	var firstError error
+	for _, id := range terminal {
+		if err := v.reader.DeleteCgroup(id); err != nil {
+			if firstError == nil {
+				firstError = fmt.Errorf("reclaiming VFS counter for cgroup %d: %w", id, err)
+			}
+			continue
+		}
+		delete(v.cgroupBaselines, id)
+	}
+	return firstError
 }
 
 func (v *vfsScopes) setCgroups(c *scopedCounts, m *classification) error {
-	unreadable, err := v.readCgroups(c)
+	read, err := v.readCgroups(c)
 	if err != nil {
 		for id := range c.cgroups {
-			unreadable = append(unreadable, id)
+			read.unreadable = append(read.unreadable, id)
 		}
 	}
 	// A torn read matters only if the cgroup's published scope changes.
 	// An unresolved directory can still move into its first known scope.
-	before := make(map[uint64]*scopeTotals, len(unreadable))
-	for _, id := range unreadable {
+	before := make(map[uint64]*scopeTotals, len(read.unreadable))
+	for _, id := range read.unreadable {
 		if g, ok := c.cgroups[id]; ok && (g == nil || g.key.id != "") {
 			before[id] = g
 		}
@@ -294,7 +426,7 @@ func (v *vfsScopes) setCgroups(c *scopedCounts, m *classification) error {
 			}
 		}
 	}
-	return err
+	return errors.Join(err, v.reclaimCgroups(read.terminal))
 }
 
 func (v *vfsScopes) reportFailures(warn func(string, ...any)) {
@@ -305,8 +437,9 @@ func (v *vfsScopes) reportFailures(warn func(string, ...any)) {
 	}
 	old := v.reportedFailures
 	if f != old {
-		warn("VFS scope map capture failures: %d cgroup inserts, %d app inserts, %d unstable app identities",
-			f.CgroupFailures-old.CgroupFailures, f.AppFailures-old.AppFailures, f.UnstableApps-old.UnstableApps)
+		warn("VFS scope map capture failures: %d cgroup inserts, %d app inserts, %d unstable app identities, %d app lifetime failures",
+			f.CgroupFailures-old.CgroupFailures, f.AppFailures-old.AppFailures, f.UnstableApps-old.UnstableApps,
+			f.ImageLifetimeFailures-old.ImageLifetimeFailures)
 		v.reportedFailures = f
 	}
 }

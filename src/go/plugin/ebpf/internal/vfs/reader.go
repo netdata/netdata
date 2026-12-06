@@ -42,18 +42,22 @@ type AppCounter struct {
 	// LastNS is the latest accounted activity on CLOCK_MONOTONIC. Its
 	// maximum uint64 value means an upper time bound is unavailable.
 	LastNS uint64
+	// TerminalNS is the kernel lifetime fence on CLOCK_MONOTONIC, or zero while live.
+	TerminalNS uint64
 }
 
 type CgroupCounter struct {
 	ID          uint64
+	TerminalNS  uint64
 	Counts      Snapshot
 	CountsValid bool
 }
 
 type ScopeFailures struct {
-	CgroupFailures uint64
-	AppFailures    uint64
-	UnstableApps   uint64
+	CgroupFailures        uint64
+	AppFailures           uint64
+	UnstableApps          uint64
+	ImageLifetimeFailures uint64
 }
 
 type Witness struct {
@@ -68,11 +72,14 @@ type WitnessBatch struct {
 }
 
 // ScopedReader accumulates completions by issuer and unified cgroup at return.
-// Each counter map is bounded and retains keys until Close. A key sampled
-// during concurrent updates remains present with CountsValid unset.
+// A terminal row retains its final counts until the owner settles and deletes it.
+// A key sampled during concurrent updates remains present with CountsValid unset.
 type ScopedReader interface {
 	Reader
 	ReadApps() ([]AppCounter, error)
+	ReadTerminalApps() ([]AppCounter, error)
+	DeleteApp(process.ProcessIdentity, uint64) error
+	DeleteCgroup(uint64) error
 	ReadCgroups() ([]CgroupCounter, error)
 	ScopeFailures() (ScopeFailures, error)
 	Drain() (WitnessBatch, error)
