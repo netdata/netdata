@@ -113,9 +113,8 @@ sudo rm -f /var/lib/netdata/registry/netdata.public.unique.id
 # Status file backups (GUID recovery locations)
 sudo rm -f /var/lib/netdata/status-netdata.json
 sudo rm -f /var/cache/netdata/status-netdata.json
-sudo rm -f /tmp/status-netdata.json
-sudo rm -f /run/status-netdata.json
-sudo rm -f /var/run/status-netdata.json
+# older Agent versions also kept copies here
+sudo rm -f /tmp/status-netdata.json /run/status-netdata.json /var/run/status-netdata.json
 
 # ACLK authentication (Claimed ID, RSA keys)
 sudo rm -rf /var/lib/netdata/cloud.d/
@@ -290,9 +289,8 @@ sudo rm -f /var/lib/netdata/registry/netdata.public.unique.id
 # Status file backups (all locations)
 sudo rm -f /var/lib/netdata/status-netdata.json
 sudo rm -f /var/cache/netdata/status-netdata.json
-sudo rm -f /tmp/status-netdata.json
-sudo rm -f /run/status-netdata.json
-sudo rm -f /var/run/status-netdata.json
+# older Agent versions also kept copies here
+sudo rm -f /tmp/status-netdata.json /run/status-netdata.json /var/run/status-netdata.json
 
 # ACLK authentication (if re-claiming to Cloud)
 sudo rm -rf /var/lib/netdata/cloud.d/
