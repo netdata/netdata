@@ -613,6 +613,54 @@ Across all 32 timed windows the workers verified 57,995,360 reads. Device statis
 
 The largest repeatable throughput cost was on warm reads with filesystem tracing. At 16 lanes, worker CPU rose from 2.49–2.65 µs per read with tracing off to 3.50–3.60 µs with both jobs enabled. The Go plugin used 0.40–0.61% of one vCPU across the combined timed windows. Single-lane direct p95 varied from 242 to 315 µs even with tracing off. These two repeats on virtual storage leave the cost on physical NVMe and at higher device queue depths open.
 
+## RAID1 writes, MD preflushes and member-disk latency
+
+Plain writes produced zero MD preflushes. With 16 workers, 32 `fdatasync` calls reached the array as 32 preflushes, while each member issued 16–22 physical flushes. The MD chart counted the arrivals at the array. Each disk heatmap counted the flushes its member dispatched alongside the 512 data writes.
+
+Eight fresh Debian 13 amd64 guests on Linux 6.12.111 used binaries built from master `37ec6ca9f3`. Each guest had a healthy 512 MiB RAID1 with two write-back virtio-blk members and four queues per member. The array used no persistent MD metadata, and resync stayed idle. The workload used the raw array, with the guest root and evidence on separate devices. Workers issued synchronous, aligned 4 KiB `O_DIRECT` writes to preallocated, disjoint regions. One or 16 threads shared four vCPUs. The Agent and plugin shared three, and the observer used the eighth. The Agent ran throughout, and the Go plugin ran in the three tracing-enabled modes. The four modes were tracing off, `mdflush` only, `disk` only and both jobs. The second pass reversed the mode order. Enabled jobs polled every second.
+
+### What the array and the members counted
+
+Each of the 32 correctness bursts wrote and read back 512 blocks. Periodic sync meant one `fdatasync` per 16 successful writes on each thread, giving 32 calls at either concurrency. With the worker's descriptor held open through drain, a private tracefs instance counted preflush bios at `md_submit_bio` and independently at the array's block bio queue. On each member it paired first issue with final completion by kernel request pointer, checked standard block tracepoint counts and bucketed the elapsed nanoseconds. Both members and the array also had matching checksums over the 65 MiB prefix containing all worker regions at the end of each guest. [MD array flush requests](README.md#md-array-flush-requests) · [Block request latency](README.md#block-request-latency)
+
+MD preflushes are counted once at the array. The remaining counts are per member across the eight guests. Each burst transferred 2 MiB to each member.
+
+| Write workload | Workers | MD preflushes | Member data requests | Member physical flushes | Dispatched requests per member |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Plain | 1 | 0 | 512 | 0 | 512 |
+| Plain | 16 | 0 | 512 | 0 | 512 |
+| Periodic sync | 1 | 32 | 512 | 32 | 544 |
+| Periodic sync | 16 | 32 | 512 | 16–22 | 528–534 |
+
+The 16 exported MD counter deltas matched both MD traces. In the disk-enabled guests, the 32 member heatmap deltas counted all 16,791 traced requests. Every exported bucket matched its native map. The trace recorded zero lost events or missed MD probes, and the disk collector recorded zero dropped completions. All three charts stayed flat in the idle controls. Summing the Agent’s one-second stored rates through drain reproduced each raw chart total to within 0.01 request.
+
+The block layer can batch pending flushes. In each periodic burst, every member received 32 zero-byte parent requests. Their completion did not add observations to the heatmap because the member never dispatched those parent requests. The physical flush counts matched the member’s Linux disk statistics. The trace and collector clocked the request at different instants. Across the 32 member heatmaps, 1–9 observations per heatmap would have to move between buckets to reconcile the distributions. The p95 bucket agreed in all 32 comparisons.
+
+### Workload and collector cost
+
+Each row spans two four-second runs with the independent traces detached. IOPS counts successful application writes per elapsed second, including time spent waiting for scheduled syncs. Write and sync p95 are timed separately around the respective system calls. Worker CPU sums the writing threads' CPU clocks. Go CPU covers the whole plugin process. The BPF column uses a separate repeat with kernel program runtime accounting enabled. Each CPU column is in microseconds per successful application write, numerically equal to CPU-seconds per million writes. Kernel program time can overlap worker CPU.
+
+| Write workload | Workers | Tracing | Thousand writes/s | Write p95 (µs) | Sync p95 (ms) | Worker CPU (µs/write) | Go CPU (µs/write) | BPF CPU (µs/write) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Plain | 1 | Off | 3.40–3.45 | 395–396 | — | 69.1–70.7 | 0 | 0 |
+| Plain | 1 | MD | 3.71–3.93 | 340–358 | — | 62.3–63.3 | 0.53–0.65 | 0.33–0.37 |
+| Plain | 1 | Disk | 3.61–3.63 | 367–382 | — | 68.4–69.2 | 0.84–1.07 | 6.35–6.79 |
+| Plain | 1 | Both | 3.72–3.75 | 363–371 | — | 66.6–66.7 | 1.03–1.09 | 6.73–6.95 |
+| Plain | 16 | Off | 23.57–23.62 | 927–946 | — | 32.6–33.4 | 0 | 0 |
+| Plain | 16 | MD | 24.19–24.51 | 926–936 | — | 32.8–34.5 | 0.07–0.08 | 0.29–0.30 |
+| Plain | 16 | Disk | 23.33–24.27 | 922–980 | — | 38.0–38.1 | 0.15–0.16 | 5.01–5.51 |
+| Plain | 16 | Both | 23.13–24.83 | 920–984 | — | 36.0–38.2 | 0.14–0.15 | 4.95–5.31 |
+| Periodic sync | 1 | Off | 0.22–0.94 | 438–487 | 29.5–131.3 | 78.9–99.3 | 0 | 0 |
+| Periodic sync | 1 | MD | 0.36–1.53 | 429–513 | 16.1–81.7 | 76.9–84.4 | 0.89–6.10 | 0.47–0.53 |
+| Periodic sync | 1 | Disk | 0.20–0.24 | 515–527 | 128.0–157.0 | 84.1–88.1 | 11.52–12.28 | 8.17–8.49 |
+| Periodic sync | 1 | Both | 0.56–0.60 | 471–473 | 60.0–64.7 | 82.8–84.8 | 5.98–10.81 | 7.82–10.69 |
+| Periodic sync | 16 | Off | 3.13–7.16 | 905–916 | 52.8–262.7 | 41.1–45.6 | 0 | 0 |
+| Periodic sync | 16 | MD | 5.75–7.98 | 919–935 | 46.1–87.2 | 42.4–44.0 | 0.26–0.57 | 0.40–0.41 |
+| Periodic sync | 16 | Disk | 2.57–5.04 | 916–1,010 | 92.4–220.8 | 46.4–51.5 | 1.05–1.16 | 5.97–6.67 |
+| Periodic sync | 16 | Both | 4.02–8.44 | 964–992 | 40.9–164.1 | 48.6–51.0 | 0.59–1.00 | 5.88–5.90 |
+
+MD alone used 0.29–0.53 µs of BPF runtime per write across these workloads. Disk alone used 5.01–8.49 µs across its issue and completion probes. At 16 workers doing plain writes, both jobs sustained 23.13–24.83 thousand writes/s versus 23.57–23.62 thousand with tracing off. Worker CPU increased from 32.6–33.4 to 36.0–38.2 µs/write. With tracing off, sync p95 varied from 29.5 to 131.3 ms with one worker and from 52.8 to 262.7 ms with 16. Even the baseline varied enough that these two passes cannot isolate the effect of tracing on periodic-sync throughput on this virtual storage backend.
+
 ## VFS read and write accounting under load
 
 At 4,000 completed reads and writes per second, the host, app and cgroup accounted for all 32,000 worker calls, 12,000 errors and 248,000 transferred bytes. Issuing the same operations in a single burst kept the host totals exact. The cgroup reported 29,657 calls, and the app chart had no positive sample for the burst.
