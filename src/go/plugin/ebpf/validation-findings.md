@@ -439,6 +439,78 @@ The table gives the range across fresh guests. Worker CPU comes from the workloa
 
 Swap CPU is divided by traced reads plus writes. In tracing-enabled runs, the CPU figure per OOM mark includes roughly three seconds of recurring collection by both jobs. At this pace the scoped plugin averaged 7.1–7.9% of one CPU during the OOM phase. Scoped collection used more plugin CPU in both workloads. Worker CPU varied across repeats, including with tracing off.
 
+## Hardware and software interrupt time under disk and UDP load
+
+Both charts tracked the expected handlers. During active workloads they consistently reported more elapsed time than the independent kernel trace. The native counters showed the difference before the Agent stored the chart samples.
+
+Eight fresh Debian 13 amd64 guests on Linux 6.12.111 ran the Agent built from master `37ec6ca9f3`. One pass ran both IRQ jobs, hardirq only, softirq only and tracing off. A second pass reversed the order. The disk worker issued aligned 4 KiB direct reads from a verified file on a private virtio-blk device. The UDP worker sent and received 64-byte datagrams over IPv4 loopback and verified their contents. The workers used separate vCPUs. Low load targeted 100 reads/s and 500 datagrams/s. At high load, reads ran unpaced and UDP targeted 20,000 datagrams/s.
+
+### Chart time and independently traced handler time
+
+Each workload ran alone and with the other worker. Each traced burst lasted 0.68 s at low load or 0.50 s at high load. An independent ftrace instance paired handler entry and exit on each vCPU for the scratch disk’s eight request IRQs and the `NET_RX` software interrupt vector. Both charts sum elapsed handler time across CPUs. We integrated the installed Agent’s one-second `milliseconds/s` samples and summed the trace durations for the same bins. The bins cover the burst and parts of the surrounding idle and drain periods. The observer made its loopback HTTP requests outside the bursts. Those requests also contribute to the chart bins for `NET_RX`. [Interrupt handler time](README.md#interrupt-handler-time) · [Kernel coverage](tests/kernelcoverage/README.md#interrupt-handler-timing)
+
+Each side of a pair below sums four bursts in which that chart was enabled, two with the job alone and two with both jobs. The disk column follows the active scratch-device IRQ (`35`, `virtio1-req.1`).
+
+| Workload | Load | Disk IRQ chart / trace (ms) | NET_RX chart / trace (ms) |
+| --- | --- | ---: | ---: |
+| Disk | Low | 3.95 / 3.54 | 17.01 / 16.76 |
+| Disk | High | 69.43 / 62.00 | 15.87 / 15.60 |
+| UDP | Low | 0 / 0 | 20.52 / 19.39 |
+| UDP | High | 0 / 0 | 89.46 / 83.79 |
+| Disk + UDP | Low | 3.26 / 2.89 | 20.54 / 19.43 |
+| Disk + UDP | High | 66.98 / 60.37 | 98.26 / 92.40 |
+
+During the 48 bursts, the trace paired 37,605 disk handlers for 37,605 verified reads and 164,743 `NET_RX` handlers for 164,743 verified datagrams. The device statistics recorded eight 512-byte sectors per read. All scratch completions used IRQ 35. All workload-window `NET_RX` events ran on the UDP worker’s vCPU, with zero during disk-only bursts. The trace buffers lost zero events and the attached BPF programs recorded zero recursion misses.
+
+When hardirq was enabled, the disk chart exceeded ftrace by 9.00–14.44% in the 16 bursts with disk activity and returned zero in all eight UDP-only controls. The native BPF counter showed the same excess. With UDP traffic, the `NET_RX` chart exceeded ftrace by 5.02–7.25% per chart window. Across both charts, every exported counter delta lay within the native-map bounds at its publication timestamps. All 145 one-second bins were present. Per comparison, the stored total differed from independently interpolating the exported counter by at most 4 ns for disk and 1.65 µs for `NET_RX`. The timing difference is already visible at the probes. BPF and ftrace read the clock in separate entry and exit callbacks on the same events.
+
+### Worker CPU, plugin CPU and throughput
+
+The same six workloads ran for 3.6 s each with ftrace detached and per-program runtime accounting off. Each range covers two fresh guests. Worker CPU is the thread’s CPU time per verified read or datagram. The Go plugin column gives process CPU as a percentage of one vCPU, including recurring collection. The Agent ran in all modes and launched the plugin in the three enabled modes.
+
+| Workload | Load | IRQ jobs | Reads/s | Datagrams/s | Disk worker µs/read | UDP worker µs/datagram | Go plugin % of one CPU |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Disk | Low | Off | 100 | — | 101.6–107.1 | — | 0.00 |
+| Disk | Low | Hard | 100 | — | 113.8–137.1 | — | 0.20–0.26 |
+| Disk | Low | Soft | 100 | — | 114.3–114.7 | — | 0.16–0.17 |
+| Disk | Low | Both | 99–100 | — | 126.2–156.6 | — | 0.35–0.83 |
+| Disk | High | Off | 4,602–5,186 | — | 40.9–43.4 | — | 0.00 |
+| Disk | High | Hard | 4,392–4,480 | — | 45.1–46.1 | — | 0.23–0.31 |
+| Disk | High | Soft | 4,893–4,945 | — | 41.1–42.3 | — | 0.38–0.53 |
+| Disk | High | Both | 4,328–4,745 | — | 44.4–46.1 | — | 0.49–0.79 |
+| UDP | Low | Off | — | 500 | — | 52.48–59.45 | 0.00 |
+| UDP | Low | Hard | — | 499–500 | — | 60.47–63.77 | 0.33–0.39 |
+| UDP | Low | Soft | — | 494–500 | — | 55.34–73.03 | 0.12–0.20 |
+| UDP | Low | Both | — | 444–500 | — | 60.16–64.91 | 0.24–0.96 |
+| UDP | High | Off | — | 19,933–19,988 | — | 10.94–11.04 | 0.00 |
+| UDP | High | Hard | — | 19,852–19,872 | — | 10.75–11.06 | 0.19–0.20 |
+| UDP | High | Soft | — | 19,810–19,974 | — | 10.82–11.99 | 0.17 |
+| UDP | High | Both | — | 19,758–19,996 | — | 10.52–10.93 | 0.28–0.34 |
+| Disk + UDP | Low | Off | 100 | 500 | 118.9–119.8 | 55.88–59.84 | 0.00 |
+| Disk + UDP | Low | Hard | 100 | 499–500 | 129.6–137.8 | 62.73–80.75 | 0.41–0.46 |
+| Disk + UDP | Low | Soft | 100 | 499–500 | 101.2–113.8 | 54.75–56.56 | 0.18–0.22 |
+| Disk + UDP | Low | Both | 99–100 | 495–500 | 115.8–174.3 | 54.65–60.54 | 0.33–1.43 |
+| Disk + UDP | High | Off | 4,650–5,214 | 19,821–19,982 | 42.7–43.8 | 11.18–11.35 | 0.00 |
+| Disk + UDP | High | Hard | 4,362–4,776 | 19,935–19,970 | 41.1–46.3 | 11.63–11.78 | 0.20–0.50 |
+| Disk + UDP | High | Soft | 5,032–5,500 | 19,869–19,966 | 39.3–40.6 | 12.32–12.54 | 0.17–0.18 |
+| Disk + UDP | High | Both | 4,654–5,226 | 19,380–19,957 | 40.9–43.9 | 10.93–12.41 | 0.17–0.48 |
+
+The 48 timed windows completed 282,922 reads and 1,173,625 datagrams. In the two high-rate disk-only runs, enabling both jobs reduced reads/s by 8.5% and 6.0% relative to tracing off in the same pass. With UDP running alongside disk at high load, both jobs sustained 4,654–5,226 reads/s, within 0.3% of the paired controls. UDP throughput in that mixed workload was 0.7% higher in one pass and 3.0% lower in the other. The off-mode disk rate itself varied by about 11% between guests. Two passes show the size of that variation and give limited precision for smaller throughput differences.
+
+The UDP pacer skipped missed send slots. The lowest UDP-only result with both jobs enabled was 444 datagrams/s against the low-load target of 500. The worker sent and verified all 1,599 datagrams it attempted in that run.
+
+### CPU spent executing IRQ probes
+
+A ninth guest ran both jobs with kernel BPF runtime accounting enabled and ftrace detached. It repeated each 3.6 s workload in forward and reverse order and included two idle windows. The table gives summed kernel execution time for all 26 attached entry and exit programs as a percentage of one vCPU. It includes all device IRQs, softirq vectors and 11 x86 vector pairs.
+
+| Workload | Low load | High load |
+| --- | ---: | ---: |
+| Disk | 0.19–0.20% | 0.62–0.64% |
+| UDP | 0.21–0.24% | 0.93–1.04% |
+| Disk + UDP | 0.286–0.291% | 1.51–1.60% |
+
+At idle, the attached programs used 0.033–0.041% of one vCPU. Under combined high load, the device IRQ programs accounted for 0.45–0.47%, the softirq programs for 0.71–0.82%, and the x86 vector programs for 0.32–0.33%. Probe runtime can overlap worker execution, so adding it to the process CPU columns would double-count some time. The figures cover execution inside this amd64 guest. Coverage of physical arm64 pseudo-NMI handlers remains open.
+
 ## Filesystem and disk heatmaps for warm and direct reads
 
 The ext4 heatmap counted every warm and direct read. The disk heatmap stayed flat for warm reads and counted one request per direct read on this device. At 16 lanes, enabling both jobs reduced throughput by 26–29% on warm reads and 9–13% on direct reads compared with tracing off in the same pass.
