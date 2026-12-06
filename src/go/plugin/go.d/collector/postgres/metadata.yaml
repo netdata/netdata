@@ -161,7 +161,7 @@ modules:
             | Bloat and null-column checks | Every five minutes | Estimates for the selected tables and indexes. |
             | Query statistics | About every 10 seconds | One scan of `pg_stat_statements` without query text. The scan holds the extension's shared lock, so a statement that needs a new entry waits. |
             | Plan history | Every five minutes, when `functions.query_plan.history` is on | Reads the statement statistics view and estimates a plan for each charted statement without a recorded plan. |
-            | Functions | On request | One query per request; Query Plan also plans the statement. |
+            | Functions | On request | One query per request. Query Plan also reads every plan the server recorded for the selected statement (with `pg_stat_monitor`, one plan text of up to 1023 bytes per set of literal values) and plans the statement. |
 
             Lower `max_db_tables`, `max_db_indexes` or `max_statements` to reduce the cost. Setting a table or index limit
             to 0 removes the selection scan but collects every object, which costs more on large databases.
@@ -1209,7 +1209,7 @@ modules:
               options: []
             - id: plan
               name: Plan
-              description: "`auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan History events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each is labeled with its share of the statement's time, mean time, calls, the tables and indexes it reads, and the number of server plan IDs it groups when more than one."
+              description: "`auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit` choices. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan History events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each sums every plan ID of its shape that the server keeps and is labeled with its share of the statement's time, mean time, calls, the tables and indexes it reads, and the number of server plan IDs it groups when more than one."
               type: select
               required: true
               default: auto

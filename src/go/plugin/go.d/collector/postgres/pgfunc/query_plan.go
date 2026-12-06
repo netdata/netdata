@@ -118,10 +118,11 @@ type queryPlanRequest struct {
 	statement         *viewStatement
 	sharedMetricsConn bool
 
-	recorder planRecorder
-	choice   string                // the plan selector value
-	plans    []recordedPlanSummary // the statement's recorded plans
-	recorded *recordedPlanSummary  // the recorded plan to show; nil to explain the statement
+	recorder  planRecorder
+	choice    string                // the plan selector value
+	plans     []recordedPlanSummary // the statement's recorded plan shapes, all of them
+	planLimit int                   // how many of plans the plan selector lists
+	recorded  *recordedPlanSummary  // the recorded plan to show; nil to explain the statement
 }
 
 // resolveRequest reads the server version, the statement selector and, for a data request, the requested

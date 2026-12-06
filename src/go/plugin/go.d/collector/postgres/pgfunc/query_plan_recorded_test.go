@@ -53,7 +53,7 @@ const (
 )
 
 func (pt *planTest) expectRecordedPlans(sourcePattern, rowID string) *sqlmock.ExpectedQuery {
-	return pt.mock.ExpectQuery(planStatementReadVerificationPattern+`.*`+sourcePattern+`.*\) p ON verified\.ok AND p\.rank <= 500\s+ORDER BY p\.rank`).
+	return pt.mock.ExpectQuery(planStatementReadVerificationPattern+`.*`+sourcePattern+`.*\) p ON verified\.ok\s+ORDER BY p\.total_time DESC NULLS LAST, p\.planid`).
 		WithArgs(planProviderExtensionOID, planProviderViewOID, rowID)
 }
 
@@ -555,6 +555,47 @@ func TestFuncQueryPlan_InvalidPlanChoice(t *testing.T) {
 func pgsmFingerprint(text string) string {
 	fingerprint, _ := planRecorder{kind: pgStatMonitorRecorder}.fingerprint(text, int64(len(text)))
 	return fingerprint
+}
+
+func TestRecordedPlanOptions(t *testing.T) {
+	shape := func(id string) recordedPlanSummary {
+		return recordedPlanSummary{id: id, planIDs: 1, calls: 1, totalTime: 1, text: "Seq Scan on t", allTime: 3}
+	}
+	plans := []recordedPlanSummary{shape("000000000000000a"), shape("000000000000000b"), shape("000000000000000c")}
+	tests := map[string]struct {
+		choice    string
+		displayed int // index in plans of the displayed plan, -1 for none
+		want      []string
+	}{
+		"the first plans up to the limit": {
+			choice:    planChoiceAuto,
+			displayed: 0,
+			want:      []string{planChoiceAuto, planChoiceGeneric, "000000000000000a"},
+		},
+		"and the displayed plan when it ranks lower": {
+			choice:    "000000000000000c",
+			displayed: 2,
+			want:      []string{planChoiceAuto, planChoiceGeneric, "000000000000000a", "000000000000000c"},
+		},
+		"generic displayed": {
+			choice:    planChoiceGeneric,
+			displayed: -1,
+			want:      []string{planChoiceAuto, planChoiceGeneric, "000000000000000a"},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			req := &queryPlanRequest{statement: &viewStatement{}, choice: tc.choice, plans: plans, planLimit: 1}
+			if tc.displayed >= 0 {
+				req.recorded = &req.plans[tc.displayed]
+			}
+			var ids []string
+			for _, option := range req.planOptions() {
+				ids = append(ids, option.ID)
+			}
+			assert.Equal(t, tc.want, ids)
+		})
+	}
 }
 
 func TestRecordedPlanLabel(t *testing.T) {

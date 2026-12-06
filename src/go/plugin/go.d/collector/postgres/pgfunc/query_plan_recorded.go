@@ -48,8 +48,8 @@ func parsePlanChoice(params funcapi.RawParams) (string, error) {
 // fingerprint keeps its engine plan ID, an integer.
 var fingerprintChoice = regexp.MustCompile(`^[0-9a-f]{16}$`)
 
-// choosePlan reads the statement's recorded plans and resolves the plan choice. With no recorded plan to show, the
-// selection explains the statement.
+// choosePlan reads the statement's recorded plans and resolves the plan choice among all their shapes; the plan
+// selector lists up to limit of them. With no recorded plan to show, the selection explains the statement.
 func (s *statsViewReader) choosePlan(
 	ctx context.Context,
 	request *queryPlanRequest,
@@ -58,8 +58,9 @@ func (s *statsViewReader) choosePlan(
 ) *funcapi.FunctionResponse {
 	stmt := request.statement
 	request.choice = choice
+	request.planLimit = limit
 	if stmt.recordedPlans > 0 {
-		plans, err := s.readStatementPlans(ctx, stmt.rowID, limit)
+		plans, err := s.readStatementPlans(ctx, stmt.rowID)
 		if err != nil {
 			return s.readError(ctx, err, "failed to read recorded plans")
 		}
@@ -97,7 +98,7 @@ func (s *statsViewReader) choosePlan(
 		i := slices.IndexFunc(request.plans, func(p recordedPlanSummary) bool { return p.id == choice })
 		if i < 0 {
 			return funcapi.ErrorResponse(404, "plan %s is not among the recorded plans of this statement in %s: "+
-				"it may belong to another statement, have left the view or rank below functions.top_queries.limit. "+
+				"it may belong to another statement or have left the view. "+
 				"Choose auto, or request info again to refresh the plan choices.", choice, s.recorded.name())
 		}
 		request.recorded = &request.plans[i]
@@ -112,16 +113,18 @@ func planParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 		Help: fmt.Sprintf("auto (the default) shows the recorded plan with the most execution time, or the estimated "+
 			"generic plan when the statement has no recorded plan. generic asks PostgreSQL for the estimated generic "+
 			"plan now. The other choices are the plans executions used, as pg_stat_monitor or Aurora PostgreSQL "+
-			"recorded them, one per plan shape, ranked by execution time; plans that differ only in their literal "+
-			"values are one shape, and so are pg_stat_monitor plans alike in their first %d bytes without values. "+
-			"The choice ID is the plan's fingerprint, the one Plan History events carry.", explain.PgsmFingerprintBudget),
+			"recorded them, one per plan shape, ranked by execution time, up to functions.top_queries.limit; plans that "+
+			"differ only in their literal values are one shape, and so are pg_stat_monitor plans alike in their first "+
+			"%d bytes without values. Each choice sums all the plan IDs of its shape. The choice ID is the plan's "+
+			"fingerprint, the one Plan History events carry.", explain.PgsmFingerprintBudget),
 		Selection:  funcapi.ParamSelect,
 		Options:    options,
 		UniqueView: true,
 	}
 }
 
-// planOptions offers auto and generic, then the statement's recorded plans. The displayed choice is the default.
+// planOptions offers auto and generic, then the statement's recorded plans up to planLimit, and the displayed plan
+// when it ranks lower. The displayed choice is the default.
 func (req *queryPlanRequest) planOptions() []funcapi.ParamOption {
 	if req.statement == nil {
 		return []funcapi.ParamOption{
@@ -149,7 +152,10 @@ func (req *queryPlanRequest) planOptions() []funcapi.ParamOption {
 		generic.Disabled = true
 	}
 	options := []funcapi.ParamOption{auto, generic}
-	for _, plan := range req.plans {
+	for i, plan := range req.plans {
+		if i >= req.planLimit && (req.recorded == nil || plan.id != req.recorded.id) {
+			continue
+		}
 		options = append(options, funcapi.ParamOption{
 			ID:   plan.id,
 			Name: plan.label(),

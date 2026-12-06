@@ -5,7 +5,6 @@ package pgfunc
 import (
 	"context"
 	"database/sql"
-	"strconv"
 	"strings"
 	"time"
 
@@ -226,10 +225,11 @@ func (r planRecorder) planCountSQL() (cte, join, count string) {
 	}
 }
 
-// statementPlansSQL groups the recorded plans of one statement ($3, its Row ID) by plan ID, ranked by total time, up to
-// limit, each with its text. Plans with the same ID have the same text in both sources: pg_stat_monitor hashes the
-// text, and Aurora keeps one row per plan.
-func (r planRecorder) statementPlansSQL(limit int) string {
+// statementPlansSQL groups the recorded plans of one statement ($3, its Row ID) by plan ID, ranked by total time, each
+// with its text. It reads every plan ID, because one plan shape can span many: pg_stat_monitor records one per set of
+// literal values. Plans with the same ID have the same text in both sources: pg_stat_monitor hashes the text, and
+// Aurora keeps one row per plan.
+func (r planRecorder) statementPlansSQL() string {
 	var group string
 	switch r.kind {
 	case pgStatMonitorRecorder:
@@ -250,12 +250,11 @@ func (r planRecorder) statementPlansSQL(limit int) string {
 	return verifiedStatsReadSQL + `SELECT p.planid, p.calls, p.total_time, p.rows, p.seen, p.plan_text,
   pg_catalog.octet_length(p.plan_text), p.all_time, verified.ok
 FROM verified LEFT JOIN (
-  SELECT g.*, pg_catalog.row_number() OVER (ORDER BY g.total_time DESC NULLS LAST, g.planid) AS rank,
-    pg_catalog.sum(g.total_time) OVER () AS all_time
+  SELECT g.*, pg_catalog.sum(g.total_time) OVER () AS all_time
   FROM (` + group + `) g
   WHERE ` + planTextFilter + `
-) p ON verified.ok AND p.rank <= ` + strconv.Itoa(limit) + `
-ORDER BY p.rank`
+) p ON verified.ok
+ORDER BY p.total_time DESC NULLS LAST, p.planid`
 }
 
 // recordedPlan is one plan ID the provider recorded for the selected statement, with the statistics of its
@@ -271,11 +270,11 @@ type recordedPlan struct {
 	allTime   float64 // total time of all recorded plans of the statement
 }
 
-// readStatementPlans returns the statement's recorded plan IDs ranked by total time, up to limit.
-func (s *statsViewReader) readStatementPlans(ctx context.Context, rowID string, limit int) ([]recordedPlan, error) {
+// readStatementPlans returns the statement's recorded plan IDs ranked by total time.
+func (s *statsViewReader) readStatementPlans(ctx context.Context, rowID string) ([]recordedPlan, error) {
 	rows, err := s.tx.QueryContext(
 		ctx,
-		s.recorded.statementPlansSQL(limit),
+		s.recorded.statementPlansSQL(),
 		s.view.extensionOID,
 		s.view.viewOID,
 		rowID,
