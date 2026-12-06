@@ -74,6 +74,14 @@ constructors. Cross-correlate with
 under pressure) and `AE_HOST_MEMORY_NETDATA` (how much
 netdata was using).
 
+Plenty of free memory and a small netdata RSS mean a limit, not
+RAM, refused the allocation. Agents that have the
+`Memory limits:` line in `AE_FATAL_MESSAGE` say which:
+`overcommit=2` with `commit=` near its limit is strict
+overcommit; a finite `RLIMIT_AS` near `VmSize` (or
+`RLIMIT_DATA` near `VmData`) is a process limit. The values are
+read after the failure, so treat them as a snapshot.
+
 Most useful slicers:
 - `AE_AGENT_DB_MODE` -- dbengine memory mode.
 - `AE_AGENT_DB_TIERS` -- number of tiers.

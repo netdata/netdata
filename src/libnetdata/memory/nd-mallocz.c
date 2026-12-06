@@ -22,7 +22,7 @@ typedef struct {
     int overcommit;                 // vm.overcommit_memory, -1 when unknown
     uint64_t committed_kib;
     uint64_t commit_limit_kib;
-    uint64_t vm_size_kib;           // unknown on Windows: its process sampler has no virtual size
+    uint64_t vm_size_kib;           // unknown on Windows: its process sampler reports no virtual size
     uint64_t vm_data_kib;           // read (Linux) and printed only when RLIMIT_DATA is finite
     uint64_t rlimit_as_kib;
     uint64_t rlimit_data_kib;
@@ -279,6 +279,21 @@ int mallocz_out_of_memory_unittest(void) {
               (unsigned long long)UINT64_MAX, (size_t)SIZE_MAX, line, "");
     fprintf(stderr, "  the widest message without details is %zu bytes\n", strlen(msg));
     OOM_CHECK(strlen(msg) <= 511, "the widest message without details fits the status file");
+
+    // the live reader on this host
+    oom_memory_limits_read(&ml, 4096);
+    oom_memory_limits_snprintf(line, sizeof(line), &ml);
+    fprintf(stderr, "  this host: %s\n", line);
+    OOM_CHECK(ml.vm_size_kib == 4, "the live reader keeps the given virtual size");
+#if defined(HAVE_SYS_RESOURCE_H) && !defined(OS_WINDOWS)
+    OOM_CHECK(ml.rlimit_as_kib != OOM_KIB_UNKNOWN && ml.rlimit_data_kib != OOM_KIB_UNKNOWN,
+              "the live reader gets the rlimits");
+#endif
+#if defined(OS_LINUX)
+    OOM_CHECK(ml.overcommit >= 0 && ml.overcommit <= 2, "the live reader gets the overcommit mode");
+    OOM_CHECK(ml.committed_kib != OOM_KIB_UNKNOWN && ml.commit_limit_kib != OOM_KIB_UNKNOWN,
+              "the live reader gets the commit counters");
+#endif
 
     fprintf(stderr, "OUT OF MEMORY MESSAGE: %s\n", errors ? "FAILED" : "OK");
     return errors;
