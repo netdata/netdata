@@ -14,6 +14,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/netdataapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
 
@@ -158,6 +159,23 @@ func (vc *VNodeConfiguration) PrepareMetadata(token *AcquisitionToken, metadata 
 		prepared.state.metadataErr = metadataErr
 	}
 	return prepared, err
+}
+
+// Change returns the vnode the prepared change commits, and copies of its
+// configuration before and after: before is nil for an addition, after for a
+// removal.
+func (pv PreparedVNode) Change() (id string, before, after *vnodes.Config) {
+	if pv.state == nil {
+		return "", nil, nil
+	}
+	s := pv.state
+	if s.expected != nil {
+		before = s.expected.config.Copy()
+	}
+	if !s.remove {
+		after = s.next.config.Copy()
+	}
+	return s.id, before, after
 }
 
 // MetadataError explains a rejected acquisition whose last-good fallback was
@@ -320,6 +338,21 @@ func (vc *VNodeConfiguration) LookupGUID(name string) (string, bool) {
 	}
 	guid, err := vnodes.ConfiguredGUIDKey(r.config.IdentityGUID())
 	return guid, err == nil
+}
+
+// Ownership reads what a configured vnode decides about the ownership of its
+// jobs: its identity GUID and its ha option. It copies no host metadata.
+func (vc *VNodeConfiguration) Ownership(name string) (guid string, ha *ownershipunit.Option, ok bool) {
+	if vc == nil {
+		return "", nil, false
+	}
+	vc.mu.Lock()
+	defer vc.mu.Unlock()
+	r, ok := vc.records[name]
+	if !ok || r.config == nil {
+		return "", nil, false
+	}
+	return r.config.IdentityGUID(), r.config.HA.Copy(), true
 }
 
 func (vc *VNodeConfiguration) Lookup(id string) (jobruntime.VnodeSnapshot, bool) {

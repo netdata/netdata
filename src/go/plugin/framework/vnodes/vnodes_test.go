@@ -61,14 +61,24 @@ func TestLoad_SkipsInvalidConfiguredVnodesIndividually(t *testing.T) {
   guid: 55555555-6666-7777-8888-999999999999
   labels:
     site: "operator's"
+- hostname: shared-without-stale-after
+  guid: 66666666-7777-8888-9999-aaaaaaaaaaaa
+  ha:
+    enabled: yes
+- hostname: shared
+  guid: 77777777-8888-9999-aaaa-bbbbbbbbbbbb
+  stale_after: 60s
+  ha:
+    enabled: yes
 `
 	require.NoError(t, os.WriteFile(cfgPath, []byte(cfg), 0o644))
 
 	nodes := Load(dir, true)
 
-	require.Len(t, nodes, 2)
+	require.Len(t, nodes, 3)
 	require.Contains(t, nodes, "first")
 	require.Contains(t, nodes, "compact")
+	require.Contains(t, nodes, "shared")
 	assert.Equal(t, "11111111-2222-3333-4444-555555555555", nodes["first"].GUID)
 	assert.Equal(t, "22222222333344445555666666666666", nodes["compact"].GUID)
 }

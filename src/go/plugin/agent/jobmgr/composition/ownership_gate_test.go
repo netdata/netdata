@@ -51,6 +51,7 @@ func TestOwnershipGateUnsharedJobIsInert(t *testing.T) {
 	require.LessOrEqual(t, h.check.reads.Load(), int64(1), "an unshared job reads the gate once per run")
 	_, registered := h.consumer.registered(gateJobID)
 	require.False(t, registered)
+	require.False(t, h.generation.dyncfg.NodeHeld(gateJobID), "an unshared job without a vnode holds no node")
 	require.NotContains(t, h.statusFrames(), dyncfg.StatusStandby.String())
 	h.noMoreProbes(1, 1)
 }

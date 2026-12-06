@@ -783,8 +783,9 @@ in the error tree. Startup does not delay the earlier UPDATE/ENABLE acceptance r
 accepted-job activation, and SecretStore-dependent restarts. Candidate preparation returns that classification with
 the original error. Config-only validation and runtime activation fallbacks use the same classifier.
 
-The classification distinguishes invalid proposals, transient dependencies, busy physical identities, stale Store
-snapshots, superseded attempts, containment deadlines, quarantine, and other operational failures. These are failure
+The classification distinguishes invalid proposals, transient dependencies, busy physical identities, stale
+preparation (a Store snapshot, or a configured vnode edited since the build), superseded attempts, containment
+deadlines, quarantine, and other operational failures. These are failure
 facts, not a universal retry policy: synchronous UPDATE preserves its incumbent on busy/stale preparation, while an
 already-applied ENABLE retains activation authority through named dependency and physical-release waits. External
 provider failures retain configured timed recovery or manual retry. Runtime fallback handles busy
@@ -832,7 +833,8 @@ the plugin restarts. Echo replies update status or record rejection without repl
   returns `200` only after readiness/publication commits, or the classified failure. Stop/replacement invalidates the
   receipt; a later retry cannot satisfy it. Caller timeout/cancellation detaches observation without undoing adoption.
 - **Restart observation ownership.** Pending observation follows `{run, intent, candidate}` across fresh physical
-  attempts. Executor replacement, dependency waits and preflight interruption do not settle it. Committed controller
+  attempts. Executor replacement, dependency waits and preflight interruption do not settle it; the ownership waits
+  do (standby, and a refusal by [the node rule](#the-node-rule)). Committed controller
   transitions complete classified terminal outcomes before retry effects, or retire observation when its semantic
   authority disappears. Successful installation moves the receipt to the exact runtime identity. Run stop drains both
   pending and installed observations, including interrupted continuations with no executor.
@@ -928,7 +930,9 @@ gets an ownership unit when the factory constructs it, from configuration alone:
   identifying fields from the configuration as written. Secret references are not resolved on this path.
 - The unit is fixed per constructed job (`ConstructedJob.OwnershipUnit`) and carried through candidate attachment.
   Resolution errors fail construction as public invalid-configuration errors.
-- A job without the option, reporting into no shared vnode, takes no new allocation or collector call.
+- A job without the option, reporting into no shared vnode, makes no new collector call. Without a vnode it also
+  takes no new allocation; a job of a vnode carries a holding for [the node rule](#the-node-rule), whose cost that
+  section states.
 
 Grammar, resolution order and the target hash are owned by
 [ownership units](../../framework/ownershipunit/README.md).
@@ -953,6 +957,11 @@ collects.
   preparing the installing transaction, on the job's lane. A loss after that read makes the gate submit an ownership
   check on the same lane: it stops the installed runtime, keeps the job enabled and re-arms accepted activation in one
   transaction, without `Failed` or a retry.
+- **A commit applies the ownership it read last.** A changed binding admits its configuration, which can yield the
+  job graph claim, before it decides ownership: the decision follows the last yield. Every ownership read a commit
+  applies (that admission, or otherwise the claim derivation) records the node index epoch, which every vnode
+  ownership change and every holding change advances. The commit verifies the epoch after its last yield; on a
+  mismatch it commits nothing, and the job builds again and decides anew (`stale_ownership`).
 - **Registration follows the claim.** A job's candidate record holds its claim on a unit, and the gate holds a
   registration while that claim is held, and while it is dormant until its deadline. One place derives and stores
   the claim (`prepareOwnershipClaim`, through `nextClaim`) for every committed record change in
@@ -1001,6 +1010,99 @@ collects.
 
 `composition/ownership_gate_test.go` drives these rules through the real kernel; `ownershipgate/gate_provider_test.go`
 runs the gate's consumer against a provider over the platform transport.
+
+### The node rule
+
+Within one plugin, jobs whose node GUID is known from configuration and equal have the same unit and the same sharing.
+Two jobs of one vnode always agree, so conflicts come from a collector-declared node: declared against a vnode GUID,
+or declared against declared.
+
+- **Who holds a node.** Every job that reports into a configured vnode, and every shared job whose collector declares
+  its node (`ownershipunit.Unit.Node`). An unshared job without a vnode holds nothing and makes no collector call, so
+  a shared job and an unshared twin that write one node are not detected (the same happens without high
+  availability).
+- **The node rides on the claim.** The job's claim (see [the ownership gate](#the-ownership-gate)) carries the node,
+  and the index (`joboutput/ownership_node.go`, per run) holds exactly the nodes of held claims: the commit hook that
+  reconciles the gate also moves the index from the record's node to the claim's node. An unshared vnode job has a
+  node-only claim, which never reaches the gate and ends where a unit claim would turn dormant.
+  - Only a build that passed the rule sets the node: the install and the standby commit.
+  - The node is cleared by dormancy, by a refusal (below), and by a failed build that resolves another node. A
+    failure never sets it; any other held commit keeps it, so a job in automatic retry whose failed build resolved
+    the same node, or nothing, keeps its node, and a job that conflicts with it keeps waiting.
+  - A claim that turns held again, for example on ENABLE after a Passive re-add, holds no node until its next build
+    passes the rule.
+  - The node is named by its source (the vnode, or the node a shared job's collector declares), never by a resolved
+    vnode GUID, so a vnode edit rewrites no claim.
+- **The vnode cache.** Vnode jobs are indexed by vnode, and the index caches each held vnode's node (its identity
+  GUID: `guid`, or for an SNMP vnode without one the GUID derived from its address) and sharing, keyed by that node.
+  The first job of a vnode seeds the entry from the vnode's configuration; the vnode route's apply re-keys it when an
+  edit commits, under `dyncfg:jobs`, because a GUID edit of a vnode without `ha` moves its jobs without a rebuild. The
+  entry goes when the vnode's last job leaves.
+- **Reshared jobs.** A job of a vnode that an edit reshared keeps writing the vnode it last followed until its rebuild
+  commits (see Vnode edits below), so the index keeps it under the vnode's node and sharing before the edit as well,
+  besides the vnode's entry under its new ownership. The old entry goes with the job's holding (the rebuild commits, the
+  claim turns dormant, the job is refused, disabled or removed), or when a later edit makes the job current again. A job
+  refused on the old node is woken by the edit, refused again, and admitted when that holding goes. Jobs of the edited
+  vnode are never compared with each other, so a sibling that rebuilds first is not refused for one that still writes
+  the old ownership. A tracked vnode is never removed: the job's committed configuration names it, so the removal
+  answers `409`.
+- **Limit: unshared GUID edits.** A job of a vnode without `ha` applies a GUID edit at its next collection, but the
+  edit moves its index entry at the commit. A shared job refused on the old GUID can therefore be admitted up to one
+  collection of that job before it stops writing the old GUID. When a second edit reshares the vnode before the job
+  applied the first, the job keeps writing the GUID it last applied while the index keeps it at the GUID of the first
+  edit; the GUID it writes is unprotected until the ownership check the reshare queued stops the job, which runs in
+  the job's lane after the work already queued there.
+- **Cost.** A check reads the holdings that write the job's node: declared jobs on it, jobs of vnodes cached on it,
+  and reshared jobs that still write it. It copies no vnode snapshot; only the first job of a vnode reads the
+  vnode's GUID and `ha` from configuration. A vnode job costs one holding, and each held vnode one cache entry.
+  Admitting jobs that each have their own vnode is linear in the number of jobs (`BenchmarkNodeRuleUnsharedVnodeJobs`).
+- **First claim wins, per member.** Activations run concurrently, and the first build to commit holds the node.
+  Equal conflicting configuration can therefore pick different winners on different members; nothing arbitrates
+  across members. Conflicting configuration is an operator error, surfaced by the refusal warning naming the other
+  job and by the high availability group's shared-node warning.
+- **Where it is checked.** Before the standby commit and before the deciding read of an installation. A job that breaks
+  the rule is not admitted: its activation waits on its `ownership` dependency, accepted, with a warning naming the
+  other job. The refused job keeps its unit held while it waits; only its node is dropped, which wakes the jobs
+  refused on that node. The index keeps a job as waiting exactly while its committed claim is a refusal: a commit
+  that leaves the refused activation parked (a new source of the job, for example) keeps the refusal, and the job
+  leaves with its next commit that ends the wait (admitted, disabled, removed or superseded). Every holding change
+  and every vnode commit, a removal included, wakes the waiting jobs. A refusal resolves nothing, so a refused changed
+  configuration leaves the claim dormant, as any changed configuration that has not resolved does. Interactive UPDATE
+  and RESTART also check their preflight and reply `400` naming the other job; a RESTART whose activation meets a
+  conflict after its preflight is answered the same way while the job waits. The authoritative check is the one a
+  commit applies, at the standby commit and at installation, after the last yield. The `400` of an interactive UPDATE
+  is a preflight: when another job takes the node after it, the UPDATE is accepted and the job waits with the warning.
+  ENABLE keeps its contract: it accepts enabled intent, and the activation waits.
+- **Vnode edits.** A vnode `add` or `update` that would make its jobs break the rule is rejected with `400`. A committed
+  edit that changes the vnode's sharing, unit or GUID while it is shared on either side rebuilds every job whose claim
+  was resolved from the vnode, whatever its state: the node the claim holds, or, while it holds its unit and no node
+  yet, the claimant's vnode. Every vnode commit, acquisition included, re-keys the index when it changes the vnode's
+  ownership, and reconciles the vnode's jobs:
+  - an installed job: the gate queues its ownership check, which stops it and re-arms activation;
+  - a job waiting in standby or on another dependency wakes on its `vnode` dependency; a wait that resolves nothing
+    turns the stale claim dormant;
+  - a job in automatic retry whose claim was resolved from the vnode is re-armed at once through the normal
+    activation path: quarantine, the containment fuse, a framework block and the provider's retry floor still decide,
+    and only the retry deadline moves. A failing job that holds nothing from the vnode (no claim, or a build that
+    failed before it constructed its job) reads the vnode again at its next retry;
+  - a build that started before the edit, also one kept for activation while the old runtime stops, is neither
+    installed, parked in standby nor committed as a failure: the job builds again at once, so it never registers the
+    old unit or GUID (`stale_vnode`).
+
+  Until its rebuild commits, an installed job keeps the vnode snapshot it last applied (the build's, or one a live edit
+  applied while the vnode stayed unshared): its live vnode lookup reports no snapshot while the vnode is shared
+  differently from the build, so it writes neither the new GUID nor the new host metadata under a grant it does not
+  hold. One remainder is accepted: after an unshared vnode becomes shared with the
+  same GUID, the job keeps collecting unshared, with no grant, until its rebuild. The wait is bounded by the job's
+  lane, up to the preparation fuse when an interactive operation holds it. The registration keeps the old unit and
+  `NodeID` until the rebuilt job commits. The rebuilt job registers the vnode's new GUID as its `NodeID`, also when its
+  unit keeps a manual name. Edits of a vnode shared on neither side rebuild nothing and reach the jobs live. Without
+  an ownership gate every edit reaches the jobs live.
+- **Across plugins.** The rule is per plugin. Jobs of one node in two plugins of one member get the same answer from
+  the provider; a node shared in one plugin and unshared in another is not detected.
+
+`composition/ownership_node_test.go` and `composition/ownership_node_reshare_test.go` drive these rules through the
+real kernel.
 
 ### V1 vs V2
 

@@ -46,6 +46,12 @@ behavior: collectors do nothing for it.
   no address, endpoint, credential or secret reference into either in clear: they hold names as written (plugin,
   module, job, a manual unit name), a node GUID (a configured vnode's, or the one a collector declares) or a target
   hash. A name is the operator's choice, so a job or unit named after a host shows that host.
+- The unit carries `Node`, the canonical GUID of the node the job writes when configuration names it: its configured
+  vnode's GUID, or the node its collector declares. A job without a vnode whose own `ha` sets a `name` still asks the
+  collector, only to name the node: a declaration error then leaves the node unknown and does not fail the job. The
+  job manager's
+  [node rule](../../agent/jobmgr/ARCHITECTURE.md#the-node-rule) checks it, and the gate reports it to the provider as
+  the unit's `NodeID`.
 - The unit is fixed when the job is constructed (`joboutput.ConstructedJob.OwnershipUnit`). Resolution errors fail
   construction as invalid configuration with a public message.
 
@@ -66,7 +72,8 @@ creator, which holds only the collector's defaults, and passes a decoder (`Confi
 - The configuration goes through YAML text once. A job file and the same job submitted as JSON through DynCfg decode
   alike, and a number is compared by value: a port written `161`, `0xA1`, `161.0` or JSON `161` is `161`. A quoted
   `'161'` is `161` too, although the collector itself rejects a quoted port.
-- A decoder error, or a collector error without a public message, fails construction with a value-free message.
+- A decoder error, or a collector error without a public message, fails construction with a value-free message,
+  except for a job with a manual name, whose declaration only names the node (see [Resolution](#resolution)).
 - The method MUST NOT do I/O, read files or use credentials. Its result MUST depend only on configuration.
 - The input identifies the monitored target only: an address, a port, an endpoint. Credentials, protocol options,
   timing and display settings MUST NOT be part of it, so changing them keeps the unit.

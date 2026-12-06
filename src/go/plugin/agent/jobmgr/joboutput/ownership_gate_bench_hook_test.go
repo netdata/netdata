@@ -29,6 +29,7 @@ func (g countingOwnershipGate) Claim(string) (ownershipunit.Unit, string, bool, 
 }
 func (g countingOwnershipGate) Reconcile(string, ownershipunit.Unit, string, bool) { g.calls.Add(1) }
 func (g countingOwnershipGate) Release(string)                                     { g.calls.Add(1) }
+func (g countingOwnershipGate) Recheck(...string)                                  { g.calls.Add(1) }
 
 // benchOwnershipGate configures a counting gate and returns its call count.
 func benchOwnershipGate(config *FactoryConfig) func() int64 {

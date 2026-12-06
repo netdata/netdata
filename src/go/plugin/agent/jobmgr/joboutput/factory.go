@@ -17,6 +17,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/runtimecomp"
 )
 
@@ -61,21 +62,23 @@ type JobHandlerAttacher interface {
 }
 
 type FactoryConfig struct {
-	Epoch           uint64                                        // target run generation
-	PluginName      string                                        // owning plugin name stamped into job config
-	Attempts        jobmgr.ProcessAttemptAuthority                // process-owned candidate authority
-	Modules         ModuleCatalog                                 // collector creator registry
-	Frames          *lifecycle.FrameOwner                         // frame owner used as the collector output sink
-	CleanupOutput   *CleanupOutputGate                            // process-lifetime accepted-cleanup output
-	ConfigModules   *ConfigModuleFactory                          // resolved config application and short-lived probes
-	Runtime         runtimecomp.Service                           // V2 runtime service dependency
-	Publication     *hostoutput.Publisher                         // shared host metadata publisher for V1 and V2 jobs
-	Vnode           func(string) (jobruntime.VnodeSnapshot, bool) // vnode snapshot lookup by name
-	HandlerStager   JobHandlerStager                              // run-detached Function-handler staging
-	HandlerAttacher JobHandlerAttacher                            // run-owned Function publication attachment
-	Scheduler       *Scheduler                                    // tick/registration scheduler
-	Observer        lifecycle.RuntimeObserver                     // runtime gauge sink
-	Ownership       OwnershipGate                                 // high availability gate; nil: every job collects
+	Epoch         uint64                                        // target run generation
+	PluginName    string                                        // owning plugin name stamped into job config
+	Attempts      jobmgr.ProcessAttemptAuthority                // process-owned candidate authority
+	Modules       ModuleCatalog                                 // collector creator registry
+	Frames        *lifecycle.FrameOwner                         // frame owner used as the collector output sink
+	CleanupOutput *CleanupOutputGate                            // process-lifetime accepted-cleanup output
+	ConfigModules *ConfigModuleFactory                          // resolved config application and short-lived probes
+	Runtime       runtimecomp.Service                           // V2 runtime service dependency
+	Publication   *hostoutput.Publisher                         // shared host metadata publisher for V1 and V2 jobs
+	Vnode         func(string) (jobruntime.VnodeSnapshot, bool) // vnode snapshot lookup by name
+	// VnodeOwnership reads a configured vnode's identity GUID and ha option.
+	VnodeOwnership  func(string) (guid string, ha *ownershipunit.Option, ok bool)
+	HandlerStager   JobHandlerStager          // run-detached Function-handler staging
+	HandlerAttacher JobHandlerAttacher        // run-owned Function publication attachment
+	Scheduler       *Scheduler                // tick/registration scheduler
+	Observer        lifecycle.RuntimeObserver // runtime gauge sink
+	Ownership       OwnershipGate             // high availability gate; nil: every job collects
 }
 
 // Factory owns collector construction, validation, and transfer. It does not
@@ -92,6 +95,7 @@ type Factory struct {
 type factoryAttachment struct {
 	runtime          runtimecomp.Service
 	vnode            func(string) (jobruntime.VnodeSnapshot, bool)
+	gated            bool // the run has an ownership gate
 	handlerAttacher  JobHandlerAttacher
 	scheduler        *Scheduler
 	observer         lifecycle.RuntimeObserver
@@ -106,6 +110,7 @@ func (f *Factory) attachment() factoryAttachment {
 	return factoryAttachment{
 		runtime:          f.config.Runtime,
 		vnode:            f.config.Vnode,
+		gated:            f.config.Ownership != nil,
 		handlerAttacher:  f.config.HandlerAttacher,
 		scheduler:        f.config.Scheduler,
 		observer:         f.config.Observer,
@@ -159,6 +164,7 @@ func (fa factoryAttachment) attach(
 	attached.jobConfigLifecycle = candidate.jobConfigLifecycle
 	attached.jobConfigSnapshot = candidate.jobConfigSnapshot
 	attached.ownershipUnit = candidate.ownershipUnit
+	attached.nodeHolding = candidate.nodeHolding
 	if candidate.runtimeStage != nil || candidate.vnodeStage != nil {
 		attached.attachProjections = func() error {
 			var runtimeErr error
@@ -169,7 +175,8 @@ func (fa factoryAttachment) attach(
 				return runtimeErr
 			}
 			if candidate.vnodeStage != nil {
-				if err := candidate.vnodeStage.attach(fa.vnode); err != nil {
+				live := pinVnodeLookup(fa.vnode, candidate.nodeHolding, fa.gated)
+				if err := candidate.vnodeStage.attach(live); err != nil {
 					return err
 				}
 			}
@@ -357,6 +364,7 @@ func (f *Factory) build(
 		jobConfigIdentity:  jobConfigIdentity,
 		jobConfigLifecycle: jobConfigLifecycle,
 		ownershipUnit:      ownershipUnit,
+		nodeHolding:        holdingOf(config, ownershipUnit, vnodeOwnershipOf(vnode)),
 	}
 	if hasFunctions && f.config.HandlerStager == nil {
 		return constructed, errors.New("job output: function-bearing job has no handler lifecycle")

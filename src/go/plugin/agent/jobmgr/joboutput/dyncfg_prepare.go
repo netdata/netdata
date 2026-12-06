@@ -201,7 +201,10 @@ func (dcjc *DynCfgJobController) prepareEnable(
 	current lifecycle.ReadyResource, scope lifecycle.ResourceTransactionScope, permit lifecycle.LongLivedPermit,
 ) (lifecycle.PreparedResourceTransaction, error) {
 	if !exists {
-		return dcjc.reject(scope, current, permit, jobFailure{class: failureNotFound, message: "config not found."})
+		return dcjc.reject(scope, current, permit, jobFailure{
+			class:   failureNotFound,
+			message: "config not found.",
+		})
 	}
 	if state := dcjc.candidates.view(scope.ID); state != nil && state.Enablement == candidateEnabled {
 		return dcjc.satisfy(scope, current, permit, dyncfg.Status(record.Status), nil)
@@ -305,7 +308,8 @@ type candidateMessages struct {
 }
 
 // prepareCandidate prepares and probes the candidate while the incumbent keeps
-// running. UPDATE rejects every preflight failure except an ownership wait,
+// running. UPDATE rejects every preflight failure, and a candidate that breaks
+// the node rule with 400, except an ownership wait the node rule admits,
 // which commits the configuration and arms accepted activation. RESTART of an already failed
 // job may retain its operational retry policy; rejected edits preserve the graph
 // and incumbent. A successful candidate transfers to accepted activation;
@@ -326,7 +330,10 @@ func (dcjc *DynCfgJobController) prepareCandidate(
 		if resultErr != nil || transaction == nil {
 			resume()
 		} else {
-			transaction = &candidatePreflightTransaction{PreparedResourceTransaction: transaction, resume: resume}
+			transaction = &candidatePreflightTransaction{
+				PreparedResourceTransaction: transaction,
+				resume:                      resume,
+			}
 		}
 	}()
 	kept := dyncfg.Status(cmd.record.Status)
@@ -335,6 +342,13 @@ func (dcjc *DynCfgJobController) prepareCandidate(
 	failedCleanup := cmd.cleanup(failedPostimage, dyncfg.StatusFailed)
 
 	stage, probeFailure, activation := dcjc.prepareContainedCandidate(ctx, cmd.config)
+	if conflict := dcjc.preflightNodeRule(scope.ID, cmd, stage, activation); conflict != nil {
+		stage.Release()
+		return dcjc.rejectKeeping(scope, current, permit, jobFailure{
+			class:   failureBadRequest,
+			message: conflict.Error(),
+		}, kept)
+	}
 	if _, ok := ownershipWaitUnit(activation.err); ok && ctx.Err() == nil {
 		// The member does not collect the job's unit: the command is not
 		// rejected. The configuration commits as enabled intent and accepted

@@ -116,6 +116,15 @@ func (c *Config) Validate() error {
 	if err := c.HA.Validate(); err != nil {
 		return err
 	}
+	// The stale setting takes a shared node offline on a member that stopped
+	// collecting it; without it the old member keeps the node online with no
+	// data and can take it back on the Parent whenever the collecting
+	// member is quiet.
+	if c.HA.Shared() && (c.StaleAfter == nil || *c.StaleAfter == 0) {
+		return fmt.Errorf(
+			"stale_after is required when ha is enabled: set it longer than the slowest update_every of the jobs on this vnode",
+		)
+	}
 	switch c.Mode {
 	case "", "static":
 		if c.ModeSNMP != nil {

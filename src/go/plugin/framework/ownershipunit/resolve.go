@@ -16,6 +16,10 @@ type Unit struct {
 	ID string
 	// Group is the job's group; empty means the provider's only group.
 	Group string
+	// Node is the canonical GUID of the node the job writes when its
+	// configuration names it: the GUID of the configured vnode it reports
+	// into, or the node GUID its collector declares. Empty when unknown.
+	Node string
 	// Label names the job for operators by its plugin, module and job names;
 	// it holds no address, credential or other target value.
 	Label Label
@@ -48,7 +52,7 @@ type Vnode struct {
 }
 
 // Declare returns the collector's target identity. The resolver calls it
-// only when the unit depends on it.
+// only for a shared job that does not report into a vnode.
 type Declare func() (TargetIdentity, error)
 
 // Shared reports whether the job is shared, without resolving its unit.
@@ -77,9 +81,44 @@ func (j Job) Check() error {
 	return nil
 }
 
+// Node returns the canonical GUID of the vnode, or "" when it is not a UUID.
+func (v Vnode) Node() string {
+	node, _ := canonicalGUID(v.GUID)
+	return node
+}
+
+// Unit returns the unit every job that reports into the vnode shares, with
+// no label. ok is false when the vnode is not shared.
+func (v Vnode) Unit() (unit Unit, ok bool, err error) {
+	if err := v.Option.Validate(); err != nil {
+		return Unit{}, false, err
+	}
+	if !v.Option.Shared() {
+		return Unit{}, false, nil
+	}
+	unit.Group = v.Option.Group
+	if v.Option.Name != "" {
+		unit.ID = manualID(v.Option.Name)
+		unit.Node = v.Node() // the unit does not depend on it
+	} else {
+		if unit.Node, err = canonicalGUID(v.GUID); err != nil {
+			return Unit{}, false, fmt.Errorf("vnode: %w", err)
+		}
+		unit.ID = TypeNode + ":" + unit.Node
+	}
+	if !ownership.ValidUnitID(unit.ID) {
+		return Unit{}, false, errors.New("ownership unit: identifier exceeds the unit limits")
+	}
+	return unit, true, nil
+}
+
 // Resolve returns the ownership unit of a shared job, in the order manual
 // name, node, target identity, job name. ok is false when the job is not
 // shared. declare may be nil for a collector that declares nothing.
+//
+// declare is called only for a shared job that does not report into a
+// vnode. For a job with a manual name it only names the node: an error
+// then leaves the node unknown and does not fail the job.
 func Resolve(j Job, declare Declare) (unit Unit, ok bool, err error) {
 	if err := j.Check(); err != nil {
 		return Unit{}, false, err
@@ -91,24 +130,33 @@ func Resolve(j Job, declare Declare) (unit Unit, ok bool, err error) {
 		strings.Contains(j.Plugin, ":") || strings.Contains(j.Module, ":") {
 		return Unit{}, false, errors.New("ownership unit: invalid job identity")
 	}
+	label := Label{
+		Plugin: j.Plugin,
+		Module: j.Module,
+		Job:    j.Name,
+	}
+
+	if j.Vnode != nil {
+		if unit, _, err = j.Vnode.Unit(); err != nil {
+			return Unit{}, false, err
+		}
+		unit.Label = label
+		return unit, true, nil
+	}
 
 	opt := j.Option
-	if j.Vnode != nil {
-		opt = j.Vnode.Option
-	}
 	unit = Unit{
 		Group: opt.Group,
-		Label: Label{Plugin: j.Plugin, Module: j.Module, Job: j.Name},
+		Label: label,
 	}
-
-	switch {
-	case opt.Name != "":
+	if opt.Name != "" {
 		unit.ID = manualID(opt.Name)
-	case j.Vnode != nil:
-		if unit.ID, err = nodeID(j.Vnode.GUID); err != nil {
-			return Unit{}, false, fmt.Errorf("vnode: %w", err)
+		if declare != nil {
+			if ti, err := declare(); err == nil {
+				unit.Node, _ = canonicalGUID(ti.NodeGUID)
+			}
 		}
-	default:
+	} else {
 		var ti TargetIdentity
 		if declare != nil {
 			if ti, err = declare(); err != nil {
@@ -117,7 +165,9 @@ func Resolve(j Job, declare Declare) (unit Unit, ok bool, err error) {
 		}
 		switch {
 		case ti.NodeGUID != "":
-			unit.ID, err = nodeID(ti.NodeGUID)
+			if unit.Node, err = canonicalGUID(ti.NodeGUID); err == nil {
+				unit.ID = TypeNode + ":" + unit.Node
+			}
 		case len(ti.Input) > 0:
 			unit.ID, err = targetID(j.Plugin, j.Module, ti.Input)
 		default:
