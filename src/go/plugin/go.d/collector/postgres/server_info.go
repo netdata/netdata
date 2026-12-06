@@ -81,6 +81,8 @@ func (c *Collector) queryServerFacts() error {
 		c.Infof("PostgreSQL server changed: version %d -> %d, superuser %v -> %v, can execute pg_ls_dir() %v -> %v, "+
 			"in recovery %v -> %v", prev.version, f.version, prev.superUser, f.superUser,
 			prev.canExecutePgLsDir, f.canExecutePgLsDir, prev.inRecovery, f.inRecovery)
+		// The server behind the address may be another one: read its settings in this cycle.
+		c.server.settingsCheckedAt = time.Time{}
 	}
 	c.server.serverFacts = f
 	return nil

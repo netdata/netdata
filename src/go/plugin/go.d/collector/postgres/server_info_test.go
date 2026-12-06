@@ -54,12 +54,14 @@ func factsCollector(t *testing.T) (*Collector, sqlmock.Sqlmock) {
 	return c, mock
 }
 
-// expectFactsCycle expects a superuser's collection cycle on a server that reports f; the first cycle also reads the
-// settings, the slow queries and the statement statistics. fail makes a query of the cycle return its error.
-func expectFactsCycle(t *testing.T, m sqlmock.Sqlmock, f serverFacts, first bool, fail map[string]error) {
+// expectFactsCycle expects a superuser's collection cycle on a server that reports f after the collector held prev
+// (zero before the first cycle). The first cycle also reads the slow queries and the statement statistics; the first
+// cycle and a change of the facts read the settings. fail makes a query of the cycle return its error.
+func expectFactsCycle(t *testing.T, m sqlmock.Sqlmock, prev, f serverFacts, fail map[string]error) {
 	t.Helper()
+	first := prev.version == 0
 	qs := []mockQuery{factsQuery(f)}
-	if first {
+	if prev != f {
 		qs = append(qs,
 			mockQuery{querySettingsMaxConnections(), dataVer140004SettingsMaxConnections},
 			mockQuery{querySettingsMaxLocksHeld(), dataVer140004SettingsMaxLocksHeld},
@@ -89,9 +91,11 @@ func TestCollector_ServerFactsFollowRoleChange(t *testing.T) {
 		seriesKey("db_confl_snapshot", "database", "postgres"),
 	}
 
+	var prev serverFacts
 	for i, facts := range []serverFacts{standbyFacts, primary, standbyFacts} {
-		expectFactsCycle(t, m, facts, i == 0, nil)
+		expectFactsCycle(t, m, prev, facts, nil)
 		require.NoError(t, collectCycle(t, c), "cycle %d", i)
+		prev = facts
 		mx := committedSeries(c)
 		for _, key := range conflicts {
 			if facts.inRecovery {
@@ -104,16 +108,18 @@ func TestCollector_ServerFactsFollowRoleChange(t *testing.T) {
 	require.NoError(t, m.ExpectationsWereMet())
 }
 
-// An in-place upgrade or a failover to a server of another version switches the version-specific query text in the
-// next cycle.
+// An in-place upgrade or a failover to a server of another version switches the version-specific query text and
+// reads the connection and lock settings again in the next cycle.
 func TestCollector_ServerFactsFollowVersionChange(t *testing.T) {
 	c, m := factsCollector(t)
 	pg16, pg17 := standbyFacts, standbyFacts
 	pg16.version, pg17.version = 160004, 170002
 
-	for i, facts := range []serverFacts{pg16, pg17} {
-		expectFactsCycle(t, m, facts, i == 0, nil)
+	var prev serverFacts
+	for i, facts := range []serverFacts{pg16, pg16, pg17} {
+		expectFactsCycle(t, m, prev, facts, nil)
 		require.NoError(t, collectCycle(t, c), "cycle %d", i)
+		prev = facts
 	}
 	require.NoError(t, m.ExpectationsWereMet())
 }
@@ -126,16 +132,16 @@ func TestCollector_ServerFactsReadFailure(t *testing.T) {
 	primary.inRecovery = false
 	factsQ := queryServerFacts()
 
-	expectFactsCycle(t, m, standbyFacts, true, nil)
+	expectFactsCycle(t, m, serverFacts{}, standbyFacts, nil)
 	require.NoError(t, collectCycle(t, c))
 
 	// The read fails on its own (the server was promoted meanwhile): the cycle goes on as a standby's.
-	expectFactsCycle(t, m, standbyFacts, false, map[string]error{factsQ: pgError("ERROR", "57014")})
+	expectFactsCycle(t, m, standbyFacts, standbyFacts, map[string]error{factsQ: pgError("ERROR", "57014")})
 	require.NoError(t, collectCycle(t, c))
 	assert.Contains(t, committedSeries(c), seriesKey("db_conflicts", "database", "postgres"))
 
 	// Read again in the next cycle, it reports the promotion.
-	expectFactsCycle(t, m, primary, false, nil)
+	expectFactsCycle(t, m, standbyFacts, primary, nil)
 	require.NoError(t, collectCycle(t, c))
 	assert.NotContains(t, committedSeries(c), seriesKey("db_conflicts", "database", "postgres"))
 
