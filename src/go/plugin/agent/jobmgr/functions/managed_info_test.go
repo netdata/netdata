@@ -394,6 +394,18 @@ func TestFunctionConfigRequestModes(t *testing.T) {
 			}}},
 			want: `depends on unknown parameter "statement"`,
 		},
+		"unset on not found without raw input": {
+			method: funcapi.FunctionConfig{ID: "events", RequiredParams: []funcapi.ParamConfig{{
+				ID: "plan", UnsetOnNotFound: true,
+			}}},
+			want: `selector "plan" UnsetOnNotFound requires RawRequest`,
+		},
+		"accepts unlisted without raw input": {
+			method: funcapi.FunctionConfig{ID: "events", RequiredParams: []funcapi.ParamConfig{{
+				ID: "plan", AcceptsUnlisted: true,
+			}}},
+			want: `selector "plan" AcceptsUnlisted requires RawRequest`,
+		},
 		"dynamic info with raw input": {
 			method: funcapi.FunctionConfig{
 				ID:          "events",

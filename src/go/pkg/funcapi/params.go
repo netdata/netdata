@@ -74,8 +74,10 @@ type ParamConfig struct {
 	DependsOn []string
 	// UnsetOnNotFound declares that the producer answers 404 when a value it received for this selector no longer
 	// exists, and returns its current selectors in successful data responses. The dashboard then unsets the value.
+	// RawRequest methods only: structured requests are validated against Options before Handle runs.
 	UnsetOnNotFound bool
-	// AcceptsUnlisted declares that the producer also accepts values the options do not list.
+	// AcceptsUnlisted declares that the producer also accepts values the options do not list. RawRequest methods
+	// only: structured requests are validated against Options before Handle runs.
 	AcceptsUnlisted bool
 }
 

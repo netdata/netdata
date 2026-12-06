@@ -387,6 +387,11 @@ func (mg *methodGeneration) responseResult(
 	if err := funcapi.ValidateParamDependencies(params); err != nil {
 		return functionErrorResult(500, "module returned invalid selector dependencies: %v", err)
 	}
+	if !method.RawRequest {
+		if err := rejectRawOnlySelectorFlags(params); err != nil {
+			return functionErrorResult(500, "module returned invalid selector flags: %v", err)
+		}
+	}
 	help := response.Help
 	if info && help == "" {
 		help = method.Help
@@ -543,6 +548,21 @@ func methodValueStrings(value any) []string {
 		return slices.DeleteFunc(slices.Clone(typed), func(value string) bool {
 			return value == ""
 		})
+	}
+	return nil
+}
+
+// rejectRawOnlySelectorFlags rejects the selector flags only raw request handlers can honor. A structured request is
+// validated against the selector options before Handle runs: an unlisted or no longer listed value is answered with
+// 400, never reaching Handle to be accepted or answered with 404.
+func rejectRawOnlySelectorFlags(params []funcapi.ParamConfig) error {
+	for _, param := range params {
+		switch {
+		case param.UnsetOnNotFound:
+			return fmt.Errorf("selector %q UnsetOnNotFound requires RawRequest", param.ID)
+		case param.AcceptsUnlisted:
+			return fmt.Errorf("selector %q AcceptsUnlisted requires RawRequest", param.ID)
+		}
 	}
 	return nil
 }

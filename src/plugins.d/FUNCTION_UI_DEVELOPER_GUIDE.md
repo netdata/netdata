@@ -981,6 +981,11 @@ responses reject a `depends_on` entry that names an unknown selector, the select
 selector ID (`funcapi.JobParamID`) is accepted even where the framework adds no job selector. A static declaration
 that fails this check fails Function registration.
 
+`UnsetOnNotFound` and `AcceptsUnlisted` require `RawRequest`. The framework validates a structured request against the
+selector options before `Handle` runs, so an unlisted value, or one no longer listed, gets 400 there and never reaches
+the handler. A structured method that declares either flag fails Function registration, or its response fails with
+500.
+
 ### Topology Focus Controls
 
 A `select` or `multiselect` may declare optional `focus` metadata. `role: "roots"` identifies a graph-root selector

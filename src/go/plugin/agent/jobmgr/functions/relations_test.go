@@ -16,22 +16,28 @@ import (
 func relationsTestParams() []funcapi.ParamConfig {
 	return []funcapi.ParamConfig{
 		{
-			ID:              "statement",
-			Name:            "Statement",
-			Options:         []funcapi.ParamOption{{ID: "s1", Name: "First"}},
-			DependsOn:       []string{funcapi.JobParamID},
-			UnsetOnNotFound: true,
-			AcceptsUnlisted: true,
+			ID:        "statement",
+			Name:      "Statement",
+			Options:   []funcapi.ParamOption{{ID: "s1", Name: "First"}},
+			DependsOn: []string{funcapi.JobParamID},
 		},
 		{
-			ID:              "plan",
-			Name:            "Plan",
-			Options:         []funcapi.ParamOption{{ID: "auto", Name: "Automatic"}},
-			DependsOn:       []string{"statement"},
-			UnsetOnNotFound: true,
-			AcceptsUnlisted: true,
+			ID:        "plan",
+			Name:      "Plan",
+			Options:   []funcapi.ParamOption{{ID: "auto", Name: "Automatic"}},
+			DependsOn: []string{"statement"},
 		},
 	}
+}
+
+// relationsTestRawParams adds the selector flags that only raw request handlers can declare.
+func relationsTestRawParams() []funcapi.ParamConfig {
+	params := relationsTestParams()
+	for i := range params {
+		params[i].UnsetOnNotFound = true
+		params[i].AcceptsUnlisted = true
+	}
+	return params
 }
 
 func relationsTestMethodParams(context.Context, string) ([]funcapi.ParamConfig, error) {
@@ -64,8 +70,8 @@ func relationsTestResponse() *funcapi.FunctionResponse {
 
 func TestFunctionSelectorRelationsAndRowLinks(t *testing.T) {
 	wantParams := map[string]map[string]any{
-		"statement": {"depends_on": []any{"__job"}, "unset_on_not_found": true, "accepts_unlisted": true},
-		"plan":      {"depends_on": []any{"statement"}, "unset_on_not_found": true, "accepts_unlisted": true},
+		"statement": {"depends_on": []any{"__job"}},
+		"plan":      {"depends_on": []any{"statement"}},
 	}
 	wantLinks := []any{map[string]any{
 		"name": "Query Plan", "help": "Show the plan of this statement", "function": "module:plan",
@@ -109,11 +115,55 @@ func TestFunctionSelectorRelationsAndRowLinks(t *testing.T) {
 	}
 }
 
+func TestFunctionRawRequestSelectorFlags(t *testing.T) {
+	wantParams := map[string]map[string]any{
+		"statement": {"depends_on": []any{"__job"}, "unset_on_not_found": true, "accepts_unlisted": true},
+		"plan":      {"depends_on": []any{"statement"}, "unset_on_not_found": true, "accepts_unlisted": true},
+	}
+	method := funcapi.FunctionConfig{
+		ID:             "events",
+		RawRequest:     true,
+		ManagedInfo:    true,
+		RequiredParams: relationsTestRawParams(),
+	}
+	h := newManagedInfoHarness(t, method, "single", func(_ context.Context, _ string, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+		if req.Info {
+			return &funcapi.FunctionResponse{}
+		}
+		return relationsTestResponse()
+	})
+
+	info := h.call(t, []string{"info"}, nil, 200)
+	assertFunctionInfoSchema(t, info, "info_response")
+	infoParams, _ := decodeRelations(t, info)
+	assert.Equal(t, wantParams, infoParams)
+
+	data := h.call(t, nil, nil, 200)
+	assertFunctionInfoSchema(t, data, "data_response")
+	dataParams, dataLinks := decodeRelations(t, data)
+	assert.Equal(t, wantParams, dataParams)
+	assert.NotNil(t, dataLinks)
+}
+
 func TestFunctionRejectsInvalidRelations(t *testing.T) {
 	for name, test := range map[string]struct {
+		params   func() []funcapi.ParamConfig
 		response func() *funcapi.FunctionResponse
 		want     string
 	}{
+		"selector flags from MethodParams of a structured method": {
+			params:   relationsTestRawParams,
+			response: relationsTestResponse,
+			want:     `invalid selector flags: selector \"statement\" UnsetOnNotFound requires RawRequest`,
+		},
+		"selector flag in a structured response": {
+			response: func() *funcapi.FunctionResponse {
+				resp := relationsTestResponse()
+				resp.RequiredParams = []funcapi.ParamConfig{{ID: "plan", AcceptsUnlisted: true}}
+				return resp
+			},
+			want: `invalid selector flags: selector \"plan\" AcceptsUnlisted requires RawRequest`,
+		},
 		"unknown dependency": {
 			response: func() *funcapi.FunctionResponse {
 				resp := relationsTestResponse()
@@ -132,11 +182,15 @@ func TestFunctionRejectsInvalidRelations(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
+			params := relationsTestParams
+			if test.params != nil {
+				params = test.params
+			}
 			method := funcapi.FunctionConfig{ID: "events", RequiredParams: relationsTestParams()}
 			h := newFunctionInfoHarness(t, method, "shared", func(collectorapi.RuntimeJob) funcapi.MethodHandler {
 				return &structuredInfoHandler{
 					t:      t,
-					params: relationsTestMethodParams,
+					params: func(context.Context, string) ([]funcapi.ParamConfig, error) { return params(), nil },
 					handle: func(context.Context, string, funcapi.ResolvedParams) *funcapi.FunctionResponse {
 						return test.response()
 					},
