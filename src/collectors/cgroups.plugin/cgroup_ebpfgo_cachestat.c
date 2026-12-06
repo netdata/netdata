@@ -133,7 +133,69 @@ static procfile *cgroup_ebpfgo_open_procfile_fd(const char *path)
  * cgroup_ebpfgo_cachestat_set_snapshot_ready() accordingly. */
 bool cgroup_ebpfgo_cachestat_refresh(void)
 {
-    return cgroup_ebpfgo_shared_memory_refresh();
+    bool ready = cgroup_ebpfgo_shared_memory_refresh();
+    if (ready && !(cgroup_ebpfgo_shared_memory_flags() & EBPFGO_SHM_FLAG_CACHESTAT))
+        cgroup_ebpfgo_cachestat_cleanup();
+
+    return ready;
+}
+
+// A charge follows the published PID interval across membership changes.
+typedef struct {
+    ebpfgo_cachestat_interval_t interval;
+    bool matched;
+} cachestat_charge_t;
+
+DEFINE_JUDYL_TYPED(CACHESTAT_CHARGES, cachestat_charge_t *);
+static CACHESTAT_CHARGES_JudyLSet charges_by_pid;
+
+static void free_charge(Word_t pid __maybe_unused, cachestat_charge_t *charge, void *data __maybe_unused)
+{
+    freez(charge);
+}
+
+void cgroup_ebpfgo_cachestat_cleanup(void)
+{
+    CACHESTAT_CHARGES_FREE(&charges_by_pid, free_charge, NULL);
+}
+
+static bool take_pid_interval(const struct ebpf_pid_stat *item)
+{
+    const struct ebpf_publish_cachestat *sample = &item->cachestat;
+    if (!sample->ct || (!sample->hit && !sample->miss && !sample->dirty))
+        return false;
+
+    cachestat_charge_t *charge = CACHESTAT_CHARGES_GET(&charges_by_pid, item->pid);
+    if (!charge) {
+        charge = callocz(1, sizeof(*charge));
+        if (unlikely(!CACHESTAT_CHARGES_SET(&charges_by_pid, item->pid, charge))) {
+            freez(charge);
+            return false;
+        }
+    }
+
+    charge->matched = true;
+    return ebpfgo_cachestat_take_interval(&charge->interval, sample);
+}
+
+static void prune_charges(void)
+{
+    Word_t pid = 0;
+    for (cachestat_charge_t *charge = CACHESTAT_CHARGES_FIRST(&charges_by_pid, &pid);
+         charge; charge = CACHESTAT_CHARGES_NEXT(&charges_by_pid, &pid)) {
+        if (charge->matched) {
+            charge->matched = false;
+            continue;
+        }
+
+        // Even while a PID is outside monitored groups, its published interval can return.
+        const struct ebpf_pid_stat *item = cgroup_ebpfgo_shared_memory_lookup((pid_t)pid);
+        if (item && ebpfgo_cachestat_same_interval(&charge->interval, &item->cachestat))
+            continue;
+
+        if (CACHESTAT_CHARGES_DEL(&charges_by_pid, pid))
+            freez(charge);
+    }
 }
 
 static void cgroup_ebpfgo_cachestat_sum_pids(struct cgroup *cg)
@@ -142,18 +204,12 @@ static void cgroup_ebpfgo_cachestat_sum_pids(struct cgroup *cg)
 
     for (size_t i = 0; i < cg->ebpf_pids_count; i++) {
         const struct ebpf_pid_stat *item = cgroup_ebpfgo_shared_memory_lookup(cg->ebpf_pids[i]);
-        if (!item)
+        if (!item || !take_pid_interval(item))
             continue;
 
-        const struct ebpf_publish_cachestat *sample = &item->cachestat;
-        if (sample->ct > interval.ct)
-            interval.ct = sample->ct;
-
-        if (sample->ct > cg->cachestat.ct) {
-            interval.hit += sample->hit;
-            interval.miss += sample->miss;
-            interval.dirty += sample->dirty;
-        }
+        interval.hit += item->cachestat.hit;
+        interval.miss += item->cachestat.miss;
+        interval.dirty += item->cachestat.dirty;
     }
 
     interval.ratio = ebpfgo_cachestat_hit_ratio(interval.hit, interval.miss);
@@ -214,6 +270,7 @@ void cgroup_ebpfgo_cachestat_update_locked(void)
 
         cgroup_ebpfgo_cachestat_sum_pids(cg);
     }
+    prune_charges();
 }
 
 void cgroup_ebpfgo_cachestat_update_charts(struct cgroup *cg)
