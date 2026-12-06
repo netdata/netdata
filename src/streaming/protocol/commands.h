@@ -34,7 +34,7 @@ bool stream_sender_send_rrdset_definition(BUFFER *wb, RRDSET *st);
 bool stream_sender_send_rrdset_definition_now(RRDSET *st);
 bool should_send_rrdset_matching(RRDSET *st, RRDSET_FLAGS flags);
 
-void stream_send_rrdset_metrics_v1(RRDSET_STREAM_BUFFER *rsb, RRDSET *st);
+void stream_send_rrdset_metrics_v1(RRDSET_STREAM_BUFFER *rsb, RRDSET *st, bool no_duration);
 void stream_send_rrddim_metrics_v2(RRDSET_STREAM_BUFFER *rsb, RRDDIM *rd, usec_t point_end_time_ut, NETDATA_DOUBLE n, SN_FLAGS flags);
 void stream_send_rrdset_metrics_finished(RRDSET_STREAM_BUFFER *rsb, RRDSET *st);
 
