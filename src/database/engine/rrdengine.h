@@ -307,9 +307,9 @@ enum rrdeng_opcode {
 };
 
 // WORKERS IDS:
-// RRDENG_MAX_OPCODE                     : reserved for the cleanup
-// RRDENG_MAX_OPCODE + opcode            : reserved for the callbacks of each opcode
-// RRDENG_MAX_OPCODE + RRDENG_MAX_OPCODE : reserved for the timer
+// RRDENG_OPCODE_MAX                     : "get opcode" (dequeuing a command); so NOOP can have no callback job
+// RRDENG_OPCODE_MAX + opcode            : the completion callback of each opcode that dispatches work
+// RRDENG_OPCODE_MAX + RRDENG_OPCODE_MAX : the timer
 #define RRDENG_TIMER_CB (RRDENG_OPCODE_MAX + RRDENG_OPCODE_MAX)
 #define RRDENG_OPCODES_WAITING             (RRDENG_TIMER_CB + 1)
 #define RRDENG_WORKS_DISPATCHED            (RRDENG_TIMER_CB + 2)
