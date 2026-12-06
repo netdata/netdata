@@ -406,6 +406,25 @@ In every pressure window, the host charts and per-CPU host counters matched the 
 
 With the normal CPU allotment restored and both rings empty, each pressure guest ran a fresh 32-child cohort on the existing app and cgroup charts and a second cohort on new charts. A separate trace verified that apps.plugin read each child twice in a completed scan and that the child completed its SHM calls, exited and reached deferred release. Every app and cgroup control counted 32 starts, 32 exits, 32 releases and 32 of each SHM syscall, with zero new loss. The earlier cgroup deficits remained visible at drain. [Process attribution and loss handling](README.md#process-activity-by-workload) · [SHM attribution](README.md#system-v-shared-memory-calls)
 
+#### What the Agent reports during process and SHM loss
+
+Two fresh Debian 13 amd64 guests on Linux 6.12.111 ran master `37ec6ca9f3` with the same four-lane churn workload and 0.5% plugin CPU budget. Each guest ran three ten-second windows, restoring the plugin's CPU allotment and draining both rings between windows. An independent reader sampled the per-CPU kernel loss counters and tailed the Agent log about every 100 ms. A second reader queried the Agent's chart inventory and raw metric values once per second.
+
+Both 200 children/s windows had zero kernel loss and zero scope-loss warnings. The table shows the four higher-rate windows. Warning delay runs from the first observed kernel activity loss to the first observed log warning for that job. “During” means the worker was still running. “After” means the worker had finished and the plugin's normal CPU allotment had been restored.
+
+| Run | Children/s | Process events lost | First process warning | SHM calls lost | First SHM warning |
+| --- | ---: | ---: | --- | ---: | --- |
+| 1, paced | 1,000 | 10,859 | 0.8 s, during | 13,968 | 5.7 s, after |
+| 1, unpaced | 2,144 | 23,671 | 2.5 s, during | 53,176 | 7.7 s, after |
+| 2, paced | 930 | 10,503 | 4.2 s, after | 11,637 | 2.8 s, during |
+| 2, unpaced | 2,166 | 48,979 | 7.6 s, after | 66,313 | 7.7 s, after |
+
+Neither job exposed a scoped loss metric or a loss-reporting Function. Both DynCfg jobs reported `running` at every check. In four of the eight cases with loss, the Agent received a new `success=1, failed=0` collection status after the kernel reader had confirmed loss and before CPU was restored. The raw sample timestamp records when the Agent received the dimension update. In three of the four unpaced cases the Agent served a success from before throttling throughout the burst. Generic collection-skip messages also appeared in both loss-free windows.
+
+The ordinary charts show how much work the collector counted. In run 1's unpaced burst, all ten scrapes returned the same host and cgroup `shmget` values and timestamps. By the last scrape the kernel had already recorded 46,840 lost SHM calls across the four syscalls. After drain the host chart showed all 21,442 calls to each syscall. The cgroup chart showed 8,148 per syscall, a combined shortfall of 53,176.
+
+For every window, adding the per-job warning increments through drain reproduced the kernel totals for both activity and app identity failures. Process activity includes lost deferred releases. Identity failures are separate and do not add to the missing cgroup events. Host charts counted all generated events, and each cgroup shortfall equalled that job's kernel activity loss. Short-lived children could exit before app classification even in the loss-free control. After drain, each guest ran 32 classified children in the existing scopes and 32 in fresh scopes. Host, app and cgroup charts counted all 32 starts, exits, deferred releases and calls to each SHM syscall in each cohort. No new loss appeared in either recovery cohort or the final four idle seconds. [Scoped warning implementation](workload/scoped_runtime.go) · [Process loss counters](internal/process/scope_reader.h)
+
 ## Swap ownership and OOM victim accounting under cgroup memory pressure
 
 Seven fresh Debian 13 amd64 guests on Linux 6.12.111 ran the Agent and plugins from master `2662e4f14e`. Each guest had eight vCPUs and a private 256 MiB swap device with zswap disabled. The Agent and apps plugin ran in all three modes. Tracing off disabled the Go eBPF plugin. Host-only enabled `swap` and `oomkill` together. Scoped also enabled `collect_pids` on both jobs. The jobs used one-second updates for this check. Both default to ten seconds.
