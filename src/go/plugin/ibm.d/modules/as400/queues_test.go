@@ -47,6 +47,9 @@ func TestParseActiveJobTargetsRejectsInvalidEntries(t *testing.T) {
 		name  string
 		entry string
 	}{
+		{"empty user", "*//MYAPP"},
+		{"empty job name", "*/APPMGR/"},
+		{"whitespace-only user", "*/   /MYAPP"},
 		{"wildcard user", "*/*/MYAPP"},
 		{"wildcard job name", "*/APPMGR/*"},
 		{"partial wildcard job name", "*/APPMGR/MY*"},

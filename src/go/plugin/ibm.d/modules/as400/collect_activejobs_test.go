@@ -6,6 +6,7 @@ package as400
 
 import (
 	"context"
+	"maps"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ibm.d/modules/as400/contexts"
@@ -113,6 +114,8 @@ func TestWildcardActiveJobChartUpdatesLabelsWithoutChangingID(t *testing.T) {
 			qualifiedName: "APPMGR/MYAPP",
 			jobNumber:     poll.number,
 			jobStatus:     poll.status,
+			subsystem:     "QBATCH",
+			jobType:       "BCH",
 		}
 		c.Collector.Collect(t.Context())
 
@@ -141,9 +144,15 @@ func TestWildcardActiveJobChartUpdatesLabelsWithoutChangingID(t *testing.T) {
 		for _, label := range chart.Labels {
 			labels[label.Key] = label.Value
 		}
-		if labels["job_number"] != poll.number || labels["job_status"] != poll.status {
-			t.Errorf("poll %d: labels = %v, want job_number=%s and job_status=%s",
-				i+1, labels, poll.number, poll.status)
+		want := map[string]string{
+			"job_name":   "APPMGR/MYAPP",
+			"job_number": poll.number,
+			"job_status": poll.status,
+			"subsystem":  "QBATCH",
+			"job_type":   "BCH",
+		}
+		if !maps.Equal(labels, want) {
+			t.Errorf("poll %d: labels = %v, want %v", i+1, labels, want)
 		}
 	}
 }
