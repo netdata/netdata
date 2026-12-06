@@ -10,7 +10,10 @@ int cgroup_update_every = 1;
 
 static struct ebpf_pid_stat row = {
     .pid = 42,
-    .socket = {.bytes_sent = 1048576, .bytes_received = 8192, .socket_update_every_s = 6}
+    .socket = {
+        .bytes_sent = 1048576, .bytes_received = 8192,
+        .call_tcp_v4_connection = 60, .socket_update_every_s = 6,
+    }
 };
 static usec_t snapshot_age;
 
@@ -24,12 +27,19 @@ usec_t cgroup_ebpfgo_shared_memory_age_usec(void)
     return snapshot_age;
 }
 
-static int check_bandwidth(usec_t age, bool active)
+static int check_socket_interval(usec_t age, bool active)
 {
     snapshot_age = age;
     cgroup_ebpfgo_socket_update_locked();
     uint64_t sent = active ? row.socket.bytes_sent : 0;
     uint64_t received = active ? row.socket.bytes_received : 0;
+    uint64_t connects = active ? row.socket.call_tcp_v4_connection : 0;
+    if (group.net.call_tcp_v4_connection != connects) {
+        fprintf(stderr, "socket snapshot age %" PRIu64 " usec: IPv4 connects %" PRIu64 ", expected %" PRIu64 "\n",
+                age, group.net.call_tcp_v4_connection, connects);
+        return 1;
+    }
+
     if (group.net.bytes_sent == sent && group.net.bytes_received == received)
         return 0;
 
@@ -43,23 +53,23 @@ int main(void)
 {
     int failures = 0;
     for (unsigned int poll = 0; poll < 12; ++poll)
-        failures += check_bandwidth(poll * USEC_PER_SEC, poll < 6);
+        failures += check_socket_interval(poll * USEC_PER_SEC, poll < 6);
 
     // A fresh publication may carry exactly the same traffic as its predecessor.
-    failures += check_bandwidth(0, true);
-    failures += check_bandwidth(6 * USEC_PER_SEC - 1, true);
-    failures += check_bandwidth(6 * USEC_PER_SEC, false);
+    failures += check_socket_interval(0, true);
+    failures += check_socket_interval(6 * USEC_PER_SEC - 1, true);
+    failures += check_socket_interval(6 * USEC_PER_SEC, false);
 
     // Joining after expiry cannot restart the publication's interval.
     group.ebpf_pids_count = 0;
-    failures += check_bandwidth(7 * USEC_PER_SEC, false);
+    failures += check_socket_interval(7 * USEC_PER_SEC, false);
     group.ebpf_pids_count = 1;
-    failures += check_bandwidth(8 * USEC_PER_SEC, false);
+    failures += check_socket_interval(8 * USEC_PER_SEC, false);
 
     // A missing producer interval uses the existing chart cadence fallback.
     row.socket.socket_update_every_s = 0;
     cgroup_update_every = 2;
-    failures += check_bandwidth(2 * USEC_PER_SEC - 1, true);
-    failures += check_bandwidth(2 * USEC_PER_SEC, false);
+    failures += check_socket_interval(2 * USEC_PER_SEC - 1, true);
+    failures += check_socket_interval(2 * USEC_PER_SEC, false);
     return failures ? 1 : 0;
 }
