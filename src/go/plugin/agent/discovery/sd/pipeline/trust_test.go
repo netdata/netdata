@@ -187,7 +187,7 @@ func newTrustTestPipeline(t *testing.T, pipelineID, option, configTemplate strin
 		"services:\n  - id: module\n    match: '{{ true }}'\n    config_template: '"+configTemplate+"'\n"), &config)
 	require.NoError(t, err)
 	config.PipelineID = pipelineID
-	p, err := New(config, func(DiscovererPayload, string) ([]model.Discoverer, error) {
+	p, err := New(config, func(DiscovererPayload, model.PipelineInfo) ([]model.Discoverer, error) {
 		return []model.Discoverer{newMockDiscoverer("", newMockTargetGroup("unused"))}, nil
 	})
 	require.NoError(t, err)
