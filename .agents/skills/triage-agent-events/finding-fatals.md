@@ -75,12 +75,17 @@ under pressure) and `AE_HOST_MEMORY_NETDATA` (how much
 netdata was using).
 
 Plenty of free memory and a small netdata RSS mean a limit, not
-RAM, refused the allocation. Agents that have the
-`Memory limits:` line in `AE_FATAL_MESSAGE` say which:
+RAM, refused the allocation. On agents that have it, the
+`Memory limits:` line in `AE_FATAL_MESSAGE` can help identify
+commit or process limits:
 `overcommit=2` with `commit=` near its limit is strict
-overcommit; a finite `RLIMIT_AS` near `VmSize` (or
-`RLIMIT_DATA` near `VmData`) is a process limit. The values are
-read after the failure, so treat them as a snapshot.
+overcommit (Linux only; other platforms print
+`overcommit=? commit=?/?`); a finite `RLIMIT_AS` near `VmSize`
+(or `RLIMIT_DATA` near `VmData`) is a process limit. The values
+are read after the failure, so treat them as a snapshot.
+Linux can also refuse a mapping at `vm.max_map_count`, shown on
+the separate `O/S mmap limit` line. Its count covers only
+Netdata's own mmap calls, so a low count does not rule it out.
 
 Most useful slicers:
 - `AE_AGENT_DB_MODE` -- dbengine memory mode.
