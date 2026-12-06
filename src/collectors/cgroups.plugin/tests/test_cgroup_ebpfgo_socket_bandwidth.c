@@ -34,6 +34,10 @@ static struct {
             .call_close = 2,
             .call_tcp_v4_connection = 60,
             .call_tcp_v6_connection = 37,
+            .call_tcp_sent = 11,
+            .call_tcp_received = 23,
+            .call_udp_sent = 31,
+            .call_udp_received = 47,
             .socket_update_every_s = 6,
         }
     }
@@ -79,6 +83,10 @@ static int check_socket_interval(usec_t age, usec_t delay, bool active)
         { "bytes received", group.net.bytes_received, s->bytes_received },
         { "retransmit", group.net.retransmit, s->retransmit },
         { "TCP close", group.net.call_close, s->call_close },
+        { "TCP send", group.net.call_tcp_sent, s->call_tcp_sent },
+        { "TCP receive", group.net.call_tcp_received, s->call_tcp_received },
+        { "UDP send", group.net.call_udp_sent, s->call_udp_sent },
+        { "UDP receive", group.net.call_udp_received, s->call_udp_received },
         { "IPv6 connects", group.net.call_tcp_v6_connection, s->call_tcp_v6_connection },
         { "IPv4 connects", group.net.call_tcp_v4_connection, s->call_tcp_v4_connection },
     };
