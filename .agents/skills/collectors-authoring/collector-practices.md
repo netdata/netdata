@@ -189,7 +189,10 @@ schema checks). Go test shape (table-driven, `map[string]struct{}`) is the root 
   force persistent connections onto a stateless or short-lived transport contract.
 - Reuse what is stable between iterations (schema, capabilities, parsed profile selections, instrument handles) only
   when staleness is safe. Cache scope and its evidence are design decisions, not a default; for values that authorize a
-  dangerous operation, `.agents/skills/collectors-go-design/mutating-collectors.md` §5 owns the rule.
+  dangerous operation, `.agents/skills/collectors-go-design/mutating-collectors.md` §5 owns the rule. A pooled client
+  such as `database/sql` reconnects on its own, so facts about the server behind an address (version, role privileges,
+  primary or standby) can change within a job after a failover, promotion or in-place upgrade;
+  `src/go/plugin/go.d/collector/postgres/server_info.go` re-reads them every cycle in one query.
 - Bound its work per call: a per-request timeout, honored context cancellation, and bounded fan-out. The scheduling
   interval is not a completion guarantee; if the collector promises a whole-cycle deadline, that promise is an
   explicit design decision with its own test.
