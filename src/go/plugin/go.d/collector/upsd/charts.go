@@ -329,7 +329,7 @@ var (
 	}
 )
 
-func (c *Collector) addUPSCharts(ups upsUnit) {
+func (c *Collector) addUPSCharts(ups upsUnit, initial bool) {
 	charts := upsChartsTmpl.Copy()
 
 	var removed []string
@@ -362,9 +362,12 @@ func (c *Collector) addUPSCharts(ups upsUnit) {
 		}
 	}
 
-	c.Debugf("UPS '%s' no metrics: %v", ups.name, removed)
+	if initial {
+		c.Debugf("UPS '%s' no metrics: %v", ups.name, removed)
+	}
 
 	name := cleanUpsName(ups.name)
+	chartsToAdd := make(collectorapi.Charts, 0, len(*charts))
 
 	for _, chart := range *charts {
 		chart.ID = fmt.Sprintf(chart.ID, name)
@@ -379,9 +382,16 @@ func (c *Collector) addUPSCharts(ups upsUnit) {
 		for _, dim := range chart.Dims {
 			dim.ID = fmt.Sprintf(dim.ID, ups.name)
 		}
+		if !initial && c.Charts().Get(chart.ID) != nil {
+			continue
+		}
+		chartsToAdd = append(chartsToAdd, chart)
 	}
 
-	if err := c.Charts().Add(*charts...); err != nil {
+	if len(chartsToAdd) == 0 {
+		return
+	}
+	if err := c.Charts().Add(chartsToAdd...); err != nil {
 		c.Warning(err)
 	}
 }

@@ -59,10 +59,11 @@ func (c *Collector) collectUPSUnits(mx map[string]int64, upsUnits []upsUnit) {
 		seen[ups.name] = true
 		c.Debugf("collecting metrics UPS '%s'", ups.name)
 
-		if !c.upsUnits[ups.name] {
+		initial := !c.upsUnits[ups.name]
+		if initial {
 			c.upsUnits[ups.name] = true
-			c.addUPSCharts(ups)
 		}
+		c.addUPSCharts(ups, initial)
 
 		writeVar(mx, ups, varBatteryCharge)
 		writeVar(mx, ups, varBatteryRuntime)
