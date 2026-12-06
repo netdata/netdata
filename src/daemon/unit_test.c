@@ -3637,16 +3637,32 @@ int test_sqlite(void) {
         fprintf(stderr,"Failed to test SQLite: prepare of now_usec() failed\n");
         return 1;
     }
-    usec_t before = now_realtime_usec();
-    rc = sqlite3_step(res);
-    usec_t after = now_realtime_usec();
-    bool is_integer = (rc == SQLITE_ROW && sqlite3_column_type(res, 0) == SQLITE_INTEGER);
-    int64_t usec = is_integer ? sqlite3_column_int64(res, 0) : 0;
+    // realtime is not monotonic: a clock step during an attempt can put a correct value outside
+    // [before, after], so retry; a wrong clock or unit misses on every attempt
+    bool in_bounds = false;
+    usec_t before = 0, after = 0;
+    int64_t usec = 0;
+    for (int attempt = 0; attempt < 3 && !in_bounds; attempt++) {
+        if (attempt && sqlite3_reset(res) != SQLITE_OK) {
+            fprintf(stderr,"Failed to test SQLite: reset of now_usec() failed\n");
+            sqlite3_finalize(res);
+            return 1;
+        }
+        before = now_realtime_usec();
+        rc = sqlite3_step(res);
+        after = now_realtime_usec();
+        if (rc != SQLITE_ROW || sqlite3_column_type(res, 0) != SQLITE_INTEGER) {
+            fprintf(stderr,"Failed to test SQLite: now_usec() returned rc %d, not an integer row\n", rc);
+            sqlite3_finalize(res);
+            return 1;
+        }
+        usec = sqlite3_column_int64(res, 0);
+        in_bounds = (before <= after && (int64_t)before <= usec && usec <= (int64_t)after);
+    }
     sqlite3_finalize(res);
-    // realtime is not monotonic: a clock step can leave after below before
-    int64_t lo = (int64_t)MIN(before, after), hi = (int64_t)MAX(before, after);
-    if (!is_integer || usec < lo || usec > hi) {
-        fprintf(stderr,"Failed to test SQLite: now_usec() returned rc %d, integer %d, value %" PRId64 "\n", rc, is_integer, usec);
+    if (!in_bounds) {
+        fprintf(stderr,"Failed to test SQLite: now_usec() returned %" PRId64 ", outside [%" PRIu64 ", %" PRIu64 "]\n",
+                usec, (uint64_t)before, (uint64_t)after);
         return 1;
     }
 
