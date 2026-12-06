@@ -96,6 +96,37 @@ bursts, and a workload that repeats in step with the interval can keep the estim
 
 </details>
 
+<details><summary>Netdata's own statements</summary>
+
+Every statement Netdata sends starts with the comment `/* netdata */`, which shows in `pg_stat_activity`, the
+server log and the statement texts the statistics extensions record. The one exception is the check that
+`target_session_attrs` in the DSN makes on each new connection, which the driver sends without it. The comment
+tells Netdata's statements apart from those of applications that share the monitoring role:
+
+- They get no per-statement charts and no Plan History plans. Query Plan opens on one of them only when no
+  other statement can show a plan.
+- Top Queries lists them, and the server-wide query charts count them.
+
+The collector reads the texts when it selects the statements with their own charts. When the read fails, for
+example because a text holds a character the DSN database's encoding lacks, it warns and keeps the last list
+it read; until one read succeeds, Netdata's statements can take chart slots.
+
+A statistics entry keeps the text of its first run, so entries recorded by an earlier Netdata version lack the
+comment and count as an application's until they are evicted or reset. With `pg_stat_statements` 1.7 or later
+(PostgreSQL 12 and later), to clear the monitoring role's entries, and with them those of applications that
+use the role, run this in the database where `pg_stat_statements` is installed, as a superuser or a role
+granted `EXECUTE` on the function, replacing `netdata` with the monitoring role:
+
+```sql
+SELECT pg_stat_statements_reset('netdata'::regrole);
+```
+
+A database upgraded to PostgreSQL 12 or later can keep an older extension version, which
+`ALTER EXTENSION pg_stat_statements UPDATE` updates. Earlier extension versions can only reset every entry.
+`pg_stat_monitor` entries age out with its buckets.
+
+</details>
+
 
 This collector is supported on all platforms.
 
@@ -108,7 +139,7 @@ This collector supports collecting metrics from multiple instances of this integ
 | `USAGE` on the schema of `pg_stat_statements` or `pg_stat_monitor`, and `SELECT` on its view | Query statistics and the Functions, when the extension sits in a schema the role cannot use. |
 | `USAGE` on the schemas and `SELECT` on the tables a statement reads | Estimated plans in Query Plan and Plan History. |
 | `EXECUTE` on `pg_catalog.aurora_stat_plans` | Recorded plans on Aurora PostgreSQL. |
-| Superuser, or `EXECUTE` on `pg_catalog.pg_ls_dir(text)` | Files per replication slot. |
+| Superuser, or `EXECUTE` on `pg_catalog.pg_ls_dir(text)` on PostgreSQL 11 and later | Files per replication slot. |
 | Superuser | WAL file counts. Query Plan refuses `plan_all_statements` for a superuser, so prefer a dedicated role without it. |
 
 The collector needs no write privileges.
@@ -180,9 +211,9 @@ selection considers. On the server:
 | Metrics queries | Every update interval | Statistics views and size functions for the server, every database, and the selected tables and indexes. |
 | Table and index selection | At startup and about every five minutes, while a limit is set | Statistics of every accessible table and the size of every accessible index. |
 | Bloat and null-column checks | Every five minutes | Estimates for the selected tables and indexes. |
-| Query statistics | About every 10 seconds | One scan of `pg_stat_statements` without query text. The scan holds the extension's shared lock, so a statement that needs a new entry waits. |
+| Query statistics | About every 10 seconds | One scan of `pg_stat_statements` without query text. The scan holds the extension's shared lock, so a statement that needs a new entry waits. About every five minutes, while `max_statements` is above 0, one more scan reads the query texts on the server to find Netdata's own statements. |
 | Plan history | Every five minutes, when `functions.query_plan.history` is on | Reads the statement statistics view and estimates a plan for each charted statement without a recorded plan. |
-| Functions | On request | One query per request. Query Plan also reads every plan the server recorded for the selected statement (with `pg_stat_monitor`, one plan text of up to 1023 bytes per set of literal values) and plans the statement. |
+| Functions | On request | One statistics query per request; Running Queries reads the server version first. Query Plan also reads every plan the server recorded for the selected statement (with `pg_stat_monitor`, one plan text of up to 1023 bytes per set of literal values) and plans the statement. |
 
 Lower `max_db_tables`, `max_db_indexes` or `max_statements` to reduce the cost. Setting a table or index limit
 to 0 removes the selection scan but collects every object, which costs more on large databases.
@@ -347,8 +378,8 @@ five minutes. A selected index stays until another is more than twice as large.
 ##### max_statements
 
 The collector charts the statements that spent the most execution and planning time, chosen again about
-every five minutes. Unlike the table and index limits, 0 does not mean unlimited. Plan History records
-the plans of these statements.
+every five minutes. Netdata's own statements, which start with `/* netdata */`, take no slot. Unlike the
+table and index limits, 0 does not mean unlimited. Plan History records the plans of these statements.
 
 
 <a id="option-functions-functions-top-queries-disabled"></a>
@@ -1212,7 +1243,7 @@ is too broad.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the PostgreSQL collection job. | no | First available job |  |
-| Statement | select | The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its share of the listed statements' time, mean time, database, user and text, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements when another has one. | yes |  |  |
+| Statement | select | The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its share of the listed statements' time, mean time, database, user and text, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, which start with `/* netdata */`, when another has one. | yes |  |  |
 | Plan | select | `auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit` choices. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan History events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each sums every plan ID of its shape that the server keeps and is labeled with its share of the statement's time, mean time, calls, the tables and indexes it reads, and the number of server plan IDs it groups when more than one. | yes | auto | Automatic: the recorded plan with the most time, else the estimated generic plan (default), Estimated generic plan |
 
 #### Returns
@@ -1698,6 +1729,20 @@ PostgreSQL encountered invalid bytes (SQLSTATE 22021) or a character it could no
 **Fix**
 
 Check `SHOW server_encoding` in the listing and source databases. For invalid bytes, check that the application sends text in its declared `client_encoding`. For a conversion failure, check that the listing database encoding can represent the recorded character. After correcting the cause, retry when the offending entry is gone or readable.
+
+#### reading the texts of Netdata's own statements, ranking with the last list, if any: `error`
+
+**When**
+
+The collector logs this warning, at most every five minutes, while it selects the statements with their own charts.
+
+**Cause**
+
+PostgreSQL could not return the statement texts in the DSN database, most often because a visible statement holds invalid bytes (SQLSTATE 22021) or a character the DSN database's encoding cannot represent (SQLSTATE 22P05). Until one read succeeds, Netdata's own statements can take per-statement chart slots.
+
+**Fix**
+
+Check `SHOW server_encoding` in the DSN database and in the database that recorded the statement, as for the Query Plan character encoding error. The next selection, about five minutes later, reads the texts again.
 
 #### No recorded plan for this statement: pg_stat_monitor records plans only for SELECT statements that run while pg_stat_monitor.pgsm_enable_query_plan is on (off by default).
 
