@@ -588,6 +588,74 @@ func TestConsumerMoveResetsCollecting(t *testing.T) {
 	assert.False(t, leases[0].Collecting)
 }
 
+// A unit's jobs can write different nodes. The unit reports one of its jobs,
+// the last one set: when that job leaves the unit, the renewal reports a
+// remaining job, with its label and node; when another job leaves, it keeps
+// reporting the same job. The unit keeps its answer and collecting state.
+func TestConsumerRenewsRemainingJobNode(t *testing.T) {
+	jobUnit := func(job string, node byte) Unit {
+		return Unit{ID: "manual:database", Group: "dc1", Module: "mysql", Job: job, NodeID: [16]byte{node}}
+	}
+	tests := map[string]struct {
+		leave func(c *Consumer)
+		left  string
+		want  Unit
+	}{
+		"the reported job is removed": {
+			leave: func(c *Consumer) { c.Remove("b") },
+			left:  "b",
+			want:  jobUnit("a", 1),
+		},
+		"the reported job moves to another unit": {
+			leave: func(c *Consumer) { c.Set("b", testUnit("manual:other")) },
+			left:  "b",
+			want:  jobUnit("a", 1),
+		},
+		"another job is removed": {
+			leave: func(c *Consumer) { c.Remove("c") },
+			left:  "c",
+			want:  jobUnit("b", 2),
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			e := newTestEndpoint(t, NewMemoryProvider())
+			e.start()
+			clock := newFakeClock()
+			e.provider.SetClock(clock.Now)
+			c, changes := newTestConsumer(t, e, clock)
+
+			c.Set("c", jobUnit("c", 3))
+			c.Set("a", jobUnit("a", 1))
+			c.Set("b", jobUnit("b", 2))
+			c.SetCollecting("a", true)
+			c.cycle(context.Background())
+			changes.take()
+
+			test.leave(c)
+			c.cycle(context.Background())
+
+			remaining := slices.DeleteFunc(changes.take(), func(change string) bool { return strings.HasPrefix(change, test.left+" ") })
+			assert.Empty(t, remaining, "the remaining jobs' answer changed")
+			var got []Lease
+			for _, lease := range e.provider.Leases() {
+				if lease.Unit.ID == "manual:database" {
+					got = append(got, lease)
+				}
+			}
+			assert.Equal(t, []Lease{{
+				ConsumerID:   c.ID(),
+				ConsumerName: "go.d",
+				Unit:         test.want,
+				Group:        "dc1",
+				Collecting:   true,
+				Expires:      clock.Now().Add(DefaultLease),
+			}}, got)
+			assert.Equal(t, Decision{Collect: true, Answer: StatusOwned}, decision(t, c, "a"))
+		})
+	}
+}
+
 // A provider with another token, for example one left from a previous Agent
 // run, rejects the handshake. The consumer must reconnect once the right
 // provider listens.
