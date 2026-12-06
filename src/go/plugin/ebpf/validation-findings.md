@@ -499,6 +499,34 @@ A separate saturation trial filled the counter and signal indexes with synthetic
 
 Linux counts tracing callbacks skipped by its recursion guard. The VFS warning includes those skips. A skipped final signal callback can keep an exited image in the map until the kernel reuses the tracked signal address or the collector detaches. The kernel counter identifies a missed invocation but does not give the process identity. [Linux tracing trampoline](https://github.com/gregkh/linux/blob/v6.12.111/kernel/bpf/trampoline.c#L839-L850) · [Native diagnostics](internal/vfs/reader_libbpf.c)
 
+#### VFS poll cost with live processes and cgroups
+
+The Debian comparison used the [last build before retention](https://github.com/netdata/netdata/commit/617d932e092880c0d46d25098d5b083d8b2ee82d) and the [retention PR head](https://github.com/netdata/netdata/commit/1a119a75c8007d06d0dbf65fecc528bf5760e77b). Each revision and workload started in a fresh Debian 13 guest on Linux 6.12.111 with eight vCPUs and 4 GiB of RAM. Only one guest ran at a time. The Agent, apps.plugin, kernel and one-second scoped VFS configuration were the same across builds.
+
+The process workload put sleeping workers in one cgroup. The cgroup workload used one process to read once in each new cgroup, then moved it back and kept the empty directories. The combined workload put one sleeping worker in each new cgroup. Each seeded read populated a real kernel map entry. At each level the fixture checked the live identities before and after the idle window. It also checked that every target cgroup had published its seed read before timing started.
+
+A six-second warmup was too short with the default cgroup network-interface helper. During the pre-fix 1,024-cgroup pilot, the process-image map grew from 7,026 entries to its 16,384 limit while the workers were idle. For the steady measurements the networkless guest used a no-op interface lookup, kept the real cgroup publisher, and waited for the exact cgroup IDs and seed counts in two fresh chart samples at least two seconds apart. The fixture also checked image-map occupancy before timing. The measured windows therefore start after discovery. [Cgroup discovery and helper](../../../collectors/cgroups.plugin/cgroup-discovery.c)
+
+Idle CPU is the eBPF plugin's total process CPU time divided by the 32-second idle window, expressed as a percentage of one vCPU. Poll duration is wall time inside VFS `Collector.Collect`, including time waiting for the scope lock. It excludes the framework work that follows collection. The matched diagnostic builds recorded durations and classification generations. The p95 is the nearest-rank 95th percentile of polls that started and finished inside the window. Chart queries and the test burst ran outside the window.
+
+Each cell gives **before / after retention**. Population is the number of added live workers, cgroups, or both. Each zero row is the control from that pair of guests.
+
+| Population varied | Added | Idle CPU (% of one vCPU) | Poll p95 (ms) | Poll max (ms) |
+| --- | ---: | ---: | ---: | ---: |
+| Processes | 0 | 4.49 / 3.84 | 0.94 / 0.95 | 1.04 / 1.03 |
+| Processes | 128 | 4.07 / 4.37 | 0.33 / 0.98 | 1.16 / 1.25 |
+| Processes | 1,024 | 4.63 / 4.35 | 0.66 / 1.11 | 0.74 / 1.93 |
+| Cgroups | 0 | 3.56 / 3.56 | 0.46 / 0.87 | 0.86 / 1.63 |
+| Cgroups | 128 | 4.37 / 4.40 | 2.64 / 3.78 | 5.60 / 3.89 |
+| Cgroups | 1,024 | 10.00 / 10.87 | 16.93 / 16.43 | 18.49 / 23.62 |
+| Processes and cgroups | 0 | 4.56 / 3.92 | 0.90 / 0.98 | 2.19 / 1.74 |
+| Processes and cgroups | 128 | 4.38 / 4.61 | 3.09 / 4.03 | 4.09 / 4.64 |
+| Processes and cgroups | 1,024 | 10.26 / 10.42 | 16.04 / 19.87 | 18.50 / 20.79 |
+
+All 576 timed polls finished within the one-second collection interval. From the start of each idle window through the following burst's chart readback, VFS applied all 599 published app classifications. The job reported zero missed cgroup updates in the idle and burst checks. In all 18 bursts the control worker, its dedicated kernel CPU, both scoped map entries, and both charts agreed on 256 reads, 256 writes, 64 read errors, 128 write errors and 1,984 returned bytes in each direction.
+
+Cgroup count had the larger effect on poll duration in both builds. With 1,024 workers in one cgroup, the post-fix p95 was 1.11 ms. With 1,024 workers in 1,024 cgroups it was 19.87 ms. The combined run held 1,027 cgroup keys in both builds. The pre-fix image map held 4,115–4,130 entries, including earlier process generations and discovery helpers. The post-fix map held 1,031 at both idle censuses. These measurements cover up to 1,024 live workers and cgroups. One timed window per build and level does not establish a small CPU difference across deployments.
+
 #### Attribution limits
 
 A late first classification starts at the opening verified proc read. Work completed before that proof can reach the cgroup alone. An existing app can settle the final count of a worker that disappears between polls when the image’s latest completion precedes the scan fence. A torn counter read can postpone a delta until the next sample. If a change of owner straddles an unreadable boundary, the collector drops the ambiguous interval. The installed lifecycle tests use app charts with an established baseline. An incremental chart first observed after its only burst can show no stored rate. [Attribution logic](workload/vfs_maps.go) · [Regression tests](workload/vfs_maps_test.go)
