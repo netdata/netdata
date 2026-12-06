@@ -99,7 +99,9 @@ Prerequisites (one h5 per entry, or "No additional configuration is required."),
   the implementation verbatim; they are drift checks, not prose. go.d collectors enforce this with
   `collecttest.AssertMetadataDocumentsFunctions` (`src/go/plugin/go.d/pkg/collecttest/functions.go`): it compares ids,
   parameters and the columns of a live table response; a per-job collector documents the framework's `__job` Instance
-  selector, a single-instance one must not.
+  selector, a single-instance one must not. When the columns depend on the server version or view, one live response
+  cannot be the reference: pass the full static column definitions to `collecttest.CheckMetadataFunctionsMatch`, keyed
+  by the header the page documents (`src/go/plugin/go.d/collector/postgres/pgfunc/metadata_test.go`).
 - The list `description` and each entry's `description` say what the operator gets and when to use it, one
   paragraph each, operator voice. `returns.description` says what one row is.
 - `require_cloud`, `performance`, `security`, and `availability` state what the implementation does (a Function that
