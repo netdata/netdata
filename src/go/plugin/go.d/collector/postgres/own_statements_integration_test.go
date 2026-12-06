@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 	"github.com/stretchr/testify/assert"
@@ -153,6 +154,66 @@ WHERE userid = (SELECT oid FROM pg_roles WHERE rolname = $1) AND query = 'SELECT
 		}
 	}
 	assert.Contains(t, displayed, " · "+o.login+" · SELECT pg_sleep($1)", "Query Plan's automatic choice")
+}
+
+// When the statement texts cannot be read, the ranking still gives statements their own charts. pg_stat_statements
+// converts every text to the encoding of the reading database, so in a LATIN1 DSN database a statement recorded in a
+// UTF8 database with a character LATIN1 lacks fails the read of the texts.
+func TestOwnStatementsUnreadableTextsPostgreSQL(t *testing.T) {
+	cluster := openQueryPlanTestCluster(t, testDSNEnv)
+	ctx := context.Background()
+	admin := cluster.admin
+	var encoding string
+	require.NoError(t, admin.QueryRowContext(ctx, `SELECT pg_catalog.pg_encoding_to_char(encoding)
+FROM pg_catalog.pg_database WHERE datname = pg_catalog.current_database()`).Scan(&encoding))
+	if encoding != "UTF8" {
+		t.Skip("needs a UTF8 DSN database")
+	}
+	name := "netdata_latin1_" + strings.ToLower(rand.Text())
+	_, err := admin.ExecContext(ctx, "CREATE DATABASE "+pgx.Identifier{name}.Sanitize()+
+		" ENCODING 'LATIN1' LC_COLLATE 'C' LC_CTYPE 'C' TEMPLATE template0")
+	require.NoError(t, err)
+	t.Cleanup(func() { dropTestDatabase(context.Background(), t, admin, name) })
+	latin1 := openTestDB(t, cluster.dsn, name)
+	_, err = latin1.ExecContext(ctx, "CREATE EXTENSION pg_stat_statements")
+	require.NoError(t, err)
+	_, err = admin.ExecContext(ctx, `SELECT 1 AS "日本"`)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		_, err := admin.ExecContext(context.Background(), `SELECT pg_stat_statements_reset(userid, dbid, queryid)
+FROM pg_stat_statements WHERE query LIKE '%日本%'`)
+		assert.NoError(t, err)
+	})
+	_, err = latin1.ExecContext(ctx, "SELECT count(*) FROM pg_stat_statements")
+	require.Error(t, err, "reading the texts in the LATIN1 database")
+
+	login, password := "netdata_own_"+strings.ToLower(rand.Text()), rand.Text()
+	loginIdent := cluster.createLogin(t, login, password)
+	_, err = admin.ExecContext(ctx, "GRANT pg_monitor TO "+loginIdent)
+	require.NoError(t, err)
+	loginDSN := testRoleDSN(t, cluster.dsn, name, login, password)
+	app := openTestDB(t, loginDSN, "")
+
+	c := New()
+	c.DSN, c.UpdateEvery, c.MaxStatements = loginDSN, 1, 1000
+	now := time.Now()
+	c.now = func() time.Time { return now }
+	require.NoError(t, c.Init(ctx))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	require.NoError(t, c.Check(ctx))
+	require.NoError(t, collectCycle(t, c)) // the baseline snapshot
+
+	_, err = app.ExecContext(ctx, "SELECT pg_sleep(0.05)")
+	require.NoError(t, err)
+	now = now.Add(10 * time.Second)
+	require.NoError(t, collectCycle(t, c)) // the ranking snapshot
+
+	var appKey statementKey
+	require.NoError(t, admin.QueryRowContext(ctx, `
+SELECT userid, dbid, queryid FROM pg_stat_statements
+WHERE userid = (SELECT oid FROM pg_roles WHERE rolname = $1) AND query = 'SELECT pg_sleep($1)'`, login).
+		Scan(&appKey.userid, &appKey.dbid, &appKey.queryid))
+	assert.Contains(t, c.stmts.selected, appKey, "the application's statement has its own charts")
 }
 
 // automaticQueryPlan requests Query Plan without a statement, so it shows its automatic choice.

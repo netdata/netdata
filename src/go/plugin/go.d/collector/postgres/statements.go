@@ -70,7 +70,8 @@ type statementStats struct {
 
 	scores    map[statementKey]float64 // milliseconds spent since scoredAt
 	scoredAt  time.Time
-	rankedAt  time.Time // zero until the first ranking
+	rankedAt  time.Time             // zero until the first ranking
+	own       map[statementKey]bool // Netdata's own statements, as last read
 	selected  map[statementKey]*selectedStatement
 	serverOn  bool // the server measure set is written
 	server    [serverStatementFieldCount]float64
@@ -279,12 +280,14 @@ func (c *Collector) readStatements(now time.Time, interval time.Duration) error 
 	}
 
 	if ranking && (s.rankedAt.IsZero() || now.Sub(s.rankedAt) >= statementRankEvery) {
-		// Without the texts the ranking waits for the next snapshot; the selected statements stay.
+		// A text the DSN database's encoding cannot hold fails every read: the ranking keeps the last list, as
+		// Netdata's own statements rarely change.
 		if own, err := c.readOwnStatements(src); err != nil {
-			c.warnStatements("reading the texts of Netdata's own statements", err)
+			c.warnStatements("reading the texts of Netdata's own statements, ranking with the last list", err)
 		} else {
-			c.rankStatements(now, own)
+			s.own = own
 		}
+		c.rankStatements(now, s.own)
 	}
 	for key, st := range s.selected {
 		st.values = emptyStatementValues()

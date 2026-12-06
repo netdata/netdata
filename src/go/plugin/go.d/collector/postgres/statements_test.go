@@ -669,18 +669,38 @@ func TestStatementReadFailures(t *testing.T) {
 		assert.Equal(t, []statementKey{{userid: 10, dbid: 5, queryid: 1}}, slices.Collect(maps.Keys(h.c.stmts.selected)))
 	})
 
-	t.Run("a failed read of Netdata's own statements defers the ranking to the next snapshot", func(t *testing.T) {
+	t.Run("a failed read of Netdata's own statements ranks with the last list read", func(t *testing.T) {
+		h := newStatementHarness(t, statementSourceV17)
+		h.c.MaxStatements = 1
+		names := []byte(" kind | oid | name\n---\n database | 5 | app\n user | 10 | alice\n")
+		own := statementKey{userid: 10, dbid: 5, queryid: -1}
+		h.expectRead(entry(-1, 10), entry(2, 10))
+		h.cycle(10 * time.Second)
+		h.expectRead(entry(-1, 30), entry(2, 20))
+		expectOwnStatements(t, h.mock, h.c.stmts.source, own)
+		mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}), names)
+		h.cycle(10 * time.Second)
+		assert.Equal(t, []statementKey{{userid: 10, dbid: 5, queryid: 2}}, slices.Collect(maps.Keys(h.c.stmts.selected)),
+			"Netdata's statement spent more time but takes no slot")
+
+		h.c.stmts.rankedAt = h.now.Add(-statementRankEvery)
+		rankedAt := h.now
+		h.expectRead(entry(-1, 60), entry(2, 30))
+		h.mock.ExpectQuery(queryOwnStatements(h.c.stmts.source)).WillReturnError(errors.New("timeout"))
+		mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}), names)
+		h.cycle(10 * time.Second)
+		assert.Equal(t, []statementKey{{userid: 10, dbid: 5, queryid: 2}}, slices.Collect(maps.Keys(h.c.stmts.selected)),
+			"the last list still leaves Netdata's statement out")
+		assert.Equal(t, rankedAt, h.c.stmts.rankedAt, "the next read of the texts waits for the next ranking")
+	})
+
+	t.Run("a job that never read Netdata's own statements ranks without the list", func(t *testing.T) {
 		h := newStatementHarness(t, statementSourceV17)
 		h.c.MaxStatements = 1
 		h.expectRead(entry(1, 10))
 		h.cycle(10 * time.Second)
 		h.expectRead(entry(1, 20))
-		h.mock.ExpectQuery(queryOwnStatements(h.c.stmts.source)).WillReturnError(errors.New("timeout"))
-		assertStatementSeries(t, serverValues(1, 1), h.cycle(10*time.Second), "the snapshot counts without a ranking")
-		assert.Empty(t, h.c.stmts.selected)
-
-		h.expectRead(entry(1, 30))
-		expectOwnStatements(t, h.mock, h.c.stmts.source)
+		h.mock.ExpectQuery(queryOwnStatements(h.c.stmts.source)).WillReturnError(errors.New("character not in LATIN1"))
 		mockExpect(t, h.mock, queryStatementNames([]uint32{5}, []uint32{10}),
 			[]byte(" kind | oid | name\n---\n database | 5 | app\n user | 10 | alice\n"))
 		h.cycle(10 * time.Second)
