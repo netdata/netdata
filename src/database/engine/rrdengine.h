@@ -293,7 +293,8 @@ enum rrdeng_opcode {
     RRDENG_OPCODE_DATABASE_ROTATE,
     RRDENG_OPCODE_JOURNAL_INDEX,
     RRDENG_OPCODE_FLUSH_MAIN,
-    RRDENG_OPCODE_CTX_SHUTDOWN,
+    // 7-9 were retired; the ids are worker job ids recorded in crash reports (status file, Sentry)
+    RRDENG_OPCODE_CTX_SHUTDOWN = 10,
     RRDENG_OPCODE_CTX_FLUSH_DIRTY,
     RRDENG_OPCODE_CTX_FLUSH_HOT_DIRTY,
     RRDENG_OPCODE_CTX_QUIESCE,

@@ -9,7 +9,8 @@ struct rrdeng_global_stats global_stats = { 0 };
 unsigned rrdeng_pages_per_extent = DEFAULT_PAGES_PER_EXTENT;
 
 // worker job names of the event loop: the opcode, and the completion callback of the
-// opcodes that dispatch work to the libuv pool (after_work_standard_callback)
+// opcodes that dispatch work to the libuv pool (after_work_standard_callback);
+// retired opcode ids have no entry
 static const struct {
     const char *name;
     const char *cb_name;
@@ -552,6 +553,9 @@ static inline STORAGE_PRIORITY rrdeng_enq_cmd_map_opcode_to_priority(enum rrdeng
 
 ALWAYS_INLINE void rrdeng_enq_cmd(struct rrdengine_instance *ctx, enum rrdeng_opcode opcode, void *data, struct completion *completion,
                enum storage_priority priority) {
+
+    internal_fatal(opcode >= RRDENG_OPCODE_MAX || !rrdeng_opcode_names[opcode].name,
+                   "DBENGINE: opcode %d has no worker job name", (int)opcode);
 
     priority = rrdeng_enq_cmd_map_opcode_to_priority(opcode, priority);
 
@@ -2715,7 +2719,6 @@ void dbengine_event_loop(void* arg) {
 
     // opcode jobs and their callbacks
     for(size_t op = 0; op < RRDENG_OPCODE_MAX; op++) {
-        internal_fatal(!rrdeng_opcode_names[op].name, "DBENGINE: opcode %zu has no worker job name", op);
         if(rrdeng_opcode_names[op].name)
             worker_register_job_name(op, rrdeng_opcode_names[op].name);
         if(rrdeng_opcode_names[op].cb_name)
