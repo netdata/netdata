@@ -2,7 +2,7 @@
 #
 # SPDX-License-Identifier: GPL-3.0-or-later
 #
-# Next unused error code: F0535
+# Next unused error code: F0536
 
 # ======================================================================
 # Constants
@@ -73,6 +73,7 @@ NETDATA_COMMAND="default"
 NETDATA_INSTALLER_OPTIONS=""
 NETDATA_REQUESTED_INSTALL_TYPE="auto"
 NETDATA_OFFLINE_INSTALL_SOURCE=""
+INSTALL_MAJOR_VERSION_RESOLVED=0
 NETDATA_WARNINGS=""
 RELEASE_CHANNEL="default"
 
@@ -128,14 +129,20 @@ release_channel_for_version() {
   fi
 }
 
-main() {
-  if [ -n "${INSTALL_VERSION}" ]; then
-    NEW_SELECTED_RELEASE_CHANNEL="$(release_channel_for_version "${INSTALL_VERSION}" "${SELECTED_RELEASE_CHANNEL}")"
-    if [ "${NEW_SELECTED_RELEASE_CHANNEL}" != "${SELECTED_RELEASE_CHANNEL}" ]; then
-      warning "Selected release channel does not match this version and it will be changed automatically."
-      SELECTED_RELEASE_CHANNEL="${NEW_SELECTED_RELEASE_CHANNEL}"
-    fi
+adjust_release_channel_for_version() {
+  if [ -z "${INSTALL_VERSION}" ]; then
+    return
   fi
+
+  NEW_SELECTED_RELEASE_CHANNEL="$(release_channel_for_version "${INSTALL_VERSION}" "${SELECTED_RELEASE_CHANNEL}")"
+  if [ "${NEW_SELECTED_RELEASE_CHANNEL}" != "${SELECTED_RELEASE_CHANNEL}" ]; then
+    warning "Selected release channel does not match this version and it will be changed automatically."
+    SELECTED_RELEASE_CHANNEL="${NEW_SELECTED_RELEASE_CHANNEL}"
+  fi
+}
+
+main() {
+  adjust_release_channel_for_version
 
   case "${ACTION}" in
     uninstall)
@@ -147,6 +154,7 @@ main() {
       exit 0
       ;;
     reinstall-clean)
+      resolve_major_version
       NEW_INSTALL_PREFIX="${INSTALL_PREFIX}"
       uninstall
       cleanup
@@ -160,6 +168,7 @@ main() {
       exit 0
       ;;
     prepare-offline)
+      resolve_major_version
       prepare_offline_install_source "${OFFLINE_TARGET}"
       deferred_warnings
       trap - EXIT
@@ -168,6 +177,7 @@ main() {
   esac
 
   handle_existing_install
+  resolve_major_version
   set_tmpdir
 
   case "${SYSTYPE}" in
@@ -1304,6 +1314,10 @@ confirm() {
 
 update() {
   updater="${ndprefix}/usr/libexec/netdata/netdata-updater.sh"
+
+  if [ -n "${INSTALL_VERSION}" ] || [ -n "${INSTALL_MAJOR_VERSION}" ]; then
+    fatal "Version pins (--install-version and --install-major-version) are not supported when updating an existing installation. No update was performed." F0535
+  fi
 
   if run_as_root test -x "${updater}"; then
     if [ "${DRY_RUN}" -eq 1 ]; then
@@ -3156,9 +3170,7 @@ install_on_freebsd() {
 # ======================================================================
 # Argument parsing code
 
-handle_major_version() {
-  CONTINUE_INSTALL_PROMPT="Attempting to install will use the latest version available overall. Do you wish to continue the install?"
-
+validate_major_version() {
   if [ -z "${INSTALL_MAJOR_VERSION}" ]; then
     return
   fi
@@ -3172,6 +3184,16 @@ handle_major_version() {
       fatal "Invalid major version '${INSTALL_MAJOR_VERSION}'. It must be a number, for example '2' or 'v2'." F0533
       ;;
   esac
+}
+
+handle_major_version() {
+  CONTINUE_INSTALL_PROMPT="Attempting to install will use the latest version available overall. Do you wish to continue the install?"
+
+  if [ -z "${INSTALL_MAJOR_VERSION}" ]; then
+    return
+  fi
+
+  validate_major_version
 
   actual_version="$(get_actual_version "${major_version}" "${SELECTED_RELEASE_CHANNEL}")"
 
@@ -3198,6 +3220,35 @@ handle_major_version() {
     fi
   else
     INSTALL_VERSION="${actual_version}"
+  fi
+}
+
+validate_version_pin_conflicts() {
+  if [ -n "${NETDATA_OFFLINE_INSTALL_SOURCE}" ] && [ -n "${INSTALL_VERSION}" ]; then
+    fatal "Specifying an install version alongside an offline install source is not supported." F050A
+  fi
+}
+
+set_default_auto_update() {
+  if [ -n "${NETDATA_OFFLINE_INSTALL_SOURCE}" ] || [ -n "${INSTALL_VERSION}" ]; then
+    AUTO_UPDATE=0
+  else
+    AUTO_UPDATE=1
+  fi
+}
+
+resolve_major_version() {
+  if [ -z "${INSTALL_MAJOR_VERSION}" ] || [ "${INSTALL_MAJOR_VERSION_RESOLVED}" -eq 1 ]; then
+    return
+  fi
+
+  handle_major_version
+  INSTALL_MAJOR_VERSION_RESOLVED=1
+  adjust_release_channel_for_version
+  validate_version_pin_conflicts
+
+  if [ "${NETDATA_AUTO_UPDATES}" = "default" ]; then
+    set_default_auto_update
   fi
 }
 
@@ -3268,18 +3319,11 @@ validate_args() {
     fatal "Only one of --install-version or --install-major-version may be specified." F0515
   fi
 
-  handle_major_version # Appropriately updates INSTALL_VERSION if INSTALL_MAJOR_VERSION is set.
-
-  if [ -n "${NETDATA_OFFLINE_INSTALL_SOURCE}" ] && [ -n "${INSTALL_VERSION}" ]; then
-      fatal "Specifying an install version alongside an offline install source is not supported." F050A
-  fi
+  validate_major_version
+  validate_version_pin_conflicts
 
   if [ "${NETDATA_AUTO_UPDATES}" = "default" ]; then
-    if [ -n "${NETDATA_OFFLINE_INSTALL_SOURCE}" ] || [ -n "${INSTALL_VERSION}" ]; then
-      AUTO_UPDATE=0
-    else
-      AUTO_UPDATE=1
-    fi
+    set_default_auto_update
   elif [ "${NETDATA_INSTALL_MAJOR_VERSION}" ]; then
     warning "Forcibly disabling auto updates as a specific major version was requested."
     AUTO_UPDATE=0
