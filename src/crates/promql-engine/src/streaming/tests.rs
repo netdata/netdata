@@ -27,6 +27,7 @@ struct Pages<'a> {
     disk: &'a [DiskPage],
     pins: Vec<Option<DiskPage>>,
     scratch: Vec<Sample>,
+    remainder: Option<(i64, usize)>,
     keep: bool,
     work: &'a Work,
 }
@@ -37,6 +38,7 @@ impl<'a> Pages<'a> {
             disk,
             pins: vec![None; disk.len()],
             scratch: Vec::new(),
+            remainder: None,
             keep,
             work,
         }
@@ -59,6 +61,41 @@ impl SeriesSource for Pages<'_> {
 
     fn max_page_samples(&self) -> usize {
         2
+    }
+
+    fn next_point(
+        &mut self,
+        bounds: TimeBounds,
+        row: &mut Row,
+    ) -> Result<Option<Point<'_>>, ExecutionError> {
+        if bounds.start_ms > bounds.end_ms {
+            return Ok(None);
+        }
+        let remainder = self
+            .remainder
+            .take()
+            .filter(|(at, _)| *at == bounds.start_ms);
+        if remainder.is_none() {
+            let mut loaded = false;
+            self.visit(Read::Forward, bounds, row.control, row.account, |_| {
+                loaded = true;
+                ControlFlow::Break(())
+            })?;
+            if !loaded {
+                return Ok(None);
+            }
+        }
+        let first = remainder.map_or(0, |(_, index)| index);
+        if first >= self.scratch.len() {
+            return Err(StorageError::Invalid("invalid fixture cursor position").into());
+        }
+        let sample = self.scratch[first].as_ref();
+        let next = first + 1;
+        self.remainder = sample
+            .time_ms
+            .checked_add(1)
+            .and_then(|time| (next < self.scratch.len()).then_some((time, next)));
+        checked_point(sample, 0).map(Some)
     }
 
     fn visit(
@@ -229,6 +266,86 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
         reader
             .advance_to(9, &control, &account, |_, _| panic!("trailing gap"))
             .unwrap();
+        drop(reader);
+        account.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
+fn vector_next_and_window_preserve_one_point_streaming_and_permanent_release() {
+    let disk: [DiskPage; 2] = [
+        Rc::from([(0, Datum::Float(1)), (2, Datum::Float(2))]),
+        Rc::from([(3, Datum::Float(3)), (8, Datum::Float(4))]),
+    ];
+    let account = EngineAccounting::default().query();
+    let control = Control::default();
+    let work = Work::default();
+    let mut reader =
+        SeriesReader::new(Pages::new(&disk, true, &work), bounds(0, 8), &account).unwrap();
+    let mut row = Row::new(&control, &account);
+    let mut points = Vec::new();
+    for time in [0, 2, 3, 8] {
+        let point = reader.next(&mut row).unwrap().expect("next stored point");
+        assert_eq!(point.sample.time_ms, time);
+        points.push(record(point.sample));
+    }
+    assert_eq!(work.reads.get(), 2);
+    assert_eq!(reader.scanned_to(), Some(8));
+    let mut replayed = Vec::new();
+    reader
+        .window(0, &mut row, &mut |point| {
+            replayed.push(record(point.sample));
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+    assert_eq!(replayed, points);
+    assert_eq!(work.reads.get(), 2);
+    reader.release(3, &mut row).unwrap();
+    assert_eq!(reader.keep_from(), Some(3));
+    assert!(
+        reader
+            .window(0, &mut row, &mut |_| Ok(ControlFlow::Continue(())))
+            .is_err()
+    );
+    assert!(reader.next(&mut row).unwrap().is_none());
+    drop(reader);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
+fn abi_vector_next_uses_the_held_page_without_a_suffix_copy() {
+    use crate::test_storage::GeneratedSeries;
+    use std::sync::atomic::Ordering;
+    for page_size in [1, 3, 17, 1024] {
+        let input = GeneratedSeries::new(8, page_size, |i| Sample {
+            time_ms: i as i64,
+            start_time_ms: 0,
+            value: SampleValue::Float(i as f64 + 0.5),
+        });
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let mut reader = open_cursor(&input, bounds(0, 7), &control, &account).unwrap();
+        let mut row = Row::new(&control, &account);
+        let mut actual = Vec::new();
+        for expected in 0..8 {
+            let point = reader.next(&mut row).unwrap().expect("ABI point");
+            assert_eq!(point.sample.time_ms, expected as i64);
+            actual.push(record(point.sample));
+        }
+        assert_eq!(input.counters.samples_returned.load(Ordering::Relaxed), 8);
+        assert_eq!(
+            input.counters.next_calls.load(Ordering::Relaxed),
+            (8 + page_size - 1) / page_size
+        );
+        let mut window = Vec::new();
+        reader
+            .window(2, &mut row, &mut |point| {
+                window.push(record(point.sample));
+                Ok(ControlFlow::Continue(()))
+            })
+            .unwrap();
+        assert_eq!(window.len(), 6);
+        assert!(reader.next(&mut row).unwrap().is_none());
         drop(reader);
         account.snapshot().assert_memory_released();
     }

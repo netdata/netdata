@@ -2,10 +2,12 @@
 //! A stored selector and its pointwise consumers on one prepared clock.
 
 use super::*;
+#[path = "selection_members.rs"]
+mod selection_members;
 use crate::{
     query_scopes::Traversal,
     storage::LabelsRef,
-    streaming::selector::{SelectorPoint, SelectorSchedule, open_clock_member, scan_projected},
+    streaming::selector::{SelectorPoint, SelectorSchedule, open_clock_member},
 };
 
 pub(in crate::execution) struct SelectionPlan {
@@ -25,7 +27,7 @@ pub(in crate::execution) struct SelectionPlan {
 enum SelectionTarget {
     Direct,
     Staged(ProductiveTick),
-    Missing(MissingTicks),
+    Missing(Absence),
 }
 
 struct SelectionOutput<'a, S> {
@@ -461,131 +463,38 @@ impl SelectionPlan {
             self.run_clocks(catalog, scope.data_bounds, &mut output)?;
             return output.finish(query, catalog, labels, scope.prepared, notes);
         }
+        if let Some((scan, interval)) = moving_smooth {
+            self.run_smooth_members(
+                query,
+                catalog,
+                scope.data_bounds,
+                scan,
+                interval,
+                &mut output,
+                notes,
+            )?;
+            return output.finish(query, catalog, labels, scope.prepared, notes);
+        }
+        if smoothed_input.is_none() {
+            if self.statistics_only {
+                self.run_statistics_members(
+                    query,
+                    catalog,
+                    scope.data_bounds,
+                    &mut output,
+                    &mut width,
+                )?;
+            } else {
+                self.run_full_members(query, catalog, scope.data_bounds, &mut output, &mut width)?;
+            }
+            return output.finish(query, catalog, labels, scope.prepared, notes);
+        }
+        let input = smoothed_input.expect("remaining selection is fixed smoothing");
         for ordinal in 0..catalog.len(self.selector) {
             control.check()?;
             account.work(1);
             catalog
                 .with_series(self.selector, ordinal, |series| {
-                    if let Some(input) = smoothed_input {
-                        let rewritten = std::cell::OnceCell::new();
-                        let views = std::cell::OnceCell::new();
-                        if matches!(output.target, SelectionTarget::Direct)
-                            && matches!(labels, SeriesLabels::Projected(_))
-                        {
-                            labels.cached_views(series, &rewritten, &views, control, account)?;
-                        }
-                        let mut emit = |lookup,
-                                        value: Option<SelectorValue<'_>>,
-                                        kinds: &[Option<AnnotationKind>]|
-                         -> Result<(), ExecutionError> {
-                            if kinds.iter().any(Option::is_some) {
-                                let name =
-                                    maps::series_label(series, b"__name__", control, account)?
-                                        .unwrap_or_default();
-                                for kind in kinds.iter().copied().flatten() {
-                                    notes.add(
-                                        kind,
-                                        name,
-                                        query.expression.arena[self.selector].span,
-                                        &query.expression.source,
-                                        control,
-                                        account,
-                                    )?;
-                                }
-                            }
-                            if let Some(value) = value {
-                                // smoothSeries adds no logical memberships in the pinned evaluator.
-                                output.emit(
-                                    ordinal,
-                                    series,
-                                    || {
-                                        labels.cached_views(
-                                            series, &rewritten, &views, control, account,
-                                        )
-                                    },
-                                    lookup,
-                                    SelectorPoint {
-                                        time_ms: lookup,
-                                        start_time_ms: 0,
-                                        value,
-                                    },
-                                    0,
-                                )?;
-                            }
-                            Ok(())
-                        };
-                        if let Some((scan, interval)) = &moving_smooth {
-                            let mut work = WindowWork::default();
-                            let result = scan.run(
-                                || {
-                                    MovingWindows::new(
-                                        WindowOperator::SmoothedSelector,
-                                        scan.ticks.start_ms,
-                                        account,
-                                        true,
-                                    )
-                                },
-                                series,
-                                scope.data_bounds,
-                                Some(*interval),
-                                control,
-                                account,
-                                &mut work,
-                                &mut |end, value, _, notes| {
-                                    emit(
-                                        end - schedule.lookback_ms,
-                                        value.map(SelectorValue::Borrowed),
-                                        notes,
-                                    )
-                                },
-                            );
-                            catalog.query().forward_range_work(
-                                work.folds,
-                                work.max_windows,
-                                work.max_resets,
-                            );
-                            return result;
-                        }
-                        let result = crate::streaming::selector::smooth_once(
-                            series,
-                            input,
-                            self.statistics_only,
-                            control,
-                            account,
-                        )?;
-                        let kinds = result.annotations;
-                        return emit(
-                            schedule.start_ms,
-                            result.into_parts().map(SelectorValue::Owned),
-                            &kinds,
-                        );
-                    }
-                    let span = series.native_selector_span();
-                    let bounds = span.read_bounds(scope.data_bounds, schedule.lookback_ms);
-                    if bounds.start_ms > bounds.end_ms.min(schedule.end_ms) {
-                        return Ok::<(), ExecutionError>(());
-                    }
-                    let scan_width = span.scan_width(schedule.lookback_ms).max(1);
-                    if scan_width != width {
-                        catalog.query().set_forward_range(
-                            schedule.start_ms,
-                            schedule.step_ms,
-                            scan_width,
-                        );
-                        width = scan_width;
-                    }
-                    if self.maps.is_empty()
-                        && let SelectionTarget::Missing(missing) = &mut output.target
-                    {
-                        let input =
-                            crate::streaming::open_cursor(series, bounds, control, account)?;
-                        schedule.scan_presence(input, span, control, account, |time, units| {
-                            output.progress.add(units);
-                            Ok(missing.present(time + self.offset_ms, control, account)?)
-                        })?;
-                        return Ok(());
-                    }
-                    // A filter can drop every value. Rewrite only when the member publishes.
                     let rewritten = std::cell::OnceCell::new();
                     let views = std::cell::OnceCell::new();
                     if matches!(output.target, SelectionTarget::Direct)
@@ -593,33 +502,45 @@ impl SelectionPlan {
                     {
                         labels.cached_views(series, &rewritten, &views, control, account)?;
                     }
-                    let input = crate::streaming::open_cursor(series, bounds, control, account)?;
-                    scan_projected(
+                    let result = crate::streaming::selector::smooth_once(
+                        series,
                         input,
-                        schedule,
-                        span,
                         self.statistics_only,
                         control,
                         account,
-                        |time, sample, units| {
-                            output.emit(
-                                ordinal,
-                                series,
-                                || {
-                                    labels
-                                        .cached_views(series, &rewritten, &views, control, account)
-                                },
-                                time,
-                                sample,
-                                units,
-                            )
-                        },
-                    )
+                    )?;
+                    let kinds = result.annotations;
+                    if kinds.iter().any(Option::is_some) {
+                        let name = maps::series_label(series, b"__name__", control, account)?
+                            .unwrap_or_default();
+                        for kind in kinds.iter().copied().flatten() {
+                            notes.add(
+                                kind,
+                                name,
+                                query.expression.arena[self.selector].span,
+                                &query.expression.source,
+                                control,
+                                account,
+                            )?;
+                        }
+                    }
+                    if let Some(value) = result.into_parts() {
+                        output.emit(
+                            ordinal,
+                            series,
+                            || labels.cached_views(series, &rewritten, &views, control, account),
+                            schedule.start_ms,
+                            SelectorPoint {
+                                time_ms: schedule.start_ms,
+                                start_time_ms: 0,
+                                value: SelectorValue::Owned(value),
+                            },
+                            0,
+                        )?;
+                    }
+                    Ok::<(), ExecutionError>(())
                 })
                 .expect("expanded selector series")?;
-            if let SelectionTarget::Missing(missing) = &mut output.target {
-                missing.finish_member(control, account)?;
-            }
         }
         output.finish(query, catalog, labels, scope.prepared, notes)
     }
@@ -746,7 +667,7 @@ impl SelectionPlan {
         let fixed = self.invariant_output.is_some();
         let absent = self.root.absence();
         let unstaged = || match absent {
-            Some(argument) => SelectionTarget::Missing(MissingTicks::new(
+            Some(argument) => SelectionTarget::Missing(Absence::new(
                 argument,
                 Grid::from(prepared.evaluator_header()),
                 fixed,

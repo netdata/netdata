@@ -16,12 +16,14 @@ struct CursorSource<C: SampleCursor> {
     next_at: Option<i64>,
     // Next logical start and first candidate position in the cursor's still-valid page.
     remainder: Option<(i64, usize)>,
+    page_borrow: crate::accounting::MemoryLease,
+    reposition: bool,
     exhausted: bool,
 }
 
 /// Open one cursor for this use of the series. ABI4 providers can reread their
 /// own input on replay. A native two-anchor provider can implement SeriesSource directly.
-pub fn open_cursor<'a, S: Series>(
+pub(crate) fn open_cursor<'a, S: Series>(
     series: &'a S,
     bounds: TimeBounds,
     control: &Control,
@@ -65,6 +67,8 @@ fn from_owner<C: SampleCursor>(
             bounds,
             next_at: Some(bounds.start_ms),
             remainder: None,
+            page_borrow: account.hold(MemoryKind::BorrowedView, 0),
+            reposition: false,
             exhausted: false,
         },
         bounds,
@@ -106,6 +110,26 @@ fn next_page<'a, C: SampleCursor>(
     }
     page.resources = ProviderResources::default();
     Ok(Some(page))
+}
+
+fn observe_page(
+    samples: PageSamples<'_>,
+    control: &Control,
+    account: &QueryAccounting,
+    borrow: &mut crate::accounting::MemoryLease,
+) -> Result<(), ExecutionError> {
+    if samples.is_empty() {
+        return Err(StorageError::Invalid("invalid cursor page size").into());
+    }
+    if !matches!(samples, PageSamples::Adapted(_)) {
+        account.page(samples.len());
+    }
+    if matches!(samples, PageSamples::Adapted(_)) {
+        borrow.resize(0);
+    }
+    page_bytes(samples, account, borrow)?;
+    control.check()?;
+    Ok(())
 }
 
 fn validate_reset_page(
@@ -185,34 +209,37 @@ impl<S: SeriesSource> MatrixStream<S> {
         account: &QueryAccounting,
         mut consume: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        let bounds = self.stream.bounds;
+        let bounds = self.stream.bounds();
+        let mut row = Row::new(control, account);
+        if read == Read::Forward {
+            while self.stream.scanned_to() != Some(self.end_ms) {
+                if self.stream.next_until(self.end_ms, &mut row)?.is_none() {
+                    break;
+                }
+            }
+        }
         // A new matrix pass starts a new statistics-decoder seek epoch.
         let mut decoder = self
             .statistics_only
             .then(crate::histogram_stats::StatisticsDecoder::default);
-        let receive = |sample: SampleRef<'_>, _: i64| {
-            if sample.time_ms <= self.end_ms {
-                let projected = if let Some(decoder) = &mut decoder {
-                    Some(decoder.next_accounted(sample.value, control, account)?)
-                } else {
-                    None
-                };
-                if self.lower_ms < sample.time_ms {
-                    let value = projected.as_ref().map_or(sample.value, |(v, _)| v.as_ref());
-                    consume(SampleRef { value, ..sample })?;
-                }
+        let lower_ms = self.lower_ms;
+        let end_ms = self.end_ms;
+        self.stream.window(bounds.start_ms, &mut row, &mut |point| {
+            let sample = point.sample;
+            if sample.time_ms > end_ms {
+                return Ok(ControlFlow::Break(()));
             }
-            Ok(())
-        };
-        match read {
-            Read::Forward => self
-                .stream
-                .advance_window(self.end_ms, control, account, receive),
-            Read::Replay => {
-                self.stream
-                    .replay_window(bounds.start_ms, self.end_ms, control, account, receive)
+            let projected = if let Some(decoder) = &mut decoder {
+                Some(decoder.next_accounted(sample.value, control, account)?)
+            } else {
+                None
+            };
+            if lower_ms < sample.time_ms {
+                let value = projected.as_ref().map_or(sample.value, |(v, _)| v.as_ref());
+                consume(SampleRef { value, ..sample })?;
             }
-        }
+            Ok(ControlFlow::Continue(()))
+        })
     }
 
     /// Every numerical pass sees the same sequence of present, window-projected members.
@@ -244,23 +271,29 @@ impl<S: SeriesSource> MatrixStream<S> {
         account: &QueryAccounting,
         mut emit: impl FnMut(i64, f64) -> Result<(), ExecutionError>,
     ) -> Result<u64, ExecutionError> {
-        let start = lower_ms.saturating_add(1).max(self.stream.bounds.start_ms);
-        let end = upper_ms.saturating_sub(1).min(self.stream.bounds.end_ms);
+        let start = lower_ms
+            .saturating_add(1)
+            .max(self.stream.bounds().start_ms);
+        let end = upper_ms.saturating_sub(1).min(self.stream.bounds().end_ms);
         let mut count = 0;
         if start <= end {
-            self.stream
-                .replay_window(start, end, control, account, |sample, _| {
-                    let SampleValueRef::Float(value) = sample.value else {
-                        return Err(
-                            StorageError::Invalid("provider replay changed sample kinds").into(),
-                        );
-                    };
-                    if !sample.value.is_stale() {
-                        emit(sample.time_ms, value)?;
-                        count += 1;
-                    }
-                    Ok(())
-                })?;
+            let mut row = Row::new(control, account);
+            self.stream.window(start, &mut row, &mut |point| {
+                let sample = point.sample;
+                if sample.time_ms > end {
+                    return Ok(ControlFlow::Break(()));
+                }
+                let SampleValueRef::Float(value) = sample.value else {
+                    return Err(
+                        StorageError::Invalid("provider replay changed sample kinds").into(),
+                    );
+                };
+                if !sample.value.is_stale() {
+                    emit(sample.time_ms, value)?;
+                    count += 1;
+                }
+                Ok(ControlFlow::Continue(()))
+            })?;
         }
         Ok(count)
     }
@@ -271,7 +304,8 @@ impl<S: SeriesSource> MatrixStream<S> {
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         if let Some(through) = self.stream.scanned_to() {
-            self.stream.release_through(through, control, account)?;
+            let mut row = Row::new(control, account);
+            self.stream.release(through.saturating_add(1), &mut row)?;
         }
         Ok(())
     }
@@ -848,6 +882,9 @@ impl<C: SampleCursor> SeriesSource for CursorSource<C> {
         seek(&mut self.cursor, time_ms, control, account)?;
         self.next_at = Some(time_ms);
         self.remainder = None;
+        self.page_borrow.resize(0);
+        self.reposition = false;
+        self.exhausted = false;
         if time_ms > self.bounds.end_ms {
             // Seeking past the range still observes the provider's terminal operation.
             if let Some(page) = next_page(&mut self.cursor, self.maximum, control, account)? {
@@ -869,6 +906,102 @@ impl<C: SampleCursor> SeriesSource for CursorSource<C> {
         self.maximum
     }
 
+    fn next_point(
+        &mut self,
+        bounds: TimeBounds,
+        row: &mut Row,
+    ) -> Result<Option<Point<'_>>, ExecutionError> {
+        let start = bounds.start_ms;
+        let remainder = self.remainder.take().filter(|(at, _)| *at == start);
+        if let Some((_, first)) = remainder {
+            let samples = self
+                .cursor
+                .value
+                .current_page()
+                .ok_or(StorageError::Invalid("missing current cursor page"))?;
+            if first >= samples.len() || samples.len() > self.maximum {
+                return Err(StorageError::Invalid("invalid current cursor position").into());
+            }
+            let sample = samples.sample(first);
+            if sample.time_ms < start {
+                return Err(
+                    StorageError::Invalid("current cursor position moved backwards").into(),
+                );
+            }
+            if sample.time_ms > bounds.end_ms {
+                self.remainder = bounds.end_ms.checked_add(1).map(|time| (time, first));
+                return Ok(None);
+            }
+            let next = first + 1;
+            self.remainder = sample
+                .time_ms
+                .checked_add(1)
+                .and_then(|time| (next < samples.len()).then_some((time, next)));
+            return checked_point(sample, samples.rollup_interval_ms()).map(Some);
+        }
+        if self.reposition {
+            seek(&mut self.cursor, start, row.control, row.account)?;
+            self.next_at = Some(start);
+            self.reposition = false;
+            self.exhausted = false;
+        }
+        if self.exhausted {
+            return Ok(None);
+        }
+        if start > bounds.end_ms {
+            // The consumer has the last in-bounds point and is now proving terminal EOF.
+            self.page_borrow.resize(0);
+            if next_page(&mut self.cursor, self.maximum, row.control, row.account)?.is_some() {
+                return Err(StorageError::Invalid("cursor page beyond opening bounds").into());
+            }
+            self.exhausted = true;
+            self.next_at = None;
+            return Ok(None);
+        }
+        if self.next_at.is_some_and(|next| next != start) {
+            seek(&mut self.cursor, start, row.control, row.account)?;
+        }
+        self.page_borrow.resize(0);
+        let Some(page) = next_page(&mut self.cursor, self.maximum, row.control, row.account)?
+        else {
+            self.exhausted = true;
+            self.next_at = None;
+            return Ok(None);
+        };
+        let samples = page.samples;
+        if samples.len() > self.maximum {
+            return Err(StorageError::Invalid("invalid cursor page size").into());
+        }
+        observe_page(samples, row.control, row.account, &mut self.page_borrow)?;
+        let last = samples.sample(samples.len() - 1).time_ms;
+        self.next_at = last.checked_add(1);
+        let sample = samples.sample(0);
+        if sample.time_ms > bounds.end_ms {
+            self.remainder = bounds.end_ms.checked_add(1).map(|time| (time, 0));
+            return Ok(None);
+        }
+        self.remainder = sample
+            .time_ms
+            .checked_add(1)
+            .and_then(|time| (samples.len() > 1).then_some((time, 1)));
+        checked_point(sample, samples.rollup_interval_ms()).map(Some)
+    }
+
+    fn finish_replay(&mut self) {
+        self.remainder = None;
+        self.page_borrow.resize(0);
+        self.reposition = true;
+    }
+
+    fn next_sample_ms(&self) -> Option<i64> {
+        let (_, first) = self.remainder?;
+        self.cursor
+            .value
+            .current_page()
+            .filter(|samples| first < samples.len())
+            .map(|samples| samples.sample(first).time_ms)
+    }
+
     fn visit(
         &mut self,
         read: Read,
@@ -878,6 +1011,9 @@ impl<C: SampleCursor> SeriesSource for CursorSource<C> {
         mut visit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError> {
         self.exhausted = false;
+        if read == Read::Replay {
+            self.page_borrow.resize(0);
+        }
         let maximum = self.maximum;
         let remainder = self
             .remainder

@@ -2,23 +2,15 @@
 use super::*;
 use crate::{
     matrix_reader::window_value,
-    range_numeric::NumericStep,
     range_step::{Kernel, Output, Pass},
     statistics::{add_units, weight},
-    storage::ControlStride,
-    streaming::{SeriesReader, SeriesSource},
+    streaming::{Point, Row, SeriesReader, SeriesSource, Vector},
 };
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct NumericWindow {
     pub(super) kind: NumericRangeFunction,
     pub(super) parameters: [f64; 2],
-}
-
-struct ActiveWindow {
-    tick: i64,
-    units: u64,
-    step: NumericStep,
 }
 
 fn at_time(
@@ -35,6 +27,7 @@ fn at_time(
 }
 
 impl Plan {
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) fn scan_numeric(
         &self,
@@ -62,32 +55,8 @@ impl Plan {
                 range_operands,
                 work,
                 emit,
+                query,
             );
-        }
-        #[cfg(feature = "qualification")]
-        if query.has_retained_gauge() {
-            let member = crate::storage::NativeReadMember {
-                series: series.qualification_handle(),
-                start_ms: bounds.start_ms,
-                end_ms: bounds.end_ms,
-            };
-            if query.with_retained_gauge(&member, control, |native| {
-                let source = crate::streaming::RetainedSource::new(native, bounds, self.last);
-                let reader = SeriesReader::new(source, bounds, account)?;
-                self.rank_windows(
-                    window,
-                    reader,
-                    query,
-                    bounds,
-                    control,
-                    account,
-                    range_operands,
-                    work,
-                    emit,
-                )
-            })? {
-                return Ok(());
-            }
         }
         let reader = crate::streaming::open_cursor(series, bounds, control, account)?;
         self.rank_windows(
@@ -103,88 +72,34 @@ impl Plan {
         )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn reduce_windows(
         &self,
         window: NumericWindow,
-        mut reader: SeriesReader<impl SeriesSource>,
+        reader: SeriesReader<impl SeriesSource>,
         bounds: TimeBounds,
         control: &Control,
         account: &QueryAccounting,
         range_operands: &mut RangeOperands,
         work: &mut WindowWork,
         emit: &mut impl FnMut(i64, Output, u64, Option<f64>) -> Result<(), ExecutionError>,
+        query: &impl QueryProvider,
     ) -> Result<(), ExecutionError> {
-        let mut active = AccountedVec::new(account, MemoryKind::Workspace);
-        let mut next = self.first;
-        let mut distinct = 0;
-        let mut operand_error = None;
-        let scanned = reader.advance_window(self.last, control, account, |sample, _| {
-            finish_before(&mut active, sample.time_ms, control, account, emit)?;
-            if !sample.value.is_stale() {
-                self.schedule.open_for_sample(
-                    sample.time_ms,
-                    &mut next,
-                    self.last,
-                    control,
-                    |tick| {
-                        if operand_error.is_some() {
-                            return;
-                        }
-                        match at_time(window, tick, range_operands, control, account) {
-                            Ok(opened) => active.push_with_capacity_hint(
-                                ActiveWindow {
-                                    tick,
-                                    units: 0,
-                                    step: NumericStep::new(
-                                        opened.kind,
-                                        opened.parameters,
-                                        tick,
-                                        account,
-                                    ),
-                                },
-                                self.schedule.max_windows,
-                            ),
-                            Err(error) => operand_error = Some(error),
-                        }
-                    },
-                )?;
-                if let Some(error) = operand_error.take() {
-                    return Err(error);
-                }
-                work.max_windows = work.max_windows.max(active.len() as u64);
-                let Some(first) = active.first() else {
-                    return Ok(());
-                };
-                let sample = at_tick(sample, first.tick);
-                let units = weight(sample.value);
-                let mut stride = ControlStride::new(control);
-                for (index, window) in active.iter_mut().enumerate() {
-                    stride.tick()?;
-                    add_units(&mut window.units, units, account);
-                    if index == 0 {
-                        // Attribute each useful source read at its first occupied tick.
-                        add_units(&mut distinct, units, account);
-                    }
-                    window.step.receive(sample, control, account)?;
-                    work.folds = work.folds.saturating_add(1);
-                }
-            }
-            // A stale marker also proves an occupied interior tick complete.
-            if sample.time_ms < self.last
-                && active.first().is_some_and(|w| w.tick == sample.time_ms)
-            {
-                finish_before(&mut active, sample.time_ms + 1, control, account, emit)?;
-            }
-            Ok(())
-        });
-        account.samples_read(distinct);
-        scanned?;
-        reader.release_through(self.last.min(bounds.end_ms), control, account)?;
-        drop(reader);
-        finish_before(&mut active, self.last + 1, control, account, emit)
+        self.rank_windows(
+            window,
+            reader,
+            query,
+            bounds,
+            control,
+            account,
+            range_operands,
+            work,
+            emit,
+        )
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     fn rank_windows(
         &self,
@@ -243,23 +158,161 @@ impl Plan {
     }
 }
 
-fn finish_before(
-    active: &mut AccountedVec<ActiveWindow>,
-    time: i64,
-    control: &Control,
-    account: &QueryAccounting,
-    emit: &mut impl FnMut(i64, Output, u64, Option<f64>) -> Result<(), ExecutionError>,
-) -> Result<(), ExecutionError> {
-    let expired = active.partition_point(|window| window.tick < time);
-    for window in active.drain(..expired) {
-        control.check()?;
-        let result = window
-            .step
-            .finish(account)
-            .map_err(|error| crate::evaluator::numeric_range_error(error, account))?;
-        emit(window.tick, result.into(), window.units, None)?;
+struct NumericMember<'a, S: SeriesSource> {
+    ordinal: usize,
+    name: &'a [u8],
+    first_label: Option<&'a [u8]>,
+    rewritten: std::cell::OnceCell<crate::result::OwnedLabels>,
+    views: Option<AccountedVec<crate::storage::LabelRef<'a>>>,
+    reader: SeriesReader<S>,
+}
+
+impl Plan {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn run_numeric_members<Q: QueryProvider, O: OutputSink>(
+        &self,
+        window: NumericWindow,
+        catalog: &Catalog<'_, Q>,
+        bounds: TimeBounds,
+        series_labels: SeriesLabels<'_>,
+        missing: &mut Option<Absence>,
+        range_operands: &mut RangeOperands,
+        run: &mut FoldRun<'_>,
+        sink: &mut O,
+    ) -> Result<(), ExecutionError> {
+        let (control, account) = (run.control, run.account);
+        catalog.with_roster(self.selector, |roster| {
+            let workspace = AllocationContext::new(account, MemoryKind::Workspace);
+            let mut members = AccountedVec::new_in(Some(&workspace));
+            if bounds.start_ms <= bounds.end_ms.min(self.last) {
+                for (ordinal, row) in roster.iter().enumerate() {
+                    control.check()?;
+                    let series = &row.value;
+                    let (name, views) = match series_labels {
+                        SeriesLabels::Projected(projection) if missing.is_none() => {
+                            let (name, labels) =
+                                projected_labels(series, projection, control, account)?;
+                            (name, Some(labels))
+                        }
+                        _ => (
+                            maps::series_label(series, b"__name__", control, account)?
+                                .unwrap_or_default(),
+                            None,
+                        ),
+                    };
+                    let reader = crate::streaming::open_cursor(series, bounds, control, account)?;
+                    members.push(NumericMember {
+                        ordinal,
+                        name,
+                        first_label: (series.label_count() != 0).then(|| series.label(0).name),
+                        rewritten: std::cell::OnceCell::new(),
+                        views,
+                        reader,
+                    });
+                }
+            }
+            let mut tick = self.first;
+            loop {
+                let at = at_time(window, tick, range_operands, control, account)?;
+                let quantile = at.parameters[0];
+                let range = TimeBounds {
+                    start_ms: (tick - self.schedule.width + 1).max(bounds.start_ms),
+                    end_ms: tick.min(bounds.end_ms),
+                };
+                for member in &mut *members {
+                    if range.start_ms > range.end_ms {
+                        continue;
+                    }
+                    let grid = Grid {
+                        start_ms: self.first,
+                        end_ms: tick,
+                        interval_ms: self.schedule.step_ms,
+                    };
+                    let (mut result, units) = ranked_window(
+                        at,
+                        &mut member.reader,
+                        catalog.query(),
+                        grid,
+                        range,
+                        control,
+                        account,
+                        &mut run.work,
+                    )?;
+                    run.annotations(&result, Some(quantile), member.name)?;
+                    if result.nonempty {
+                        let series = &roster[member.ordinal].value;
+                        let produced = run.value(
+                            member.ordinal,
+                            tick,
+                            result.value.as_ref().map(|value| value.as_ref()),
+                            units,
+                            member.name,
+                            member.first_label,
+                            |vector| series_labels.metric_at(series, vector, control, account),
+                        )?;
+                        if let Some(value) = produced {
+                            if let Some(absence) = missing.as_mut() {
+                                absence.present(tick, control, account)?;
+                            } else {
+                                let _sample = result.float_samples.take().or_else(|| {
+                                    crate::statistics::hold_float(account, value.as_ref())
+                                });
+                                let owned_views;
+                                let labels = if let Some(views) = &member.views {
+                                    views
+                                } else {
+                                    owned_views = series_labels.views(
+                                        series,
+                                        &member.rewritten,
+                                        control,
+                                        account,
+                                    )?;
+                                    &owned_views
+                                };
+                                scheduled_output::emit_point(
+                                    sink,
+                                    member.ordinal,
+                                    labels,
+                                    SampleRef {
+                                        time_ms: tick,
+                                        start_time_ms: 0,
+                                        value: value.as_ref(),
+                                    },
+                                    control,
+                                    account,
+                                )?;
+                                account.output(1);
+                            }
+                        }
+                    }
+                    let next = tick.checked_add(self.schedule.step_ms);
+                    if let Some(scanned) = member.reader.scanned_to() {
+                        let through =
+                            next.map_or(scanned, |next| (next - self.schedule.width).min(scanned));
+                        if member
+                            .reader
+                            .keep_from()
+                            .is_some_and(|first| first <= through)
+                        {
+                            let mut row = Row::new(control, account);
+                            member.reader.release(through.saturating_add(1), &mut row)?;
+                        }
+                    }
+                }
+                if let Some(absence) = missing.as_mut() {
+                    absence.publish_tick(tick, run.compiled, false, sink, control, account)?;
+                }
+                let Some(next) = tick
+                    .checked_add(self.schedule.step_ms)
+                    .filter(|next| *next <= self.last)
+                else {
+                    break;
+                };
+                tick = next;
+            }
+            Ok(())
+        })
     }
-    Ok(())
 }
 
 pub(super) fn at_tick(sample: SampleRef<'_>, tick: i64) -> SampleRef<'_> {
@@ -284,7 +337,7 @@ pub(super) fn first_window_view(sample: SampleRef<'_>, grid: Grid) -> SampleRef<
 }
 
 #[allow(clippy::too_many_arguments)]
-fn ranked_window(
+pub(super) fn ranked_window(
     window: NumericWindow,
     reader: &mut SeriesReader<impl SeriesSource>,
     query: &impl QueryProvider,
@@ -298,37 +351,33 @@ fn ranked_window(
     let mut step = Kernel::numeric(window.kind, window.parameters, tick, account);
     let mut units = 0;
     let mut distinct = 0;
-    let scanned = reader.scanned_to();
-    let mut member = |sample: SampleRef<'_>, _: i64| -> Result<(), ExecutionError> {
-        let sample = first_window_view(sample, grid);
+    let mut row = Row::new(control, account);
+    while reader.scanned_to().is_none_or(|last| last < range.end_ms) {
+        let Some(point) = reader.next_until(range.end_ms, &mut row)? else {
+            break;
+        };
+        let sample = first_window_view(point.sample, grid);
         if !sample.value.is_stale() {
-            let weight = weight(sample.value);
-            add_units(&mut units, weight, account);
-            if scanned.is_none_or(|last| sample.time_ms > last) {
-                add_units(&mut distinct, weight, account);
-            }
+            add_units(&mut distinct, weight(sample.value), account);
+        }
+    }
+    let mut member = |point: Point<'_>| -> Result<ControlFlow<()>, ExecutionError> {
+        let sample = first_window_view(point.sample, grid);
+        if !sample.value.is_stale() {
+            add_units(&mut units, weight(sample.value), account);
             work.max_windows = work.max_windows.max(1);
             work.folds = work.folds.saturating_add(1);
         }
-        Ok(step.receive(sample, control, account)?)
+        step.receive(sample, control, account)?;
+        Ok(ControlFlow::Continue(()))
     };
-    // Visit the previous window's suffix before reading new positions: ranks depend on source order.
-    if let Some(last) = scanned.filter(|&last| last >= range.start_ms) {
-        reader.replay_window(
-            range.start_ms,
-            if last < range.end_ms { last } else { tick },
-            control,
-            account,
-            &mut member,
-        )?;
-    }
-    if scanned.is_none_or(|last| last < range.end_ms) {
-        reader.advance_window(tick, control, account, member)?;
-    }
+    reader.window(range.start_ms, &mut row, &mut member)?;
     account.samples_read(distinct);
     let output = finish_window(&mut step, query, control, account, work, |visit| {
-        reader.replay_window(range.start_ms, tick, control, account, |sample, _| {
-            visit(first_window_view(sample, grid))
+        let mut row = Row::new(control, account);
+        reader.window(range.start_ms, &mut row, &mut |point| {
+            visit(first_window_view(point.sample, grid))?;
+            Ok(ControlFlow::Continue(()))
         })
     })?;
     Ok((output, units))
@@ -381,6 +430,7 @@ pub(super) fn finish_window(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::streaming::{Point, Row, checked_point};
     use crate::{
         annotations::AnnotationKind,
         histogram::FloatHistogram,
@@ -692,6 +742,25 @@ mod tests {
                     shared_cache_bytes: 4096,
                 }
             }
+            fn next_point(
+                &mut self,
+                bounds: TimeBounds,
+                _row: &mut Row,
+            ) -> Result<Option<Point<'_>>, ExecutionError> {
+                if bounds.start_ms > bounds.end_ms {
+                    return Ok(None);
+                }
+                checked_point(
+                    SampleRef {
+                        time_ms: bounds.start_ms,
+                        start_time_ms: 0,
+                        value: SampleValueRef::Float(bounds.start_ms as f64),
+                    },
+                    0,
+                )
+                .map(Some)
+            }
+
             fn visit(
                 &mut self,
                 read: Read,

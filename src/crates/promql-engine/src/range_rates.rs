@@ -847,11 +847,6 @@ impl InstantPoint {
         })
     }
 
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn is_float(&self) -> bool {
-        matches!(self.value, OwnedValue::Float(_))
-    }
-
     pub(crate) fn evaluate(
         &self,
         last: &mut Self,

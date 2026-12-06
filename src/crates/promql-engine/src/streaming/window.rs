@@ -1,0 +1,220 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! Rebuild one range window from its retained vector on every evaluation tick.
+use super::*;
+use crate::{
+    range_step::{Kernel, Output, Pass},
+    statistics::{add_units, weight},
+    streaming::{Row, SeriesReader, SeriesSource, Vector},
+};
+
+impl MovingScan {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn advance_tick<S: SeriesSource>(
+        &self,
+        reader: &mut SeriesReader<S>,
+        tick: i64,
+        bounds: TimeBounds,
+        decoder: &mut Option<crate::histogram_stats::StatisticsDecoder>,
+        read_units: &mut u64,
+        row: &mut Row,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        let through = tick.min(bounds.end_ms);
+        if through < bounds.start_ms {
+            return Ok(());
+        }
+        while reader.scanned_to() != Some(through) {
+            let Some(point) = reader.next_until(through, row)? else {
+                break;
+            };
+            let sample = point.sample;
+            let projected = decoder
+                .as_mut()
+                .map(|decoder| decoder.next_accounted(sample.value, control, account))
+                .transpose()?;
+            let sample = projected.as_ref().map_or(sample, |(value, _)| SampleRef {
+                value: value.as_ref(),
+                ..sample
+            });
+            let grid = Grid {
+                start_ms: self.ticks.start_ms,
+                end_ms: tick,
+                interval_ms: self.schedule.step_ms,
+            };
+            let sample = numeric::first_window_view(sample, grid);
+            if sample.time_ms > tick - self.schedule.width && !sample.value.is_stale() {
+                add_units(read_units, weight(sample.value), account);
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn evaluate_tick<S: SeriesSource>(
+        &self,
+        operator: WindowOperator,
+        reader: &mut SeriesReader<S>,
+        tick: i64,
+        control: &Control,
+        account: &QueryAccounting,
+        work: &mut WindowWork,
+    ) -> Result<(Output, u64), ExecutionError> {
+        let anchored = matches!(operator, WindowOperator::Transitions { anchored: true, .. });
+        let lower = tick - self.schedule.width;
+        let start = (if anchored { lower } else { lower + 1 })
+            .max(reader.keep_from().expect("retained vector lower bound"));
+        let grid = Grid {
+            start_ms: self.ticks.start_ms,
+            end_ms: tick,
+            interval_ms: self.schedule.step_ms,
+        };
+        let mut units = 0;
+        let mut measure = true;
+        let mut visit = |consume: &mut dyn FnMut(
+            u64,
+            SampleRef<'_>,
+            bool,
+        ) -> Result<(), ExecutionError>|
+         -> Result<(), ExecutionError> {
+            let mut decoder = self
+                .statistics_only
+                .then(crate::histogram_stats::StatisticsDecoder::default);
+            let mut row = Row::new(control, account);
+            let mut index = 0;
+            reader.window(start, &mut row, &mut |point| {
+                let sample = point.sample;
+                let projected = decoder
+                    .as_mut()
+                    .map(|decoder| decoder.next_accounted(sample.value, control, account))
+                    .transpose()?;
+                let sample = projected.as_ref().map_or(sample, |(value, _)| SampleRef {
+                    value: value.as_ref(),
+                    ..sample
+                });
+                let sample = numeric::first_window_view(sample, grid);
+                if sample.value.is_stale() {
+                    return Ok(ControlFlow::Continue(()));
+                }
+                let member = sample.time_ms > lower;
+                if member && measure {
+                    add_units(&mut units, weight(sample.value), account);
+                }
+                consume(index, sample, member)?;
+                index += u64::from(member);
+                Ok(ControlFlow::Continue(()))
+            })?;
+            measure = false;
+            Ok(())
+        };
+
+        let start_timestamps = match operator {
+            WindowOperator::Rolling(RollingOperator::Extrapolated {
+                start_timestamps, ..
+            })
+            | WindowOperator::Instant {
+                start_timestamps, ..
+            }
+            | WindowOperator::Transitions {
+                start_timestamps, ..
+            } => start_timestamps,
+            _ => false,
+        };
+        let input = self.schedule.rate_window(tick, start_timestamps);
+        enum Reducer {
+            Kernel(Kernel),
+            Extended(crate::range_extended::ForwardRange),
+            Smooth(crate::range_extended::ForwardSmooth),
+        }
+        let reducer = match operator {
+            WindowOperator::Rolling(RollingOperator::Extended { kind, smoothed }) => {
+                Reducer::Extended(crate::range_extended::ForwardRange::new(
+                    self.schedule.extended_window(tick, smoothed).into(),
+                    kind,
+                    smoothed,
+                    account,
+                ))
+            }
+            WindowOperator::SmoothedSelector => {
+                let center = tick - self.schedule.width / 2;
+                Reducer::Smooth(crate::range_extended::ForwardSmooth::new(
+                    crate::range_extended::smooth_input(center, self.schedule.range_ns, None),
+                    account,
+                ))
+            }
+            _ => {
+                let function = match operator {
+                    WindowOperator::Rolling(RollingOperator::Numeric(kind))
+                    | WindowOperator::Select(kind)
+                    | WindowOperator::Transitions { kind, .. } => RangeFunction::Fold(kind),
+                    WindowOperator::Rolling(RollingOperator::Extrapolated { kind, .. }) => {
+                        RangeFunction::Rate(RateFunction::Extrapolated(kind))
+                    }
+                    WindowOperator::Instant { counter, .. } => {
+                        RangeFunction::Rate(RateFunction::Instant { counter })
+                    }
+                    WindowOperator::Count => RangeFunction::Fold(FoldKind::Count),
+                    WindowOperator::Present => RangeFunction::Fold(FoldKind::Present),
+                    WindowOperator::Last => RangeFunction::Fold(FoldKind::Last),
+                    WindowOperator::Rolling(RollingOperator::Extended { .. })
+                    | WindowOperator::SmoothedSelector => unreachable!(),
+                };
+                Reducer::Kernel(Kernel::new(function, [0.0; 2], tick, input.into(), account))
+            }
+        };
+        work.max_windows = work.max_windows.max(1);
+        let result = match reducer {
+            Reducer::Extended(mut rate) => {
+                visit(&mut |_, sample, member| {
+                    debug_assert!(member);
+                    work.folds = work.folds.saturating_add(1);
+                    rate.receive(sample);
+                    Ok(())
+                })?;
+                rate.finish(control, account, |consume| {
+                    visit(&mut |index, sample, member| {
+                        debug_assert!(member);
+                        work.folds = work.folds.saturating_add(1);
+                        Ok(consume(index, sample)?)
+                    })
+                })?
+                .into()
+            }
+            Reducer::Smooth(mut smooth) => {
+                visit(&mut |_, sample, member| {
+                    debug_assert!(member);
+                    work.folds = work.folds.saturating_add(1);
+                    smooth.receive(sample);
+                    Ok(())
+                })?;
+                smooth
+                    .finish(control, account, |consume| {
+                        visit(&mut |index, sample, member| {
+                            debug_assert!(member);
+                            work.folds = work.folds.saturating_add(1);
+                            Ok(consume(index, sample)?)
+                        })
+                    })?
+                    .into()
+            }
+            Reducer::Kernel(mut kernel) => loop {
+                visit(&mut |_, sample, member| {
+                    if member {
+                        work.folds = work.folds.saturating_add(1);
+                        kernel.receive(sample, control, account)?;
+                    } else if let Kernel::Fold(step) = &mut kernel {
+                        step.replace_transition_anchor(sample, control, account)?;
+                    }
+                    Ok(())
+                })?;
+                match kernel.finish_pass(control, account)? {
+                    Pass::Complete(result) => break result,
+                    Pass::Replay => {}
+                    Pass::Backing(_) => {
+                        unreachable!("ordinary range folds and rates need no backing store")
+                    }
+                }
+            },
+        };
+        Ok((result, units))
+    }
+}

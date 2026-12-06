@@ -12,98 +12,16 @@ use crate::{
 use std::ops::ControlFlow;
 
 mod cursor;
-pub use cursor::open_cursor;
+pub(crate) use cursor::open_cursor;
 pub(crate) use cursor::{
     MatrixInterval, MatrixStream, open_matrix, open_window_cursor, read_matrix,
 };
 mod computed;
-pub use computed::computed_floats;
+pub(crate) use computed::computed_floats;
 mod scheduled;
 pub(crate) mod selector;
-
-/// DBengine owns the retained pages. The lower anchor is independent of each visit's start.
-#[cfg(feature = "qualification")]
-pub(crate) struct RetainedSource<'a> {
-    reader: &'a mut dyn crate::storage::RetainedGauge,
-    keep_from_ms: i64,
-    last_tick: i64,
-    end_ms: i64,
-}
-
-#[cfg(feature = "qualification")]
-impl<'a> RetainedSource<'a> {
-    pub(crate) fn new(
-        reader: &'a mut dyn crate::storage::RetainedGauge,
-        bounds: TimeBounds,
-        last_tick: i64,
-    ) -> Self {
-        Self {
-            reader,
-            keep_from_ms: bounds.start_ms,
-            last_tick,
-            end_ms: bounds.end_ms,
-        }
-    }
-}
-
-#[cfg(feature = "qualification")]
-impl SeriesSource for RetainedSource<'_> {
-    type Owner = crate::storage::TrackResources;
-    fn resources(&self) -> ProviderResources {
-        self.reader.resources()
-    }
-    fn max_page_samples(&self) -> usize {
-        self.reader.max_page_samples()
-    }
-    fn visit(
-        &mut self,
-        read: Read,
-        bounds: TimeBounds,
-        control: &Control,
-        _account: &QueryAccounting,
-        mut receive: impl FnMut(Batch<'_>) -> ControlFlow<()>,
-    ) -> Result<(), ExecutionError> {
-        let mut stopped = false;
-        self.reader
-            .visit_pages(read, self.keep_from_ms, bounds, control, &mut |page| {
-                let result = receive(Batch::Page(page));
-                stopped = result.is_break();
-                result
-            })?;
-        // A bounded native visit can end in a gap while the original selection still has data.
-        // Only the forward pass needs the successor. Replays use the already examined window.
-        if read == Read::Forward
-            && !stopped
-            && bounds.end_ms == self.last_tick
-            && self.last_tick < self.end_ms
-        {
-            self.reader.visit_pages(
-                read,
-                self.keep_from_ms,
-                TimeBounds {
-                    start_ms: self.last_tick + 1,
-                    end_ms: self.end_ms,
-                },
-                control,
-                &mut |page| {
-                    let _ = receive(Batch::Page(page));
-                    ControlFlow::Break(())
-                },
-            )?;
-        }
-        Ok(())
-    }
-    fn release_through(
-        &mut self,
-        time_ms: i64,
-        control: &Control,
-        _account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
-        self.reader.release_through(time_ms, control)?;
-        self.keep_from_ms = time_ms.saturating_add(1);
-        Ok(())
-    }
-}
+mod vector;
+pub(crate) use vector::{Point, Row, Vector, checked_point};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Read {
@@ -126,7 +44,6 @@ pub struct CurrentPage<'a> {
 #[derive(Clone, Copy, PartialEq)]
 enum Stop {
     Exhaust,
-    AfterPage { stop_at_end: bool },
     AtEndpoint,
 }
 
@@ -140,7 +57,7 @@ pub(crate) struct Endpoint {
 /// A borrowed page may extend past the requested endpoint within the opening
 /// bounds. The consumer charges the whole page and visits its requested prefix.
 /// A break ends delivery immediately. The reader owns the consumer's error.
-pub trait SeriesSource {
+pub(crate) trait SeriesSource {
     #[doc(hidden)]
     type Owner: ResourcePolicy;
     fn resources(&self) -> ProviderResources;
@@ -151,6 +68,22 @@ pub trait SeriesSource {
     fn max_page_samples(&self) -> usize {
         1
     }
+    /// Return the next point at or before bounds.end_ms. A later point remains unread.
+    fn next_point(
+        &mut self,
+        bounds: TimeBounds,
+        row: &mut Row,
+    ) -> Result<Option<Point<'_>>, ExecutionError>;
+    /// The first retained successor, if the last operation stopped at a logical endpoint.
+    fn next_sample_ms(&self) -> Option<i64> {
+        None
+    }
+    /// Replay can invalidate the provider's physical page without moving logical anchors.
+    fn finish_replay(&mut self) {}
+    /// A computed producer finishes its interval before a scheduled Stop becomes visible.
+    fn scheduled_terminal(&mut self) -> Option<ExecutionError> {
+        None
+    }
     fn visit(
         &mut self,
         read: Read,
@@ -159,16 +92,6 @@ pub trait SeriesSource {
         account: &QueryAccounting,
         emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError>;
-    /// The consumer advances both anchors together and will never replay this interval.
-    fn visit_consuming(
-        &mut self,
-        bounds: TimeBounds,
-        control: &Control,
-        account: &QueryAccounting,
-        emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
-    ) -> Result<(), ExecutionError> {
-        self.visit(Read::Forward, bounds, control, account, emit)
-    }
     /// Honor an explicit forward seek between released batches. A producer can start
     /// its next interval directly. Cursor-backed sources own any resulting seek error.
     fn seek_consuming(
@@ -188,11 +111,14 @@ pub trait SeriesSource {
     ) -> Result<(), ExecutionError>;
 }
 
-pub struct SeriesReader<S: SeriesSource> {
+pub(crate) struct SeriesReader<S: SeriesSource> {
     source: Option<ResourceOwner<S, <S as SeriesSource>::Owner>>,
     bounds: TimeBounds,
     scanned_to: Option<i64>,
     released_through: Option<i64>,
+    previous: Option<i64>,
+    eof: bool,
+    failed: bool,
 }
 
 impl<S: SeriesSource> SeriesReader<S> {
@@ -211,6 +137,9 @@ impl<S: SeriesSource> SeriesReader<S> {
             bounds,
             scanned_to: None,
             released_through: None,
+            previous: None,
+            eof: false,
+            failed: false,
         })
     }
 
@@ -229,6 +158,7 @@ impl<S: SeriesSource> SeriesReader<S> {
             .map_or(Some(self.bounds.start_ms), |time| time.checked_add(1))
     }
 
+    #[cfg(test)]
     pub fn advance_to(
         &mut self,
         end_ms: i64,
@@ -241,6 +171,7 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     /// Once the endpoint has been examined, a selector has no reason to poll its successor.
+    #[cfg(test)]
     pub(crate) fn advance_to_endpoint(
         &mut self,
         end_ms: i64,
@@ -251,6 +182,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         self.advance(end_ms, Stop::AtEndpoint, control, account, visit)
     }
 
+    #[cfg(test)]
     fn window_end(&self, end_ms: i64) -> (i64, Stop) {
         if end_ms <= self.bounds.end_ms {
             (end_ms.max(self.bounds.start_ms), Stop::AtEndpoint)
@@ -260,6 +192,7 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     /// Stop at an exact right endpoint or its first successor. A clipped window needs EOF.
+    #[cfg(test)]
     pub(crate) fn advance_window(
         &mut self,
         end_ms: i64,
@@ -272,6 +205,7 @@ impl<S: SeriesSource> SeriesReader<S> {
             .map(|_| ())
     }
 
+    #[cfg(test)]
     pub(crate) fn replay_window(
         &mut self,
         start_ms: i64,
@@ -290,6 +224,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         )
     }
 
+    #[cfg(test)]
     fn check_forward(
         &mut self,
         end_ms: i64,
@@ -306,6 +241,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         Ok(())
     }
 
+    #[cfg(test)]
     fn advance(
         &mut self,
         end_ms: i64,
@@ -342,54 +278,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         })
     }
 
-    /// Yield after one stored page so other windows can advance on the same clock.
-    pub(crate) fn advance_window_page(
-        &mut self,
-        end_ms: i64,
-        control: &Control,
-        account: &QueryAccounting,
-        mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
-    ) -> Result<i64, ExecutionError> {
-        self.advance_window_until(end_ms, true, control, account, |s, interval| {
-            visit(*s, interval)?;
-            Ok(ControlFlow::Continue(()))
-        })
-    }
-
-    /// A window may yield an examined timestamp to finish a replay on this same handle.
-    pub(crate) fn advance_window_until(
-        &mut self,
-        end_ms: i64,
-        yield_page: bool,
-        control: &Control,
-        account: &QueryAccounting,
-        visit: impl FnMut(&SampleRef<'_>, i64) -> Result<ControlFlow<i64>, ExecutionError>,
-    ) -> Result<i64, ExecutionError> {
-        self.check(control, account)?;
-        let (end_ms, stop) = self.window_end(end_ms);
-        if self.scanned_to == Some(end_ms) {
-            return Ok(end_ms);
-        }
-        let start_ms = self.scanned_to.map_or(self.bounds.start_ms, |t| t + 1);
-        let stop = if yield_page {
-            Stop::AfterPage {
-                stop_at_end: stop == Stop::AtEndpoint,
-            }
-        } else {
-            stop
-        };
-        let (through, _) = self.visit_until(
-            Read::Forward,
-            TimeBounds { start_ms, end_ms },
-            control,
-            account,
-            stop,
-            visit,
-        )?;
-        self.scanned_to = Some(through);
-        Ok(through)
-    }
-
+    #[cfg(test)]
     pub fn replay(
         &mut self,
         bounds: TimeBounds,
@@ -400,6 +289,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         self.revisit(bounds, control, account, Stop::Exhaust, visit)
     }
 
+    #[cfg(test)]
     fn revisit(
         &mut self,
         bounds: TimeBounds,
@@ -442,6 +332,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         Ok(())
     }
 
+    #[cfg(test)]
     fn visit(
         &mut self,
         read: Read,
@@ -549,9 +440,6 @@ impl<S: SeriesSource> SeriesReader<S> {
                     Ok(ControlFlow::Continue(())) => {
                         yielded = match stop {
                             Stop::Exhaust => None,
-                            Stop::AfterPage { stop_at_end } => last
-                                .filter(|t| stop_at_end || *t < bounds.end_ms)
-                                .map(|t| t.min(bounds.end_ms)),
                             Stop::AtEndpoint => {
                                 last.filter(|t| *t >= bounds.end_ms).map(|_| bounds.end_ms)
                             }
@@ -566,6 +454,9 @@ impl<S: SeriesSource> SeriesReader<S> {
             }
         };
         let result = source.value.visit(read, bounds, control, account, dispatch);
+        if read == Read::Replay {
+            source.value.finish_replay();
+        }
         let exhausted = stop == Stop::AtEndpoint && source.value.exhausted();
         source.lease.update(source.value.resources());
         self.finish(consumer_error.map_or(result, Err), control, account)?;
@@ -578,14 +469,132 @@ impl<S: SeriesSource> SeriesReader<S> {
         ))
     }
 
+    pub(crate) fn next_until(
+        &mut self,
+        end_ms: i64,
+        row: &mut Row,
+    ) -> Result<Option<Point<'_>>, ExecutionError> {
+        self.check(row.control, row.account)?;
+        if end_ms < self.bounds.start_ms
+            || end_ms > self.bounds.end_ms
+            || self.scanned_to.is_some_and(|last| end_ms < last)
+        {
+            return Err(StorageError::Invalid("forward time outside stream bounds").into());
+        }
+        let opening_end = end_ms == self.bounds.end_ms;
+        if self.eof || (self.scanned_to == Some(end_ms) && !opening_end) {
+            return Ok(None);
+        }
+        let start = self
+            .scanned_to
+            .map_or(self.bounds.start_ms, |last| last.saturating_add(1));
+        if start > end_ms && !opening_end {
+            return Ok(None);
+        }
+        let bounds = TimeBounds {
+            start_ms: start,
+            end_ms,
+        };
+        let source = self.source.as_mut().expect("checked stream");
+        let result = source.value.next_point(bounds, row);
+        let result = match result {
+            Ok(result) => result,
+            Err(error) => {
+                self.failed = true;
+                return Err(error);
+            }
+        };
+        if let Err(error) = row.control.check().map_err(ExecutionError::from) {
+            drop(result);
+            self.failed = true;
+            return Err(error);
+        }
+        match result {
+            Some(point) => {
+                let time_ms = point.sample.time_ms;
+                let mut stride = ControlStride::new(row.control);
+                let validation = validate_walk_sample::<ExecutionError>(
+                    point.sample,
+                    TimeBounds {
+                        start_ms: start.min(end_ms),
+                        end_ms: self.bounds.end_ms,
+                    },
+                    start.min(end_ms),
+                    None,
+                    &mut self.previous,
+                    &mut stride,
+                    row.account,
+                );
+                if let Err(error) = validation {
+                    drop(point);
+                    self.failed = true;
+                    return Err(error);
+                }
+                self.scanned_to = Some(time_ms);
+                self.eof = false;
+                Ok(Some(point))
+            }
+            None => {
+                self.scanned_to = Some(end_ms);
+                self.eof = opening_end;
+                Ok(None)
+            }
+        }
+    }
+
+    fn seek_to(&mut self, target: i64, row: &mut Row) -> Result<(), ExecutionError> {
+        self.check(row.control, row.account)?;
+        if target < self.bounds.start_ms || self.scanned_to.is_some_and(|last| target <= last) {
+            return Err(StorageError::Invalid("invalid scheduled seek").into());
+        }
+        self.scanned_to = target.checked_sub(1);
+        if let Some(through) = target
+            .checked_sub(1)
+            .filter(|time| *time >= self.bounds.start_ms)
+        {
+            self.release_through(through, row.control, row.account)?;
+        }
+        self.seek_storage(target, row)
+    }
+
+    fn seek_storage(&mut self, target: i64, row: &mut Row) -> Result<(), ExecutionError> {
+        let source = self.source.as_mut().expect("checked stream");
+        let result = source
+            .value
+            .seek_consuming(target, row.control, row.account);
+        source.lease.update(source.value.resources());
+        self.finish(result, row.control, row.account)?;
+        self.eof = self
+            .source
+            .as_ref()
+            .expect("checked stream")
+            .value
+            .exhausted();
+        Ok(())
+    }
+
+    pub(crate) fn endpoint(&self) -> Endpoint {
+        let source = self.source.as_ref().expect("checked stream");
+        Endpoint {
+            next_sample_ms: source.value.next_sample_ms(),
+            exhausted: self.eof,
+        }
+    }
+
     fn check(
         &mut self,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
+        if self.failed {
+            self.source.take();
+            return Err(StorageError::Invalid("stream closed after failure").into());
+        }
         if self.source.is_none() {
             return Err(StorageError::Invalid("stream closed after failure").into());
         }
+        let source = self.source.as_mut().expect("checked stream");
+        source.lease.update(source.value.resources());
         self.finish(Ok(()), control, account)
     }
 
@@ -606,6 +615,64 @@ impl<S: SeriesSource> SeriesReader<S> {
             }
             other => other,
         })
+    }
+}
+
+impl<S: SeriesSource> Vector for SeriesReader<S> {
+    fn bounds(&self) -> TimeBounds {
+        self.bounds
+    }
+
+    fn next(&mut self, row: &mut Row) -> Result<Option<Point<'_>>, ExecutionError> {
+        self.next_until(self.bounds.end_ms, row)
+    }
+
+    fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
+        self.check(row.control, row.account)?;
+        if from_ms <= self.bounds.start_ms {
+            return Ok(());
+        }
+        let through = from_ms.saturating_sub(1);
+        if self.scanned_to.is_none_or(|last| last < through) {
+            return self.seek_to(from_ms, row);
+        }
+        self.release_through(through, row.control, row.account)
+    }
+
+    fn window(
+        &mut self,
+        first_ms: i64,
+        row: &mut Row,
+        visit: &mut impl FnMut(Point<'_>) -> Result<ControlFlow<()>, ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        self.check(row.control, row.account)?;
+        if self.keep_from().is_none_or(|first| first_ms < first) {
+            return Err(StorageError::Invalid("replay outside retained stream interval").into());
+        }
+        let Some(to) = self.scanned_to else {
+            return Ok(());
+        };
+        if first_ms > to {
+            return Ok(());
+        }
+        self.visit_until(
+            Read::Replay,
+            TimeBounds {
+                start_ms: first_ms,
+                end_ms: to,
+            },
+            row.control,
+            row.account,
+            Stop::Exhaust,
+            |sample, interval_ms| {
+                let flow = visit(checked_point(*sample, interval_ms)?)?;
+                Ok(match flow {
+                    ControlFlow::Continue(()) => ControlFlow::Continue(()),
+                    ControlFlow::Break(()) => ControlFlow::Break(sample.time_ms),
+                })
+            },
+        )
+        .map(|_| ())
     }
 }
 

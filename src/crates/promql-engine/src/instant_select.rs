@@ -245,6 +245,28 @@ pub(crate) trait Projector {
         account: &QueryAccounting,
     ) -> Result<Self::Value, Self::Error>;
 }
+impl<P: Projector> Projector for &mut P {
+    const ACCESS_UNSELECTED: bool = P::ACCESS_UNSELECTED;
+    type Value = P::Value;
+    type Error = P::Error;
+    fn moved(&mut self) {
+        (**self).moved();
+    }
+    fn clear(&mut self) {
+        (**self).clear();
+    }
+    fn sample_units(&self, value: &Self::Value, source: SampleValueRef<'_>) -> u64 {
+        (**self).sample_units(value, source)
+    }
+    fn project(
+        &mut self,
+        value: SampleValueRef<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Self::Value, Self::Error> {
+        (**self).project(value, control, account)
+    }
+}
 struct Plain<F>(F);
 impl<T, E, F> Projector for Plain<F>
 where
@@ -579,7 +601,7 @@ pub(crate) fn visit_once<P: Projector>(
     window: InstantWindow,
     control: &Control,
     account: &QueryAccounting,
-    projector: P,
+    projector: &mut P,
     seed: Option<(i64, ProjectedSeed<P::Value>)>,
 ) -> Result<ProjectedSeed<P::Value>, P::Error> {
     scheduled(

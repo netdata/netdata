@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Instant selection on a prepared clock over one chronological series.
-use super::{SeriesReader, SeriesSource, open_cursor};
+use super::{Row, SeriesReader, SeriesSource, Vector, open_cursor};
 use crate::{
     accounting::{MemoryKind, QueryAccounting},
     execution::ExecutionError,
@@ -90,6 +90,7 @@ impl SelectorPoint<'_> {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct FullValue;
 
 impl crate::instant_select::Projector for FullValue {
@@ -112,6 +113,7 @@ impl crate::instant_select::Projector for FullValue {
 }
 
 /// Run a value selector at the logical iterator positions required by its lookup clock.
+#[cfg(test)]
 pub(crate) fn scan_projected<S: SeriesSource>(
     reader: SeriesReader<S>,
     schedule: SelectorSchedule,
@@ -184,6 +186,7 @@ pub(crate) fn scan_projected<S: SeriesSource>(
 }
 
 impl SelectorSchedule {
+    #[cfg(test)]
     fn window(
         self,
         span: SelectorSpan,
@@ -200,6 +203,7 @@ impl SelectorSchedule {
         )
     }
 
+    #[cfg(test)]
     fn next_ticks(self) -> impl FnMut() -> Result<Option<i64>, StorageError> {
         let mut tick = self.start_ms;
         move || {
@@ -209,41 +213,6 @@ impl SelectorSchedule {
             }
             Ok(next)
         }
-    }
-
-    /// Absence needs the selected sample's statistical weight, including for histograms.
-    pub(crate) fn scan_presence(
-        self,
-        reader: SeriesReader<impl SeriesSource>,
-        span: SelectorSpan,
-        control: &Control,
-        account: &QueryAccounting,
-        mut emit: impl FnMut(i64, u64) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        self.validate()?;
-        let _observation = control.observe(account);
-        let window = self.window(span, reader.bounds);
-        let last = crate::instant_select::visit_mapped(
-            reader,
-            window,
-            control,
-            account,
-            |value| Ok(statistics::weight(value)),
-            self.next_ticks(),
-            |tick, point| {
-                if tick != self.end_ms
-                    && let Some((_, _, units)) = point
-                {
-                    emit(tick, *units)?;
-                }
-                Ok::<_, ExecutionError>(false)
-            },
-        )?;
-        if let Some((_, _, units)) = last {
-            emit(self.end_ms, units)?;
-        }
-        control.check()?;
-        Ok(())
     }
 
     fn validate(self) -> Result<(), StorageError> {
@@ -350,31 +319,28 @@ impl<S: SeriesSource> ClockMember<S> {
             && self.next_sample_ms.is_none_or(|next| tick >= next)
         {
             let through = tick.min(bounds.end_ms);
-            let endpoint = self.reader.advance_to_endpoint(
-                through,
-                control,
-                account,
-                |sample, interval_ms| {
-                    self.latest = None;
-                    let lookback_ms = self.lookback_ms.max(interval_ms);
-                    if !sample.value.is_stale()
-                        && within_lookback(sample.time_ms, tick, lookback_ms)
-                    {
-                        // A direct clock consumes one sample and never inspects its buckets.
-                        self.latest = Some(ClockPoint {
-                            time_ms: sample.time_ms,
-                            start_time_ms: sample.start_time_ms,
-                            lookback_ms,
-                            used: false,
-                            _sample: statistics::OwnedSamples::new(account, 1),
-                        });
-                    }
-                    Ok(())
-                },
-            )?;
+            let mut row = Row::new(control, account);
+            while let Some(point) = self.reader.next_until(through, &mut row)? {
+                let sample = point.sample;
+                self.latest = None;
+                let lookback_ms = self
+                    .lookback_ms
+                    .max(i64::from(point.rollup_interval_s) * 1000);
+                if !sample.value.is_stale() && within_lookback(sample.time_ms, tick, lookback_ms) {
+                    // A direct clock consumes one sample and never inspects its buckets.
+                    self.latest = Some(ClockPoint {
+                        time_ms: sample.time_ms,
+                        start_time_ms: sample.start_time_ms,
+                        lookback_ms,
+                        used: false,
+                        _sample: statistics::OwnedSamples::new(account, 1),
+                    });
+                }
+            }
+            let endpoint = self.reader.endpoint();
             self.next_sample_ms = endpoint.next_sample_ms;
             self.exhausted = endpoint.exhausted;
-            self.reader.release_through(through, control, account)?;
+            self.reader.release(through.saturating_add(1), &mut row)?;
         }
         control.check()?;
         account.work(1);
@@ -396,6 +362,7 @@ impl<S: SeriesSource> ClockMember<S> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::streaming::{Point, Row, checked_point};
     use crate::{
         accounting::{EngineAccounting, MemoryLease},
         evaluator::EvaluationError,
@@ -533,6 +500,20 @@ mod tests {
         type Owner = crate::storage::TrackResources;
         fn resources(&self) -> ProviderResources {
             ProviderResources::default()
+        }
+
+        fn next_point(
+            &mut self,
+            bounds: TimeBounds,
+            _row: &mut Row,
+        ) -> Result<Option<Point<'_>>, ExecutionError> {
+            for page in self.pages {
+                if (bounds.start_ms..=bounds.end_ms).contains(&page.sample.time_ms) {
+                    return checked_point(page.sample.as_ref(), i64::from(page.interval_s) * 1000)
+                        .map(Some);
+                }
+            }
+            Ok(None)
         }
 
         fn visit(
@@ -687,6 +668,19 @@ mod tests {
         type Owner = crate::storage::TrackResources;
         fn resources(&self) -> ProviderResources {
             ProviderResources::default()
+        }
+
+        fn next_point(
+            &mut self,
+            bounds: TimeBounds,
+            _row: &mut Row,
+        ) -> Result<Option<Point<'_>>, ExecutionError> {
+            for sample in self.0 {
+                if (bounds.start_ms..=bounds.end_ms).contains(&sample.time_ms) {
+                    return checked_point(sample.as_ref(), 0).map(Some);
+                }
+            }
+            Ok(None)
         }
 
         fn visit(

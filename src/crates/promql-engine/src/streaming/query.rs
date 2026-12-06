@@ -9,8 +9,8 @@ use crate::{
     range_numeric::NumericRangeFunction,
     range_rates::RateFunction,
     range_reduce::FoldKind,
-    range_rolling::{RollingOperator, WindowSchedule, WindowWork, Windows, first_window_tick},
-    range_windows::{HistogramWindow, MovingWindows, WindowOperator},
+    range_rolling::{RollingOperator, WindowSchedule, WindowWork},
+    range_windows::WindowOperator,
     statistics::{OwnedSamples, PrimaryProgress},
     streaming::selector::SelectorValue,
     value::SampleValueRef,
@@ -38,9 +38,13 @@ mod stored_window;
 use stored_window::StoredWindow;
 #[path = "staged.rs"]
 mod staged;
-use staged::{MissingTicks, ProductiveTick};
+use staged::{Absence, ProductiveTick};
 #[path = "subquery.rs"]
 mod subquery;
+#[path = "window.rs"]
+mod window;
+#[path = "window_members.rs"]
+mod window_members;
 
 #[cfg(test)]
 #[path = "query_tests.rs"]
@@ -920,7 +924,7 @@ impl Plan {
             )?;
             let mut range_operands =
                 self.range_operands(compiled, scope.prepared, control, account)?;
-            let typed_trim = if self.aggregate.is_none() {
+            if self.aggregate.is_none() {
                 let single_kind =
                     !matches!(self.operator, Operator::Window(op) if op.can_return_histograms());
                 let proven = map_effects.prepare_moving_trim(rows, single_kind)?;
@@ -935,10 +939,7 @@ impl Plan {
                 {
                     return Err(maps::tick_wide_trim().into());
                 }
-                proven
-            } else {
-                false // The grouped reader owns its existing typed admission.
-            };
+            }
             if self.first > self.last {
                 return map_effects.finish(&mut notes);
             }
@@ -982,69 +983,17 @@ impl Plan {
                     end_ms: scope.data_bounds.end_ms,
                 }
             };
-            if let SeriesRoot::AbsentOverTime(argument) = self.root {
-                let grid = Grid::from(scope.prepared.evaluator_header());
-                let mut missing = MissingTicks::new(argument, grid, false, account);
-                if bounds.start_ms <= bounds.end_ms.min(self.last) {
-                    for ordinal in 0..rows {
-                        control.check()?;
-                        let mut work = WindowWork::default();
-                        let result = catalog
-                            .with_series(self.selector, ordinal, |series| {
-                                self.series_scan().run(
-                                    || self.open_windows(WindowOperator::Present, true, account),
-                                    series,
-                                    bounds,
-                                    initial_matrix,
-                                    control,
-                                    account,
-                                    &mut work,
-                                    &mut |tick, value, units, _| {
-                                        progress.add(units);
-                                        scope.prepared.sample_statistics_time(
-                                            self.fold, tick, control, account,
-                                        )?;
-                                        if value.is_some() {
-                                            missing.present(tick, control, account)?;
-                                        }
-                                        Ok(())
-                                    },
-                                )
-                            })
-                            .expect("expanded range-function roster");
-                        catalog.query().forward_range_work(
-                            work.folds,
-                            work.max_windows,
-                            work.max_resets,
-                        );
-                        result?;
-                        missing.finish_member(control, account)?;
-                    }
-                }
-                return missing.publish(
-                    compiled,
-                    compiled.options.delayed_name_removal,
-                    sink,
-                    control,
-                    account,
-                );
-            }
             let mut missing = self.root.absence().map(|arg| {
-                MissingTicks::new(
+                Absence::new(
                     arg,
                     Grid::from(scope.prepared.evaluator_header()),
                     false,
                     account,
                 )
             });
-            let rows = if bounds.start_ms > bounds.end_ms.min(self.last) {
-                if missing.is_none() {
-                    return map_effects.finish(&mut notes);
-                }
-                0
-            } else {
-                rows
-            };
+            if bounds.start_ms > bounds.end_ms.min(self.last) && missing.is_none() {
+                return map_effects.finish(&mut notes);
+            }
             let mut run = FoldRun {
                 plan: self,
                 compiled,
@@ -1060,132 +1009,49 @@ impl Plan {
                 self.run_group(root, catalog, bounds, &mut run, sink)?;
                 return run.map_effects.finish(run.notes);
             }
-            for ordinal in 0..rows {
-                control.check()?;
-                catalog
-                    .with_series(
-                        self.selector,
-                        ordinal,
-                        |series| -> Result<(), ExecutionError> {
-                            let rewritten = std::cell::OnceCell::new();
-                            let (name, mut views) = match series_labels {
-                                SeriesLabels::Projected(projection) if missing.is_none() => {
-                                    let (name, labels) =
-                                        projected_labels(series, projection, control, account)?;
-                                    (name, Some(labels))
-                                }
-                                _ => (
-                                    maps::series_label(series, b"__name__", control, account)?
-                                        .unwrap_or_default(),
-                                    None,
-                                ),
-                            };
-                            let first_label =
-                                (series.label_count() != 0).then(|| series.label(0).name);
-                            let mut output =
-                                |run: &mut FoldRun<'_>,
-                                 time,
-                                 value: Option<SampleValueRef<'_>>,
-                                 units,
-                                 samples: Option<OwnedSamples>|
-                                 -> Result<(), ExecutionError> {
-                                    let Some(value) = run.value(
-                                        ordinal,
-                                        time,
-                                        value,
-                                        units,
-                                        name,
-                                        first_label,
-                                        |vector| {
-                                            series_labels
-                                                .metric_at(series, vector, control, account)
-                                        },
-                                    )?
-                                    else {
-                                        return Ok(());
-                                    };
-                                    if let Some(missing) = &mut missing {
-                                        return Ok(missing.present(time, control, account)?);
-                                    }
-                                    let _sample = samples.or_else(|| {
-                                        crate::statistics::hold_float(account, value.as_ref())
-                                    });
-                                    let labels = match &views {
-                                        Some(labels) => labels,
-                                        None => views.insert(
-                                            series_labels
-                                                .views(series, &rewritten, control, account)?,
-                                        ),
-                                    };
-                                    scheduled_output::emit_point(
-                                        sink,
-                                        ordinal,
-                                        labels,
-                                        SampleRef {
-                                            time_ms: time,
-                                            start_time_ms: 0,
-                                            value: value.as_ref(),
-                                        },
-                                        control,
-                                        account,
-                                    )?;
-                                    account.output(1);
-                                    Ok(())
-                                };
-                            let mut work = WindowWork::default();
-                            let result = match self.operator {
-                                Operator::Single(_) | Operator::Raw => {
-                                    unreachable!("single window or raw aggregate already evaluated")
-                                }
-                                Operator::Window(window) => self.series_scan().run(
-                                    || self.open_windows(window, typed_trim, account),
-                                    series,
-                                    bounds,
-                                    initial_matrix,
-                                    control,
-                                    account,
-                                    &mut work,
-                                    &mut |t, v, units, notes| {
-                                        run.window_notes(notes, name)?;
-                                        output(&mut run, t - future_ms, v, units, None)
-                                    },
-                                ),
-                                Operator::Numeric(window) => self.scan_numeric(
-                                    window,
-                                    catalog.query(),
-                                    series,
-                                    bounds,
-                                    control,
-                                    account,
-                                    &mut range_operands,
-                                    &mut work,
-                                    &mut |tick, result, units, quantile| {
-                                        run.annotations(&result, quantile, name)?;
-                                        if result.nonempty {
-                                            output(
-                                                &mut run,
-                                                tick,
-                                                result.value.as_ref().map(|value| value.as_ref()),
-                                                units,
-                                                result.float_samples,
-                                            )?;
-                                        }
-                                        Ok(())
-                                    },
-                                ),
-                            };
-                            catalog.query().forward_range_work(
-                                work.folds,
-                                work.max_windows,
-                                work.max_resets,
-                            );
-                            result
-                        },
-                    )
-                    .expect("expanded roster")?;
-                if let Some(missing) = &mut missing {
-                    missing.finish_member(control, account)?;
-                }
+            if let Operator::Numeric(window) = self.operator {
+                self.run_numeric_members(
+                    window,
+                    catalog,
+                    bounds,
+                    series_labels,
+                    &mut missing,
+                    &mut range_operands,
+                    &mut run,
+                    sink,
+                )?;
+                catalog.query().forward_range_work(
+                    run.work.folds,
+                    run.work.max_windows,
+                    run.work.max_resets,
+                );
+                run.map_effects.finish(run.notes)?;
+                return Ok(());
+            }
+            if let Operator::Window(window) = self.operator {
+                let operator = if matches!(self.root, SeriesRoot::AbsentOverTime(_)) {
+                    WindowOperator::Present
+                } else {
+                    window
+                };
+                self.run_window_members(
+                    operator,
+                    catalog,
+                    bounds,
+                    initial_matrix,
+                    future_ms,
+                    series_labels,
+                    &mut missing,
+                    &mut run,
+                    sink,
+                )?;
+                catalog.query().forward_range_work(
+                    run.work.folds,
+                    run.work.max_windows,
+                    run.work.max_resets,
+                );
+                run.map_effects.finish(run.notes)?;
+                return Ok(());
             }
             run.map_effects.finish(run.notes)?;
             if let Some(missing) = missing {
@@ -1258,352 +1124,12 @@ impl Plan {
                 _ => false,
             })
     }
-
-    fn open_windows(
-        &self,
-        operator: WindowOperator,
-        typed_trim: bool,
-        account: &QueryAccounting,
-    ) -> MovingWindows {
-        // A grouped consumer can queue floats. A float map removes every histogram before that queue.
-        let accepts_histograms = typed_trim
-            && operator.can_return_histograms()
-            && (self.aggregate.is_none()
-                || matches!(
-                    operator,
-                    WindowOperator::Last | WindowOperator::Select(FoldKind::First)
-                ) && self.maps.iter().any(|map| {
-                    matches!(
-                        map,
-                        Map::Function(PointwiseFunction::Float(..))
-                            | Map::FunctionParameters { .. }
-                            | Map::Histogram { .. }
-                    )
-                }));
-        MovingWindows::new(operator, self.first, account, accepts_histograms)
-    }
 }
 
 struct MovingScan {
     ticks: TimeBounds,
     schedule: WindowSchedule,
     statistics_only: bool,
-}
-
-impl MovingScan {
-    #[allow(clippy::too_many_arguments)]
-    fn run(
-        &self,
-        open_windows: impl FnOnce() -> MovingWindows,
-        series: &impl Series,
-        bounds: TimeBounds,
-        initial_matrix: Option<crate::streaming::MatrixInterval>,
-        control: &Control,
-        account: &QueryAccounting,
-        work: &mut WindowWork,
-        output: &mut impl FnMut(
-            i64,
-            Option<SampleValueRef<'_>>,
-            u64,
-            &[Option<AnnotationKind>],
-        ) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        let Some(mut input) =
-            crate::streaming::open_window_cursor(series, bounds, initial_matrix, control, account)?
-        else {
-            return Ok(());
-        };
-        if let Some(first) = input.keep_from().filter(|first| *first > self.ticks.end_ms) {
-            // Complete the priming read even when the first position is past the last lookup.
-            input.advance_window(self.ticks.end_ms, control, account, |_, _| Ok(()))?;
-            input.release_through(first, control, account)?;
-            return Ok(());
-        }
-        let mut windows = open_windows();
-        let mut captures = OwnedSamples::new(account, 0);
-        let mut decoder = self
-            .statistics_only
-            .then(crate::histogram_stats::StatisticsDecoder::default);
-        let kind = windows.histogram_operator();
-        let mut next_tick = self.ticks.start_ms;
-        let end = self.ticks.end_ms.min(bounds.end_ms);
-        let scanned = (|| {
-            loop {
-                let through = input.advance_window_until(
-                    self.ticks.end_ms,
-                    kind.is_some(),
-                    control,
-                    account,
-                    |s, _| {
-                        // Between evaluation ticks an input can only add to open windows.
-                        if next_tick < s.time_ms {
-                            if windows
-                                .first_histogram_window(self.schedule)
-                                .filter(|w| w.needs_replay)
-                                .is_some_and(|w| w.tick < s.time_ms)
-                            {
-                                // This successor proves the gap. Replay before admitting it.
-                                return Ok(ControlFlow::Break(s.time_ms - 1));
-                            }
-                            windows.finish_before(
-                                s.time_ms,
-                                self.schedule,
-                                control,
-                                &mut captures,
-                                account,
-                                output,
-                            )?;
-                            next_tick = first_window_tick(
-                                s.time_ms,
-                                self.ticks.start_ms,
-                                self.ticks.end_ms,
-                                self.schedule.step_ms,
-                            );
-                        }
-                        {
-                            let projected = decoder
-                                .as_mut()
-                                .map(|d| d.next_accounted(s.value, control, account))
-                                .transpose()?;
-                            let projected_sample = projected.as_ref().map(|(value, _)| SampleRef {
-                                value: value.as_ref(),
-                                ..*s
-                            });
-                            windows.receive(
-                                projected_sample.as_ref().unwrap_or(s),
-                                self.ticks,
-                                self.schedule,
-                                control,
-                                &mut captures,
-                                work,
-                            )?;
-                            if let Some((
-                                crate::histogram_stats::Projection::Histogram { hint, .. },
-                                _,
-                            )) = projected
-                            {
-                                windows.remember_header_hint(hint, account);
-                            }
-                        }
-                        if s.time_ms == next_tick && next_tick < self.ticks.end_ms {
-                            if windows
-                                .first_histogram_window(self.schedule)
-                                .filter(|w| w.needs_replay)
-                                .is_some_and(|w| w.tick == s.time_ms)
-                            {
-                                return Ok(ControlFlow::Break(s.time_ms));
-                            }
-                            windows.finish_before(
-                                s.time_ms + 1,
-                                self.schedule,
-                                control,
-                                &mut captures,
-                                account,
-                                output,
-                            )?;
-                            next_tick += self.schedule.step_ms;
-                        }
-                        Ok(ControlFlow::Continue(()))
-                    },
-                )?;
-                let pending = windows.first_histogram_window(self.schedule);
-                if through == end && pending.filter(|w| w.needs_replay).is_none() {
-                    // Finish the remaining ordinary outputs after dropping this member's cursor.
-                    return Ok(None);
-                }
-                let mut replay = |window: HistogramWindow| {
-                    self.replay_histogram_window(
-                        kind.expect("classified histogram window"),
-                        window,
-                        &mut input,
-                        control,
-                        account,
-                        work,
-                    )
-                };
-                let settle_before = through.saturating_add(1).min(self.ticks.end_ms);
-                if next_tick < settle_before {
-                    windows.finish_with_replay(
-                        settle_before,
-                        self.schedule,
-                        control,
-                        &mut captures,
-                        account,
-                        &mut replay,
-                        output,
-                    )?;
-                    next_tick = first_window_tick(
-                        settle_before,
-                        self.ticks.start_ms,
-                        self.ticks.end_ms,
-                        self.schedule.step_ms,
-                    );
-                }
-                let pending = windows.first_histogram_window(self.schedule);
-                if through == end {
-                    return if let Some(w) = pending.filter(|w| w.needs_replay)
-                        && w.tick == self.ticks.end_ms
-                    {
-                        replay(w).map(Some)
-                    } else {
-                        Ok(None)
-                    };
-                }
-                // A fixed window that contains a float can never require histogram arithmetic.
-                let released =
-                    pending.map_or(through, |w| (w.tick - self.schedule.width).min(through));
-                if input.keep_from().is_some_and(|from| from <= released) {
-                    input.release_through(released, control, account)?;
-                }
-            }
-        })();
-        drop(decoder);
-        account.samples_read(windows.read_units(account));
-        let mut final_histogram = scanned?;
-        input.release_through(end, control, account)?;
-        drop(input);
-        windows.finish_with_replay(
-            self.ticks.end_ms + 1,
-            self.schedule,
-            control,
-            &mut captures,
-            account,
-            &mut |_| {
-                Ok(final_histogram
-                    .take()
-                    .expect("final histogram arithmetic completed before close"))
-            },
-            output,
-        )
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn replay_histogram_window(
-        &self,
-        kind: WindowOperator,
-        window: HistogramWindow,
-        reader: &mut crate::streaming::SeriesReader<impl crate::streaming::SeriesSource>,
-        control: &Control,
-        account: &QueryAccounting,
-        work: &mut WindowWork,
-    ) -> Result<crate::range_step::Output, ExecutionError> {
-        use crate::range_step::{Kernel, Pass};
-
-        let HistogramWindow {
-            tick,
-            count: members,
-            last_member,
-            ..
-        } = window;
-        let start = (tick - self.schedule.width + 1)
-            .max(reader.keep_from().expect("retained histogram window"));
-        let grid = Grid {
-            start_ms: self.ticks.start_ms,
-            end_ms: tick,
-            interval_ms: self.schedule.step_ms,
-        };
-        // An exact stale endpoint is part of the forward cursor position. Revisit it
-        // before continuing so a seek cannot skip the next sample or a required EOF.
-        let replay_end = if tick < self.ticks.end_ms && reader.scanned_to() == Some(tick) {
-            tick
-        } else {
-            last_member
-        };
-        let mut visit = |consume: &mut dyn FnMut(
-            u64,
-            SampleRef<'_>,
-        ) -> Result<(), ExecutionError>|
-         -> Result<(), ExecutionError> {
-            let mut last_seen = None;
-            let mut count = 0;
-            let mut decoder = window
-                .first_hint
-                .map(|_| crate::histogram_stats::StatisticsDecoder::default());
-            reader.replay_window(start, replay_end, control, account, |mut sample, _| {
-                let mut projected = decoder
-                    .as_mut()
-                    .map(|d| d.next_accounted(sample.value, control, account))
-                    .transpose()?;
-                if let Some((projection, _)) = &mut projected {
-                    if count == 0
-                        && let crate::histogram_stats::Projection::Histogram { hint, .. } =
-                            projection
-                    {
-                        *hint = window.first_hint.expect("forward header hint");
-                    }
-                    sample.value = projection.as_ref();
-                }
-                let sample = numeric::first_window_view(sample, grid);
-                if !sample.value.is_stale() {
-                    if matches!(sample.value, SampleValueRef::Float(_)) {
-                        return Err(
-                            StorageError::Invalid("histogram window changed on replay").into()
-                        );
-                    }
-                    last_seen = Some(sample.time_ms);
-                    work.folds = work.folds.saturating_add(1);
-                    consume(count, sample)?;
-                    count += 1;
-                }
-                Ok(())
-            })?;
-            if count != members || last_seen != Some(last_member) {
-                return Err(StorageError::Invalid("histogram window changed on replay").into());
-            }
-            Ok(())
-        };
-        let mut kernel = match kind {
-            WindowOperator::Rolling(RollingOperator::Numeric(kind)) => {
-                Kernel::Fold(crate::range_reduce::FoldStep::for_histogram_window(kind))
-            }
-            WindowOperator::Rolling(RollingOperator::Extrapolated {
-                kind,
-                start_timestamps,
-            }) => {
-                let window = self.schedule.rate_window(tick, start_timestamps);
-                Kernel::Rate(crate::range_rates::Step::for_histograms(
-                    window.into(),
-                    kind,
-                ))
-            }
-            WindowOperator::Rolling(RollingOperator::Extended { kind, smoothed }) => {
-                let input = self.schedule.extended_window(tick, smoothed).into();
-                let mut rate =
-                    crate::range_extended::ForwardRange::new(input, kind, smoothed, account);
-                visit(&mut |_, sample| {
-                    rate.receive(sample);
-                    Ok(())
-                })?;
-                let output = rate.finish(control, account, |consume| {
-                    visit(&mut |i, sample| Ok(consume(i, sample)?))
-                })?;
-                return Ok(output.into());
-            }
-            WindowOperator::SmoothedSelector => {
-                let center = tick - self.schedule.width / 2;
-                let input =
-                    crate::range_extended::smooth_input(center, self.schedule.range_ns, None);
-                let mut smooth = crate::range_extended::ForwardSmooth::new(input, account);
-                visit(&mut |_, sample| {
-                    smooth.receive(sample);
-                    Ok(())
-                })?;
-                let output = smooth.finish(control, account, |consume| {
-                    visit(&mut |i, sample| Ok(consume(i, sample)?))
-                })?;
-                return Ok(output.into());
-            }
-            _ => unreachable!("only histogram arithmetic requests a replay"),
-        };
-        loop {
-            visit(&mut |_, sample| Ok(kernel.receive(sample, control, account)?))?;
-            match kernel.finish_pass(control, account)? {
-                Pass::Complete(result) => return Ok(result),
-                Pass::Replay => {}
-                Pass::Backing(_) => unreachable!("histogram folds and rates need no backing store"),
-            }
-        }
-    }
 }
 
 fn plain_time(m: &crate::frontend::ast::SelectorModifiers, offset_ns: i64) -> bool {

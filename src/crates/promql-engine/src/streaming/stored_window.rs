@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Evaluate one physical matrix window and publish its result on the query clock.
 use super::*;
+
+#[path = "stored_members.rs"]
+mod stored_members;
 use crate::{
-    query_scopes::Traversal,
     range_extended::ForwardRange,
     range_float::{RateKind, RateWindow},
     range_step::{Kernel, Output},
@@ -10,7 +12,6 @@ use crate::{
     streaming::selector::{SelectorPoint, SelectorValue},
     streaming::{MatrixInterval, MatrixStream, Read, SeriesSource, open_matrix},
 };
-use std::cell::OnceCell;
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct StoredWindow {
@@ -90,7 +91,7 @@ impl Plan {
         let mut missing = self
             .root
             .absence()
-            .map(|arg| MissingTicks::new(arg, window.output, window.invariant, account));
+            .map(|arg| Absence::new(arg, window.output, window.invariant, account));
         let progress = PrimaryProgress::new(account, 0, !window.invariant);
         let mut range_operands = self.range_operands(compiled, scope.prepared, control, account)?;
         let (request_maps, child_maps) = self.maps.split_at(window.request_maps);
@@ -114,7 +115,18 @@ impl Plan {
         };
         let changing = !window.invariant
             && window.output.start_ms + window.output.interval_ms <= window.output.end_ms;
-        let mut productive = 0;
+        if changing {
+            run.run_changing_stored(
+                window,
+                physical,
+                catalog,
+                labels,
+                &mut range_operands,
+                &mut missing,
+                sink,
+            )?;
+            return run.map_effects.finish(run.notes);
+        }
         for ordinal in 0..catalog.len(self.selector) {
             control.check()?;
             catalog
@@ -122,13 +134,6 @@ impl Plan {
                     self.selector,
                     ordinal,
                     |series| -> Result<(), ExecutionError> {
-                        let rewritten = OnceCell::new();
-                        let views = OnceCell::new();
-                        let id = if compiled.options.delayed_name_removal {
-                            productive
-                        } else {
-                            ordinal
-                        };
                         let mut consume = |effects: &mut MapEffects<'_>, time_ms, value| {
                             let point = SelectorPoint {
                                 time_ms,
@@ -143,26 +148,10 @@ impl Plan {
                             };
                             if let Some(missing) = &mut missing {
                                 missing.present(time_ms, control, account)?;
-                            } else if changing {
-                                scheduled_output::emit_point(
-                                    sink,
-                                    id,
-                                    labels.cached_views(
-                                        series, &rewritten, &views, control, account,
-                                    )?,
-                                    SampleRef {
-                                        time_ms,
-                                        start_time_ms: 0,
-                                        value: value.as_ref(),
-                                    },
-                                    control,
-                                    account,
-                                )?;
-                                account.output(1);
                             } else {
                                 tick.stage(ordinal, value, request_maps, control, account)?;
                             }
-                            Ok(())
+                            Ok::<(), ExecutionError>(())
                         };
                         if let Some(value) = run.stored_value(
                             window,
@@ -170,14 +159,9 @@ impl Plan {
                             series,
                             catalog.query(),
                             &mut range_operands,
-                            changing.then_some(&mut consume),
                         )? {
                             consume(&mut run.map_effects, window.value_time_ms, value)?;
                         }
-                        if let Some(missing) = &mut missing {
-                            missing.finish_member(control, account)?;
-                        }
-                        productive += usize::from(views.get().is_some());
                         Ok(())
                     },
                 )
@@ -218,9 +202,6 @@ impl Plan {
     }
 }
 
-type PredictionSink<'a> =
-    &'a mut dyn FnMut(&mut MapEffects<'_>, i64, ValueParts) -> Result<(), ExecutionError>;
-
 impl FoldRun<'_> {
     fn stored_value(
         &mut self,
@@ -229,60 +210,13 @@ impl FoldRun<'_> {
         series: &impl Series,
         query: &impl QueryProvider,
         range_operands: &mut RangeOperands,
-        mut predictions: Option<PredictionSink<'_>>,
     ) -> Result<Option<ValueParts>, ExecutionError> {
         let bounds = self.scope.data_bounds;
-        #[cfg(feature = "qualification")]
-        if window.extended_rate.is_none()
-            && query.has_retained_gauge()
-            && (predictions.is_some()
-                || matches!(
-                    window.function,
-                    RangeFunction::Numeric(
-                        NumericRangeFunction::Mad | NumericRangeFunction::Quantile
-                    )
-                )
-                || matches!(window.function, RangeFunction::Rate(kind) if kind.checks_counter_name()))
-            && window.matrix.lower_ms.checked_add(1) == Some(bounds.start_ms)
-            && window.matrix.end_ms == bounds.end_ms
-        {
-            // Retaining the window can serve repeat visits without acquiring its pages again.
-            let member = crate::storage::NativeReadMember {
-                series: series.qualification_handle(),
-                start_ms: bounds.start_ms,
-                end_ms: bounds.end_ms,
-            };
-            let mut value = None;
-            if query.with_retained_gauge(&member, self.control, |native| {
-                let source = crate::streaming::RetainedSource::new(native, bounds, physical.end_ms);
-                let reader = crate::streaming::SeriesReader::new(source, bounds, self.account)?;
-                value = self.evaluate_stored(
-                    window,
-                    physical,
-                    series,
-                    query,
-                    range_operands,
-                    MatrixStream::new(reader, window.matrix.lower_ms, window.matrix.end_ms),
-                    predictions.take(),
-                )?;
-                Ok::<(), ExecutionError>(())
-            })? {
-                return Ok(value);
-            }
-        }
         let Some(reader) = open_matrix(series, bounds, window.matrix, self.control, self.account)?
         else {
             return Ok(None);
         };
-        self.evaluate_stored(
-            window,
-            physical,
-            series,
-            query,
-            range_operands,
-            reader,
-            predictions.take(),
-        )
+        self.evaluate_stored(window, physical, series, query, range_operands, reader)
     }
 
     fn evaluate_stored(
@@ -293,57 +227,14 @@ impl FoldRun<'_> {
         query: &impl QueryProvider,
         range_operands: &mut RangeOperands,
         reader: MatrixStream<impl SeriesSource>,
-        predictions: Option<PredictionSink<'_>>,
     ) -> Result<Option<ValueParts>, ExecutionError> {
         let (control, account) = (self.control, self.account);
-        let mut window = at_time(window, range_operands, control, account)?;
+        let window = at_time(window, range_operands, control, account)?;
         let mut reader = reader.with_statistics(self.plan.statistics_only);
-        let (mut result, units) =
+        let (result, units) =
             self.reduce_stored(window, physical, query, &mut reader, Read::Forward)?;
-        let Some(emit) = predictions else {
-            reader.release(control, account)?;
-            return self.stored_output(window, series, result, units);
-        };
-        if result.value.is_none() {
-            reader.release(control, account)?;
-            // Fewer than two floats cannot produce a fit on any request tick.
-            let steps = window.output.steps().expect("prepared prediction grid");
-            self.stored_output(
-                window,
-                series,
-                result,
-                repeated_units(units, steps, account),
-            )?;
-            return Ok(None);
-        }
-        let mut clock = Traversal::new(window.output, true);
-        loop {
-            let time = window.value_time_ms;
-            clock.advance();
-            let Some((next, _)) = clock.current() else {
-                reader.release(control, account)?;
-                let value = self
-                    .stored_output(window, series, result, units)?
-                    .expect("productive fit");
-                emit(&mut self.map_effects, time, value)?;
-                return Ok(None);
-            };
-            let value = self
-                .stored_output(window, series, result, units)?
-                .expect("productive fit");
-            emit(&mut self.map_effects, time, value)?;
-            // The request time changes the rounded terms of the regression, even for a fixed matrix.
-            window.value_time_ms = next;
-            window = at_time(window, range_operands, control, account)?;
-            let (replayed, observed) =
-                self.reduce_stored(window, physical, query, &mut reader, Read::Replay)?;
-            if observed != units || replayed.value.is_none() {
-                return Err(
-                    StorageError::Invalid("provider replay changed prediction window").into(),
-                );
-            }
-            result = replayed;
-        }
+        reader.release(control, account)?;
+        self.stored_output(window, series, result, units)
     }
 
     fn reduce_stored(

@@ -3,92 +3,87 @@
 use super::*;
 use crate::{query_scopes::Traversal, result::OwnedValue};
 
-/// Ticks still missing from every series examined. Each member visits its ticks in order.
-pub(super) struct MissingTicks {
-    grid: Grid,
+/// Presence for the current tick; no time-indexed missing-set is retained.
+pub(super) struct Absence {
     argument: NodeId,
+    grid: Grid,
     fixed: bool,
-    remaining: AccountedVec<(i64, i64)>,
-    kept: AccountedVec<(i64, i64)>,
-    front: usize,
+    present: bool,
 }
 
-impl MissingTicks {
+impl Absence {
     pub(super) fn new(
         argument: NodeId,
         grid: Grid,
         fixed: bool,
-        account: &QueryAccounting,
+        _account: &QueryAccounting,
     ) -> Self {
-        let mut remaining = AccountedVec::new(account, MemoryKind::Workspace);
-        if grid.start_ms <= grid.end_ms {
-            let last = if fixed {
-                0
-            } else {
-                (grid.end_ms - grid.start_ms) / grid.interval_ms
-            };
-            remaining.push((0, last));
-        }
         Self {
-            grid,
             argument,
+            grid,
             fixed,
-            remaining,
-            kept: AccountedVec::new(account, MemoryKind::Workspace),
-            front: 0,
+            present: false,
         }
     }
 
     pub(super) fn present(
         &mut self,
-        time: i64,
+        _time: i64,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
-        let tick = if self.fixed {
-            0
-        } else {
-            (time - self.grid.start_ms) / self.grid.interval_ms
-        };
-        while let Some(&(first, last)) = self.remaining.get(self.front) {
-            control.check()?;
-            account.work(1);
-            if tick < first {
-                break;
-            }
-            if tick > last {
-                self.kept.push((first, last));
-                self.front += 1;
-                continue;
-            }
-            if first < tick {
-                self.kept.push((first, tick - 1));
-            }
-            if tick == last {
-                self.front += 1;
-            } else {
-                self.remaining[self.front].0 = tick + 1;
-            }
-            break;
-        }
+        control.check()?;
+        account.work(1);
+        self.present = true;
         Ok(())
     }
 
-    pub(super) fn finish_member(
-        &mut self,
+    fn labels(
+        &self,
+        compiled: &CompiledQuery,
+        drop_reserved: bool,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), Interrupted> {
-        if self.front != 0 || !self.kept.is_empty() {
-            for &range in &self.remaining[self.front..] {
-                control.check()?;
-                account.work(1);
-                self.kept.push(range);
-            }
-            std::mem::swap(&mut self.remaining, &mut self.kept);
-            self.kept.clear();
-            self.front = 0;
+    ) -> Result<crate::result::OwnedLabels, ExecutionError> {
+        let mut labels =
+            crate::absence::labels(&compiled.expression, self.argument, account, control)?;
+        if drop_reserved {
+            labels.retain_labels_checked(account, control, |label| {
+                Ok::<_, Interrupted>(!crate::evaluator::metadata(&label.name))
+            })?;
         }
+        Ok(labels)
+    }
+
+    pub(super) fn publish_tick(
+        &mut self,
+        time: i64,
+        compiled: &CompiledQuery,
+        drop_reserved: bool,
+        sink: &mut impl OutputSink,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        if self.present {
+            self.present = false;
+            return Ok(());
+        }
+        let labels = self.labels(compiled, drop_reserved, control, account)?;
+        let labels = labels.views_checked(account, control)?;
+        let _one = OwnedSamples::new(account, 1);
+        scheduled_output::emit_point(
+            sink,
+            0,
+            &labels,
+            SampleRef {
+                time_ms: time,
+                start_time_ms: 0,
+                value: SampleValueRef::Float(1.0),
+            },
+            control,
+            account,
+        )?;
+        account.output(1);
         Ok(())
     }
 
@@ -100,42 +95,35 @@ impl MissingTicks {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        if self.remaining.is_empty() {
+        if !self.fixed || self.present {
             return Ok(());
         }
-        let mut labels =
-            crate::absence::labels(&compiled.expression, self.argument, account, control)?;
-        if drop_reserved {
-            labels.retain_labels_checked(account, control, |label| {
-                Ok::<_, Interrupted>(!crate::evaluator::metadata(&label.name))
-            })?;
-        }
+        let labels = self.labels(compiled, drop_reserved, control, account)?;
         let labels = labels.views_checked(account, control)?;
-        let grid = self.grid;
         let _one = OwnedSamples::new(account, 1);
-        for &(first, last) in &self.remaining {
-            // A fixed lookup decides presence once for the whole output clock.
-            let last = if self.fixed {
-                (grid.end_ms - grid.start_ms) / grid.interval_ms
-            } else {
-                last
+        let mut time = self.grid.start_ms;
+        loop {
+            control.check()?;
+            scheduled_output::emit_point(
+                sink,
+                0,
+                &labels,
+                SampleRef {
+                    time_ms: time,
+                    start_time_ms: 0,
+                    value: SampleValueRef::Float(1.0),
+                },
+                control,
+                account,
+            )?;
+            account.output(1);
+            let Some(next) = time
+                .checked_add(self.grid.interval_ms)
+                .filter(|next| *next <= self.grid.end_ms)
+            else {
+                break;
             };
-            for tick in first..=last {
-                control.check()?;
-                scheduled_output::emit_point(
-                    sink,
-                    0,
-                    &labels,
-                    SampleRef {
-                        time_ms: grid.start_ms + tick * grid.interval_ms,
-                        start_time_ms: 0,
-                        value: SampleValueRef::Float(1.0),
-                    },
-                    control,
-                    account,
-                )?;
-                account.output(1);
-            }
+            time = next;
         }
         Ok(())
     }
@@ -154,7 +142,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn missing_ticks_store_runs_and_combine_series_with_different_gaps() {
+    fn absence_state_is_independent_of_the_output_grid() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
         let grid = Grid {
@@ -162,21 +150,15 @@ mod tests {
             end_ms: 1_000_000_000,
             interval_ms: 10,
         };
-        let mut missing = MissingTicks::new(NodeId(0), grid, false, &account);
-        for &time in &[0, 20, 40, 60, 80] {
-            missing.present(time, &control, &account).unwrap();
-        }
-        missing.finish_member(&control, &account).unwrap();
+        let mut absence = Absence::new(NodeId(0), grid, false, &account);
+        absence.present(0, &control, &account).unwrap();
+        assert!(absence.present);
+        absence.present = false;
         assert_eq!(
-            &*missing.remaining,
-            &[(1, 1), (3, 3), (5, 5), (7, 7), (9, 100_000_000)]
+            account.snapshot().memory[MemoryKind::Workspace as usize].current,
+            0
         );
-        for &time in &[0, 10, 30, 50, 70, 80] {
-            missing.present(time, &control, &account).unwrap();
-        }
-        missing.finish_member(&control, &account).unwrap();
-        assert_eq!(&*missing.remaining, &[(9, 100_000_000)]);
-        drop(missing);
+        drop(absence);
         account.snapshot().assert_memory_released();
     }
 }

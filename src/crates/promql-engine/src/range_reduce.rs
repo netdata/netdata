@@ -537,14 +537,6 @@ impl SelectedEndpoint {
         }
         Ok(())
     }
-
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn value(&self) -> SampleValueRef<'_> {
-        self.value
-            .as_ref()
-            .expect("occupied selection window")
-            .as_ref()
-    }
 }
 
 /// One owned window accumulator; None from finish_pass requests native replay.
@@ -566,15 +558,6 @@ pub(crate) struct FoldStep {
     native_error: Option<HistogramError>,
 }
 impl FoldStep {
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn for_histogram_window(kind: FoldKind) -> Self {
-        debug_assert!(matches!(kind, FoldKind::Sum | FoldKind::Avg));
-        Self {
-            native_pass: true,
-            ..Self::new(kind, false)
-        }
-    }
-
     pub(crate) fn new(kind: FoldKind, start_timestamps: bool) -> Self {
         Self {
             selected: SelectedEndpoint::default(),

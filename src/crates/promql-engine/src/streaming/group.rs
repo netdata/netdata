@@ -7,8 +7,8 @@ use crate::{
     instant_select::ProjectedSeed,
     result::{OwnedLabels, OwnedValue},
     statistics::ValueParts,
-    storage::{LabelRef, ResourceOwner, SelectorSpan},
-    streaming::{SeriesReader, SeriesSource},
+    storage::{LabelRef, SelectorSpan},
+    streaming::{SeriesReader, SeriesSource, Vector},
 };
 
 struct RawSelector {
@@ -17,14 +17,14 @@ struct RawSelector {
 }
 
 struct WindowInput {
-    windows: MovingWindows,
-    captures: OwnedSamples,
+    operator: WindowOperator,
+    decoder: Option<crate::histogram_stats::StatisticsDecoder>,
+    read_units: u64,
 }
 
 struct FloatPending {
-    values: AccountedVec<(i64, f64)>,
+    value: Option<(i64, f64)>,
     samples: OwnedSamples,
-    head: usize,
 }
 
 struct WindowState<'a> {
@@ -45,7 +45,6 @@ trait MemberInput: Sized {
         config: Self::Config,
         plan: &Plan,
         series: &'a impl Series,
-        typed_trim: bool,
         account: &QueryAccounting,
     ) -> (Self, Self::State<'a>);
     fn reader_bounds(series: &impl Series, bounds: TimeBounds, width: i64) -> TimeBounds;
@@ -77,25 +76,6 @@ trait MemberInput: Sized {
         account: &QueryAccounting,
     ) -> Result<Contribution, StorageError>;
     fn account_reads(&self, _account: &QueryAccounting) {}
-    #[cfg(feature = "qualification")]
-    fn try_native<Q, S, R, O>(
-        _plan: &Plan,
-        _query: &Q,
-        _roster: &[ResourceOwner<S, <S as Series>::Owner>],
-        _bounds: TimeBounds,
-        _members: &mut [Member<'_, Self>],
-        _reduction: &mut Reduction<'_, R>,
-        _run: &mut FoldRun<'_>,
-        _sink: &mut O,
-    ) -> Result<bool, ExecutionError>
-    where
-        Q: QueryProvider,
-        S: Series,
-        R: SeriesSource,
-        O: OutputSink,
-    {
-        Ok(false)
-    }
 }
 
 struct Member<'a, I: MemberInput> {
@@ -115,19 +95,20 @@ impl MemberInput for WindowInput {
         config: Self::Config,
         plan: &Plan,
         series: &'a impl Series,
-        typed_trim: bool,
         account: &QueryAccounting,
     ) -> (Self, Self::State<'a>) {
         (
             Self {
-                windows: plan.open_windows(config, typed_trim, account),
-                captures: OwnedSamples::new(account, 0),
+                operator: config,
+                decoder: plan
+                    .statistics_only
+                    .then(crate::histogram_stats::StatisticsDecoder::default),
+                read_units: 0,
             },
             WindowState {
                 pending: FloatPending {
-                    values: AccountedVec::new(account, MemoryKind::Workspace),
+                    value: None,
                     samples: OwnedSamples::new(account, 0),
-                    head: 0,
                 },
                 first_label: (series.label_count() > 0).then(|| series.label(0).name),
             },
@@ -146,15 +127,6 @@ impl MemberInput for WindowInput {
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         plan.advance_window_member(ordinal, member, reader, time, discard_pending, run)
-    }
-    fn before_examined(
-        member: &mut Member<'_, Self>,
-        ordinal: usize,
-        through: i64,
-        discard_pending: bool,
-        run: &mut FoldRun<'_>,
-    ) -> Result<(), ExecutionError> {
-        member.finish_before(ordinal, through + 1, discard_pending, run)
     }
     fn contribute(
         member: &mut Member<'_, Self>,
@@ -177,26 +149,7 @@ impl MemberInput for WindowInput {
         )?))
     }
     fn account_reads(&self, account: &QueryAccounting) {
-        account.samples_read(self.windows.read_units(account));
-    }
-    #[cfg(feature = "qualification")]
-    fn try_native<Q, S, R, O>(
-        plan: &Plan,
-        query: &Q,
-        roster: &[ResourceOwner<S, <S as Series>::Owner>],
-        bounds: TimeBounds,
-        members: &mut [Member<'_, Self>],
-        reduction: &mut Reduction<'_, R>,
-        run: &mut FoldRun<'_>,
-        sink: &mut O,
-    ) -> Result<bool, ExecutionError>
-    where
-        Q: QueryProvider,
-        S: Series,
-        R: SeriesSource,
-        O: OutputSink,
-    {
-        plan.walk_native(query, roster, bounds, members, reduction, run, sink)
+        account.samples_read(self.read_units);
     }
 }
 
@@ -208,7 +161,6 @@ impl MemberInput for RawSelector {
         _config: Self::Config,
         _plan: &Plan,
         series: &'a impl Series,
-        _typed_trim: bool,
         _account: &QueryAccounting,
     ) -> (Self, Self::State<'a>) {
         let raw = Self {
@@ -251,73 +203,6 @@ impl MemberInput for RawSelector {
     }
 }
 
-impl Member<'_, WindowInput> {
-    fn finish_before(
-        &mut self,
-        ordinal: usize,
-        time: i64,
-        discard_pending: bool,
-        run: &mut FoldRun<'_>,
-    ) -> Result<(), ExecutionError> {
-        let plan = run.plan;
-        let WindowInput { windows, captures } = &mut self.input;
-        let pending = &mut self.state.pending;
-        let first_label = self.state.first_label;
-        let logical = &mut self.logical;
-        windows.finish_before(
-            time,
-            plan.schedule,
-            run.control,
-            captures,
-            run.account,
-            &mut |t, v, units, notes| {
-                run.window_notes(notes, self.name)?;
-                let before = run.progress.units();
-                let produced = run.value(ordinal, t, v, units, self.name, first_label, |_| {
-                    Ok(Bytes::Borrowed(self.name))
-                });
-                crate::statistics::add_units(
-                    logical,
-                    run.progress.units().saturating_sub(before),
-                    run.account,
-                );
-                let Some(value) = produced? else {
-                    return Ok(());
-                };
-                let SampleValueRef::Float(value) = value.as_ref() else {
-                    unreachable!("prepared group requires float results")
-                };
-                if discard_pending {
-                    return Ok(());
-                }
-                pending.values.push((t, value));
-                pending
-                    .samples
-                    .resize((pending.values.len() - pending.head) as u64);
-                Ok(())
-            },
-        )
-    }
-
-    fn receive(
-        &mut self,
-        ordinal: usize,
-        sample: SampleRef<'_>,
-        discard_pending: bool,
-        run: &mut FoldRun<'_>,
-    ) -> Result<(), ExecutionError> {
-        self.finish_before(ordinal, sample.time_ms, discard_pending, run)?;
-        self.input.windows.receive(
-            &sample,
-            run.plan.tick_bounds(),
-            run.plan.schedule,
-            run.control,
-            &mut self.input.captures,
-            &mut run.work,
-        )
-    }
-}
-
 impl<I: MemberInput> Member<'_, I> {
     fn examined(
         &mut self,
@@ -343,19 +228,20 @@ impl Member<'_, RawSelector> {
 }
 
 impl FloatPending {
+    fn put(&mut self, time: i64, value: f64) {
+        debug_assert!(self.value.is_none());
+        self.value = Some((time, value));
+        self.samples.resize(1);
+    }
+
     fn take(&mut self, time: i64) -> Option<f64> {
-        let &(t, value) = self.values.get(self.head)?;
-        debug_assert!(t >= time);
-        if t != time {
+        let (at, _) = self.value.as_ref()?;
+        debug_assert!(*at >= time);
+        if *at != time {
             return None;
         }
-        self.head += 1;
-        self.samples.resize((self.values.len() - self.head) as u64);
-        if self.head >= self.values.len() - self.head {
-            // Reuse the page's worth of completed results without retaining drained prefixes.
-            self.values.drain(..self.head);
-            self.head = 0;
-        }
+        let (_, value) = self.value.take().expect("checked pending value");
+        self.samples.resize(0);
         Some(value)
     }
 }
@@ -524,7 +410,7 @@ impl Plan {
                 window,
                 run.control,
                 run.account,
-                crate::streaming::selector::FullValue,
+                &mut crate::streaming::selector::FullValue,
                 seed,
             )?;
             let before = run.progress.units();
@@ -577,22 +463,67 @@ impl Plan {
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         let bounds = reader.bounds();
+        let scan = self.series_scan();
+        let mut row = crate::streaming::Row::new(run.control, run.account);
         while member.through.is_none_or(|t| t < time) {
-            let through =
-                reader.advance_window_page(self.last, run.control, run.account, |s, _| {
-                    member.receive(ordinal, s, discard_pending, run)
-                })?;
-            reader.release_through(through, run.control, run.account)?;
-            member.examined(
-                ordinal,
-                if through == bounds.end_ms {
-                    self.last
-                } else {
-                    through
-                },
-                discard_pending,
-                run,
+            let tick = match member.through {
+                None => self.first,
+                Some(previous) => previous
+                    .checked_add(self.schedule.step_ms)
+                    .filter(|tick| *tick <= time)
+                    .ok_or(StorageError::Invalid("invalid group window schedule"))?,
+            };
+            scan.advance_tick(
+                reader,
+                tick,
+                bounds,
+                &mut member.input.decoder,
+                &mut member.input.read_units,
+                &mut row,
+                run.control,
+                run.account,
             )?;
+            let (result, units) = scan.evaluate_tick(
+                member.input.operator,
+                reader,
+                tick,
+                run.control,
+                run.account,
+                &mut run.work,
+            )?;
+            run.window_notes(&result.annotations, member.name)?;
+            let before = run.progress.units();
+            let produced = run.value(
+                ordinal,
+                tick,
+                result.value.as_ref().map(OwnedValue::as_ref),
+                units,
+                member.name,
+                member.state.first_label,
+                |_| Ok(Bytes::Borrowed(member.name)),
+            );
+            crate::statistics::add_units(
+                &mut member.logical,
+                run.progress.units().saturating_sub(before),
+                run.account,
+            );
+            if let Some(value) = produced?
+                && !discard_pending
+            {
+                let SampleValueRef::Float(value) = value.as_ref() else {
+                    unreachable!("prepared group requires float results")
+                };
+                member.state.pending.put(tick, value);
+            }
+            member.examined(ordinal, tick, discard_pending, run)?;
+            if let (Some(next), Some(scanned)) =
+                (tick.checked_add(self.schedule.step_ms), reader.scanned_to())
+            {
+                let released = (next - self.schedule.width).min(scanned);
+                if reader.keep_from().is_some_and(|first| first <= released) {
+                    reader.release(released.saturating_add(1), &mut row)?;
+                }
+            }
         }
         Ok(())
     }
@@ -665,7 +596,6 @@ impl Plan {
         config: I::Config,
     ) -> Result<(), ExecutionError> {
         let (control, account) = (run.control, run.account);
-        let typed_trim = !self.maps.iter().copied().any(Map::needs_tick_diagnostics);
         let Expr::Aggregate {
             operator,
             grouping,
@@ -758,7 +688,7 @@ impl Plan {
                         i
                     }
                 };
-                let (input, state) = I::open(config, self, series, typed_trim, account);
+                let (input, state) = I::open(config, self, series, account);
                 members.push(Member {
                     group,
                     name,
@@ -799,19 +729,6 @@ impl Plan {
                 waiting: 0,
             };
             let result: Result<(), ExecutionError> = (|| {
-                #[cfg(feature = "qualification")]
-                if I::try_native(
-                    self,
-                    catalog.query(),
-                    roster,
-                    bounds,
-                    &mut members,
-                    &mut reduction,
-                    run,
-                    sink,
-                )? {
-                    return Ok(());
-                }
                 let mut readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
                 for (ordinal, row) in roster.iter().enumerate() {
                     control.check()?;
@@ -874,101 +791,6 @@ impl Plan {
             Ok(())
         })
     }
-
-    #[cfg(feature = "qualification")]
-    #[allow(clippy::too_many_arguments)]
-    fn walk_native<Q: QueryProvider, S: Series, O: OutputSink>(
-        &self,
-        query: &Q,
-        roster: &[ResourceOwner<S, <S as Series>::Owner>],
-        bounds: TimeBounds,
-        members: &mut [Member<'_, WindowInput>],
-        reduction: &mut Reduction<'_, impl crate::streaming::SeriesSource>,
-        run: &mut FoldRun<'_>,
-        sink: &mut O,
-    ) -> Result<bool, ExecutionError> {
-        // A native group drains a fixed interval for every member. A trailing partial step
-        // needs each member to stop at its own exact sample or first successor.
-        if roster.len() < 2 || !query.has_forward_group() || bounds.end_ms != self.last {
-            return Ok(false);
-        }
-        let mut requests = AccountedVec::new(run.account, MemoryKind::Workspace);
-        let mut previous = AccountedVec::new(run.account, MemoryKind::Workspace);
-        for row in roster {
-            run.control.check()?;
-            let series = row.value.qualification_handle();
-            if series.is_null() {
-                return Ok(false);
-            }
-            requests.push_with_capacity_hint(
-                crate::storage::NativeReadMember {
-                    series,
-                    start_ms: bounds.start_ms,
-                    end_ms: bounds.end_ms,
-                },
-                roster.len(),
-            );
-            previous.push_with_capacity_hint(None, roster.len());
-        }
-        if !query.set_forward_range(self.first, self.schedule.step_ms, self.schedule.width) {
-            return Ok(false);
-        }
-        let walked = query.walk_forward_group(
-            &requests,
-            run.control,
-            |index, page, through| -> Result<_, ExecutionError> {
-                let member = &mut members[index];
-                if let Some(page) = page {
-                    let mut stride = crate::storage::ControlStride::new(run.control);
-                    for slot in 0..page.len() {
-                        let sample = page.sample(slot);
-                        crate::storage::validate_walk_sample::<ExecutionError>(
-                            sample,
-                            bounds,
-                            bounds.start_ms,
-                            None,
-                            &mut previous[index],
-                            &mut stride,
-                            run.account,
-                        )?;
-                        if sample.time_ms > through
-                            || member.through.is_some_and(|last| sample.time_ms <= last)
-                        {
-                            return Err(StorageError::Invalid(
-                                "sample outside group member progress",
-                            )
-                            .into());
-                        }
-                        member.receive(index, sample, false, run)?;
-                    }
-                }
-                member.examined(
-                    index,
-                    if through == bounds.end_ms {
-                        self.last
-                    } else {
-                        through
-                    },
-                    false,
-                    run,
-                )?;
-                if index == reduction.waiting {
-                    reduction.ready(members, run, sink)?;
-                }
-                Ok(if reduction.next_tick.is_none() {
-                    std::ops::ControlFlow::Break(())
-                } else {
-                    std::ops::ControlFlow::Continue(())
-                })
-            },
-        );
-        query.set_forward_range(0, 0, 0);
-        let walked = walked?;
-        if walked && reduction.next_tick.is_some() {
-            return Err(StorageError::Invalid("group ended before all members").into());
-        }
-        Ok(walked)
-    }
 }
 
 #[cfg(test)]
@@ -977,14 +799,17 @@ mod layout_tests {
 
     #[test]
     #[cfg(target_pointer_width = "64")]
-    fn generic_members_keep_window_state_inline_and_raw_state_empty() {
+    fn window_members_have_one_pending_slot_and_no_open_window_storage() {
         assert_eq!(
             std::mem::size_of::<<RawSelector as MemberInput>::State<'static>>(),
             0
         );
-        assert_eq!(std::mem::size_of::<WindowInput>(), 176);
-        assert_eq!(std::mem::size_of::<FloatPending>(), 72);
-        assert_eq!(std::mem::size_of::<WindowState<'static>>(), 88);
+        assert!(std::mem::size_of::<WindowInput>() < 176);
+        assert_eq!(
+            std::mem::size_of::<FloatPending>(),
+            std::mem::size_of::<Option<(i64, f64)>>() + std::mem::size_of::<OwnedSamples>()
+        );
+        assert!(std::mem::size_of::<WindowState<'static>>() < 88);
         assert_eq!(std::mem::size_of::<RawSelector>(), 80);
         assert_eq!(std::mem::size_of::<ProjectedSeed<ValueParts>>(), 72);
         assert_eq!(
@@ -996,7 +821,6 @@ mod layout_tests {
             56
         );
         assert_eq!(std::mem::size_of::<Member<'static, RawSelector>>(), 128);
-        assert_eq!(std::mem::size_of::<Member<'static, WindowInput>>(), 320);
-        assert_eq!(std::mem::align_of::<Member<'static, WindowInput>>(), 16);
+        assert!(std::mem::size_of::<Member<'static, WindowInput>>() < 320);
     }
 }

@@ -52,8 +52,13 @@ impl Projector for StatisticsDecoder {
     }
 }
 
-struct VisitorDecoder<E>(StatisticsDecoder, std::marker::PhantomData<E>);
-impl<E: From<StorageError> + From<Interrupted>> Projector for VisitorDecoder<E> {
+pub(crate) struct ScheduledProjection<E>(StatisticsDecoder, std::marker::PhantomData<E>);
+impl<E> Default for ScheduledProjection<E> {
+    fn default() -> Self {
+        Self(StatisticsDecoder::default(), std::marker::PhantomData)
+    }
+}
+impl<E: From<StorageError> + From<Interrupted>> Projector for ScheduledProjection<E> {
     type Value = OwnedProjection;
     type Error = E;
     fn moved(&mut self) {
@@ -91,7 +96,7 @@ pub(crate) fn visit_scheduled<E: From<StorageError> + From<Interrupted>>(
         window,
         control,
         account,
-        VisitorDecoder(StatisticsDecoder::default(), std::marker::PhantomData::<E>),
+        ScheduledProjection::default(),
         next_lookup,
         |lookup, value| {
             visit(

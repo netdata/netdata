@@ -27,34 +27,6 @@ pub(crate) enum RollingOperator {
     },
 }
 
-#[cfg(any(test, feature = "qualification"))]
-impl RollingOperator {
-    pub(crate) fn needs_histogram_pass(
-        self,
-        count: u64,
-        tick: i64,
-        schedule: WindowSchedule,
-        (last_time, last_start): (i64, i64),
-    ) -> bool {
-        match self {
-            Self::Numeric(_) | Self::Extended { .. } => true,
-            Self::Extrapolated {
-                kind,
-                start_timestamps,
-            } => {
-                count >= 2
-                    || start_timestamps
-                        && crate::range_float::uses_first_start(
-                            schedule.rate_window(tick, true).into(),
-                            kind,
-                            last_time,
-                            last_start,
-                        )
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(crate) struct WindowSchedule {
     pub(crate) step_ms: i64,
@@ -161,11 +133,6 @@ pub(crate) struct Windows {
 }
 
 impl Windows {
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn last_open_tick(&self) -> Option<i64> {
-        self.active.last().map(|window| window.end)
-    }
-
     pub(crate) fn new(account: &QueryAccounting) -> Self {
         Self {
             active: AccountedVec::new(account, MemoryKind::Workspace),
