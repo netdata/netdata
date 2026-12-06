@@ -511,6 +511,47 @@ A ninth guest ran both jobs with kernel BPF runtime accounting enabled and ftrac
 
 At idle, the attached programs used 0.033–0.041% of one vCPU. Under combined high load, the device IRQ programs accounted for 0.45–0.47%, the softirq programs for 0.71–0.82%, and the x86 vector programs for 0.32–0.33%. The kernel and process measurements came from separate runs. Probe execution can overlap time charged to a worker, so the two measurements cannot be added to estimate total CPU. The figures cover execution inside this amd64 guest. Coverage of physical arm64 pseudo-NMI handlers remains open.
 
+### Hardirq map memory and poll time with eight CPUs online
+
+The hardirq job uses a preallocated hash with up to 4,096 numbered IRQs and one 16-byte timing value per possible CPU for each IRQ. On Debian 13 amd64, Linux 6.12.111, we ran the same master build (`37ec6ca9f3`) with CPUs 0–7 online and present in every guest. The possible mask was either 0–7 or 0–63. Both memory readings below come from the loaded maps. The kernel reported the bytes in the map file descriptors’ `memlock` field. The payload column is the capacity for timing values alone.
+
+| Possible CPUs | Online CPUs | Device map payload | Device map kernel bytes | Vector map kernel bytes | Both maps, kernel bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 8 | 512 KiB | 853,120 | 1,896 | 855,016 |
+| 64 | 8 | 4 MiB | 4,524,928 | 12,648 | 4,537,576 |
+
+The extra 56 possible CPUs added 3.51 MiB across the two maps even though those CPUs stayed offline. All sampled timing values for offline CPUs were zero. Map sizes reflect reserved capacity and kernel bookkeeping. [IRQ map layout](internal/irq/layout.h) · [IRQ programs](bpf/irq.bpf.c)
+
+Two guests per topology each ran a 31-second idle window and a 31-second window targeting 100 direct 4 KiB reads/s on the private virtio disk. The repeats reversed both topology order and workload order. The plugin and Agent shared vCPUs 5–7. Plugin CPU is the entire Go process clock as a percentage of one vCPU. Worker CPU is the reading thread’s clock per completed read.
+
+Two uprobes in the stock binary bracketed the hardirq job’s collection and chart preparation, before final publication. No other job ran in that plugin. The timings include the observer traps. Each p95 uses the nearest rank among complete polls in that window. The ranges give the results of the two runs at each topology.
+
+| Possible CPUs | Workload | Complete polls | Plugin CPU (% of one vCPU) | Worker CPU (µs/read) | Per-run p95 (ms) | Per-run maximum (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 8 | Idle | 62 | 0.36–0.39 | — | 2.07–2.35 | 4.33–6.30 |
+| 8 | Direct reads | 62 | 0.29–0.48 | 120.7–130.4 | 1.11–3.24 | 1.57–4.49 |
+| 64 | Idle | 62 | 0.33–0.40 | — | 1.38–2.40 | 2.28–6.77 |
+| 64 | Direct reads | 62 | 0.29–0.61 | 116.1–140.2 | 1.37–5.78 | 1.50–7.39 |
+
+All 248 polls completed. The four loaded windows delivered 3,072–3,100 verified reads each (99.1–100.0/s), all accounted for by the scratch device’s block statistics. The idle windows had zero scratch reads. The trace lost no poll events and the hardirq job recorded no device-map drops. The largest loaded poll at 64 possible CPUs took 7.395 ms in one run and 1.498 ms in the other. The memory increase reproduced exactly. The two repeats did not establish a consistent increase in plugin CPU or poll latency. All workloads used eight online CPUs and one active scratch-device request IRQ.
+
+Two additional guests measured CPU spent in the 24 attached hardirq BPF programs, including the x86 vectors. Each ran two eight-second windows per condition with the poll-timing probes detached and the observer asleep during reads. At eight possible CPUs, kernel-accounted probe execution used 0.028–0.031% of one vCPU at idle and 0.056–0.061% under direct reads. At 64 possible CPUs it used 0.031–0.037% at idle and 0.072–0.075% under reads. In two earlier control guests, checking for worker completion every millisecond raised the loaded measurement to 0.154–0.176%. The local-timer entry and exit programs alone ran 27,302–28,420 times per window with frequent checks and 6,898–8,118 times with the observer asleep. The observer’s timer activity contributes to this host-wide metric.
+
+### Reusing a hardware IRQ number between devices
+
+Four fresh Debian 13 amd64 guests on master `37ec6ca9f3` used two single-queue virtio block devices. Each device had a distinct serial and kernel action. The hardirq job polled once a second. Each run published a burst from the old device, unbound its driver, then bound the replacement. Both used IRQ 43. The same chart ID retained its `irq=43` label and changed its `handlers` label from `virtio2-req.0` to `virtio3-req.0`.
+
+| Replacement schedule | IRQ map key | Native counter at first replacement sample (ms) | First replacement chart counter (ms) | Next 256 reads, chart and map (ms) | Same burst, ftrace (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Absent for one poll, run 1 | Pruned and recreated | 0.113 | 0 | 0.727 | 0.644 |
+| Absent for one poll, run 2 | Pruned and recreated | 0.113 | 0 | 0.839 | 0.731 |
+| Entirely between polls, run 1 | Retained | 0.891 | 0 | 0.686 | 0.611 |
+| Entirely between polls, run 2 | Retained | 1.097 | 0 | 0.706 | 0.606 |
+
+When a poll saw the device absent, the raw export still served the old sample with its original timestamp. When replacement took place between polls, the kernel map retained the old device’s accumulated time. In all four runs the first sample with the new label established a zero baseline. It also absorbed the time for the replacement’s first 32 reads, which finished before that sample. The next 256 reads advanced the chart by exactly the native map delta. Ftrace paired 256 replacement handlers and zero old handlers in each follow-up burst. The chart measured 12.3–16.4% more elapsed time than ftrace. There were no lost trace events or spikes in the stored chart at reset.
+
+These replacements changed the kernel descriptor and action. Reappearance with the same descriptor entirely between polls remains indistinguishable from continuous ownership. The between-poll trials also leave open the narrower race where Linux reassigns the number during a single inventory and pruning pass. [Interrupt handler time](README.md#interrupt-handler-time)
+
 ## Filesystem and disk heatmaps for warm and direct reads
 
 The ext4 heatmap counted every warm and direct read. The disk heatmap stayed flat for warm reads and counted one request per direct read on this device. At 16 lanes, enabling both jobs reduced throughput by 26–29% on warm reads and 9–13% on direct reads compared with tracing off in the same pass.
