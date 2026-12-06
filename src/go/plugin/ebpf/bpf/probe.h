@@ -117,11 +117,12 @@ static __always_inline __u64 *pid_counters(void *map, __u64 *empty, __u32 value_
     return counts;
 }
 
-static __always_inline void emit_pid_event(void *events, unsigned char action, unsigned char error)
+// Returns zero when the ring reservation fails.
+static __always_inline int emit_pid_event(void *events, unsigned char action, unsigned char error)
 {
     struct nd_pid_event *event = bpf_ringbuf_reserve(events, sizeof(*event), 0);
     if (!event)
-        return;
+        return 0;
 
     __builtin_memset(event, 0, sizeof(*event));
     event->time = bpf_ktime_get_ns();
@@ -129,6 +130,7 @@ static __always_inline void emit_pid_event(void *events, unsigned char action, u
     event->action = action;
     event->error = error;
     bpf_ringbuf_submit(event, 0);
+    return 1;
 }
 
 #endif

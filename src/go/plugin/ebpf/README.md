@@ -20,6 +20,7 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `mem.cachestat_misses` | `miss` | `misses/s` |
 | `filesystem.dc_hit_ratio` | `ratio` | `%` |
 | `filesystem.dc_reference` | `reference`, `slow`, `miss` | `files` |
+| `ebpf.dcstat_pid_ring_drops` (when the PID ring is active) | `dropped` | `events/s` |
 | `filesystem.file_descriptor` | `open`, `close` | `calls/s` |
 | `filesystem.file_error` (when `report_errors: true`) | `open`, `close` | `calls/s` |
 | `filesystem.read_latency`, `filesystem.write_latency`, `filesystem.open_latency` | Inclusive latency bounds in microseconds, one heatmap per filesystem type | `calls/s` |
@@ -536,13 +537,12 @@ plugin uses maps and ring buffers, so these optional contexts are absent.
 | fd | `ebpf.filedescriptor_arena_drops` |
 | socket | `ebpf.socket_arena_drops` |
 
-Before production, compare arena and native PID collection on the same hooks
-under a representative workload. Set acceptable limits for PID event loss and
-collector CPU usage first. Check per-process counts against an independent
-reference during bursts and sustained activity. Measure idle collector CPU
-usage and CPU time per million reference events under load, including the CPU
-cost of the probes on the workload. Use those results and the need for loss
-reporting to decide whether to support arena for each job.
+The development plugin keeps continuously drained rings for fd and dcstat on
+kernels with ring-buffer support and keeps the native process maps for cachestat
+and socket on amd64 and arm64. The [validation findings](validation-findings.md) record the
+workloads, delivery and CPU measurements, and the reasons for skipping the
+optional arena backends. They also cover writer recovery, DNS framing and
+earlier kernel checks.
 
 ## Install and enable on a development Agent
 
@@ -633,13 +633,19 @@ and systemd services. Switching it off retires those charts when the readers see
 the new mode. Call charts continue collecting. Re-enabling error reporting
 resumes the same charts with their retained history.
 
-For dcstat and fd, a full ring can silently drop events from any process. Both jobs
-also skip new processes once they are tracking 32,768. Their hash-map
+For dcstat and fd, a failed ring reservation drops one PID event. The dcstat
+job counts these failures on each CPU and publishes their sum as the
+`dropped` dimension of `ebpf.dcstat_pid_ring_drops`. The chart shows events
+per second across all processes. A slow lookup that misses counts as one
+event. The counter starts at zero each time the probes attach.
+
+Both jobs also skip new processes once they are tracking 32,768. Their hash-map
 fallback keeps counting processes already in the map. Missing PID activity
 can lower scoped counts and skew page-cache or directory-cache hit ratios
 in either direction. Host activity continues during PID event loss.
-On a development VM you can [measure dcstat PID ring loss](dcstat-ring-loss.md)
-before and after a controlled workload.
+To check the dcstat counter independently, compare the kernel’s attempted and
+accepted reservations at drained boundaries around a controlled workload.
+[Diagnostic procedure](dcstat-ring-loss.md)
 
 The first successful PID sample creates the shared v6 segment. It holds up to
 32,768 distinct processes across all four jobs. If a combined snapshot exceeds

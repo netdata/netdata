@@ -1,0 +1,249 @@
+# eBPF collector validation findings
+
+Use this record when evaluating changes to `ebpf-dev.plugin`. The December 2026 tests support keeping continuously drained rings for per-PID fd and dcstat on kernels with ring-buffer support, and native process maps for cachestat and socket on amd64 and arm64. A nearly correct hit ratio can hide severe event loss. Check the underlying counts before comparing CPU.
+
+The [kernel coverage matrix and runnable workloads](tests/kernelcoverage/README.md) cover supported kernels and expected attachment failures. Add new measurements here with the tested revision, kernel and architecture, workload, independent reference, result and limits. When a fix lands, keep the failing baseline and identify the revision that changed the result.
+
+## PID transport under bursts
+
+The December 4–5 backend comparisons used 16-vCPU Debian 13 amd64 guests on Linux 6.12.111. The installed Agent ran either the development plugin or the shipped `ebpf-go.plugin`. The shipped loader selected its per-CPU hash on Debian even with arena requested. Both measured arms therefore saw `ID=ubuntu` in a private mount namespace on the same Debian kernel and userspace. Each run verified the actual map types and hook targets. This comparison exercised the shipped arena implementation explicitly.
+
+The shipped arena queues 1,024 records and drains on the PID snapshot, every two seconds in these tests. The native fd/dcstat reader drains its 1 MiB ring continuously. At 24 bytes per reservation, the ring holds 43,690 events. In an earlier three-round test, compacting the record increased capacity from 18,724 to 43,690 in the same ring. Reported loss below is the shortfall in **worker events published to the v6 shared-memory PID rows**. Kernel reservation loss covers all processes in the guest. [Ring record size change](https://github.com/netdata/netdata/pull/25128)
+
+### File descriptors
+
+Revision `fb939409d4`. In each of eight matched pairs per cohort, each worker performed 60,000 successful open/close pairs on `/dev/null`. Opens and closes each count as one call. Workers were pinned to separate CPUs, had verified PID baselines, and started together. Burst starts alternated between phases of the publication interval. CPU figures are medians in process CPU seconds per million completed worker calls over the same 13-second work-and-drain window.
+
+| Workers | Backend | Published / expected calls | Worker loss | Worker CPU s/M | Collector CPU s/M |
+|--------:|---------|---------------------------:|------------:|---------------:|------------------:|
+| 14 | Native ring | 13,424,086 / 13,440,000 | 0.118% | 7.713 | 0.577 |
+| 14 | Shipped arena | 7,141 / 13,440,000 | 99.947% | 3.891 | 0.0046 |
+| 15 | Native ring | 14,328,707 / 14,400,000 | 0.495% | 8.541 | 0.477 |
+| 15 | Shipped arena | 7,163 / 14,400,000 | 99.950% | 3.978 | 0.0040 |
+
+The ring lost events in two of eight 14-worker bursts and three of eight 15-worker bursts. Its missing worker records accounted for the entire measured ring reservation deficit in each burst. Neither return probe reported misses. In the adjacent five-second idle controls, median collector CPU was 29.21 and 30.63 ms per wall-second for the ring at 14 and 15 workers, respectively. The arena used 0.39 and 0.41 ms per wall-second. The arena consumed less CPU while delivering far fewer records. Keep the native ring and its existing cumulative PID-map fallback on ringless kernels.
+
+Two controls show where the loss occurred:
+
+- **One worker, host-only versus PID collection.** Six matched blocks on two vCPUs each issued 180,000 opens and 180,000 closes in six seconds. Steady traffic issued 600 pairs every 20 ms. Bursty traffic issued 60,000 pairs every two seconds. All 12 PID runs agreed with the worker and cgroup totals. Integrating the app charts differed by at most 0.008 calls per action. Median worker/collector CPU seconds per million calls rose from 2.803/0.046 to 7.045/3.530 for steady traffic and from 2.601/0.039 to 9.240/3.317 for bursts. Collector CPU included a 12.5-second work-and-drain window.
+- **Concurrency ramp.** An earlier ramp saw no loss through 13 workers. At 14 workers, one of three bursts lost 60,712 events. The workers completed 840,000 opens and 840,000 closes. The PID rows and cgroup charts counted 809,644 of each, and the app chart integrals were 809,644.04 and 809,643.96. At 15 workers one of five bursts lost 26,143 events. Both affected runs sampled the ring with only 16 bytes free. Two longer 15-worker runs and three 24-worker runs on the same 16 vCPUs were lossless. Worker count or mean rate alone did not predict overflow.
+
+### Directory-cache lookups
+
+Revision `2f44b18a70`. First, four pinned workers each issued 256 paced operations per test case. A warmed relative `fstatat` produced one reference. An `unlinkat` of a fresh absent name produced one slow lookup and one miss. A `mkdirat` on an existing directory produced one slow hit. With three warmed stats per absent unlink, both the per-CPU kernel counters and the published PID rows reported **192 references, 64 slow lookups and 64 misses per worker**. A slow miss consumes one queue record. The resulting dcstat hit ratio was 66⅔%, calculated as `100 × max(0, references − misses) / references`.
+
+Eight matched pairs per cohort repeated that mix without pacing, 120,000 calls per worker. Half targeted a start 120 ms after publication and half targeted 1,970 ms. The CPU columns give median process CPU seconds per million completed worker lookups over a seven-second work-and-drain window, including idle CPU. Ratio errors use summed counters before integer chart rounding and are expressed in percentage points. A PID burst with zero published references has no measurable ratio.
+
+| Workers | Backend | Published / expected events | Pooled ratio error | Worst PID ratio error | PID bursts without a ratio | Worker CPU s/M | Collector CPU s/M |
+|--------:|---------|----------------------------:|-------------------:|---------------------:|---------------------------:|---------------:|------------------:|
+| 4 | Native ring | 3,840,000 / 3,840,000 | 0 | 0 | 0 / 32 | 4.786 | 1.145 |
+| 4 | Shipped arena | 8,168 / 3,840,000 | +0.065 | 0.667 | 0 / 32 | 2.684 | 0.0100 |
+| 14 | Native ring | 13,439,997 / 13,440,000 | +0.000017 | 0.00111 | 0 / 112 | 7.992 | 0.475 |
+| 14 | Shipped arena | 8,116 / 13,440,000 | +0.524 | 4.762 | 7 / 112 | 3.261 | 0.0026 |
+| 15 | Native ring | 14,400,000 / 14,400,000 | 0 | 0 | 0 / 120 | 8.842 | 0.373 |
+| 15 | Shipped arena | 8,168 / 14,400,000 | +0.412 | 3.333 | 3 / 120 | 3.337 | 0.0025 |
+
+The ring missed one reference and two slow misses in a single 14-worker burst, exactly matching the kernel reservation deficit. The arena published only 24,452 of 31.68 million worker events. Its drop counter reconciled with attempted minus accepted reservations in every trial. Sampling a small part of the interleaved mix was enough to keep its pooled ratio within 0.524 points of the target. In adjacent three-second idle controls, the ring collector used 29.42, 27.60 and 30.49 CPU ms per wall-second at 4, 14 and 15 workers. The arena used 0.39, 0.37 and 0.36. Keep the dcstat ring on supported kernels and its cumulative per-PID map fallback on ringless kernels.
+
+### Detecting dcstat loss during continuous load
+
+The [on-demand loss check](dcstat-ring-loss.md) reads the host's reference and slow-lookup counters and the ring's producer and consumer positions. Each reference or slow lookup attempts one reservation. For the compact record, a successful reservation advances the producer position by 24 bytes. Comparing two stable, drained boundaries gives the number of failed reservations across the whole job. In an earlier control, four workers issued 480,000 lookups and all were published with unrestricted collector CPU. At a collector quota of 10 ms per 100 ms, 197,779 reservations failed and the published workers accounted for all 282,221 accepted records. That check established the count after the workload stopped. [Original kernel experiment](https://github.com/netdata/netdata/pull/25136)
+
+On December 5, revision `f3d8dc5bdf`, a 16-vCPU Debian 13 amd64 guest on Linux 6.12.111 ran the installed Agent with dcstat PID collection enabled. Four long-lived workers ran the calibrated mix of three warm `fstatat` calls per absent-name `unlinkat`. Each ran on its own CPU through 12 seconds of unrestricted collection, 16 seconds with a CPU quota on the collector alone, and 16 seconds of unrestricted recovery. The workers stayed alive for at least ten seconds after their final lookup so the same PID rows could publish and drain.
+
+The documented probe ran at one-second intervals on the same maps. A reading requires two identical snapshots, at least 10 ms apart, with the consumer caught up to the producer. Each invocation gets 20 attempts. We timed detection at the first returned loss count above that run’s drained baseline. We also sampled ring positions and host counters every 20 ms and checked fresh v6 publication deltas against each worker's completed calls.
+
+A control with at least 50 µs between each worker's calls and a collector quota of 1 ms per 100 ms throttled the collector in all 160 quota periods. All 43 probe invocations that started and finished during the continuous workload returned no stable sample. After drain, all 1,943,880 worker events were present in the PID rows, and the host recorded 2,422,305 attempts and 2,422,305 accepted records including background activity. The collector kept up across quota periods in this run.
+
+The two overload runs used a minimum spacing of 30 µs per worker and limited the collector to 1 ms per **1,000 ms** for the throttled phase. The collector exhausted its quota in all 16 periods of each run. All four workers made progress in every full second through both quota changes. Both runs used the same collector, map IDs and workers. Losses below are increases above each run’s drained baseline.
+
+| Run | Host attempts | Ring accepts | Failed reservations | Worker calls | Worker events published | Missing worker events | Background loss |
+|----:|--------------:|-------------:|--------------------:|-------------:|------------------------:|----------------------:|----------------:|
+| 1 | 2,517,781 | 1,798,610 | 719,171 | 2,299,350 | 1,639,494 | 659,856 | 59,315 |
+| 2 | 2,481,396 | 1,716,619 | 764,777 | 2,263,525 | 1,557,314 | 706,211 | 58,566 |
+
+The ring reached 1,048,560 bytes occupied in both runs. The independent 20 ms samples first showed a sustained surplus of attempts over accepts at **0.943 s** and **0.977 s** after throttling began (at least 64 excess attempts in three successive reads). These reads are asynchronous and only approximate the onset of loss. After CPU was restored, the first observed empty ring came at **39 ms** and **119 ms**. Lookups continued for the full recovery period.
+
+In each run, **all 43 polls that started and finished while workers were issuing lookups returned no stable sample**. By phase at poll start, 12/12 were unavailable before the quota, 16/16 during throttling and 15/16 during recovery. The remaining recovery poll completed after the final lookup. It was the first to report increased loss, at 32.020 s and 32.015 s after throttling began, 16.019 s and 16.017 s after CPU was restored, and 21 ms and 18 ms after the final lookup, respectively. The 20 ms observer could see the ring empty briefly during recovery. The one-second diagnostic needed it to stay drained across two unchanged snapshots.
+
+All ten polls started after the workers stopped in each run returned the same cumulative loss, 719,171 after the first run and 1,483,948 after the second. The fresh worker PID rows independently showed the worker deficits in the table. The remaining loss belongs to background activity in the guest, which includes pathname lookups from launching the diagnostic. This workload demonstrates that the on-demand check can verify loss after traffic subsides and can remain unavailable throughout an active incident.
+
+### Live metric for failed dcstat ring reservations
+
+The benchmark ran on `master` at `f3d8dc5bdf` with the dcstat change published in `7093d31b41`. Both dcstat ring probes count failed reservations per CPU. The chart `ebpf.dcstat_pid_ring_drops` reports its whole-job rate in `dropped` (events/s). Host-only dcstat and the ringless PID map omit the chart. The independent drained check above still uses only attempted lookups and ring positions.
+
+The same Debian 13 amd64 guest configuration on kernel 6.12.111 repeated the four-worker control and two overload runs. Each worker issued the calibrated lookup mix throughout 12 seconds of unrestricted collection, 16 seconds under a collector-only quota and 16 seconds of recovery. The collector sampled every two seconds. We polled the installed Agent once per second for the latest stored rate and the raw cumulative sample. Detection time starts when the collector quota took effect and ends when the Agent returned a fresh positive rate. Final comparisons use distinct raw collection timestamps after drain.
+
+| Run | Host attempts | Ring accepts | Failed reservations | Increase in raw Agent counter | First positive Agent rate | Observed after throttle began |
+|-----|--------------:|-------------:|--------------------:|------------------------------:|--------------------------:|------------------------------:|
+| Control, 1 ms CPU per 100 ms | 2,141,569 | 2,141,569 | 0 | 0 | 0 events/s throughout | — |
+| Overload 1, 1 ms CPU per second | 2,466,286 | 1,785,825 | 680,461 | 680,461 | 27,345 events/s | 4.98 s |
+| Overload 2, 1 ms CPU per second | 2,332,394 | 1,707,361 | 625,033 | 625,033 | 17,515 events/s | 5.99 s |
+
+All 44 once-per-second polls started during each workload returned a numeric rate. Direct reads of the kernel counter first observed loss 1.00 s and 1.08 s after throttling began. All four workers made progress around each positive Agent observation. The collector still had 11.02 s and 10.01 s of throttling left in the two runs. The earlier on-demand diagnostic ran alongside the metric and returned no stable sample on all 43 polls completed entirely under load in each overload run.
+
+After drain, five fresh Agent samples per run agreed with the sum of all 16 per-CPU slots and with the independent attempted-minus-accepted total. The same attachment carried the counter from zero to 680,461 and then to 1,305,494. The four worker PID rows were short by 624,622 and 582,373 events. The remaining 55,839 and 42,660 failures came from other guest activity. The rate chart showed loss during active traffic in both runs. Its update time includes the collector cadence, available CPU, and the one-second polling interval.
+
+### Page-cache accesses from short-lived threads
+
+Revision `2f44b18a70`, Debian 13.8 amd64, Linux 6.12.111. One persistent process opened independent file descriptions on a warmed ext4 file. Each new reader thread used a separate CPU and verified one byte per `pread` from its own pages. Establish the parent's baseline and verify a positive marker before measuring. A separate PID-filtered probe on `folio_mark_accessed` counted leader and reader events independently.
+
+At **each** thread count below, the readers generated 120,000 access events and the leader generated zero. All 30 reader threads across the five PID trials exited between two actual scans. The parent map and the next published row counted all 600,000 accesses exactly once, with zero hits in the following idle interval. In the separate CPU runs the independent probe was detached. Each of ten matched pairs per thread count ran 600,000 reads per mode, rotating concurrency and alternating which mode ran first. All 50 PID runs counted every read in the parent map (30 million total).
+
+| Threads | Host-only worker CPU, ns/read | Per-PID worker CPU, ns/read | Median paired increase |
+|--------:|-----------------------------:|---------------------------:|-----------------------:|
+| 1 | 1,142 | 1,303 | +128 ns (+11.3%) |
+| 2 | 1,162 | 1,280 | +140 ns (+12.9%) |
+| 4 | 1,169 | 1,368 | +202 ns (+17.2%) |
+| 8 | 1,330 | 1,522 | +216 ns (+16.1%) |
+| 15 | 1,443 | 1,545 | +151 ns (+11.9%) |
+
+Worker CPU includes thread creation through join. At 15 threads, all 15 readers’ work intervals overlapped in every trial, but individual paired differences ranged from −245 to +590 ns/read on nested KVM. These results establish attribution and guest CPU cost. Physical-core contention at that concurrency remains unmeasured.
+
+An earlier single-process cachestat test attached the released ring and the native process map to the same access hook. For 500,000 warmed reads, draining the released ring once per second delivered 18,724 of 500,198 observed events. A 100 ms drain delivered 150,301 of 500,208. Continuous drainage with a minimal C callback delivered 500,199 of 500,199. Use actual kernel hook counts when calibrating a new workload. [Earlier cachestat transport test](https://github.com/netdata/netdata/pull/25127)
+
+**Transport decision.** Keep native process maps for cachestat and socket on amd64 and arm64. Cachestat retains the released per-thread fallback on other architectures. The native maps aggregate in the kernel and do not need a queue entry for every operation. We skipped further arena comparisons for those two jobs after the fd and dcstat results. Their arena loss rates remain unmeasured. Revisit transport if a representative deployment shows map exhaustion, contention or excessive CPU. The native dcstat PID ring now reports failed reservations as `ebpf.dcstat_pid_ring_drops`.
+
+## Recovery, framing and configuration
+
+| Check | Workload and independent reference | Finding |
+|-------|------------------------------------|---------|
+| FD writer restart, Debian amd64, `2e21f4c596` | Kill the writer, keep its shared memory and semaphore in place, keep the worker, app and cgroup alive, then issue 42 opens after restart. Run once with an idle old row and once with a still-fresh seven-open row. | The replacement published 42 in both runs. Cgroups counted 42. Apps integrated to 41.999996 and 42, respectively. Neither replayed the old row. |
+| Competing PID writers, Linux arm64, `2e21f4c596` | Race two processes immediately after writer exit and again after verifying the lock is free. Read the winning writer's fresh snapshots and check exclusion of the loser. | Both immediate attempts got `EWOULDBLOCK` in 199/200 trials. Once the lock was free there was exactly one immediate winner in 200/200. Two managed fd jobs recovered on the next two-second collection after both initially failed. The regression test now covers both cases. [PID writer tests](https://github.com/netdata/netdata/pull/25228) |
+| DNS writer startup, Linux arm64, `2e21f4c596` | Keep the old DNS shared memory and semaphore, hold the writer lock through a startup attempt, then query the same running viewer while generating uniquely identifiable DNS traffic. | Two stock runs gave no fresh row within 65 seconds of release. With a five-second startup retry and ten-second publication, a fresh row appeared at 10.96 s. The default in the fix produced fresh rows at 10.93 and 10.95 s without manual restart. [DNS retry fix](https://github.com/netdata/netdata/pull/25231) |
+| DNS over TCP, Debian amd64, `424f6e4836` | Compare client-validated replies, packet capture and `dns-queries` on persistent connections. The six large 3,437-byte frames each arrived in three segments (1,448 + 1,448 + 541 bytes), followed by a small reply on the same stream. | The baseline reported all six large replies as timeouts. All 20 small replies were OK, including all six follow-ups. No rows were missing. With bounded reassembly at `545a3af2cc`, all 26 returned OK. [DNS reassembly fix](https://github.com/netdata/netdata/pull/25234) |
+| Sync probe cost, Debian amd64, `2b20c9f62a` | Twelve balanced blocks per mode: disabled, sync-only, and all six probes. Alternate fsync and fdatasync on clean tmpfs (800,000 calls) and a dedicated virtual ext4 disk (192 flushed 4 KiB writes). Verify kernel counts on the worker CPU. | All six versus sync-only raised median paired tmpfs worker CPU by 247 ns/call and reduced throughput by 18.1%. Ext4 results varied widely, with no reliable direction. The sync change traces each supported syscall, labels chart instances by syscall and provides a native alert. [Sync change](https://github.com/netdata/netdata/pull/25225) |
+
+The earlier grouped sync chart also exposed a shared chart-lifecycle issue. After a live replacement removed one dimension, the Agent still listed it alongside a surviving dimension that received 115 fresh samples. The removed dimension had 115 nulls. Explicit retirement in a control removed it from live metadata and allowed re-enabling the same ID. The development sync collector now gives each syscall a labelled chart with a stable `calls` dimension. Step 21 adopted that chart design for changing entities and dropped the general dimension-retirement check. [Mount and sync tests](https://github.com/netdata/netdata/pull/25180)
+
+### DNS-over-TCP replay with reordering and incomplete handshakes
+
+We replayed the saved Debian capture through the DNS packet decoder from `49d2640da4` in #25234. The original 150 packets covered ten distinct TCP connections. The client and server had confirmed 26 replies, including six segmented replies and six small follow-ups on the same connection. All ten opening handshakes were present, and payloads arrived contiguously in each direction.
+
+| Offline replay of the captured traffic | Packets fed to the decoder | Expected replies observed |
+| --- | ---: | ---: |
+| Original capture | 150 | 26 / 26 |
+| For each of the six large replies, reorder two segments and duplicate the middle segment | 156 | 26 / 26 |
+| Start observing each new connection at its SYN-ACK | 140 | 26 / 26 |
+
+Every replay reported each reply once with NOERROR. Each connection in the capture used a different client port, so the trace contained no reconnect using the same address and port pair at both ends.
+
+Two controlled offline cases covered behavior missing from that trace.
+
+- **Reordered, overlapping data.** Two queued segments with different starting offsets partially overlapped. The decoder reported one successful 3,437-byte reply. This first exercise used two of the 64 queue slots. The later queue-depth comparison below repeated the check near capacity.
+- **Connection reuse.** When the decoder retained closed state for an earlier connection using the same addresses and ports, observing the new connection from its SYN-ACK yielded **no row for the new query**, even after the five-second timeout. The query and reply were both supplied to the decoder. The new row appeared with either a fully observed handshake or an empty tracker. This reproduced a reader-state error in the packet path. Its frequency in live traffic is unknown. [DNS stream reader](internal/dns/tcp.go) · [DNS packet regressions](internal/dns/tcp_packet_test.go)
+
+#### Replay after the connection reuse fix
+
+On `49c013e117`, the same reconnect with a missed opening SYN produced one successful row for the new query. Its latency was 10 µs, measured from the new request. The empty-tracker and fully observed handshake controls also produced the new row once. The packet-level regression covers both closed streams and streams with an incomplete DNS message when the addresses and ports are reused. It also checks that a matching SYN-ACK preserves client data sent on the opening SYN and that a duplicate SYN-ACK preserves a partially received query. [Reader fix and regressions](https://github.com/netdata/netdata/commit/49c013e117e9b46e92ab35f024730417ce6541f5)
+
+All three variants of the saved Debian capture again produced 26/26 successful replies exactly once, including all six large replies and their six same-connection follow-ups. There were no false timeouts. The two-segment overlap control still produced one complete reply. These were offline runs with the same capture, endpoint records and replay inputs on both revisions.
+
+#### Repeating an unanswered question on a new TCP connection
+
+The offline control issued the same DNS transaction ID, name and type on two connections that reused both IP addresses, the client source port and the server port. The first request arrived at 1.0 s, the retry at 2.0 s and the only reply at 2.1 s. The first request's five-second deadline was 6.0 s. We ran each revision with the full second handshake and with the opening SYN omitted.
+
+| Reader revision | Reply latency in both handshake variants | Old request at 6.0 s |
+| --- | ---: | --- |
+| `49c013e117` | 1.1 s from the original request | No timeout row |
+| `5ab0c7a820` | 100 ms from the retry | One timeout at the original deadline |
+
+The earlier reader at `49d2640da4` also showed the 1.1 s latency with a fully captured handshake. The fixed reader returned one successful row before the deadline and both rows at the deadline. Subsequent snapshots contained the same two rows. A packet-level regression also checked the case where capture missed the new question itself. The reply on the new connection left the old request to time out. [DNS packet regressions](internal/dns/tcp_packet_test.go)
+
+The original, reordered/duplicated and opening-SYN-omitted variants of the saved Debian capture each retained all 26 endpoint-confirmed replies exactly once with zero false timeouts. All six segmented replies and their six same-connection follow-ups succeeded in every variant. The capture uses ten different client ports. The timing comparison above comes from the controlled same-port reconnect.
+
+At the TCP direction limit, packet-level tests also checked a query carried on the opening SYN and an ordinary query followed by a duplicate SYN-ACK. Both received the expected successful replies. When stream slots reopened, duplicate handshakes preserved pending questions and the sequence position of a partially observed connection. When capture starts later in a stream, earlier traffic can advance both sequence numbers and leave the opening handshake ambiguous. [TCP admission tests](internal/dns/tcp_limits_test.go)
+
+In five interleaved local runs per revision, the median persistent-connection benchmark took 275.6 ns per query/reply pair on the parent and 288.1 ns on the fix, a difference of 12.5 ns. Both used 48 bytes and two allocations per pair. The benchmark used in-memory packets and `GOMAXPROCS=1`. [TCP correlation benchmark](internal/dns/tcp_bench_test.go)
+
+#### Successive queries when all TCP direction slots are active
+
+On `a432432829`, completing the first packet-aligned query released the connection's last reference. During the second query on that same connection, the reader no longer recognized its original opening handshake.
+
+On `a4e96c2eab`, the packet test filled all 1,024 direction slots. Two successive queries on one additional connection both returned OK exactly once, with latencies of 5 µs and 7 µs measured from their respective requests. The reader recognized a duplicate opening SYN-ACK during the second exchange. The snapshot after the timeout deadline contained both successful rows and no false timeout. [Direction-limit regression](internal/dns/tcp_limits_test.go)
+
+The reader remembers up to 512 recently answered connections for five seconds after their last matched reply. In a separate capacity test, a new completed exchange displaced the oldest retained entry while that connection had another query pending. The pending query still received its reply. All retained entries expired after the last five-second window. Each unchanged Debian capture again returned 26/26 successful replies with no missing, duplicate or timed-out rows. The direction-limit results come from the packet tests.
+
+A separate control completed one query, then observed a reconnect on the same addresses and ports from its first query. A later SYN-ACK confirmed the new handshake. The new query received one OK at 10 µs when the connection stayed open and one timeout when it reset before the reply. Both outcomes held with all direction slots occupied and with a slot available for the new query.
+
+Across ten alternating pairs of local benchmark runs, the median within-pair change was +2.75 ns per persistent TCP exchange. Both revisions allocated 48 bytes in two allocations per exchange. For UDP the paired changes were +0.95 ns with a lowercase name and −0.05 ns with a mixed-case name. Allocation counts were unchanged in both UDP cases. [TCP benchmark](internal/dns/tcp_bench_test.go) · [UDP benchmark](internal/dns/packet_test.go)
+
+#### Reset ownership after a same-port DNS reconnect
+
+On `6321fc0aee` (#25234), the reset handler treats a reset matching the addresses and ports as belonging to the current connection and clears that association. If an old reset is processed while the retry is outstanding, the code and component results predict two timeout rows. The old query expires once as expected. The new query also expires, losing its successful reply and latency. [TCP reader](internal/dns/tcp.go) · [DNS tracker](internal/dns/tracker.go)
+
+In the same-port reconnect control, both requests used the same DNS ID and question. The old request arrived at 0.1 s, the retry at 1.1 s and the reply at 1.2 s. The packet-level control passed with the opening SYN captured or missed. Separate tests of the transaction tracker measured the effect of losing the retry's connection identity.
+
+| Connection identity supplied with the reply | Old query | New query |
+| --- | --- | --- |
+| Retry’s identity | 1 timeout at 5.1 s | 1 OK at 1.2 s, 100 ms from the retry |
+| Different or unavailable identity | 1 timeout at 5.1 s | 1 timeout at 6.1 s, 0 OK |
+
+Repeated snapshots after both deadlines showed exactly two rows in each case. A separate current-connection reset control verified that clearing the lookup leaves the pending question on its original deadline, both with TCP reassembly and with packet-aligned DNS decoding. Each saved Debian capture contained 26 endpoint-confirmed responses on ten distinct connections, with zero resets or tuple reopens. The pre-fix result for a delayed reset was inferred from these component checks and the source. [Reconnect and partial-reply controls](internal/dns/tcp_packet_test.go)
+
+On the corrected reader (`a432432829`), a packet-level regression used two connections with identical addresses and ports, DNS ID and question. It delivered the reset while the retry was outstanding. Full TCP reassembly and packet-aligned decoding at the direction limit returned the same rows.
+
+| Origin of reset | Old query | Retry |
+| --- | --- | --- |
+| Previous connection | 1 timeout at 5.1 s | 1 OK at 1.2 s, 100 ms from the retry |
+| Current connection | 1 timeout at 5.1 s | 1 timeout at 6.1 s |
+
+The retry also succeeded when the two server sequence numbers matched and the acknowledgment identified the old reset. Snapshots at both deadlines and one second later showed no duplicates. Separate controls verified opening refusal, a half-close across sequence wrap and a valid current reset after a packet-aligned query acquired a reassembly slot on a retransmission. Both saved Debian captures also replayed unchanged on the fixed reader, with 26/26 successful rows each. The reconnect and delayed reset were exercised in the in-memory packet regression. A passive reader can distinguish connection generations only when their captured sequence or acknowledgment information differs. [Reset ownership regressions](internal/dns/tcp_reset_test.go)
+
+The persistent-connection benchmark used prebuilt binaries, `GOMAXPROCS=1` and 12 paired samples with alternating run order. The median time per query/reply was 268.7 ns on `6321fc0aee` and 274.6 ns on the fix. The median within-pair increase was 4.25 ns (1.59%). Both readers allocated 48 bytes in two allocations per exchange. [DNS correlation benchmark](internal/dns/tcp_bench_test.go)
+
+#### Large DNS replies with a nearly full out-of-order queue
+
+On `5ab0c7a820` in #25234, the reader returned all six large replies and their six same-connection follow-ups exactly once at measured depths of 63 and 64 queued ranges. The Debian endpoint records supplied the expected outcomes. All 26 captured response payloads matched the SHA-256 digests recorded by the client.
+
+| Offline comparison | Peak queued ranges in one direction | Successful rows | Missing rows | False timeouts |
+| --- | ---: | ---: | ---: | ---: |
+| Original capture | 0 | 26/26 | 0 | 0 |
+| Disjoint ranges, full queue | 64 | 26/26 | 0 | 0 |
+| Partially overlapping ranges, one slot free | 63 | 26/26 | 0 | 0 |
+| Partially overlapping ranges, full queue | 64 | 26/26 | 0 | 0 |
+
+For each of the six 3,437-byte replies, the offline comparison placed disjoint pieces of the captured payload in the production queue, then passed the last out-of-order piece and the missing in-sequence data through the TCP reader. In the overlap cases, two adjacent pieces shared eight bytes. Every queued piece contributed new bytes. The other exchanges used their original packets. We sampled through the five-second timeout deadline and checked each row's question, client port, response code and timeout status. There were no duplicate rows or pending questions at the end of any run.
+
+Both saved Debian captures also ran unchanged against this reader. Each returned 26/26 successful replies with a peak queue depth of zero. In the controlled depth-64 test, the next in-sequence bytes drained the queue.
+
+#### Another out-of-order range arrives at capacity
+
+On the same revision (`5ab0c7a820`), a unit check offered the TCP reader an out-of-order range with a new start position. With 63 occupied slots, the reader retained it in the last slot. With all 64 occupied, the reader discarded it and kept every existing entry. [TCP reader](internal/dns/tcp.go) · [Overlap review thread](https://github.com/netdata/netdata/pull/25234#discussion_r4805234950)
+
+A separate offline replay measured what happens when the collector lacks bytes from a large reply. Both saved Debian captures gave the same counts below. The client had verified all 26 responses in each capture, including each small reply on the same connection as its preceding large reply.
+
+| Bytes available to the reader | Large replies | Same-connection follow-ups | Other replies | Missing rows after deadline |
+| --- | ---: | ---: | ---: | ---: |
+| Original capture | 6 OK | 6 OK | 14 OK | 0 |
+| Gap persisted through both deadlines | 6 timed out | 6 timed out | 14 OK | 0 |
+| Gap filled after the follow-up reply arrived, before either deadline | 6 OK | 6 OK | 14 OK | 0 |
+
+With the gap still open, the reader could not decode either reply. Each question first appeared as a timeout row exactly five seconds after its own request. All 12 were false timeouts against the client records. Filling the gap in time let the reader decode both replies exactly once. No run produced duplicate rows or left questions pending. Queue occupancy was controlled in the unit check. The replay used the saved traffic to measure the effect of missing or recovered bytes. [DNS tracker](internal/dns/tracker.go)
+
+#### Overlapping ranges share a slot at capacity
+
+The corrected reader (`6321fc0aee`) merged new bytes into an overlapping range with all 64 slots occupied. The queue held 64 ranges before and after admission. In a separate regression, an input that bridged two ranges reduced them to one and fit exactly within the shared 2 MiB limit. That budget includes spare capacity reserved to grow queued ranges. A disjoint range still required a free slot.
+
+Both saved Debian captures gave the same results. The full-queue replay presented each large reply's decoded bytes to the production queue and replayed the original follow-up on the same connection. The reconstructed reply matched the client’s SHA-256 digest in all 12 full-queue cases across the two captures.
+
+| Replay per capture | Peak queued ranges | Large replies | Same-connection follow-ups | Other replies | Missing, duplicate or timed-out rows |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Original capture | 0 | 6 OK | 6 OK | 14 OK | 0 |
+| Overlap at full capacity | 64 | 6 OK | 6 OK | 14 OK | 0 |
+
+All 26 rows in each full-queue replay matched that capture’s original rows, including timestamps and latency. Each queue drained and the reader had zero pending requests after the five-second deadlines.
+
+## Earlier kernel checks that changed the implementation
+
+These tests used disposable guests during the port. The linked coverage guide gives the commands and names the kernels tested, including older kernels where startup reports an unsupported hook.
+
+- **FD and dcstat probe selection.** The shipped fd base object missed all four failed open calls in an amd64 Linux 7.3.4 control. On arm64 Linux 7.0.14 it reported four opens and zero errors when two calls returned `ENOENT`. The shipped buffer object counted the errors in the amd64 control. For dcstat, 1,024 guaranteed negative `d_lookup` returns on Debian yielded zero host misses with PID monitoring disabled in the released base object and 1,024 with the buffer object. These controls distinguish a probe returning the wrong value from a PID record lost in transit. [FD workload](https://github.com/netdata/netdata/pull/25109) · [dcstat workload](https://github.com/netdata/netdata/pull/25104)
+- **Concurrent mount failures.** In a four-vCPU Debian 6.12 amd64 guest, 64 mounts blocked while one more mount failed. All 65 ultimately returned `ENOENT`. The kretprobe counted 65 entries and 10 errors. The fexit probe counted all 65 entries and all 65 errors. This is the workload behind the choice of fexit for mount error accounting. [Mount workload](tests/kernelcoverage/README.md#check-mount-and-sync-syscall-accounting)
+- **Socket completion and retransmits.** On a two-vCPU Debian 6.12 guest, two blocked TCP reads yielded 256/256 bytes in the original dev PID path. With 32 blocked reads it reported only 1,280/4,096 bytes. The socket completion tracepoint observed all 32. The corrected collector passed exact 32-way read and splice checks on amd64 and arm64. Kernel TLS, zero-copy reads and error results have dedicated controls. In a separate induced-loss test with a descriptor held by another process, `TCP_INFO` and the host counter each recorded a retransmit. Retransmits remain host-only because a shared descriptor does not identify a unique process owner. [Socket workload](tests/kernelcoverage/README.md#check-per-process-socket-accounting) · [Concurrent receive fix](https://github.com/netdata/netdata/pull/25176)
+- **DNS queue pressure.** The shipped parser reported a timeout after 712 µs in a 513-query burst with a five-second timeout. The native bounded tracker test reported 512 genuine expirations in its 513-query case. The segmented-response workload above tests a different source of false timeouts. [DNS collector tests](https://github.com/netdata/netdata/pull/25178)
+- **Process lifecycle.** In Debian 6.12 amd64 and arm64 guests, two exiting tasks with delayed group-leader cleanup triggered one `release_task` entry and two `sched_process_free` events. A separate io_uring worker generated a `sched_wakeup_new` event and no `sched_process_fork` event. These observations informed the native task-creation and release hooks. [Process workload](tests/kernelcoverage/README.md#process-lifecycle)
+- **Swap, System V shared memory and VFS.** With reclaim driven by another cgroup, all 3,072 refaulted swap reads kept their original memory charge after worker migration on amd64 and arm64. System V calls from a process that migrated into a new cgroup followed the issuer. Three bursts integrated within 1% of the expected per-issuer counts in installed charts. For VFS, the Debian 6.12 worker verified returned byte counts, short I/O, EOF, failures and cgroup migration during a blocked read. A scoped VFS run on tmpfs measured 2,308 ns per `pwrite` with VFS and process scopes enabled and 1,883 ns before attachment. Debian 7.4-rc4 inlined the VFS wrappers and only partial `msync` reached the range hook. The native job checks coverage before publishing the fsync dimension. [Swap workload](tests/kernelcoverage/README.md#swap-requests-and-workload-ownership) · [SHM workload](tests/kernelcoverage/README.md#system-v-shared-memory-calls) · [VFS workload](tests/kernelcoverage/README.md#completed-vfs-operations)
+- **Disk and filesystem latency.** In a 64 KiB direct read through request-based multipath, the disk collector closed the sample when all bytes were accounted for, before the final completion event. The corrected measurement was 75.236927 ms against 75.237 ms traced at final completion. A post-fix run of 81,920 synthetic 4 KiB SCSI reads recorded 684 ns at issue, 773 ns at completion and zero calls to the stacked-request probe. Wall-time medians were 11.64 and 11.82 µs with probes off and 13.19 µs with probes on. An earlier run measured 11.14 and 13.00 µs off and 13.91 µs on. The drifting guest baselines limit conclusions about end-to-end overhead on physical storage. For filesystem latency, the native task-storage pairing captured 40/40 of each ext4 method and 32/32 sleeping calls per target with CPU migration in Debian 6.12 on both architectures. Seven samples of 50,000 warm 4 KiB ext4 reads had median wall time of 1.14 µs before tracing, 1.64 µs enabled and 1.20 µs after shutdown. A tested Ubuntu 6.17 ZFS module lacked BTF and produced no histogram. [Disk workload](tests/kernelcoverage/README.md#disk-request-latency) · [Filesystem workload](tests/kernelcoverage/README.md#filesystem-method-latency)
+- **MD flush and interrupt cost.** With kernel BPF accounting enabled, two KVM trials measured 299–398 ns of MD probe execution per ordinary read. The driver map has a 4,096-array limit. On amd64 shared IRQ 21, the dev timing was 33.769 ms and independent ftrace measured 33.773 ms across 796 primary actions. On emulated arm64 NET_RX the corresponding totals were 73.274 and 59.611 ms across 1,024 entries. High-IOPS physical arrays and physical arm64 interrupts under concurrent PMU and device activity remain open checks. [MD workload](tests/kernelcoverage/README.md#check-md-array-flush-requests) · [IRQ workload](tests/kernelcoverage/README.md#interrupt-handler-timing)
+- **OOM publication gaps.** The installed collector retained all eight victim marks across the tested short RAM and long DBENGINE gaps. Its startup sequence publishes two successful zero samples before the first accumulated total. The separate Agent incremental-counter reset case also reproduces without eBPF. [OOM collector fix](https://github.com/netdata/netdata/pull/25211) · [Agent reset issue](https://github.com/netdata/netdata/issues/25215)
