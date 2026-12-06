@@ -41,13 +41,15 @@ On startup, Netdata determines the Machine GUID:
 
 The Machine GUID is also stored in status files for crash recovery:
 
-| Location                                 | Purpose        |
-|------------------------------------------|----------------|
-| `/var/lib/netdata/status-netdata.json`   | Primary backup |
-| `/var/cache/netdata/status-netdata.json` | Fallback 1     |
-| `/tmp/status-netdata.json`               | Fallback 2     |
-| `/run/status-netdata.json`               | Fallback 3     |
-| `/var/run/status-netdata.json`           | Fallback 4     |
+| Location                                 | Purpose                                             |
+|------------------------------------------|-----------------------------------------------------|
+| `/var/lib/netdata/status-netdata.json`   | Primary backup                                      |
+| `/var/cache/netdata/status-netdata.json` | Fallback, used when the primary cannot be written   |
+
+Netdata reads and writes status files only in these two directories (the configured `lib` and `cache` directories).
+Older Agent versions also used `/tmp`, `/run`, `/var/run` and the working directory; copies left there are no
+longer read. If the primary GUID file is missing or invalid and the only status file backup is in one of those old
+locations, the Agent generates a new Machine GUID.
 
 :::note
 
@@ -57,8 +59,6 @@ On Windows, the status file lives under the install directory (`C:\Program Files
 
 - Primary: `C:\Program Files\Netdata\var\lib\netdata\status-netdata.json`
 - Fallback: `C:\Program Files\Netdata\var\cache\netdata\status-netdata.json`
-
-The same additional fallback locations used on Linux (`/tmp`, `/run`, `/var/run`) also apply on Windows builds, but they resolve through the runtime's own path translation rather than a fixed path under the install directory. If duplicate identities persist after cleaning the two locations above, check those locations too.
 
 :::
 
