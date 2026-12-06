@@ -112,9 +112,9 @@ func TestCollector_ActiveSessions(t *testing.T) {
 					mockExpect(t, mock, queryXactQueryRunningTime(), dataVer140004XactQueryRunningTime)
 					mockExpect(t, mock, queryActiveSessions(), []byte(header+rows))
 				}
-				require.NoError(t, c.collectServerMetrics())
+				require.NoError(t, c.collectServerMetrics(c.now()))
 				mockExpect(t, mock, queryDatabaseStats(), dataVer140004DatabaseStats)
-				require.NoError(t, c.collectDatabaseStats())
+				runCollectionQuery(t, c, opDatabaseStats, c.collectDatabaseStats)
 
 				publishCycle(t, c)
 				got := make(map[dimension]float64)
@@ -205,7 +205,7 @@ func TestCollector_DurationHeatmaps(t *testing.T) {
 				}
 				mock.ExpectQuery(queryXactQueryRunningTime()).WillReturnRows(rows)
 				c.resetMetrics()
-				require.NoError(t, c.collectXactQueryRunningTime())
+				runCollectionQuery(t, c, opXactQueryRunningTime, c.collectXactQueryRunningTime)
 				publishCycle(t, c)
 				charts := normalizeManifestCycle(renderer.plan(t, c))
 				for ctx, want := range map[string]map[string]float64{

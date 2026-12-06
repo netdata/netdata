@@ -16,7 +16,7 @@ func TestSecondaryDatabaseRemoval(t *testing.T) {
 		"database is no longer visible": func(t *testing.T, c *Collector, primaryMock sqlmock.Sqlmock) {
 			primaryMock.ExpectQuery(regexp.QuoteMeta(queryConnectableDatabases())).
 				WillReturnRows(sqlmock.NewRows([]string{"datname"}))
-			require.NoError(t, c.refreshSecondaryDatabases())
+			require.NoError(t, c.refreshSecondaryDatabases(c.now()))
 		},
 		"collector is cleaned up": func(t *testing.T, c *Collector, primaryMock sqlmock.Sqlmock) {
 			primaryMock.ExpectClose()

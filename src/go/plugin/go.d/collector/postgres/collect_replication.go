@@ -2,28 +2,15 @@
 
 package postgres
 
-import (
-	"fmt"
-)
+import "time"
 
-func (c *Collector) collectReplication() error {
-	if err := c.collectStandbyAppWALDelta(); err != nil {
-		return fmt.Errorf("querying replication standby app wal delta error: %v", err)
-	}
-
-	if c.server.version >= pgVersion10 {
-		if err := c.collectStandbyAppWALLag(); err != nil {
-			return fmt.Errorf("querying replication standby app wal lag error: %v", err)
-		}
-	}
-
-	if c.server.version >= pgVersion10 && c.canQueryReplicationSlotFiles() {
-		if err := c.collectReplicationSlotFiles(); err != nil {
-			return fmt.Errorf("querying replication slot files error: %v", err)
-		}
-	}
-
-	return nil
+func (c *Collector) collectReplication(now time.Time) error {
+	pg10 := c.server.version >= pgVersion10
+	return c.runQueries(now, []collectionQuery{
+		{opStandbyWALDelta, c.collectStandbyAppWALDelta, true},
+		{opStandbyWALLag, c.collectStandbyAppWALLag, pg10},
+		{opReplicationSlotFiles, c.collectReplicationSlotFiles, pg10 && c.canQueryReplicationSlotFiles()},
+	})
 }
 
 func (c *Collector) collectStandbyAppWALDelta() error {
@@ -34,7 +21,7 @@ func (c *Collector) collectStandbyAppWALDelta() error {
 		switch column {
 		case "application_name":
 			app = value
-			c.getReplAppMetrics(app).updated = true
+			c.getReplAppMetrics(app).deltaRead = true
 		default:
 			// TODO: delta calculation was changed in https://github.com/netdata/go.d.plugin/pull/1039
 			// - 'replay_delta' (probably other deltas too?) can be negative
@@ -62,7 +49,7 @@ func (c *Collector) collectStandbyAppWALLag() error {
 		switch column {
 		case "application_name":
 			app = value
-			c.getReplAppMetrics(app).updated = true
+			c.getReplAppMetrics(app).lagRead = true
 		case "write_lag":
 			c.getReplAppMetrics(app).walWriteLag += parseInt(value)
 		case "flush_lag":

@@ -16,13 +16,31 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newMock returns a mock database that matches queries by exact text and accepts oid arrays; it closes with the test.
+// newMock returns a mock database that matches queries by exact text in the expected order and accepts oid arrays; it
+// closes with the test.
 func newMock(t *testing.T) (*sql.DB, sqlmock.Sqlmock) {
 	t.Helper()
-	db, mock, err := sqlmock.New(sqlmock.QueryMatcherOption(sqlmock.QueryMatcherEqual), sqlmock.ValueConverterOption(oidArrayConverter{}))
+	db, mock, err := sqlmock.New(
+		sqlmock.QueryMatcherOption(strictQueryMatcher(t)),
+		sqlmock.ValueConverterOption(oidArrayConverter{}),
+	)
 	require.NoError(t, err)
 	t.Cleanup(func() { _ = db.Close() })
 	return db, mock
+}
+
+// strictQueryMatcher fails the test when a query is not the next expected one. The collector logs a failing collection
+// query and tries it again later instead of failing the cycle, so the error sqlmock returns for an unplanned query
+// would otherwise go unnoticed. sqlmock rejects a query after the last expectation without calling the matcher: a test
+// that must catch that checks the collector's failed queries (c.queries.backoff), as failureHarness.collect does.
+func strictQueryMatcher(t *testing.T) sqlmock.QueryMatcher {
+	return sqlmock.QueryMatcherFunc(func(expectedSQL, actualSQL string) error {
+		err := sqlmock.QueryMatcherEqual.Match(expectedSQL, actualSQL)
+		if err != nil {
+			t.Errorf("unplanned query: %v", err)
+		}
+		return err
+	})
 }
 
 func mockExpect(t *testing.T, mock sqlmock.Sqlmock, query string, rows []byte) {
