@@ -52,6 +52,8 @@ behavior: collectors do nothing for it.
   job manager's
   [node rule](../../agent/jobmgr/ARCHITECTURE.md#the-node-rule) checks it, and the gate reports it to the provider as
   the unit's `NodeID`.
+- A node a job learns only when it collects (a node its collector creates without declaring it, or a host scope) is
+  not on the unit: the node rule does not check it and the provider is not told it.
 - The unit is fixed when the job is constructed (`joboutput.ConstructedJob.OwnershipUnit`). Resolution errors fail
   construction as invalid configuration with a public message.
 

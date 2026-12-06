@@ -368,8 +368,8 @@ timeout 15s go run ./cmd/godplugin -m <name> -d
 
 For the load-verification command, success means the module is registered, a job starts, and the command keeps running
 until the timeout stops it. Treat `unknown module`, `no jobs started`, config-load errors, or an immediate exit before
-the timeout as failures. Use `-c <config-dir>` when the migrated test config lives outside the normal go.d config search
-path.
+the timeout as failures. For when to pass `-c <config-dir>`, see
+[Validate Locally](how-to-write-a-collector.md#validate-locally).
 
 Also run framework or integration checks when the migration touches those contracts:
 
