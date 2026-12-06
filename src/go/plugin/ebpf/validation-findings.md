@@ -509,7 +509,7 @@ A ninth guest ran both jobs with kernel BPF runtime accounting enabled and ftrac
 | UDP | 0.21–0.24% | 0.93–1.04% |
 | Disk + UDP | 0.286–0.291% | 1.51–1.60% |
 
-At idle, the attached programs used 0.033–0.041% of one vCPU. Under combined high load, the device IRQ programs accounted for 0.45–0.47%, the softirq programs for 0.71–0.82%, and the x86 vector programs for 0.32–0.33%. Probe runtime can overlap worker execution, so adding it to the process CPU columns would double-count some time. The figures cover execution inside this amd64 guest. Coverage of physical arm64 pseudo-NMI handlers remains open.
+At idle, the attached programs used 0.033–0.041% of one vCPU. Under combined high load, the device IRQ programs accounted for 0.45–0.47%, the softirq programs for 0.71–0.82%, and the x86 vector programs for 0.32–0.33%. The kernel and process measurements came from separate runs. Probe execution can overlap time charged to a worker, so the two measurements cannot be added to estimate total CPU. The figures cover execution inside this amd64 guest. Coverage of physical arm64 pseudo-NMI handlers remains open.
 
 ## Filesystem and disk heatmaps for warm and direct reads
 
