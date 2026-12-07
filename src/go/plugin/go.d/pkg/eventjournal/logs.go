@@ -55,7 +55,7 @@ type LogsConfig struct {
 	Help string
 }
 
-// JournalFunction returns the journal SDK Function the handler runs.
+// JournalFunction builds the configured journal SDK Function with its default paging semantics.
 func (c LogsConfig) JournalFunction() sdkjournal.NetdataJournalFunction {
 	cfg := sdkjournal.SystemdJournalNetdataFunctionConfig()
 	cfg.FunctionName = c.FunctionName
@@ -64,26 +64,24 @@ func (c LogsConfig) JournalFunction() sdkjournal.NetdataJournalFunction {
 	cfg.DefaultFacets = c.DefaultFacets
 	cfg.DefaultViewKeys = c.DefaultViewKeys
 	cfg.DefaultHistogram = c.DefaultHistogram
-	logs := sdkjournal.NewNetdataJournalFunction(cfg, sdkjournal.SystemdJournalProfile{})
-	if c.ObservedTimePaging {
-		logs = logs.WithObservedTimePaging()
-	}
-	return logs
+	return sdkjournal.NewNetdataJournalFunction(cfg, sdkjournal.SystemdJournalProfile{})
 }
 
 // LogsHandler answers raw logs Function requests over one namespace directory.
 type LogsHandler struct {
-	cfg  LogsConfig
-	logs sdkjournal.NetdataJournalFunction
+	cfg LogsConfig
+	run func(string, []byte, sdkjournal.NetdataFunctionRunOptions) (map[string]any, error)
 }
 
 var _ funcapi.RawMethodHandler = (*LogsHandler)(nil)
 
 func NewLogsHandler(cfg LogsConfig) *LogsHandler {
-	return &LogsHandler{
-		cfg:  cfg,
-		logs: cfg.JournalFunction(),
+	logs := cfg.JournalFunction()
+	run := logs.RunDirectoryRequestBytesWithOptions
+	if cfg.ObservedTimePaging {
+		run = logs.WithObservedTimePaging().RunDirectoryRequestBytesWithOptions
 	}
+	return &LogsHandler{cfg: cfg, run: run}
 }
 
 func (h *LogsHandler) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) {
@@ -107,7 +105,7 @@ func (h *LogsHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReques
 		return funcapi.ErrorResponse(400, "%s logs query failed: %v", h.cfg.Subject, err)
 	}
 
-	resp, err := h.logs.RunDirectoryRequestBytesWithOptions(root, payload, runOptions(ctx, req.Timeout, root))
+	resp, err := h.run(root, payload, runOptions(ctx, req.Timeout, root))
 	if err != nil {
 		return funcapi.ErrorResponse(400, "%s logs query failed: %v", h.cfg.Subject, err)
 	}
