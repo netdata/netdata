@@ -26,21 +26,22 @@ const (
 var errInvalidLedger = errors.New("invalid DNS history coverage")
 
 type ledger struct {
-	CaptureLoss              captureLossHorizon  `json:"capture_loss,omitzero"`
-	OverlappingLosses        []Interval          `json:"overlapping_losses,omitempty"`
-	Version                  int                 `json:"version"`
-	Policy                   eventjournal.Policy `json:"policy"`
-	Intervals                []Interval          `json:"intervals,omitempty"`
-	Files                    map[string]fileMark `json:"files,omitempty"`
-	ExpiredBefore            int64               `json:"expired_before_usec,omitempty"`
-	ClockAfter               int64               `json:"clock_after_usec,omitempty"`
-	OrderingUncertainThrough int64               `json:"ordering_uncertain_through_usec,omitempty"`
-	UnverifiedOrdering       bool                `json:"unverified_ordering,omitempty"`
-	InventoryIncomplete      bool                `json:"inventory_incomplete,omitempty"`
-	ClockBefore              int64               `json:"clock_before_usec,omitempty"`
+	CaptureLoss              captureLossHorizon       `json:"capture_loss,omitzero"`
+	OverlappingLosses        []Interval               `json:"overlapping_losses,omitempty"`
+	Version                  int                      `json:"version"`
+	Policy                   eventjournal.Policy      `json:"policy"`
+	Intervals                []Interval               `json:"intervals,omitempty"`
+	Files                    map[string]retentionMark `json:"files,omitempty"`
+	Inventory                *retentionMark           `json:"inventory,omitempty"`
+	ExpiredBefore            int64                    `json:"expired_before_usec,omitempty"`
+	ClockAfter               int64                    `json:"clock_after_usec,omitempty"`
+	OrderingUncertainThrough int64                    `json:"ordering_uncertain_through_usec,omitempty"`
+	UnverifiedOrdering       bool                     `json:"unverified_ordering,omitempty"`
+	InventoryIncomplete      bool                     `json:"inventory_incomplete,omitempty"`
+	ClockBefore              int64                    `json:"clock_before_usec,omitempty"`
 }
 
-type fileMark struct {
+type retentionMark struct {
 	TailUsec int64  `json:"tail_usec"`
 	Rows     uint64 `json:"rows"`
 }

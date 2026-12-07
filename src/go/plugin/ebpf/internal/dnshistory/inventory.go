@@ -34,7 +34,7 @@ func (w *worker) refresh() {
 	w.confirmed += w.pending
 	w.pending = 0
 
-	files := make(map[string]fileMark, min(maxFileMarks, len(inventory.Files)))
+	files := make(map[string]retentionMark, min(maxFileMarks, len(inventory.Files)))
 	var head, tail sdkjournal.RootRetentionFile
 	retained := &Retained{Bytes: inventory.Bytes}
 	for _, file := range inventory.Files {
@@ -50,22 +50,37 @@ func (w *worker) refresh() {
 		}
 		if len(files) < maxFileMarks {
 			key := fmt.Sprintf("%s:%d", file.SeqnumID, file.HeadSeqnum)
-			files[key] = fileMark{TailUsec: int64(file.TailRealtime), Rows: file.Entries}
+			files[key] = retentionMark{TailUsec: int64(file.TailRealtime), Rows: file.Entries}
 		}
 	}
+	retained.FirstJournalUsec = int64(head.HeadRealtime)
+	retained.LastJournalUsec = int64(tail.TailRealtime)
 
 	incomplete := len(inventory.Files) > maxFileMarks
-	var previouslyRetained, removed uint64
+	var previouslyRetained, removed, appended uint64
 	usec := int64(0)
 	for id, previous := range w.state.Files {
 		previouslyRetained += previous.Rows
-		if current := files[id]; !incomplete && current.Rows < previous.Rows {
+		current := files[id]
+		switch {
+		case current.Rows > previous.Rows:
+			appended += current.Rows - previous.Rows
+		case !incomplete && current.Rows < previous.Rows:
 			removed += previous.Rows - current.Rows
 			usec = max(usec, previous.TailUsec)
 		}
 	}
+	previousTotalKnown := !w.state.InventoryIncomplete
+	newTailWithoutWrites := false
+	if previous := w.state.Inventory; previous != nil {
+		previousTotalKnown = true
+		previouslyRetained = previous.Rows
+		// An eviction can hide an uncheckpointed append in the row total.
+		newTailWithoutWrites = w.synced == 0 && retained.LastJournalUsec > previous.TailUsec
+	}
 	expected := previouslyRetained + w.synced
-	if !w.state.InventoryIncomplete && expected > retained.Rows+removed {
+	accounted := retained.Rows + removed
+	if previousTotalKnown && expected > accounted {
 		// Several rotations may occur between checkpoints. When files appeared
 		// and vanished entirely between samples, the oldest surviving physical
 		// timestamp is a conservative boundary for verified history.
@@ -82,15 +97,15 @@ func (w *worker) refresh() {
 	if w.synced > 0 && tail.Active && w.lastWritten > 0 {
 		w.observedTail = observedEdges{path: tail.Path, physical: tail.TailRealtime, usec: w.lastWritten}
 	}
-	w.synced = 0
-	w.state.Files = files
-	retained.FirstJournalUsec = int64(head.HeadRealtime)
-	retained.LastJournalUsec = int64(tail.TailRealtime)
-	if expected < retained.Rows {
+	if expected < accounted || appended > w.synced || newTailWithoutWrites {
 		// A crash can leave rows beyond the last durable recorder checkpoint;
-		// their source ordering has not been verified by this owner.
+		// their source ordering has not been verified by this owner. An older
+		// ledger without an inventory total only supplies its marked row count.
 		w.state.UnverifiedOrdering = true
 	}
+	w.synced = 0
+	w.state.Files = files
+	w.state.Inventory = &retentionMark{Rows: retained.Rows, TailUsec: retained.LastJournalUsec}
 	if !incomplete {
 		if w.state.UnverifiedOrdering {
 			w.state.OrderingUncertainThrough = max(w.state.OrderingUncertainThrough, retained.LastJournalUsec)
