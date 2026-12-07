@@ -98,7 +98,8 @@ func TestFuncQueryPlan_RecordedPlansInfo(t *testing.T) {
 	require.Len(t, options, 3)
 	assert.Equal(t, []bool{false, false, true}, []bool{options[0].Disabled, options[1].Disabled, options[2].Disabled})
 	assert.Contains(t, options[1].Name,
-		"UPDATE orders SET status = $1 WHERE id = $2 (recorded plans only; not explained: "+reasonModifiesData+")")
+		"UPDATE orders SET status = $1 WHERE id = $2 · shop · app (recorded plans only; not explained: "+
+			reasonModifiesData+")")
 	assert.Contains(t, options[2].Name, selectorReason(reasonHiddenText))
 	assert.Empty(t, pt.databases)
 }
@@ -155,7 +156,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 				"records no costs",
 			},
 			wantPlans: []string{planChoiceAuto, planChoiceGeneric, indexOnlyShape, subplanShape},
-			wantLabel: "70% of time · 2.00 ms mean · 35 calls · Index Only Scan using p3_orders_customer on p3_orders",
+			wantLabel: "Index Only Scan using p3_orders_customer on p3_orders · 70% of time · 2.00 ms mean · 35 calls",
 			default_:  planChoiceAuto,
 		},
 		"plan IDs of one shape are one choice": {
@@ -174,7 +175,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 				"The text shown is plan ID 111,",
 			},
 			wantPlans: []string{planChoiceAuto, planChoiceGeneric, indexOnlyShape, subplanShape},
-			wantLabel: "60% of time · 1.50 ms mean · 40 calls · Index Only Scan using p3_orders_customer on p3_orders · " +
+			wantLabel: "Index Only Scan using p3_orders_customer on p3_orders · 60% of time · 1.50 ms mean · 40 calls · " +
 				"2 plan IDs",
 			default_: planChoiceAuto,
 		},
@@ -268,6 +269,7 @@ func TestFuncQueryPlan_RecordedPlans(t *testing.T) {
 				assert.Empty(t, pt.databases)
 				return
 			}
+			assert.True(t, strings.HasPrefix(resp.Help, "Statement: "+*tc.stmt.text+"\n\n"), resp.Help)
 			for _, want := range tc.wantHelp {
 				assert.Contains(t, resp.Help, want)
 			}
@@ -423,7 +425,7 @@ func TestFuncQueryPlan_AuroraRecordedPlans(t *testing.T) {
 	ids, defaults := planOptionIDs(t, resp)
 	assert.Equal(t, []string{planChoiceAuto, planChoiceGeneric, fingerprint(costs), fingerprint(seqScan)}, ids)
 	assert.Equal(t, []string{planChoiceAuto}, defaults)
-	assert.Equal(t, "4% of time · 2.02 ms mean · 61365 calls · Update on p3_orders, Seq Scan on p3_orders", resp.RequiredParams[1].Options[3].Name)
+	assert.Equal(t, "Update on p3_orders, Seq Scan on p3_orders · 4% of time · 2.02 ms mean · 61365 calls", resp.RequiredParams[1].Options[3].Name)
 	assert.Empty(t, pt.databases)
 }
 
@@ -613,7 +615,7 @@ func TestRecordedPlanLabel(t *testing.T) {
 				text:      "Index Only Scan using p3_orders_customer on p3_orders\n  Index Cond: (customer = 700)",
 				allTime:   10,
 			},
-			want: "70% of time · 0.200 ms mean · 35 calls · Index Only Scan using p3_orders_customer on p3_orders · " +
+			want: "Index Only Scan using p3_orders_customer on p3_orders · 70% of time · 0.200 ms mean · 35 calls · " +
 				"3 plan IDs",
 		},
 		"Aurora plan with one call and a small share": {
@@ -626,7 +628,7 @@ func TestRecordedPlanLabel(t *testing.T) {
 				text:      "Update on p3_orders  (cost=0.29..8.47 rows=0 width=0)",
 				allTime:   100,
 			},
-			want: "<1% of time · 0.500 ms mean · 1 call · Update on p3_orders",
+			want: "Update on p3_orders · <1% of time · 0.500 ms mean · 1 call",
 		},
 		"cut text without its partial last node": {
 			plan: recordedPlanSummary{
@@ -639,7 +641,7 @@ func TestRecordedPlanLabel(t *testing.T) {
 				textCut: true,
 				allTime: 2,
 			},
-			want: "100% of time · 0.500 ms mean · 4 calls · Seq Scan on p3_orders",
+			want: "Seq Scan on p3_orders · 100% of time · 0.500 ms mean · 4 calls",
 		},
 		"plan that reads no table": {
 			plan: recordedPlanSummary{
@@ -650,7 +652,7 @@ func TestRecordedPlanLabel(t *testing.T) {
 				text:      "Result  (cost=0.00..0.01 rows=1 width=4)",
 				allTime:   1500,
 			},
-			want: "100% of time · 750 ms mean · 2 calls · Result",
+			want: "Result · 100% of time · 750 ms mean · 2 calls",
 		},
 	}
 	for name, tc := range tests {

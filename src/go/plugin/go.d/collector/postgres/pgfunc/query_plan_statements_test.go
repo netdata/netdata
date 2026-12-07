@@ -228,7 +228,7 @@ func TestFuncQueryPlan_PgStatMonitorTruncatedUtility(t *testing.T) {
 	require.Equal(t, 200, resp.Status, resp.Message)
 	assert.Equal(t, []funcapi.ParamOption{{
 		ID:       statementOptionID("[2]"),
-		Name:     "shop · app · SELECT " + strings.Repeat("x", 33) + " (" + selectorReason(reasonTruncated) + ")",
+		Name:     "SELECT " + strings.Repeat("x", 33) + " · shop · app (" + selectorReason(reasonTruncated) + ")",
 		Disabled: true,
 	}}, selectorOptions(t, resp))
 }

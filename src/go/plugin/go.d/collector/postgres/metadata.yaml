@@ -1239,14 +1239,14 @@ modules:
               options: []
             - id: statement
               name: Statement
-              description: The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its share of the listed statements' time, mean time, database, user and text, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, which start with `/* netdata */`, when another has one. A statement opened from a Top Queries row, whose Row ID is its choice, is accepted even when it is not listed.
+              description: The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its text first, then its share of the listed statements' time, mean time, database and user, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, which start with `/* netdata */`, when another has one. A statement opened from a Top Queries row, whose Row ID is its choice, is accepted even when it is not listed.
               type: select
               required: true
               default: ""
               options: []
             - id: plan
               name: Plan
-              description: "`auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit` choices. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan History events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each sums every plan ID of its shape that the server keeps and is labeled with its share of the statement's time, mean time, calls, the tables and indexes it reads, and the number of server plan IDs it groups when more than one."
+              description: "`auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit` choices. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan History events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each sums every plan ID of its shape that the server keeps and is labeled with the tables and indexes it reads first, then its share of the statement's time, mean time, calls, and the number of server plan IDs it groups when more than one."
               type: select
               required: true
               default: auto
@@ -1257,9 +1257,9 @@ modules:
             description: |
               One row per plan node, in the order `EXPLAIN` prints them. Start with the largest Cost %: the nodes that
               add the most estimated cost by themselves. A plan without cost estimates, such as one `pg_stat_monitor`
-              recorded, has no estimate columns. The help text names the plan's source and statistics or, for the
-              estimated plan, the database, roles, PostgreSQL version, search path and non-default planner settings it
-              used.
+              recorded, has no estimate columns. The help text starts with the statement, then names the plan's source
+              and statistics or, for the estimated plan, the database, roles, PostgreSQL version, search path and
+              non-default planner settings it used.
 
               <details><summary>Why an estimated plan can differ from the application's</summary>
 

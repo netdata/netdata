@@ -8,6 +8,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"net"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -86,8 +87,9 @@ func TestFuncQueryPlan_Routes(t *testing.T) {
 			assert.Equal(t, "Order", resp.DefaultSortColumn)
 			assert.Contains(t, resp.Help, tc.wantHelp)
 			assert.Contains(t, resp.Help, "unknown parameter values")
-			assert.Regexp(t, `^Estimated generic plan .* Plan History events name this plan by its fingerprint, `+
-				`[0-9a-f]{16}\.\n`, resp.Help)
+			// The help leads with the statement: the dashboard shows the start of a long text.
+			assert.Regexp(t, `^Statement: `+regexp.QuoteMeta(*stmtJoin.text)+`\n\nEstimated generic plan .* `+
+				`Plan History events name this plan by its fingerprint, [0-9a-f]{16}\.\n`, resp.Help)
 			assert.Contains(t, resp.Help, "For placeholders such as $1, PostgreSQL infers the type from the recorded SQL. "+
 				"A different type in the original statement can change the comparison operator and whether PostgreSQL uses an index.")
 			assert.Contains(t, resp.Help, `Database: shop. Recorded role: app. Planning role: netdata. search_path: "app", public.`)
