@@ -47,6 +47,9 @@ type WriterConfig[T any] struct {
 	Policy Policy
 	// RetentionScope selects an on-disk mode. The zero value is owner-wide.
 	RetentionScope RetentionScope
+	// UniqueOwnerRealtime keeps new journal timestamps above all retained
+	// timestamps, including those from previous machine IDs. Requires OwnerRetention.
+	UniqueOwnerRealtime bool
 	// Host supplies the machine and boot IDs. Required.
 	Host Host
 	// Encoder converts entries to fields. Required.
@@ -107,7 +110,7 @@ func OpenWriter[T any](ctx context.Context, cfg WriterConfig[T]) (*Writer[T], er
 	if cfg.Encoder == nil {
 		return nil, errors.New("eventjournal: nil encoder")
 	}
-	sink, err := openSDKSink(ctx, cfg.Dir, cfg.Source, cfg.Policy, cfg.RetentionScope, cfg.Host)
+	sink, err := openSDKSink(ctx, cfg.Dir, cfg.Source, cfg.Policy, cfg.RetentionScope, cfg.Host, cfg.UniqueOwnerRealtime)
 	if err != nil {
 		return nil, err
 	}

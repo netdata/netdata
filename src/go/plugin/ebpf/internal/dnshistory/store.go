@@ -127,13 +127,14 @@ func newStore(dir string, now func() time.Time, capacity int) *Store {
 			return nil, err
 		}
 		writer, err := eventjournal.OpenWriter(ctx, eventjournal.WriterConfig[dns.Event]{
-			Dir:           dir,
-			Source:        Source,
-			Policy:        policy,
-			Host:          identity,
-			Encoder:       encoder{},
-			QueueCapacity: 1024,
-			Name:          "DNS history",
+			Dir:                 dir,
+			Source:              Source,
+			Policy:              policy,
+			Host:                identity,
+			Encoder:             encoder{},
+			QueueCapacity:       1024,
+			Name:                "DNS history",
+			UniqueOwnerRealtime: true,
 		})
 		if err != nil {
 			return nil, err

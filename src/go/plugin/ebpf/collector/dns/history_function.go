@@ -16,6 +16,7 @@ import (
 const historyMethod = "query-history"
 const historyFunction = "dns:" + historyMethod
 const reasonIncompleteQuery = "journal_scan_incomplete"
+const reasonAmbiguousPaging = "journal_paging_ambiguous"
 const historyHelp = "Search retained DNS replies and unanswered queries by observed time, client, resolver and name. DNS query history is recorded only when enabled in the DNS job."
 
 // NewHistory creates the process-owned store shared by the DNS job and its Logs Function.
@@ -99,10 +100,18 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 	// SDK bounds include both endpoints. Coverage uses half-open intervals.
 	end := min(before, uint64(math.MaxInt64-1)) + 1
 	coverage := h.store.CoverageAt(ctx, int64(after), int64(end), proof)
+	refreshedView := h.store.QueryView()
+	if view.PagingAmbiguous(after) || refreshedView.PagingAmbiguous(after) {
+		return funcapi.RawResponse(map[string]any{
+			"status":       503,
+			"errorMessage": "DNS query history cannot be paged safely. The retained files may have overlapping journal times.",
+			"dns_coverage": dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: reasonAmbiguousPaging, Recording: coverage.Recording},
+		})
+	}
 	files, _ := raw["_journal_files"].(map[string]any)
 	skipped, _ := files["skipped"].(uint64)
 	fileErrors, _ := files["errors"].([]string)
-	if raw["partial"] == true || skipped > 0 || len(fileErrors) > 0 || view != h.store.QueryView() {
+	if raw["partial"] == true || skipped > 0 || len(fileErrors) > 0 || view != refreshedView {
 		raw["partial"] = true
 		if coverage.State == dnshistory.StateVerified {
 			coverage.State, coverage.Reason = dnshistory.StatePartial, reasonIncompleteQuery

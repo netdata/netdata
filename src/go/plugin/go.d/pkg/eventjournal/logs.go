@@ -20,7 +20,8 @@ import (
 // LogsConfig configures the logs Function of one namespace.
 type LogsConfig struct {
 	// ObservedTimePaging selects events by source time and pages by unique journal
-	// realtime. The directory must contain a single SDK Log chain.
+	// realtime. The caller must guarantee unique timestamps across the files
+	// selected by each query. A single SDK Log chain guarantees uniqueness.
 	ObservedTimePaging bool
 	// Dir is the namespace directory, normally NamespaceDir(namespace). Each subdirectory is one log source.
 	Dir string

@@ -23,6 +23,7 @@ type sdkSink struct {
 	lease               *filelock.Locker
 	checkRetention      bool // set synchronously by the SDK lifecycle observer
 	host                Host
+	minRealtimeUsec     uint64
 	binaryEncodedFields atomic.Uint64
 }
 
@@ -32,6 +33,7 @@ func openSDKSink(
 	policy Policy,
 	scope RetentionScope,
 	host Host,
+	uniqueOwnerRealtime bool,
 ) (_ *sdkSink, openErr error) {
 	if host == nil {
 		return nil, errors.New("missing journal host provider")
@@ -39,6 +41,9 @@ func openSDKSink(
 
 	if scope != OwnerRetention && scope != MachineRetention {
 		return nil, fmt.Errorf("eventjournal: invalid retention scope %d", scope)
+	}
+	if uniqueOwnerRealtime && scope != OwnerRetention {
+		return nil, errors.New("eventjournal: unique owner realtime requires owner retention")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -64,9 +69,20 @@ func openSDKSink(
 	}()
 
 	ownerRetention := scope == OwnerRetention
+	sink := &sdkSink{lease: lease, host: host}
 	if ownerRetention {
-		if err := verifyRecoveredActives(ctx, dir, source); err != nil {
+		inventory, err := inspectRecoveredStream(ctx, dir, source)
+		if err != nil {
 			return nil, err
+		}
+		if uniqueOwnerRealtime {
+			// The SDK resumes one machine's clock. A restored machine ID can
+			// resume an older chain, so seed the first append from the owner.
+			for _, file := range inventory.Files {
+				if file.Entries > 0 {
+					sink.minRealtimeUsec = max(sink.minRealtimeUsec, file.TailRealtime+1)
+				}
+			}
 		}
 	}
 	if err := ctx.Err(); err != nil {
@@ -90,7 +106,6 @@ func openSDKSink(
 		IdentityMode:    sdkjournal.LogIdentityStrict,
 	}
 
-	sink := &sdkSink{lease: lease, host: host}
 	if ownerRetention {
 		logCfg.Lifecycle = sdkjournal.LogLifecycleObserverFunc(sink.observeLifecycle)
 	}
@@ -139,19 +154,19 @@ func (s *sdkSink) implicitRetentionError() error {
 	return nil
 }
 
-func verifyRecoveredActives(ctx context.Context, dir, source string) error {
+func inspectRecoveredStream(ctx context.Context, dir, source string) (sdkjournal.RootRetentionInventory, error) {
 	inventory, err := sdkjournal.InspectRootRetention(dir, source)
 	if err != nil {
-		return fmt.Errorf("inspect journal stream %s: %w", dir, err)
+		return sdkjournal.RootRetentionInventory{}, fmt.Errorf("inspect journal stream %s: %w", dir, err)
 	}
 	for _, file := range inventory.Files {
 		if file.Active {
 			if err := sdkjournal.VerifyIndex(ctx, file.Path); err != nil {
-				return fmt.Errorf("verify recovered journal %s: %w", file.Path, err)
+				return sdkjournal.RootRetentionInventory{}, fmt.Errorf("verify recovered journal %s: %w", file.Path, err)
 			}
 		}
 	}
-	return nil
+	return inventory, nil
 }
 
 func rotationPolicy(p Policy) sdkjournal.RotationPolicy {
@@ -182,7 +197,7 @@ func (s *sdkSink) writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, mo
 	}
 
 	err := s.log.AppendRaw(payloads, sdkjournal.EntryOptions{
-		RealtimeUsec:     uint64(realtimeUsec),
+		RealtimeUsec:     max(uint64(realtimeUsec), s.minRealtimeUsec),
 		RealtimeUsecSet:  true,
 		MonotonicUsec:    uint64(monotonicUsec),
 		MonotonicUsecSet: true,

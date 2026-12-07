@@ -654,7 +654,15 @@ endpoint on different legs. The Function requires a signed-in member of the node
 Results include recording coverage for the requested interval. A verified empty result means the recorder
 covered the interval and no retained rows matched. Other results identify disabled recording, expiration,
 known loss or a gap that the recorder cannot verify. Queries can still return retained rows from a partial
-interval. The recording worker reports queue and storage losses separately from packet drops, pending
+interval. If capture fails to start, coverage stays unknown through the retry. Verification begins
+once the collector attaches the recorder to a working capture.
+
+New journal entries keep distinct page cursors when the node's machine ID changes. Older development
+builds could leave overlapping journal timestamps across machine IDs. If a search could include those
+timestamps, the Function reports that paging is unavailable. A window starting after the overlap can
+still be searched.
+
+The recording worker reports queue and storage losses separately from packet drops, pending
 limit skips and TCP reassembly discards. A full history queue or a failed journal open allows capture and
 node charts to continue. A hard filesystem stall, such as a guest filesystem freeze during a snapshot,
 can pause the entire development eBPF plugin while it accesses the journal. In the Debian test the same
