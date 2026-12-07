@@ -1,0 +1,25 @@
+{
+  "jsonSchema": {
+    "$schema": "http://json-schema.org/draft-07/schema#",
+    "title": "OpenTelemetry Collector pipeline",
+    "type": "object",
+    "properties": {
+      "name": {
+        "type": "string",
+        "title": "Job name",
+        "description": "Name of this Collector instance."
+      },
+      "config_file": {
+        "type": "string",
+        "title": "Pipeline file",
+        "description": "Name of a native Collector YAML file in the Netdata user configuration directory under otel-orchestrator/pipelines/.",
+        "minLength": 1
+      }
+    },
+    "required": ["config_file"],
+    "additionalProperties": false
+  },
+  "uiSchema": {
+    "name": {"ui:widget": "hidden"}
+  }
+}

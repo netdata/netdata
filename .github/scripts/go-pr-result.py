@@ -31,7 +31,10 @@ def expected_steps():
         matrices = dict(line.split("=", 1) for line in output.read_text().splitlines())
     steps = {"Go ebpf libbpf-tagged tests": {"Go test (libbpf tag)"}, "Go Windows tests (src/go)": {"Go test"}}
     for entry in json.loads(matrices["matrix"]):
-        steps[f"Go toolchain tests ({entry['module']})"] = {"Compile", "Go fmt", "Go vet", "Go test"}
+        checks = {"Compile", "Go fmt", "Go vet", "Go test"}
+        if entry["module"] == "src/go/otel-collector":
+            checks.add("Test OpenTelemetry worker lifecycle")
+        steps[f"Go toolchain tests ({entry['module']})"] = checks
     for entry in json.loads(matrices["build_matrix"]):
         steps[f"Go build tests ({entry['module']}, {entry['platform']})"] = (
             {"Compile", "Compile tests"} if entry["compile_tests"] else {"Compile"})

@@ -174,6 +174,20 @@ class PrepareFleetTests(unittest.TestCase):
                 for path in paths:
                     self.assertEqual((target / path).is_file(), keep == 'wmi', path)
 
+    def test_otel_orchestrator_follows_go_selection(self):
+        paths = ('usr/libexec/netdata/plugins.d/otel-orchestrator.plugin',
+                 'usr/libexec/netdata/plugins.d/netdata-otelcol',
+                 'usr/lib/netdata/conf.d/otel-orchestrator/pipeline.conf')
+        for path in paths:
+            self.put(path, 'stock OpenTelemetry orchestrator')
+        for keep in ('go', 'none'):
+            with self.subTest(keep=keep):
+                target = self.root / ('otel-orchestrator-' + keep)
+                self.run_script('--source', self.source, '--keep', keep,
+                                '--strip-mode', 'none', '--apply', '--output', target)
+                for path in paths:
+                    self.assertEqual((target / path).is_file(), keep == 'go', path)
+
     def test_dependency_and_shared_user_unknown_preservation(self):
         target, _ = self.prepare('network')
         for name in ('apps.plugin', 'network-viewer.plugin', 'ndsudo', 'loopsleepms.sh.inc'):

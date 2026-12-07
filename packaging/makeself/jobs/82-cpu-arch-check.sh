@@ -7,7 +7,15 @@
 # shellcheck disable=SC2015
 [ "${GITHUB_ACTIONS}" = "true" ] && echo "::group::Checking Go plugin CPU architecture" || true
 
-check_files="${NETDATA_INSTALL_PATH}/bin/netdata ${NETDATA_INSTALL_PATH}/usr/libexec/netdata/plugins.d/go.d.plugin ${NETDATA_INSTALL_PATH}/usr/libexec/netdata/plugins.d/ipmi.plugin ${NETDATA_INSTALL_PATH}/usr/libexec/netdata/plugins.d/wmi.plugin"
+plugins_dir="${NETDATA_INSTALL_PATH}/usr/libexec/netdata/plugins.d"
+check_files=(
+  "${NETDATA_INSTALL_PATH}/bin/netdata"
+  "${plugins_dir}/go.d.plugin"
+  "${plugins_dir}/ipmi.plugin"
+  "${plugins_dir}/wmi.plugin"
+  "${plugins_dir}/otel-orchestrator.plugin"
+  "${plugins_dir}/netdata-otelcol"
+)
 
 case "${BUILDARCH}" in
   aarch64)
@@ -28,7 +36,7 @@ case "${BUILDARCH}" in
     ;;
 esac
 
-for f in ${check_files}; do
+for f in "${check_files[@]}"; do
   if [ ! -f "${f}" ]; then
     echo "File ${f} not found, skipping check"
     continue

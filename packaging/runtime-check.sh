@@ -280,6 +280,13 @@ plugins.d/wmi.plugin
 plugins.d/xenstat.plugin
 "
 
+if [ "$(uname -s)" = Linux ] && ! skip_libexec_part plugins.d/go.d.plugin; then
+    NETDATA_LIBEXEC_PARTS="${NETDATA_LIBEXEC_PARTS}
+plugins.d/otel-orchestrator.plugin
+plugins.d/netdata-otelcol
+"
+fi
+
 if [ -d "${NETDATA_LIBEXEC_PREFIX}" ]; then
     success=1
     for part in ${NETDATA_LIBEXEC_PARTS}; do

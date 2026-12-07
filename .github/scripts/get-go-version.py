@@ -65,7 +65,7 @@ matrix = []
 build_matrix = []
 
 
-def add_module(moddir, version, targets):
+def add_module(moddir, version, targets, platforms=PLATFORMS):
     """Add the native test entry and the per-platform build entries of a module; targets are go build packages."""
     modpath = moddir.relative_to(REPO_ROOT).as_posix()
 
@@ -75,7 +75,7 @@ def add_module(moddir, version, targets):
         'targets': ' '.join(targets),
     })
 
-    for platform in PLATFORMS:
+    for platform in platforms:
         goos, goarch = platform.split('/')
         # pathlib maps the root package "." to the module directory itself.
         supported = [
@@ -94,11 +94,16 @@ def add_module(moddir, version, targets):
         })
 
 
-for modfile in sorted(GO_SRC.glob('**/go.mod')):
+modfiles = sorted(GO_SRC.glob('**/go.mod'))
+module_dirs = {modfile.parent for modfile in modfiles}
+for modfile in modfiles:
     moddir = modfile.parent
     targets = []
 
     for main in moddir.glob('**/main.go'):
+        # A nested module owns its own commands.
+        if next(parent for parent in main.parents if parent in module_dirs) != moddir:
+            continue
         mainpath = main.relative_to(moddir).parent
 
         if 'examples' in mainpath.parts:
@@ -108,10 +113,14 @@ for modfile in sorted(GO_SRC.glob('**/go.mod')):
         if 'ibmdplugin' in mainpath.parts:
             continue
 
-        targets.append(f'./{mainpath.as_posix()}')
+        targets.append(f'./{mainpath.as_posix()}' if mainpath.parts else '.')
 
     targets.sort()
-    add_module(moddir, go_version(modfile), targets)
+    if moddir == GO_SRC / 'otel-collector':
+        # The bundled worker is shipped on Linux only.
+        add_module(moddir, go_version(modfile), targets, [p for p in PLATFORMS if p.startswith('linux/')])
+    else:
+        add_module(moddir, go_version(modfile), targets)
 
 for moddir in CROSS_BUILD_MODULES:
     modfile = moddir / 'go.mod'

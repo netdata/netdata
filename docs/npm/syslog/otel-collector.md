@@ -17,7 +17,7 @@ For applications, host metrics, and general file logs, use [Ingest OpenTelemetry
 ## What you need
 
 - A Netdata Agent — its OTLP endpoint listens on `127.0.0.1:4317` by default.
-- An [OpenTelemetry Collector Contrib](https://github.com/open-telemetry/opentelemetry-collector-releases) binary on the network, typically on the same host as the devices' hub.
+- A Collector on the network, typically on the same host as the devices' hub. On Linux you can [run the configuration below as a Netdata job](/docs/opentelemetry/logs-collection.md#run-a-collector-as-a-netdata-job). For a standalone Collector, use [OpenTelemetry Collector Contrib](https://github.com/open-telemetry/opentelemetry-collector-releases).
 - Devices configured to send syslog to the collector.
 - A Netdata Cloud account, sign-in as a member of the node's Space with permission to view sensitive data, and a Space on a paid plan or an active trial to verify the records in the access-gated `otel-logs` view.
 

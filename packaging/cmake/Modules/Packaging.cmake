@@ -829,6 +829,11 @@ set(CPACK_RPM_PLUGIN-GO_DEFAULT_GROUP "netdata")
 set(CPACK_RPM_PLUGIN-GO_USER_FILELIST
     "%attr(0750,root,netdata) %caps(cap_dac_read_search,cap_net_admin,cap_net_raw,cap_net_bind_service=eip) /usr/libexec/netdata/plugins.d/go.d.plugin"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/snmp-trap-profile-gen")
+if(OS_LINUX)
+  list(APPEND CPACK_RPM_PLUGIN-GO_USER_FILELIST
+      "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/otel-orchestrator.plugin"
+      "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/netdata-otelcol")
+endif()
 
 #
 # scripts.d.plugin
