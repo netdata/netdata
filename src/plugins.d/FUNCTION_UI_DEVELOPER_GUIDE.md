@@ -768,7 +768,8 @@ without support ignore them.
     request (such as the job).
   - A source without a value, such as an empty cell or `__job` where the Function has no job selector, leaves that
     target selector out. The link replaces the target's held selections; the target applies its defaults to the rest
-    and validates the values like any request.
+    and validates the values like any request. The link's selections are one change: `depends_on` never unsets a value
+    the link sets, such as a `statement` set together with `__job`.
   - The linked value must equal the target's option ID, so the target's selector can show it as selected.
   - Info responses never carry row links. Go structured responses set `FunctionResponse.RowLinks`; the framework
     rejects a link with a missing name, function or param, a param set twice, other than exactly one source, an
