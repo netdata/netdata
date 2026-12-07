@@ -15,7 +15,7 @@ typedef struct {
 typedef struct {
     PGDC decoder;
     struct page_details *owner;
-    time_t first, last, floor;
+    time_t first, last, floor, delivered;
     uint32_t file;
     RRDENG_DEMAND_PAGE gap;
     bool active, end, gap_valid, last_gap;
@@ -1379,6 +1379,7 @@ bool rrdeng_reader_window_begin(RRDENG_READER *reader, time_t first, time_t last
         .file = file,
         .active = true,
     };
+    reader->replay.delivered = first - 1;
     reader->replay.gap = retained_gap(reader, pd, front, &reader->replay.gap_valid);
     reader->replay.end = pd == NULL && !reader->replay.gap_valid;
     if(!pd) return true;
@@ -1450,6 +1451,7 @@ RRDENG_DEMAND_STATUS rrdeng_reader_window_read(RRDENG_READER *reader, STORAGE_PO
                     point->sum = NAN;
                     view->gap_valid = false;
                     reader->work.replay_points++;
+                    view->delivered = marker;
                     view->last_gap = true;
                     return RRDENG_DEMAND_READY;
                 }
@@ -1481,6 +1483,12 @@ RRDENG_DEMAND_STATUS rrdeng_reader_window_read(RRDENG_READER *reader, STORAGE_PO
             continue;
         }
         time_t timestamp = page.first + (time_t)view->decoder.position * page.cadence;
+        if(timestamp <= view->delivered) {
+            // An overlapping retained page starts after the last delivered time, never at position 0.
+            uint64_t skip = (uint64_t)(view->delivered - page.first) / page.cadence + 1;
+            view->decoder.position = (uint32_t)MIN(skip, (uint64_t)page.entries);
+            continue;
+        }
         if(timestamp > view->last) {
             view->end = true;
             break;
@@ -1489,6 +1497,7 @@ RRDENG_DEMAND_STATUS rrdeng_reader_window_read(RRDENG_READER *reader, STORAGE_PO
                        view->decoder.position, point, operation, error))
             return RRDENG_DEMAND_ERROR;
         reader->work.replay_points++;
+        view->delivered = point->end_time_s;
         view->last_gap = false;
         return RRDENG_DEMAND_READY;
     }
