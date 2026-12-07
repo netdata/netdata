@@ -960,8 +960,11 @@ The forwarding case recorded both observed legs. A burst produced 1,200 history 
 live rows. A client-and-time filter isolated the affected resolver without supplying its name.
 After the DNS job had been stopped for a real 30 minutes, node/time and client/time searches
 still returned the expected incident rows. Restarting the isolated Agent preserved those results.
-The timed revisit used journal SDK `4d59387`. The updated SDK `371bb58` also passed the
-incident, 1,200-row burst, job-stop and Agent-restart replay with the idle delay omitted.
+Two runs with journal SDK `4d59387` repeated the full 30-minute wait. Each recovered
+the same nine replies and one unanswered transaction before and after the Agent restart.
+The updated SDK `371bb58` passed the same incident, job-stop and restart replay with the idle
+delay omitted. Paging through the burst returned 1,200 distinct rows with a page size of 137.
+The facets and histogram stayed identical across all pages, including the final empty page.
 
 The paired cost run at `13448edceb` used three eight-second trials at each rate. Both modes
 produced node charts and the live table. CPU numbers below are medians, in CPU seconds per trial.
