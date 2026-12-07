@@ -5,9 +5,11 @@ package peertest
 
 import (
 	"errors"
+	"math/rand/v2"
 	"net"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -127,23 +129,41 @@ func (t *transport) DialAddressTimeout(a memberlist.Address, timeout time.Durati
 	return t.DialTimeout(a.Addr, timeout)
 }
 
+const firstTestPort = 32768
+
+// TCP ephemeral ports can fall in a range unavailable to UDP on Windows. Probe
+// explicit ports in random order so separate test processes start at different
+// candidates. Within a process, don't reuse a candidate until the pool wraps:
+// tests allocate addresses for several peers before starting any listeners.
+var (
+	portOrder = rand.Perm(65536 - firstTestPort)
+	nextPort  atomic.Uint32
+)
+
 // FreeAddr returns a loopback address whose port is free for both TCP and UDP at the time of the call.
 func FreeAddr(t testing.TB) string {
 	t.Helper()
-	for range 20 {
-		l, err := net.Listen("tcp", "127.0.0.1:0")
-		if err != nil {
-			t.Fatal(err)
+	var lastErr error
+	for range portOrder {
+		i := (nextPort.Add(1) - 1) % uint32(len(portOrder))
+		addr := net.JoinHostPort("127.0.0.1", strconv.Itoa(firstTestPort+portOrder[i]))
+		if lastErr = probeAddr(addr); lastErr == nil {
+			return addr
 		}
-		addr := l.Addr().String()
-		u, err := net.ListenPacket("udp", addr)
-		_ = l.Close()
-		if err != nil {
-			continue
-		}
-		_ = u.Close()
-		return addr
 	}
-	t.Fatal("no free loopback port")
+	t.Fatalf("no loopback port available for TCP and UDP after %d attempts: %v", len(portOrder), lastErr)
 	return ""
+}
+
+func probeAddr(addr string) error {
+	tcp, err := net.Listen("tcp4", addr)
+	if err != nil {
+		return err
+	}
+	defer tcp.Close()
+	udp, err := net.ListenPacket("udp4", addr)
+	if err != nil {
+		return err
+	}
+	return udp.Close()
 }
