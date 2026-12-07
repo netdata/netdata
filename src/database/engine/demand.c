@@ -1400,6 +1400,7 @@ bool rrdeng_reader_window_begin(RRDENG_READER *reader, time_t first, time_t last
             if(!read_point(reader, &page, &reader->replay.decoder, pd, file,
                            reader->replay.decoder.position, &suppressed, operation, error))
                 return false;
+            reader->work.replay_points++;
         }
     } else {
         // A real page transition is not a snapshot restore; read_point initializes this page once.
@@ -1451,6 +1452,11 @@ RRDENG_DEMAND_STATUS rrdeng_reader_window_read(RRDENG_READER *reader, STORAGE_PO
                     reader->work.replay_points++;
                     view->last_gap = true;
                     return RRDENG_DEMAND_READY;
+                }
+                // A larger bound can still reach this marker, so the gap stays retained.
+                if(marker <= reader->scanned_to) {
+                    view->end = true;
+                    break;
                 }
             }
             view->gap_valid = false;

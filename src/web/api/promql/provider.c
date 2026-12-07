@@ -526,11 +526,14 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
         if(status == RRDENG_DEMAND_ERROR) return reader_error(cursor, &frame, failure, error);
         if(status == RRDENG_DEMAND_END) {
             projection->page_retained = false;
+            // An invalid coarse boundary must not skip the fine input at this position.
+            if(boundary) continue;
             cursor_advance(projection, span.last, 1);
             continue;
         }
         if(status == RRDENG_DEMAND_GAP) {
             projection->page_retained = false;
+            if(boundary) continue;
             time_t duration = page.last - page.first + 1;
             if(page.cadence && duration >= (time_t)page.cadence) {
                 time_t marker = MAX(page.first + duration % page.cadence, projection->wanted);
