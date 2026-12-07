@@ -156,7 +156,7 @@ SELECT EXISTS (SELECT 1 FROM pg_available_extension_versions WHERE name = $1 AND
 		require.Equal(t, 200, resp.Status, resp.Message)
 		var selected string
 		for _, option := range queryPlanStatementOptions(t, resp) {
-			if strings.HasSuffix(option.Name, " · "+name+" · "+role+" · "+text) {
+			if strings.HasPrefix(option.Name, text+" · ") && strings.HasSuffix(option.Name, " · "+name+" · "+role) {
 				assert.False(t, option.Disabled, option.Name)
 				selected = option.ID
 				break
@@ -171,7 +171,7 @@ SELECT EXISTS (SELECT 1 FROM pg_available_extension_versions WHERE name = $1 AND
 		require.NotEmpty(t, rows)
 		assert.Equal(t, relation, rows[0]["Relation"])
 		assert.Contains(t, resp.Help, "Recorded role: "+role+". Planning role: "+name+".")
-		assert.True(t, strings.HasSuffix(resp.Help, "\nStatement: "+text), resp.Help)
+		assert.True(t, strings.HasPrefix(resp.Help, "Statement: "+text+"\n\n"), resp.Help)
 		assert.Equal(t, original, readSession(t), "successful requests restore the same pooled session")
 	}
 

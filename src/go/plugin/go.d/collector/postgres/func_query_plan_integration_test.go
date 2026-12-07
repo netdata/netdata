@@ -86,9 +86,11 @@ func TestQueryPlanStatementSelectionPostgreSQL(t *testing.T) {
 	}
 
 	t.Run("long read by selector ID", func(t *testing.T) {
-		// The label shows the start of the text on one line, shortened.
-		option := findOption(t, " · "+database+" · "+role+" · SELECT update /* source layout ééé")
-		assert.True(t, strings.HasSuffix(option.Name, "..."), option.Name)
+		// The label starts with the start of the text on one line, shortened.
+		option := findOption(t, "SELECT update /* source layout ééé")
+		assert.True(t, strings.HasPrefix(option.Name, "SELECT update /* source layout ééé"), option.Name)
+		assert.Contains(t, option.Name, "... · ")
+		assert.True(t, strings.HasSuffix(option.Name, " · "+database+" · "+role), option.Name)
 		rowID, err := base64.RawURLEncoding.DecodeString(option.ID)
 		require.NoError(t, err)
 		assert.True(t, strings.HasPrefix(string(rowID), "["), "the option ID encodes a Top Queries Row ID")
