@@ -85,8 +85,8 @@ void cgroup_ebpfgo_socket_update_charts(struct cgroup *cg)
     const bool is_service = is_cgroup_systemd_service(cg);
     const int prio = (is_service ? NETDATA_CHART_PRIO_CGROUPS_SYSTEMD : NETDATA_CHART_PRIO_CGROUPS_CONTAINERS) + 5300;
 
-    /* Socket deltas are collected on socket.conf's cadence, which may differ
-     * from the SHM publisher cadence when cachestat owns publishing. */
+    /* Each row carries its rate divisor. A slower elected publisher can
+     * combine several socket collections into one publication. */
     long ebpf_divisor = (cg->net.socket_update_every_s > 0) ?
         (long)cg->net.socket_update_every_s : (long)cgroup_update_every;
 
