@@ -316,6 +316,22 @@
 - Refactor(go.d/postgres): name identifiers by role and remove dead code ([#25251](https://github.com/netdata/netdata/issues/25251))
 - Refactor(go.d/postgres): second cleanup pass of the Functions package ([#25255](https://github.com/netdata/netdata/issues/25255))
 - Refactor(go.d/postgres): second cleanup pass of the collector package ([#25254](https://github.com/netdata/netdata/issues/25254))
+- Fix(go.d/postgres): keep collecting when a query fails ([#25258](https://github.com/netdata/netdata/issues/25258))
+- Fix(pkg/ownership): renew a unit with a remaining job's labels and node ([#25259](https://github.com/netdata/netdata/issues/25259))
+- Feat(go.d/jobmgr): high availability node rule and vnode ha rebuild ([#25252](https://github.com/netdata/netdata/issues/25252))
+- Docs(go.d): state ownership limits for run-time nodes and coordinator outages ([#25267](https://github.com/netdata/netdata/issues/25267))
+- Fix(go.d/postgres): correct Function values and make the integration page readable ([#25264](https://github.com/netdata/netdata/issues/25264))
+- Regenerate integrations docs ([#25246](https://github.com/netdata/netdata/issues/25246))
+- Fix(go.d/sd/snmp): keep a discovery status file per pipeline ([#25273](https://github.com/netdata/netdata/issues/25273))
+- Feat(go.d/postgres): present Query Plan and Plan History for operators ([#25271](https://github.com/netdata/netdata/issues/25271))
+- Regenerate integrations docs ([#25276](https://github.com/netdata/netdata/issues/25276))
+- Fix(go.d/postgres): read the server facts every collection cycle ([#25279](https://github.com/netdata/netdata/issues/25279))
+- Fix(go.d/postgres): chart table cache miss ratios as percentages ([#25278](https://github.com/netdata/netdata/issues/25278))
+- Fix(go.d/postgres): keep the first statistics timestamp of PostgreSQL 12-14 from resetting the table ranking ([#25280](https://github.com/netdata/netdata/issues/25280))
+- Docs(go.d): state what a standby member still sends to shared targets ([#25277](https://github.com/netdata/netdata/issues/25277))
+- Fix(go.d/postgres): leave Netdata's own statements out of the per-statement charts and Plan History ([#25286](https://github.com/netdata/netdata/issues/25286))
+- Test(go.d/postgres): add a runner for the DB-backed tests ([#25285](https://github.com/netdata/netdata/issues/25285))
+- Regenerate integrations docs ([#25281](https://github.com/netdata/netdata/issues/25281))
 
 ## [2.13.0] - 2026-11-19
 
