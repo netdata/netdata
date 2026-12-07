@@ -1285,10 +1285,6 @@ static bool replication_execute_request(struct replication_request *rq, bool wor
     ret = true;
 
 cleanup:
-    replication_response_cancel_and_finalize(rq->q);
-    rq->q = NULL;
-
-    string_freez(rq->chart_id);
     worker_is_idle();
     return ret;
 }
@@ -1549,6 +1545,19 @@ static __thread struct replication_thread_pipeline {
         .queue_rounds = 0,
 };
 
+// end the life of a pipeline slot: cancel its query (if any) and release
+// the chart_id reference taken by replication_request_get_first_available()
+static void replication_pipeline_slot_release(struct replication_request *rq) {
+    replication_response_cancel_and_finalize(rq->q);
+    rq->q = NULL;
+
+    string_freez(rq->chart_id);
+    rq->chart_id = NULL;
+
+    rq->executed = true;
+    rq->found = false;
+}
+
 static void replication_pipeline_cancel_and_cleanup(void) {
     if(!rtp.rqs)
         return;
@@ -1565,14 +1574,10 @@ static void replication_pipeline_cancel_and_cleanup(void) {
         if (rq->q) {
             internal_fatal(rq->executed, "REPLAY FATAL: query has already been executed!");
             internal_fatal(!rq->found, "REPLAY FATAL: orphan q in rq");
-
-            replication_response_cancel_and_finalize(rq->q);
-            rq->q = NULL;
             cancelled++;
         }
 
-        rq->executed = true;
-        rq->found = false;
+        replication_pipeline_slot_release(rq);
 
     } while (rtp.rqs_last_executed != rtp.rqs_last_prepared);
 
@@ -1647,20 +1652,14 @@ static int replication_pipeline_execute_next(void) {
             if (rq->sender_circular_buffer_last_flush_ut != stream_circular_buffer_last_flush_ut(rq->sender->scb)) {
                 // the sender has reconnected since this request was queued,
                 // we can safely throw it away, since the parent will resend it
-                replication_response_cancel_and_finalize(rq->q);
-                rq->executed = true;
-                rq->found = false;
-                rq->q = NULL;
+                replication_pipeline_slot_release(rq);
             }
             else if (stream_sender_replication_buffer_full_get(rq->sender)) {
                 // the sender buffer is full, so we can ignore this request,
                 // it has already been marked as 'preprocessed' in the dictionary,
                 // and the sender will put it back in when there is
                 // enough room in the buffer for processing replication requests
-                replication_response_cancel_and_finalize(rq->q);
-                rq->executed = true;
-                rq->found = false;
-                rq->q = NULL;
+                replication_pipeline_slot_release(rq);
             }
             else {
                 // we can execute this,
@@ -1682,9 +1681,7 @@ static int replication_pipeline_execute_next(void) {
     replication_set_latest_first_time(rq->after);
 
     bool chart_found = replication_execute_request(rq, true);
-    rq->executed = true;
-    rq->found = false;
-    rq->q = NULL;
+    replication_pipeline_slot_release(rq);
 
     if(unlikely(!chart_found)) {
         worker_is_idle();
@@ -1935,4 +1932,128 @@ int replication_prefetch_default(void) {
     int prefetch = (int)HOWMANY(target, stream_send.replication.threads);
     prefetch = FIT_IN_RANGE(prefetch, 1, MAX_REPLICATION_PREFETCH);
     return prefetch;
+}
+
+// ----------------------------------------------------------------------------
+// unittest: every way a pipeline slot ends must release its chart_id reference
+
+#define REPLICATION_UNITTEST_REQUESTS 4
+
+static size_t replication_unittest_string_entries(void) {
+    size_t entries = 0;
+    string_statistics(NULL, NULL, NULL, &entries, NULL, NULL, NULL, NULL, NULL);
+    return entries;
+}
+
+static size_t replication_unittest_removed_from_queue(void) {
+    replication_recursive_lock();
+    size_t removed = replication_globals.unsafe.removed;
+    replication_recursive_unlock();
+    return removed;
+}
+
+static void replication_unittest_add_requests(struct sender_state *s, const char *prefix) {
+    for(size_t i = 0; i < REPLICATION_UNITTEST_REQUESTS; i++) {
+        char chart_id[64];
+        snprintfz(chart_id, sizeof(chart_id), "replication-unittest.%s.%zu", prefix, i);
+
+        // start_streaming requests are not prefetched, so no chart lookup is needed
+        replication_sender_request_add(s, chart_id, (time_t)(i + 1), (time_t)(i + 2), true);
+    }
+}
+
+// the pipeline must have taken all the requests of the case into its slots,
+// and every chart_id string must be gone once the sender drops its requests
+static int replication_unittest_check(struct sender_state *s, const char *name, size_t baseline, size_t removed_before) {
+    int errors = 0;
+
+    size_t picked = replication_unittest_removed_from_queue() - removed_before;
+    if(picked != REPLICATION_UNITTEST_REQUESTS) {
+        fprintf(stderr, "REPLICATION UNITTEST: %s: FAILED, the pipeline picked %zu of %d requests\n",
+                name, picked, REPLICATION_UNITTEST_REQUESTS);
+        errors++;
+    }
+
+    replication_sender_delete_pending_requests(s);
+
+    size_t entries = replication_unittest_string_entries();
+    if(entries != baseline) {
+        fprintf(stderr, "REPLICATION UNITTEST: %s: FAILED, %zd chart_id strings leaked\n",
+                name, (ssize_t)entries - (ssize_t)baseline);
+        errors++;
+    }
+
+    if(!errors)
+        fprintf(stderr, "REPLICATION UNITTEST: %s: OK\n", name);
+
+    return errors;
+}
+
+int replication_sender_unittest(void) {
+    int errors = 0;
+
+    if(!replication_globals.aral_rse)
+        replication_initialize();
+
+    int old_prefetch = stream_send.replication.prefetch;
+    stream_send.replication.prefetch = REPLICATION_UNITTEST_REQUESTS;
+
+    struct sender_state *s = callocz(1, sizeof(*s));
+    s->scb = stream_circular_buffer_create();
+    replication_sender_init(s);
+
+    size_t baseline, removed;
+
+    // the sender reconnected after the requests were queued
+    baseline = replication_unittest_string_entries();
+    removed = replication_unittest_removed_from_queue();
+    replication_unittest_add_requests(s, "reconnect");
+    stream_circular_buffer_flush_unsafe(s->scb, CBUFFER_INITIAL_MAX_SIZE); // what a reconnect does
+    if(replication_pipeline_execute_next() != REQUEST_QUEUE_EMPTY) {
+        fprintf(stderr, "REPLICATION UNITTEST: reconnect: FAILED, a request was executed\n");
+        errors++;
+    }
+    errors += replication_unittest_check(s, "discard after reconnect", baseline, removed);
+
+    // the sender buffer filled up after the requests were queued
+    baseline = replication_unittest_string_entries();
+    removed = replication_unittest_removed_from_queue();
+    replication_unittest_add_requests(s, "buffer-full");
+    stream_sender_replication_buffer_full_set(s, true);
+    if(replication_pipeline_execute_next() != REQUEST_QUEUE_EMPTY) {
+        fprintf(stderr, "REPLICATION UNITTEST: buffer full: FAILED, a request was executed\n");
+        errors++;
+    }
+    stream_sender_replication_buffer_full_set(s, false);
+    errors += replication_unittest_check(s, "discard on full sender buffer", baseline, removed);
+
+    // the worker exits with prefetched slots that were never executed
+    baseline = replication_unittest_string_entries();
+    removed = replication_unittest_removed_from_queue();
+    replication_unittest_add_requests(s, "worker-exit");
+    if(!rtp.rqs) {
+        fprintf(stderr, "REPLICATION UNITTEST: worker exit: FAILED, the pipeline is not allocated\n");
+        errors++;
+    }
+    else for(size_t i = 0; i < REPLICATION_UNITTEST_REQUESTS; i++) {
+        if(++rtp.rqs_last_prepared >= rtp.max_requests_ahead)
+            rtp.rqs_last_prepared = 0;
+
+        struct replication_request *rq = &rtp.rqs[rtp.rqs_last_prepared];
+        *rq = replication_request_get_first_available();
+        if(!rq->found) {
+            fprintf(stderr, "REPLICATION UNITTEST: worker exit: FAILED, request %zu was not found\n", i);
+            errors++;
+        }
+        rq->executed = false;
+    }
+    replication_pipeline_cancel_and_cleanup();
+    errors += replication_unittest_check(s, "discard on worker exit", baseline, removed);
+
+    replication_sender_cleanup(s);
+    stream_circular_buffer_destroy(s->scb);
+    freez(s);
+
+    stream_send.replication.prefetch = old_prefetch;
+    return errors;
 }
