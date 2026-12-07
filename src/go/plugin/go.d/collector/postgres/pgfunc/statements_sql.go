@@ -27,6 +27,7 @@ const (
 	aggLatestError                           // value from the most recent row that recorded an error
 	aggOldestBucket                          // start of the oldest retained bucket
 	aggDistinctCount                         // number of distinct non-NULL values
+	aggTopRowID                              // the Row ID, over keys, of the row with the most total time
 )
 
 // statementKeys are the view columns that identify a statement within its database, in rowId order.
@@ -79,6 +80,8 @@ type statementColumn struct {
 	format string
 	// expr is the catalog expression of an aggCatalog column.
 	expr string
+	// keys are the identity keys of an aggTopRowID column.
+	keys []string
 
 	// src, countSrc and totalSrc are the view columns resolved for this source.
 	src      string
@@ -217,6 +220,9 @@ func aggregateExpr(col statementColumn, viewCols map[string]bool) string {
 			"OPERATOR(pg_catalog.*) 1000)::pg_catalog.int8", value)
 	case aggDistinctCount:
 		return fmt.Sprintf("pg_catalog.count(DISTINCT %s)", value)
+	case aggTopRowID:
+		rowID := rowIDSQL(col.keys, "s.")
+		return fmt.Sprintf("(pg_catalog.array_agg(%[1]s ORDER BY s.%[2]s DESC NULLS LAST, %[1]s))[1]", rowID, col.totalSrc)
 	default:
 		panic(fmt.Sprintf("column %s: aggregate %d has no view expression", col.Name, col.agg))
 	}

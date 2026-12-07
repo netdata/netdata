@@ -126,6 +126,7 @@ func planEventFields(t *testing.T) []string {
 		Plan:                "Seq Scan on t",
 		PreviousPlan:        "Index Scan using t_pkey on t",
 		Statement:           "SELECT 1",
+		StatementID:         "WzFd",
 		HasStats:            true,
 		Calls:               1,
 		TotalTime:           1,

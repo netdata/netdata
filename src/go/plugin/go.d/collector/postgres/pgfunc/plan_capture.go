@@ -597,6 +597,9 @@ func (r *captureRun) emit(st *statementCapture, stmt *viewStatement, ev PlanEven
 	ev.User = stmt.roleName
 	ev.QueryID = stmt.identity.QueryID
 	ev.Statement, _ = capText(stmt.text, maxEventStatementBytes)
+	if stmt.queryPlanRowID != "" {
+		ev.StatementID = statementOptionID(stmt.queryPlanRowID)
+	}
 	ev.Message = planEventMessage(&ev, now, before)
 	if r.write(ev) == nil {
 		st.written[planEventKey{st.source, ev.Fingerprint, ev.Event}] = r.now

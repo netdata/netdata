@@ -388,7 +388,7 @@ func TestFuncQueryPlan_AuroraRecordedPlans(t *testing.T) {
 	pt.mock.ExpectQuery(planStatementReadVerificationPattern+
 		`.*aurora_plans AS MATERIALIZED \(\s+SELECT pg_catalog\.json_build_array\(a\.dbid, a\.userid, a\.queryid, a\.toplevel\)::pg_catalog\.text AS "rowId", pg_catalog\.count\(DISTINCT a\.planid\) AS n\s+FROM pg_catalog\.aurora_stat_plans\(false\) a`+
 		`.*COALESCE\(ap\.n, 0\),\s+s\."statementDBID", s\."queryID", s\."calls", s\."totalTime", `+
-		`COALESCE\(pg_catalog\.left\(s\."query", 13\) = '/\* netdata \*/', false\)\s+FROM verified LEFT JOIN .*ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT 500\b`+
+		`COALESCE\(pg_catalog\.left\(s\."query", 13\) = '/\* netdata \*/', false\),\s+s\."queryPlanRowId"\s+FROM verified LEFT JOIN .*ORDER BY q\."totalTime" DESC NULLS LAST\s+LIMIT 500\b`+
 		`.* ON verified\.ok LEFT JOIN monitor m ON true LEFT JOIN aurora_plans ap ON ap\."rowId" = s\."rowId"`).
 		WithArgs(planProviderExtensionOID, planProviderViewOID).
 		WillReturnRows(statementRows(stmt)).RowsWillBeClosed()

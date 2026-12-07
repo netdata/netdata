@@ -1487,6 +1487,11 @@ modules:
             with the estimated cost of an estimated plan or a recorded plan's share of calls. The expanded row of a
             `changed` event offers to compare the previous plan with the new one.
 
+            Each row offers a Query Plan action that opens [Query Plan](#query-plan) on the event's job and statement:
+            with `pg_stat_monitor`, which keeps a statement apart by application and client, the one with the most
+            time when the plan was captured. Events written by earlier Agent versions carry no statement ID, so the
+            action opens Query Plan on the job without choosing a statement.
+
             :::info
 
             Events of all postgres jobs go to one journal under `postgres/plan-history` in the Agent's log directory.
@@ -1596,6 +1601,10 @@ modules:
                 type: string
                 unit: ""
                 description: "Field `PGPLAN_PREVIOUS_PLAN`: for a `changed` event, the text of the plan in use before, cut like the Plan column."
+              - name: Statement ID
+                type: string
+                unit: ""
+                description: "Field `PGPLAN_STATEMENT_ID`: the statement's choice in Query Plan's statement selector, which the row's Query Plan action opens. Events written by earlier Agent versions have none."
           performance: |
             Every five minutes: one read of the statistics view, one more query for each statement with recorded plans, and up to `max_statements` estimated plans, each on its own connection to the statement's database. Capture never uses the metrics connection and skips the round when no connection is free.
           security: |

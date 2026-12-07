@@ -206,6 +206,46 @@ func TestLogsHandlerFieldNames(t *testing.T) {
 	}
 }
 
+func TestLogsHandlerRowLinks(t *testing.T) {
+	dir := t.TempDir()
+	writeTestStream(t, dir, "local", "local entry", "security")
+	link := func(name, column string) funcapi.RowLink {
+		return funcapi.RowLink{
+			Name:       name,
+			Function:   "test:details",
+			Selections: []funcapi.RowLinkSelection{{Param: "kind", Column: column}},
+		}
+	}
+	cfg := testLogsConfig(dir)
+	cfg.RowLinks = []funcapi.RowLink{link("Details", "EVENT_KIND"), link("Absent", "ABSENT")}
+	handler := NewLogsHandler(cfg)
+	ctx := context.Background()
+
+	tests := map[string]struct {
+		req  funcapi.RawMethodRequest
+		want any
+	}{
+		"info": {
+			req: rawRequest("logs", true, ""),
+		},
+		"query": {
+			req:  rawRequest("logs", false, `{"last": 10, "direction": "backward"}`),
+			want: []funcapi.RowLink{link("Details", "EVENT_KIND")},
+		},
+		"delta": {
+			req:  rawRequest("logs", false, `{"last": 10, "direction": "backward", "data_only": true, "delta": true}`),
+			want: []funcapi.RowLink{link("Details", "EVENT_KIND")},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			resp := handler.HandleRaw(ctx, tc.req)
+			require.NotNil(t, resp.RawResponse)
+			assert.Equal(t, tc.want, resp.RawResponse["row_links"], "links whose columns the data response has")
+		})
+	}
+}
+
 // fieldNames returns the display names of a response's fields by section: the columns by their keys, the facets and
 // histograms by their IDs.
 func fieldNames(t *testing.T, resp map[string]any) map[string]map[string]string {

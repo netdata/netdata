@@ -772,7 +772,9 @@ without support ignore them.
   - The linked value must equal the target's option ID, so the target's selector can show it as selected.
   - Info responses never carry row links. Go structured responses set `FunctionResponse.RowLinks`; the framework
     rejects a link with a missing name, function or param, a param set twice, other than exactly one source, an
-    unknown column, or a selection naming a selector the response lacks (other than the job selector).
+    unknown column, or a selection naming a selector the response lacks (other than the job selector). The go.d
+    event-journal logs handler declares links through `eventjournal.LogsConfig.RowLinks`, on the data responses that
+    have the columns they read.
 - **Comparisons**: a column's `compare_with` names another column of the same response that holds an earlier
   version of its value, such as a previous and a current plan. A row whose values of both columns are non-empty
   strings may offer a comparison (old side the named column); other rows offer nothing. It is presentation only. The

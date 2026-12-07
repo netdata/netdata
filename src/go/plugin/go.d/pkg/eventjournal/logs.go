@@ -43,6 +43,9 @@ type LogsConfig struct {
 	// Responses then ask the dashboard to show names instead of field keys; requests and selections keep using the
 	// keys. A field without a name shows its key.
 	FieldNames map[string]string
+	// RowLinks are offered on the rows of data responses that have every column they read. Their sources are row
+	// columns: a logs Function has no job selector to copy.
+	RowLinks []funcapi.RowLink
 	// Subject starts error messages, such as "<Subject> logs query failed".
 	Subject string
 	// Help, when set, replaces the journal SDK's generic help in responses.
@@ -109,6 +112,9 @@ func (h *LogsHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReques
 	}
 	if len(h.cfg.FieldNames) > 0 {
 		setFieldNames(resp, h.cfg.FieldNames)
+	}
+	if !req.Info {
+		setRowLinks(resp, h.cfg.RowLinks)
 	}
 	if h.cfg.Help != "" {
 		resp["help"] = h.cfg.Help
@@ -204,6 +210,20 @@ func setEntryName(raw any, key string, names map[string]string) {
 	}
 	if name, ok := names[key]; ok {
 		entry["name"] = name
+	}
+}
+
+// setRowLinks declares the links whose columns the response has.
+func setRowLinks(resp map[string]any, links []funcapi.RowLink) {
+	columns, _ := resp["columns"].(map[string]any)
+	var offered []funcapi.RowLink
+	for _, link := range links {
+		if funcapi.ValidateRowLinks([]funcapi.RowLink{link}, columns, nil) == nil {
+			offered = append(offered, link)
+		}
+	}
+	if len(offered) > 0 {
+		resp["row_links"] = offered
 	}
 }
 

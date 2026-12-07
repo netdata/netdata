@@ -21,7 +21,7 @@ const insufficientPrivilegeText = "<insufficient privilege>"
 
 // viewStatement is a statement of the statistics view that a plan request can name.
 type viewStatement struct {
-	rowID        string // the top-queries Row ID
+	rowID        string // the top-queries Row ID, or for a chart its database, role and query ID
 	text         string
 	database     string           // "" when the database was dropped
 	startupName  string           // opaque database name used by StartupMessage and pgpass
@@ -41,6 +41,9 @@ type viewStatement struct {
 	calls         int64
 	totalTime     float64 // milliseconds
 	own           bool    // its text starts with StatementMarker: Netdata's own statement
+	// queryPlanRowID is the Row ID that Query Plan lists the statement by: rowID, or for a chart, see
+	// queryPlanRowIDColumn.
+	queryPlanRowID string
 }
 
 // A provider row is a Top Queries row. A chart combines applications and clients of one statement.
@@ -123,7 +126,8 @@ func (s *statsViewReader) verifiedStatementsSQL(inner, textExpr, previewOnly str
 	return verifiedStatsReadSQL + ", " + monitorRolesCTE + plansCTE + ` SELECT s."rowId", p.text, s."database", s."user", pg_catalog.octet_length(s."query"),
 		` + planRoleDecisionSQL(s.version, s.planAll) + `,
 		s."roleOID", s."databaseOID", s."startupName", verified.ok, s."unsupportedEncoding", ` + previewOnly + `, ` + plansCount + `,
-		s."statementDBID", s."queryID", s."calls", s."totalTime", COALESCE(` + OwnStatementSQL(`s."query"`) + `, false)
+		s."statementDBID", s."queryID", s."calls", s."totalTime", COALESCE(` + OwnStatementSQL(`s."query"`) + `, false),
+		s."queryPlanRowId"
 		FROM verified LEFT JOIN (` + inner + `) s ON verified.ok LEFT JOIN monitor m ON true` + plansJoin + `
 		CROSS JOIN LATERAL (SELECT CASE WHEN s."databaseOID" IS NOT NULL AND s."unsupportedEncoding" IS NULL THEN ` + textExpr + ` END AS text) p`
 }
@@ -147,8 +151,10 @@ func (s *statsViewReader) readStatements(ctx context.Context, query string, look
 		var queryID, calls sql.NullInt64
 		var totalTime sql.NullFloat64
 		var own sql.NullBool
+		var queryPlanRowID sql.NullString
 		err := rows.Scan(&id, &text, &database, &user, &sourceBytes, &decision, &roleOID, &databaseOID, &startupName,
-			&verified, &unsupportedEncoding, &partial, &recordedPlans, &statementDBID, &queryID, &calls, &totalTime, &own)
+			&verified, &unsupportedEncoding, &partial, &recordedPlans, &statementDBID, &queryID, &calls, &totalTime, &own,
+			&queryPlanRowID)
 		if err != nil {
 			return nil, err
 		}
@@ -171,12 +177,13 @@ func (s *statsViewReader) readStatements(ctx context.Context, query string, look
 				RoleOID:     roleOID.V,
 				QueryID:     queryID.Int64,
 			},
-			rolePreview: decision,
-			previewOnly: partial.Bool,
-			sourceBytes: sourceBytes.Int64,
-			calls:       calls.Int64,
-			totalTime:   totalTime.Float64,
-			own:         own.Bool,
+			rolePreview:    decision,
+			previewOnly:    partial.Bool,
+			sourceBytes:    sourceBytes.Int64,
+			calls:          calls.Int64,
+			totalTime:      totalTime.Float64,
+			own:            own.Bool,
+			queryPlanRowID: queryPlanRowID.String,
 		}
 		if reason := unusableTextReason(&stmt, unsupportedEncoding); reason != "" {
 			stmt.refusal = reason

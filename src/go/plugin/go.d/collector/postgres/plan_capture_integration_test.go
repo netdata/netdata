@@ -14,6 +14,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 )
 
@@ -185,6 +186,22 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 	assert.Equal(t, name, first["PGPLAN_USER"])
 	assert.Contains(t, first["PGPLAN_PLAN"], "readings_value")
 	require.NotEmpty(t, first["PGPLAN_FINGERPRINT"])
+
+	// The event names the statement as Query Plan lists it: Plan History's row link opens Query Plan on it.
+	statementID, _ := first["PGPLAN_STATEMENT_ID"].(string)
+	require.NotEmpty(t, statementID)
+	router, ok := c.funcRouter.(funcapi.RawMethodHandler)
+	require.True(t, ok)
+	opened := router.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Args: []string{"statement:" + statementID}})
+	require.Equal(t, 200, opened.Status, opened.Message)
+	var displayed funcapi.ParamOption
+	for _, option := range queryPlanStatementOptions(t, opened) {
+		if option.Default {
+			displayed = option
+		}
+	}
+	assert.Equal(t, statementID, displayed.ID, "Query Plan shows the event's statement")
+	assert.True(t, strings.HasPrefix(displayed.Name, "SELECT count(*) FROM sample.readings WHERE value = "), displayed.Name)
 
 	t.Run("history off", func(t *testing.T) {
 		off := New()

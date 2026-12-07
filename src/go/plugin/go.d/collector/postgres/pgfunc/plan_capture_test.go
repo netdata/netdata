@@ -30,10 +30,13 @@ var captureJoinID = CaptureStatement{
 	QueryID:     -42,
 }
 
-// charted gives a provider row the pg_stat_statements identity of a charted statement.
+// charted gives a provider row the pg_stat_statements identity of a charted statement: its Row ID becomes the chart's,
+// and its own Row ID the one Query Plan lists it by.
 func charted(stmt providerStatement, id CaptureStatement) providerStatement {
 	stmt.statementDBID = new(int(id.DatabaseOID))
 	stmt.queryID = new(id.QueryID)
+	stmt.queryPlanRowID = stmt.rowID
+	stmt.rowID = fmt.Sprintf("[%d, %d, %d]", id.DatabaseOID, id.RoleOID, id.QueryID)
 	return stmt
 }
 
@@ -191,6 +194,7 @@ func genericEvent(event, plan, fingerprint, previous, previousPlan string) PlanE
 		Plan:                plan,
 		PreviousPlan:        previousPlan,
 		Statement:           *stmtJoin.text,
+		StatementID:         statementOptionID(stmtJoin.rowID),
 		Message:             message + joinPlanMessage,
 	}
 }
@@ -592,8 +596,15 @@ var capturePlanSummaries = map[string]string{
 	captureBitmap:         "Bitmap Heap Scan on p3_orders, Bitmap Index Scan on p3_orders_customer",
 }
 
-// recordedEvent is an expected observed event of pgsmCaptureStatement. detail is what its message shows after the
-// plan's tables and indexes.
+// captureRowIDs are the Query Plan Row IDs of the recorded-plan capture statements: pgsmCaptureStatement keeps an
+// application and client apart, Aurora's pg_stat_statements row does not.
+var captureRowIDs = map[string]string{
+	PlanSourcePgStatMonitor: pgsmStatement("", 0).rowID,
+	PlanSourceAurora:        `[16384, 10, -42, true]`,
+}
+
+// recordedEvent is an expected observed event of pgsmCaptureStatement, or of the Aurora capture statement. detail is
+// what its message shows after the plan's tables and indexes.
 func recordedEvent(source, text, planID string, calls int64, total, percent float64, detail string) PlanEvent {
 	return PlanEvent{
 		Database:     "shop",
@@ -605,6 +616,7 @@ func recordedEvent(source, text, planID string, calls int64, total, percent floa
 		EnginePlanID: planID,
 		Plan:         text,
 		Statement:    "SELECT count(*) FROM p3_orders WHERE customer = $1",
+		StatementID:  statementOptionID(captureRowIDs[source]),
 		HasStats:     true,
 		Calls:        calls,
 		TotalTime:    total,
