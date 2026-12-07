@@ -89,7 +89,7 @@ func TestARMReadScopesFollowWireHeaders(t *testing.T) {
 			}
 			stats := func(target resourceInfo, share string) func() error {
 				return func() error {
-					_, err := client.fileShareFreeBytes(t.Context(), target, share)
+					_, err := client.fileShareStats(t.Context(), target, share)
 					return err
 				}
 			}

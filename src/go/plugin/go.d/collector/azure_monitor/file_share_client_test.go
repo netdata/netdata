@@ -128,7 +128,7 @@ func TestFileShareClientRejectsUnsafeAccountIDsAndShareNames(t *testing.T) {
 	}
 	for _, name := range []string{"../other", "a%2fb", "a?b", "share--name", "ShareName", "ab", strings.Repeat("a", 64)} {
 		t.Run(name, func(t *testing.T) {
-			_, err := client.fileShareFreeBytes(t.Context(), resourceInfo{ID: fileShareTestAccountID}, name)
+			_, err := client.fileShareStats(t.Context(), resourceInfo{ID: fileShareTestAccountID}, name)
 			require.Error(t, err)
 		})
 	}
@@ -156,16 +156,16 @@ func TestFileShareClientRejectsMalformedInventory(t *testing.T) {
 	}
 }
 
-func TestFileShareClientGetsFreeBytesWithStats(t *testing.T) {
+func TestFileShareClientGetsCapacityWithStats(t *testing.T) {
 	for name, tc := range map[string]struct {
 		properties string
-		want       int64
+		want       fileShareCapacity
 		invalid    bool
 	}{
 		// Microsoft.Storage v2025-08-01 GetShareStats returns 1,024 GiB quota and 652,945 bytes used.
-		"published stats example": {properties: `{"shareQuota":1024,"shareUsageBytes":652945}`, want: 1_099_510_974_831},
-		"empty share":             {properties: `{"shareQuota":100,"shareUsageBytes":0}`, want: 107_374_182_400},
-		"over quota":              {properties: `{"shareQuota":1,"shareUsageBytes":9223372036854775807}`},
+		"published stats example": {properties: `{"shareQuota":1024,"shareUsageBytes":652945}`, want: fileShareCapacity{usedBytes: 652945, quotaBytes: 1 << 40}},
+		"empty share":             {properties: `{"shareQuota":100,"shareUsageBytes":0}`, want: fileShareCapacity{quotaBytes: 100 << 30}},
+		"over quota":              {properties: `{"shareQuota":1,"shareUsageBytes":9223372036854775807}`, want: fileShareCapacity{usedBytes: 1<<63 - 1, quotaBytes: 1 << 30}},
 		"missing properties":      {properties: `null`, invalid: true},
 		"missing quota":           {properties: `{"shareUsageBytes":1000}`, invalid: true},
 		"missing usage":           {properties: `{"shareQuota":100}`, invalid: true},
@@ -188,7 +188,7 @@ func TestFileShareClientGetsFreeBytesWithStats(t *testing.T) {
 				assert.Equal(t, url.Values{"api-version": {"2025-08-01"}, "$expand": {"stats"}}, req.URL.Query())
 				return azureTestResponse(req, http.StatusOK, json.RawMessage(`{"properties":`+tc.properties+`}`))
 			})
-			value, err := client.fileShareFreeBytes(t.Context(), resourceInfo{ID: fileShareTestAccountID}, "share1634")
+			value, err := client.fileShareStats(t.Context(), resourceInfo{ID: fileShareTestAccountID}, "share1634")
 			if tc.invalid {
 				require.Error(t, err)
 			} else {
@@ -219,7 +219,7 @@ func TestFileShareClientPreservesServiceErrorsWithoutRetryOrRegistration(t *test
 				resp.Header.Set("Retry-After", retryAfter)
 				return resp, nil
 			})
-			_, err := client.fileShareFreeBytes(t.Context(), resourceInfo{ID: fileShareTestAccountID}, "share1634")
+			_, err := client.fileShareStats(t.Context(), resourceInfo{ID: fileShareTestAccountID}, "share1634")
 			var response *azcore.ResponseError
 			require.ErrorAs(t, err, &response)
 			assert.Equal(t, tc.status, response.StatusCode)

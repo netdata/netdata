@@ -23,12 +23,12 @@ import (
 )
 
 const (
-	storageAccountType     = azureprofiles.StorageAccountType
-	storageAccountsProfile = "storage_accounts"
-	fileSharesProfile      = "storage_file_shares"
-	fileShareFreeBytes     = "storage_file_shares.free_capacity_bytes"
-	fileShareChartContext  = "azure_monitor.storage_file_shares.free_capacity"
-	gibibyte               = 1 << 30
+	storageAccountType       = azureprofiles.StorageAccountType
+	storageAccountsProfile   = "storage_accounts"
+	fileSharesProfile        = "storage_file_shares"
+	fileShareFreeBytes       = "storage_file_shares.file_share.capacity_free_bytes"
+	fileShareCapacityContext = "azure_monitor.storage_file_shares.capacity"
+	gibibyte                 = 1 << 30
 )
 
 func TestCollectFileShareCapacityHourlyLifecycle(t *testing.T) {
@@ -79,9 +79,9 @@ func TestCollectFileShareCapacityHourlyLifecycle(t *testing.T) {
 			case time.Hour:
 				return azureTestResponse(req, http.StatusServiceUnavailable, json.RawMessage(`{"error":{"code":"ServiceUnavailable"}}`))
 			case 0:
-				return azureTestResponse(req, http.StatusOK, json.RawMessage(`{"properties":{"shareQuota":2,"shareUsageBytes":0}}`))
+				return azureTestResponse(req, http.StatusOK, json.RawMessage(`{"properties":{"shareQuota":100,"shareUsageBytes":112742891520}}`))
 			default:
-				return azureTestResponse(req, http.StatusOK, json.RawMessage(`{"properties":{"shareQuota":2,"shareUsageBytes":1}}`))
+				return azureTestResponse(req, http.StatusOK, json.RawMessage(`{"properties":{"shareQuota":200,"shareUsageBytes":112742891520}}`))
 			}
 		default:
 			t.Errorf("unexpected ARM request %s", req.URL)
@@ -94,7 +94,7 @@ func TestCollectFileShareCapacityHourlyLifecycle(t *testing.T) {
 	engine := newFileShareChartEngine(t, c)
 	var chartID string
 	var retired bool
-	poll := func(minute int, want *int64, wantReads int) {
+	poll := func(minute int, want map[string]float64, wantReads int) {
 		t.Helper()
 		now = start.Add(time.Duration(minute) * time.Minute)
 		metrics.queryResponse = azmetrics.QueryResourcesResponse{
@@ -120,13 +120,14 @@ func TestCollectFileShareCapacityHourlyLifecycle(t *testing.T) {
 		_, hasShareAccountAvailability := seriesValue(series, "storage_accounts.availability_average{", account)
 		assert.False(t, hasShareAccountAvailability, "account metrics use their own profile filter")
 
-		var values []int64
+		values := make(map[string]float64)
 		attempt, err := engine.PreparePlan(c.MetricStore().Read(metrix.ReadFlatten()))
 		require.NoError(t, err)
 		for _, action := range attempt.Plan().Actions {
 			switch action := action.(type) {
 			case chartengine.CreateChartAction:
-				if action.Meta.Context == fileShareChartContext {
+				if action.Meta.Context == fileShareCapacityContext {
+					assert.Equal(t, "reports", action.Labels["file_share"])
 					if chartID != "" {
 						assert.Equal(t, chartID, action.ChartID)
 					}
@@ -137,9 +138,8 @@ func TestCollectFileShareCapacityHourlyLifecycle(t *testing.T) {
 					continue
 				}
 				for _, value := range action.Values {
-					assert.Equal(t, "free", value.Name)
 					if !value.IsEmpty {
-						values = append(values, value.Int64)
+						values[value.Name] = chartDimensionNumber(value)
 					}
 				}
 			case chartengine.RemoveChartAction:
@@ -148,26 +148,28 @@ func TestCollectFileShareCapacityHourlyLifecycle(t *testing.T) {
 				}
 			}
 		}
+		require.NotEmpty(t, chartID)
 		if want == nil {
 			assert.Empty(t, values, "minute %d must publish a gap", minute)
 		} else {
-			assert.Equal(t, []int64{*want}, values, "minute %d", minute)
+			assert.Equal(t, want, values, "minute %d", minute)
 		}
 		require.NoError(t, attempt.Commit())
 	}
 
+	overQuota := map[string]float64{"free": 0, "used": 105 * gibibyte, "quota": 100 * gibibyte}
+	resized := map[string]float64{"free": 95 * gibibyte, "used": 105 * gibibyte, "quota": 200 * gibibyte}
 	for minute := 0; minute < 60; minute++ {
-		poll(minute, new(int64(2*gibibyte)), 2)
+		poll(minute, overQuota, 2)
 	}
 	for minute := 60; minute < 75; minute++ {
 		poll(minute, nil, 4+(minute-60)/5)
 		require.False(t, retired, "share is still in the live inventory at minute %d", minute)
 	}
-	poll(90, new(int64(2*gibibyte-1)), 7)
+	poll(90, resized, 7)
 	// The next complete inventory omits the share. The successful stats retry
 	// would otherwise still publish until minute 150.
-	poll(119, new(int64(2*gibibyte-1)), 7)
-	retired = false
+	poll(119, resized, 7)
 	for minute := 120; minute <= 130; minute++ {
 		poll(minute, nil, 8)
 	}
@@ -186,6 +188,13 @@ func TestCollectFileShareCapacityHourlyLifecycle(t *testing.T) {
 		},
 		reads,
 	)
+}
+
+func chartDimensionNumber(value chartengine.UpdateDimensionValue) float64 {
+	if value.IsFloat {
+		return value.Float64
+	}
+	return float64(value.Int64)
 }
 
 func TestCollectFileShareCapacityRoutesSelectedAccounts(t *testing.T) {
@@ -252,7 +261,7 @@ resource_labels:
 			`{"properties":{"shareQuota":2,"shareUsageBytes":0}}`,
 		),
 		storeB["id"].(string) + "/fileServices/default/shares": json.RawMessage(
-			`{"properties":{"shareQuota":1,"shareUsageBytes":1073741825}}`,
+			`{"properties":{"shareQuota":1,"shareUsageBytes":9223372036854775807}}`,
 		),
 		storeC["id"].(string) + "/fileServices/default/shares": json.RawMessage(
 			`{"properties":{"shareQuota":1,"shareUsageBytes":1}}`,
@@ -286,9 +295,12 @@ resource_labels:
 		assert.Equal(t, 1, reads[path+"/"+sharedName])
 	}
 
-	wantByScope := map[string]map[string]int64{
-		"":    {"projected-name": 2 * gibibyte, "storagetwo": 0},
-		"api": {"storagethree": gibibyte - 1},
+	wantByScope := map[string]map[string]map[string]float64{
+		"": {
+			"projected-name": {"free": 2 * gibibyte, "used": 0, "quota": 2 * gibibyte},
+			"storagetwo":     {"free": 0, "used": float64(1<<63 - 1), "quota": gibibyte},
+		},
+		"api": {"storagethree": {"free": gibibyte - 1, "used": 1, "quota": gibibyte}},
 	}
 	// Read both partitions from the committed store. The same file share name
 	// must materialize independently for two accounts on the same host.
@@ -303,14 +315,13 @@ resource_labels:
 		require.NoError(t, err)
 		accountByChartID := make(map[string]string)
 		dimensions := make(map[string][]string)
-		values := make(map[string]int64)
+		values := make(map[string]map[string]float64)
 		for _, action := range attempt.Plan().Actions {
 			switch action := action.(type) {
 			case chartengine.CreateChartAction:
-				if action.Meta.Context != fileShareChartContext {
+				if action.Meta.Context != fileShareCapacityContext {
 					continue
 				}
-				assert.Equal(t, "Azure File Share Free Capacity", action.Meta.Title)
 				assert.Equal(t, "bytes", action.Meta.Units)
 				assert.Equal(t, sharedName, action.Labels["file_share"])
 				assert.Equal(t, "rg-a", action.Labels["resource_group"])
@@ -325,15 +336,19 @@ resource_labels:
 				}
 			case chartengine.UpdateChartAction:
 				if name, ok := accountByChartID[action.ChartID]; ok {
-					require.Len(t, action.Values, 1)
-					assert.False(t, action.Values[0].IsEmpty, "real zero is a published value")
-					values[name] = action.Values[0].Int64
+					if values[name] == nil {
+						values[name] = make(map[string]float64)
+					}
+					for _, value := range action.Values {
+						assert.False(t, value.IsEmpty, "real zero is a published value")
+						values[name][value.Name] = chartDimensionNumber(value)
+					}
 				}
 			}
 		}
 		assert.Len(t, accountByChartID, len(want))
 		for chartID := range accountByChartID {
-			assert.Equal(t, []string{"free"}, dimensions[chartID])
+			assert.ElementsMatch(t, []string{"used", "free", "quota"}, dimensions[chartID])
 		}
 		assert.Equal(t, want, values, "scope %q", scope.Hostname)
 		require.NoError(t, attempt.Commit())
@@ -399,16 +414,16 @@ template:
   family: Custom File Shares
   context_namespace: %[1]s
   charts:
-    - id: am_%[1]s__free_capacity
+    - id: am_%[1]s__capacity
       title: Custom File Share Capacity
-      context: free_capacity
+      context: capacity
       units: bytes
       type: line
       instances:
         by_labels: [resource_uid, file_share]
       label_promotion: [profile, file_share]
       dimensions:
-        - selector: free_capacity_bytes
+        - selector: file_share.capacity_free_bytes
           name: free
 `, name)))
 	}
@@ -468,7 +483,9 @@ template:
 		}
 		want := make(map[string]metrix.SampleValue, len(wantProfiles))
 		for _, profile := range wantProfiles {
-			want[profile+".free_capacity_bytes"] = 2*gibibyte - 7
+			want[profile+".file_share.capacity_free_bytes"] = 2*gibibyte - 7
+			want[profile+".file_share.capacity_used_bytes"] = 7
+			want[profile+".file_share.capacity_quota_bytes"] = 2 * gibibyte
 		}
 		assert.Len(t, series, len(want))
 		assert.Equal(t, want, got, "minute %d", minute)
@@ -495,8 +512,8 @@ template:
 		}
 	}
 	assert.Equal(t, map[string]string{
-		first:  "azure_monitor." + first + ".free_capacity",
-		second: "azure_monitor." + second + ".free_capacity",
+		first:  "azure_monitor." + first + ".capacity",
+		second: "azure_monitor." + second + ".capacity",
 	}, contexts)
 	require.Len(t, chartIDs, 2)
 	assert.NotEqual(t, chartIDs[first], chartIDs[second])

@@ -19,12 +19,16 @@ template:
         - resource_uid
         - file_share
   charts:
-    - id: am_azure_storage_file_shares__free_capacity
-      title: Azure File Share Free Capacity
-      context: free_capacity
+    - id: am_azure_storage_file_shares__capacity
+      title: Azure File Share Capacity
+      context: capacity
       family: Capacity
       type: line
       units: bytes
       dimensions:
-        - selector: free_capacity_bytes
+        - selector: file_share.capacity_used_bytes
+          name: used
+        - selector: file_share.capacity_free_bytes
           name: free
+        - selector: file_share.capacity_quota_bytes
+          name: quota

@@ -49,7 +49,7 @@ type fileShareAccount struct {
 }
 
 type fileShareSample struct {
-	freeBytes  int64
+	capacity   fileShareCapacity
 	nextRead   time.Time
 	validUntil time.Time
 	attempted  bool
@@ -184,9 +184,9 @@ func (c *Collector) collectFileShares(ctx context.Context, pollDeadline time.Tim
 			inventoryUnavailable = true
 		}
 	}
-	point := metrix.MeasureSetPoint{Values: make([]float64, 1)}
+	capacity := metrix.MeasureSetPoint{Values: make([]float64, 3)}
 	for _, binding := range s.bindings {
-		available, unavailable := binding.publish(now, point)
+		available, unavailable := binding.publish(now, capacity)
 		result.useful = result.useful || available
 		capacityUnavailable = capacityUnavailable || unavailable
 	}
@@ -201,7 +201,7 @@ func (c *Collector) collectFileShares(ctx context.Context, pollDeadline time.Tim
 	return result
 }
 
-func (b *fileShareBinding) publish(now time.Time, point metrix.MeasureSetPoint) (available, unavailable bool) {
+func (b *fileShareBinding) publish(now time.Time, capacity metrix.MeasureSetPoint) (available, unavailable bool) {
 	for name := range b.gauges {
 		if b.account.shares[name] == nil {
 			delete(b.gauges, name)
@@ -210,19 +210,28 @@ func (b *fileShareBinding) publish(now time.Time, point metrix.MeasureSetPoint) 
 	for name, sample := range b.account.shares {
 		gauge := b.gauges[name]
 		if gauge == nil {
-			gauge = b.meter.WithLabels(metrix.Label{Key: "file_share", Value: name}).
-				MeasureSetGauge(b.instrument, metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{Name: "bytes"}))
+			meter := b.meter.WithLabels(metrix.Label{Key: "file_share", Value: name})
+			gauge = meter.MeasureSetGauge(b.instrument, metrix.WithMeasureSetFields(
+				// ARM int64 usage can round above MaxInt64 in the metric store.
+				metrix.MeasureFieldSpec{Name: "used_bytes", Float: true},
+				metrix.MeasureFieldSpec{Name: "free_bytes"},
+				metrix.MeasureFieldSpec{Name: "quota_bytes"},
+			))
 			b.gauges[name] = gauge
 		}
 		// Inventory owns chart lifetime. Expired values produce a gap.
-		point.Values[0] = math.NaN()
 		if now.Before(sample.validUntil) {
-			point.Values[0] = float64(sample.freeBytes)
+			capacity.Values[0] = float64(sample.capacity.usedBytes)
+			capacity.Values[1] = float64(sample.capacity.freeBytes())
+			capacity.Values[2] = float64(sample.capacity.quotaBytes)
 			available = true
-		} else if sample.attempted {
-			unavailable = true
+		} else {
+			for i := range capacity.Values {
+				capacity.Values[i] = math.NaN()
+			}
+			unavailable = unavailable || sample.attempted
 		}
-		gauge.ObservePoint(point)
+		gauge.ObservePoint(capacity)
 	}
 	return available, unavailable
 }
@@ -255,13 +264,13 @@ func (c *Collector) readDueFileShares(ctx, budgetCtx context.Context, due []file
 		var (
 			names []string
 			next  string
-			free  int64
+			stats fileShareCapacity
 			err   error
 		)
 		if op.name == "" {
 			names, next, err = c.management.listFileShares(readCtx, a.info, a.nextLink)
 		} else {
-			free, err = c.management.fileShareFreeBytes(readCtx, a.info, op.name)
+			stats, err = c.management.fileShareStats(readCtx, a.info, op.name)
 		}
 		finished := time.Now()
 		deadlineReached := readCtx.Err() == context.DeadlineExceeded || !finished.Before(deadline)
@@ -294,7 +303,7 @@ func (c *Collector) readDueFileShares(ctx, budgetCtx context.Context, due []file
 			operation = "stats"
 			sample.attempted = true
 			if err == nil {
-				sample.freeBytes = free
+				sample.capacity = stats
 				sample.validUntil = received.Add(time.Hour)
 				sample.nextRead = sample.validUntil
 			}

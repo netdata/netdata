@@ -48,14 +48,14 @@ func TestFileShareBacklogCarriesAcrossPolls(t *testing.T) {
 		series, err := collecttest.CollectScalarSeries(c, metrix.ReadFlatten())
 		require.NoError(t, err)
 		require.Equal(t, expectedReads, pages+reads, "poll %d", poll)
-		require.Len(t, series, 80, "all shares in the complete inventory stay visible")
+		require.Len(t, series, 3*80, "all shares in the complete inventory stay visible")
 		available := 0
 		for _, value := range series {
 			if !math.IsNaN(value) {
 				available++
 			}
 		}
-		require.Equal(t, reads, available, "each successful reading remains available")
+		require.Equal(t, 3*reads, available, "each successful reading remains available")
 		now = now.Add(time.Minute)
 	}
 	require.Equal(t, 2, pages)

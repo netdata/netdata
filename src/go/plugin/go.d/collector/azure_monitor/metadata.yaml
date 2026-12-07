@@ -31,7 +31,7 @@ modules:
           - **Automatic service detection** -- discovers resources and enables matching metric profiles without manual configuration
           - **[Built-in service profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default)** -- cover databases, compute, networking, storage, AI, analytics, and more
           - **Flexible discovery** -- use structured filters (resource groups, regions, tags) or a custom Azure Resource Graph KQL query
-          - **Optional [Azure File Shares](/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_file_shares.md) profile** -- see remaining quota per active file share
+          - **Optional [Azure File Shares](/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_file_shares.md) profile** -- see used bytes, quota, and free capacity per active file share
         method_description: &method_description |
           It uses the [Azure Monitor Metrics batch API](https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/migrate-to-batch-api) to collect metrics, grouping metrics by subscription, region, time grain, and aggregation. Resources are discovered via [Azure Resource Graph](https://learn.microsoft.com/en-us/azure/governance/resource-graph/overview) queries at startup and refreshed periodically. Authentication is handled through [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) (service principal, managed identity, or default credentials).
       supported_platforms:
@@ -2334,7 +2334,7 @@ modules:
       id: collector-go.d.plugin-azure_monitor-storage_file_shares
       monitored_instance:
         name: Azure File Shares
-        description: Monitor remaining quota in bytes for active Azure file shares in selected storage accounts.
+        description: Monitor used capacity, quota, and free space in bytes for each active Azure file share in selected storage accounts.
         link: https://learn.microsoft.com/en-us/azure/storage/files/storage-files-introduction
         icon_filename: azure.svg
         categories:
@@ -2348,7 +2348,7 @@ modules:
       <<: *overview
       data_collection:
         metrics_description: |
-          Monitor remaining quota for each active Azure file share in selected storage accounts.
+          Compare used bytes with the configured quota and track free capacity for each active Azure file share in selected storage accounts.
 
           In your [Azure Monitor](/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_monitor.md) job, add `storage_file_shares` under `profiles.mode_combined.entries` to monitor shares alongside automatic profiles. To monitor shares alone, use `profiles.mode: exact` and list only `storage_file_shares` under `profiles.mode_exact.entries`.
         method_description: |
@@ -2413,11 +2413,24 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        Free capacity is the share's quota minus reported usage in bytes. Zero means the reported usage meets or exceeds the quota. Azure's usage estimate can lag behind recent changes. See [Azure file share statistics](https://learn.microsoft.com/en-us/rest/api/storagerp/file-shares/get?view=rest-storagerp-2025-08-01).
+        The capacity chart shows reported usage (`used`), remaining space (`free`), and the configured share size (`quota`), all in bytes. Free space is quota minus reported usage, with a minimum of zero. For a free-space alert, select the `free` dimension. Azure's usage estimate can lag behind recent file changes. See [Azure file share statistics](https://learn.microsoft.com/en-us/rest/api/storagerp/file-shares/get?view=rest-storagerp-2025-08-01).
+
+        To alert at 93% and 97% used, add the following template to a [custom health configuration](/src/health/REFERENCE.md). It calculates utilization from the latest usage and quota for each share. A quota change takes effect on the next successful statistics refresh.
+
+        ```text
+        template: azure_file_share_quota_usage
+              on: azure_monitor.storage_file_shares.capacity
+           every: 1m
+            calc: $used * 100 / $quota
+           units: %
+            warn: ($this == nan) ? (nan) : ($this >= 93)
+            crit: ($this == nan) ? (nan) : ($this >= 97)
+         summary: Quota usage on Azure file share ${label:file_share}
+        ```
       availability: []
       scopes:
         - name: file share
-          description: "Each active Azure file share in the selected storage accounts has its own chart."
+          description: "Each active Azure file share in the selected storage accounts has its own capacity chart."
           labels:
             - name: file_share
               description: "The Azure file share name."
@@ -2436,12 +2449,14 @@ modules:
             - name: resource_uid
               description: "The unique Azure resource identifier of the parent storage account."
           metrics:
-            - name: azure_monitor.storage_file_shares.free_capacity
-              description: Azure File Share Free Capacity
+            - name: azure_monitor.storage_file_shares.capacity
+              description: Azure File Share Capacity
               unit: bytes
               chart_type: line
               dimensions:
+                - name: used
                 - name: free
+                - name: quota
   - <<: *module
     meta:
       <<: *meta
