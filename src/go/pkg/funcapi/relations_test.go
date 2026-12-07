@@ -187,3 +187,66 @@ func TestValidateRowLinks(t *testing.T) {
 		})
 	}
 }
+
+func TestValidateTreeParent(t *testing.T) {
+	treeColumns := func() map[string]any {
+		return map[string]any{
+			"Order":  map[string]any{"index": 0, "unique_key": true},
+			"Node":   map[string]any{"index": 1, "unique_key": false, "tree_parent": "Parent"},
+			"Parent": map[string]any{"index": 2, "unique_key": false},
+		}
+	}
+	column := func(columns map[string]any, key string) map[string]any { return columns[key].(map[string]any) }
+	for name, test := range map[string]struct {
+		change  func(columns map[string]any)
+		wantErr string
+	}{
+		"valid": {
+			change: func(map[string]any) {},
+		},
+		"no declaration": {
+			change: func(c map[string]any) {
+				delete(column(c, "Node"), "tree_parent")
+				column(c, "Order")["unique_key"] = false
+			},
+		},
+		"no columns": {
+			change: func(c map[string]any) { clear(c) },
+		},
+		"unknown column": {
+			change:  func(c map[string]any) { column(c, "Node")["tree_parent"] = "Parent ID" },
+			wantErr: `column "Node" tree_parent names unknown column "Parent ID"`,
+		},
+		"the column itself": {
+			change:  func(c map[string]any) { column(c, "Node")["tree_parent"] = "Node" },
+			wantErr: `column "Node" tree_parent names the column itself`,
+		},
+		"empty": {
+			change:  func(c map[string]any) { column(c, "Node")["tree_parent"] = "" },
+			wantErr: `column "Node" tree_parent must be a non-empty string`,
+		},
+		"not a string": {
+			change:  func(c map[string]any) { column(c, "Node")["tree_parent"] = 2 },
+			wantErr: `column "Node" tree_parent must be a non-empty string`,
+		},
+		"two declarations": {
+			change:  func(c map[string]any) { column(c, "Parent")["tree_parent"] = "Order" },
+			wantErr: `columns "Node" and "Parent" both declare tree_parent`,
+		},
+		"no unique key": {
+			change:  func(c map[string]any) { column(c, "Order")["unique_key"] = false },
+			wantErr: `column "Node" tree_parent requires a unique_key column`,
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			columns := treeColumns()
+			test.change(columns)
+			err := ValidateTreeParent(columns)
+			if test.wantErr == "" {
+				assert.NoError(t, err)
+				return
+			}
+			assert.EqualError(t, err, test.wantErr)
+		})
+	}
+}
