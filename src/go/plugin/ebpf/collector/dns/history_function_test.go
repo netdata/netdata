@@ -136,6 +136,19 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 	require.True(t, tail["_request"].(map[string]any)["tail"].(bool))
 	require.Len(t, tail["data"], 1)
 	require.Greater(t, tail["data"].([]any)[0].([]any)[index].(uint64), anchor)
+
+	// The dashboard carries this watermark into the next tail poll during idle.
+	latest := tail["data"].([]any)[0].([]any)[index].(uint64)
+	for _, selection := range []string{"", `,"selections":{"__logs_sources":["missing-source"]}`} {
+		req.Payload = []byte(fmt.Sprintf(`{"after":%d,"before":%d,"if_modified_since":%d,"data_only":true,"delta":true,"tail":true,"anchor":%d%s}`, now, now, latest, latest, selection))
+		idle := handler.HandleRaw(t.Context(), req).RawResponse
+		require.Equal(t, 200, idle["status"])
+		require.Empty(t, idle["data"])
+		require.Equal(t, latest, idle["last_modified"])
+		echo := idle["_request"].(map[string]any)
+		require.Equal(t, true, echo["tail"])
+		require.Equal(t, latest, echo["if_modified_since"])
+	}
 }
 
 type afterJournalRead struct {

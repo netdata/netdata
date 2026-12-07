@@ -143,12 +143,19 @@ func (h *historyHandler) readHistory(ctx context.Context, req funcapi.RawMethodR
 	read := h.RawMethodHandler.HandleRaw
 	response := read(ctx, req)
 	if response.RawResponse["status"] != uint64(304) {
+		echo, _ := response.RawResponse["_request"].(map[string]any)
+		if echo["tail"] == true {
+			since, _ := echo["if_modified_since"].(uint64)
+			preserveTail(response.RawResponse, echo, since)
+		}
 		return response
 	}
+
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(req.Payload, &fields); err != nil {
 		return response
 	}
+	since, _ := strconv.ParseUint(string(fields["if_modified_since"]), 10, 64)
 	tail := string(fields["data_only"]) == "true" && string(fields["tail"]) == "true"
 	if tail {
 		// In the SDK a nonzero watermark selects tail paging. The first
@@ -156,21 +163,40 @@ func (h *historyHandler) readHistory(ctx context.Context, req funcapi.RawMethodR
 		fields["if_modified_since"] = json.RawMessage("1")
 		req.Payload, _ = json.Marshal(fields)
 		response = read(ctx, req)
-		if response.RawResponse["status"] != uint64(304) {
-			return response
-		}
 	}
-	delete(fields, "if_modified_since")
-	req.Payload, _ = json.Marshal(fields)
-	response = read(ctx, req)
-	if tail {
+
+	if response.RawResponse["status"] == uint64(304) {
+		delete(fields, "if_modified_since")
+		req.Payload, _ = json.Marshal(fields)
+		response = read(ctx, req)
 		// No file matched the tail scan. If one appeared during this fallback
 		// its ordinary page has different anchor semantics. Ask for a retry.
-		if rows, _ := response.RawResponse["data"].([]any); len(rows) > 0 {
-			return funcapi.RawResponse(map[string]any{"status": 503, "errorMessage": "DNS history changed during the query. Retry the selected window.", "dns_coverage": dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: reasonIncompleteQuery}})
+		if rows, _ := response.RawResponse["data"].([]any); tail && len(rows) > 0 {
+			return funcapi.RawResponse(map[string]any{
+				"status": 503, "errorMessage": "DNS history changed during the query. Retry the selected window.",
+				"dns_coverage": dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: reasonIncompleteQuery},
+			})
+		}
+	}
+	if echo, ok := response.RawResponse["_request"].(map[string]any); ok {
+		echo["if_modified_since"] = since
+		if tail {
+			preserveTail(response.RawResponse, echo, since)
 		}
 	}
 	return response
+}
+
+// The dashboard continues polling after the last row it received. Without
+// this watermark an idle tail replaces its accumulated rows on the next poll.
+func preserveTail(raw, echo map[string]any, since uint64) {
+	echo["tail"] = true
+	if anchor, _ := echo["anchor"].(uint64); anchor != 0 {
+		echo["direction"] = "backward"
+	}
+	if rows, ok := raw["data"].([]any); ok && len(rows) == 0 {
+		raw["last_modified"] = since
+	}
 }
 
 func coverageText(c dnshistory.Coverage) string {
