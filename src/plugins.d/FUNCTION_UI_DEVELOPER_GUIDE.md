@@ -808,7 +808,8 @@ optional and presentation only; consumers without support show the plain list.
   shows the plain list. It drops leading spaces of the tree column's values, so send them without indentation.
 - **Validation**: at most one column declares `tree_parent`, it names another column, and the response has a
   `unique_key` column. Go structured responses set `funcapi.ColumnMeta.TreeParent` (or `Column.TreeParent`); the
-  framework answers a data response that breaks these rules with 500.
+  framework answers a managed data response that breaks these rules with 500. A `RawResponse` envelope passes through
+  unchecked.
 - The column key in `tree_parent` resolves through the same key transform as the `columns` map, like the keys
   `row_links` and `compare_with` name.
 

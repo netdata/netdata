@@ -143,8 +143,8 @@ func hasParam(params []ParamConfig, id string) bool {
 // it, it names another column of the response, and the response has a unique_key column, whose values the named
 // column holds.
 func ValidateTreeParent(columns map[string]any) error {
-	var tree string
-	hasUniqueKey := false
+	var tree string // the declaring column; its key may be empty, so hasTree tracks the declaration
+	hasTree, hasUniqueKey := false, false
 	for _, key := range slices.Sorted(maps.Keys(columns)) {
 		column, ok := columns[key].(map[string]any)
 		if !ok {
@@ -161,7 +161,7 @@ func ValidateTreeParent(columns map[string]any) error {
 		switch {
 		case parent == "":
 			return fmt.Errorf("column %q tree_parent must be a non-empty string", key)
-		case tree != "":
+		case hasTree:
 			return fmt.Errorf("columns %q and %q both declare tree_parent", tree, key)
 		case parent == key:
 			return fmt.Errorf("column %q tree_parent names the column itself", key)
@@ -169,9 +169,9 @@ func ValidateTreeParent(columns map[string]any) error {
 		if _, ok := columns[parent]; !ok {
 			return fmt.Errorf("column %q tree_parent names unknown column %q", key, parent)
 		}
-		tree = key
+		tree, hasTree = key, true
 	}
-	if tree != "" && !hasUniqueKey {
+	if hasTree && !hasUniqueKey {
 		return fmt.Errorf("column %q tree_parent requires a unique_key column", tree)
 	}
 	return nil

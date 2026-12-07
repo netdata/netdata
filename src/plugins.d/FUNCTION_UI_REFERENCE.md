@@ -401,7 +401,7 @@ value. Both apply to Log Explorer data responses too: the go.d event-journal log
 ### Tree Rows
 
 A column's `tree_parent` names the column holding each row's parent: the parent row's value of the `unique_key`
-column. Clients may then show that column as a tree in the rows' order. See
+column. Clients may then show the declaring column as a tree in the rows' order. See
 [Tree rows](/src/plugins.d/FUNCTION_UI_DEVELOPER_GUIDE.md#tree-rows).
 
 ## Log Explorer Format

@@ -237,6 +237,22 @@ func TestValidateTreeParent(t *testing.T) {
 			change:  func(c map[string]any) { column(c, "Order")["unique_key"] = false },
 			wantErr: `column "Node" tree_parent requires a unique_key column`,
 		},
+		"empty column key and a second declaration": {
+			change: func(c map[string]any) {
+				c[""] = c["Node"]
+				delete(c, "Node")
+				column(c, "Parent")["tree_parent"] = "Order"
+			},
+			wantErr: `columns "" and "Parent" both declare tree_parent`,
+		},
+		"empty column key without a unique key": {
+			change: func(c map[string]any) {
+				c[""] = c["Node"]
+				delete(c, "Node")
+				column(c, "Order")["unique_key"] = false
+			},
+			wantErr: `column "" tree_parent requires a unique_key column`,
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			columns := treeColumns()
