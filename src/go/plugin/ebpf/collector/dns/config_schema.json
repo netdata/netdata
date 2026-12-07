@@ -23,11 +23,13 @@
         "properties": {
           "enabled": {
             "title": "Record query history",
+            "description": "Write observed DNS transactions to the local journal so authorized users can search past queries by name, client or resolver.",
             "type": "boolean",
             "default": false
           },
           "retention": {
             "title": "History retention",
+            "description": "Limit how much DNS history is kept on this node. Older journal files are removed when either limit is reached.",
             "additionalProperties": false,
             "type": [
               "object",
