@@ -863,7 +863,8 @@ Four Functions help troubleshoot the server's statements: [Top Queries](#top-que
 
 Shows the statements that spend the most time on the server, with their calls, time, rows and block I/O and,
 where the server version offers them, planning, WAL and JIT statistics. Use it to find the statements worth
-tuning first, then open their plans in [Query Plan](#query-plan).
+tuning first, then open a statement's plans in [Query Plan](#query-plan) with the Query Plan action of its
+expanded row, offered while Query Plan is on.
 
 | Source | One row is | Extra columns |
 |:---|:---|:---|
@@ -919,7 +920,7 @@ One row per statement in one database and user, with totals across its execution
 
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
-| Row ID | string |  | hidden | Unique row identifier: a JSON array of the database, user and query ID, plus the top-level flag where available and, with pg_stat_monitor, the application name and client address. Database and user are OIDs (names with pg_stat_monitor 1.x). |
+| Row ID | string |  | hidden | Unique row identifier and the statement's choice in Query Plan: a JSON array of the database, user and query ID, plus the top-level flag where available and, with pg_stat_monitor, the application name and client address, base64url-encoded without padding. Database and user are OIDs (names with pg_stat_monitor 1.x). |
 | Query ID | string |  | hidden | Internal hash identifier for the normalized query. Can be used to track queries across statistics resets. Empty for other users' statements when the monitoring role lacks `pg_read_all_stats`; those statements share one row per database, user and top-level flag. |
 | Query | string |  |  | Normalized SQL query text with literals replaced by parameter placeholders. Truncated to 4096 characters. |
 | Database | string |  |  | Database name where the query was executed. |
@@ -1049,8 +1050,9 @@ One row per active session, with its statement, timing, wait event and client.
 Shows how PostgreSQL runs a statement from [Top Queries](#top-queries), one row per plan node, indented under
 the node it feeds: which scans, joins and sorts add the most estimated cost, whether it uses the index you
 expect, and which plans its executions used and how often. The `plan` parameter picks the plan; `auto` shows
-the recorded plan with the most time, or the estimated plan when the statement has none. An open view
-refreshes every five minutes.
+the recorded plan with the most time, or the estimated plan when the statement has none. Open it from a Top
+Queries row with the row's Query Plan action, or pick the statement here. An open view refreshes every five
+minutes.
 
 | Plan | Where it comes from | What it holds |
 |:---|:---|:---|
@@ -1243,16 +1245,16 @@ is too broad.
 | Parameter | Type | Description | Required | Default | Options |
 |:---------|:-----|:------------|:--------:|:--------|:--------|
 | Instance | select | Select the PostgreSQL collection job. | no | First available job |  |
-| Statement | select | The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its share of the listed statements' time, mean time, database, user and text, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, which start with `/* netdata */`, when another has one. | yes |  |  |
-| Plan | select | `auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit` choices. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan History events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each sums every plan ID of its shape that the server keeps and is labeled with its share of the statement's time, mean time, calls, the tables and indexes it reads, and the number of server plan IDs it groups when more than one. | yes | auto | Automatic: the recorded plan with the most time, else the estimated generic plan (default), Estimated generic plan |
+| Statement | select | The statement whose plan to show, from the statistics view ranked by total execution time, up to `functions.top_queries.limit`. Each is labeled with its text first, then its share of the listed statements' time, mean time, database and user, and a displayed statement outside the list has no share; statements that can never show a plan are left out. Omitted, it shows the first statement that has a recorded plan or that Netdata can explain, skipping Netdata's own statements, which start with `/* netdata */`, when another has one. A statement opened from a Top Queries row, whose Row ID is its choice, is accepted even when it is not listed. | yes |  |  |
+| Plan | select | `auto` for the recorded plan with the most time or else the estimated plan, `generic` for the estimated generic plan, or one of the statement's recorded plans, ranked by total execution time, up to `functions.top_queries.limit` choices. Recorded plans that differ only in their literal values are one choice, whose ID is the fingerprint Plan History events carry. With `pg_stat_monitor`, plans alike in their first 512 bytes without values are one choice, which shows the text of its plan with the most time. Each sums every plan ID of its shape that the server keeps and is labeled with the tables and indexes it reads first, then its share of the statement's time, mean time, calls, and the number of server plan IDs it groups when more than one. | yes | auto | Automatic: the recorded plan with the most time, else the estimated generic plan (default), Estimated generic plan |
 
 #### Returns
 
 One row per plan node, in the order `EXPLAIN` prints them. Start with the largest Cost %: the nodes that
 add the most estimated cost by themselves. A plan without cost estimates, such as one `pg_stat_monitor`
-recorded, has no estimate columns. The help text names the plan's source and statistics or, for the
-estimated plan, the database, roles, PostgreSQL version, search path and non-default planner settings it
-used.
+recorded, has no estimate columns. The help text starts with the statement, then names the plan's source
+and statistics or, for the estimated plan, the database, roles, PostgreSQL version, search path and
+non-default planner settings it used.
 
 <details><summary>Why an estimated plan can differ from the application's</summary>
 
@@ -1303,7 +1305,14 @@ PostgreSQL also records writes and row locks), or an estimated generic plan for 
 resets these limits.
 
 Each event's message names the statement, its database and user, and the tables and indexes the plan reads,
-with the estimated cost of an estimated plan or a recorded plan's share of calls.
+with the estimated cost of an estimated plan or a recorded plan's share of calls. The expanded row of a
+`changed` event offers to compare the previous plan with the new one.
+
+Each row offers a Query Plan action that opens [Query Plan](#query-plan) on the event's job and statement:
+with `pg_stat_monitor`, which keeps a statement apart by application and client, the one with the most
+time when the plan was captured. Events written by earlier Agent versions carry no statement ID, so the
+action opens Query Plan on the job without choosing a statement. Query Plan answers only while that job
+runs with Query Plan enabled.
 
 :::info
 
@@ -1370,29 +1379,30 @@ This function has no parameters.
 
 #### Returns
 
-One row per event, newest first. Filter by job, database, user, query ID, event, source and fingerprint; the histogram counts events by kind.
+One row per event, newest first. Filter by job, database, user, query ID, event, source and fingerprint; the histogram counts events by kind. Each column's description names its journal field.
 
 
 | Column | Type | Unit | Visibility | Description |
 |:-------|:-----|:-----|:-----------|:------------|
-| MESSAGE | string |  |  | The event in one line: its kind, the start of the statement, the database and user, and the tables and indexes the plan reads with its estimated cost or share of calls; a `changed` event names the previous plan first. For example `Estimated generic plan changed: SELECT o.id FROM orders o WHERE o.customer_id = $1 (shop · app): Index Scan using orders_customer_id_idx on app.orders (estimated cost 234.00) → Parallel Seq Scan on app.orders (estimated cost 5827.00)`. |
-| PGPLAN_EVENT | string |  |  | `changed` when the statement's plan differs from its plan in the last capture from the same source that found one: the estimated generic plan, or the recorded plan with the most calls. Other events, including daily confirmations, are `observed`. |
-| PGPLAN_JOB | string |  |  | The postgres job that captured the plan. |
-| PGPLAN_DATABASE | string |  |  | The statement's database. |
-| PGPLAN_USER | string |  |  | The role the statistics record for the statement. |
-| PGPLAN_QUERYID | integer |  |  | The statement's query ID, as in `pg_stat_statements` and the statement charts. |
-| PGPLAN_SOURCE | string |  |  | `generic` for the estimated generic plan, `pg_stat_monitor` or `aurora` for a plan the server recorded. |
-| PGPLAN_FINGERPRINT | string |  |  | The plan's fingerprint, 16 hexadecimal digits. |
-| PGPLAN_PREVIOUS_FINGERPRINT | string |  |  | For a `changed` event, the fingerprint of the plan in use before. |
-| PGPLAN_ENGINE_PLAN_ID | string |  |  | For a recorded plan, the server's plan ID of the plan in `PGPLAN_PLAN`, one of the plans with this fingerprint. |
-| PGPLAN_CALLS | integer | calls |  | For a recorded plan, the executions the server still counts for the plans with this fingerprint. |
-| PGPLAN_CALLS_PERCENT | float | % |  | For a recorded plan, its share of the statement's calls among the plans in use: in `pg_stat_monitor`'s retained buckets, or on Aurora PostgreSQL since the previous capture. |
-| PGPLAN_TOTAL_TIME_MS | float | milliseconds |  | For a recorded plan, the execution time the server still counts for the plans with this fingerprint. |
-| PGPLAN_MEAN_TIME_MS | float | milliseconds |  | For a recorded plan that has calls, `PGPLAN_TOTAL_TIME_MS` divided by `PGPLAN_CALLS`. |
-| PGPLAN_PLAN_TRUNCATED | string |  |  | `true` when the plan text misses its end: `pg_stat_monitor` keeps at most 1023 bytes of a plan, and an event keeps at most 64 KiB. |
-| PGPLAN_PLAN | string |  |  | The plan as text: a generic plan with each node's estimates, conditions and details, as psql prints it without the output lists; a recorded plan as the server recorded it. |
-| PGPLAN_STATEMENT | string |  |  | The statement text, up to 16 KiB. |
-| PGPLAN_PREVIOUS_PLAN | string |  |  | For a `changed` event, the text of the plan in use before, cut like `PGPLAN_PLAN`. |
+| Message | string |  |  | Field `MESSAGE`: the event in one line, with its kind, the start of the statement, the database and user, and the tables and indexes the plan reads with its estimated cost or share of calls; a `changed` event names the previous plan first. For example `Estimated generic plan changed: SELECT o.id FROM orders o WHERE o.customer_id = $1 (shop · app): Index Scan using orders_customer_id_idx on app.orders (estimated cost 234.00) → Parallel Seq Scan on app.orders (estimated cost 5827.00)`. |
+| Event | string |  |  | Field `PGPLAN_EVENT`: `changed` when the statement's plan differs from its plan in the last capture from the same source that found one: the estimated generic plan, or the recorded plan with the most calls. Other events, including daily confirmations, are `observed`. |
+| Job | string |  |  | Field `PGPLAN_JOB`: the postgres job that captured the plan. |
+| Database | string |  |  | Field `PGPLAN_DATABASE`: the statement's database. |
+| User | string |  |  | Field `PGPLAN_USER`: the role the statistics record for the statement. |
+| Query ID | integer |  |  | Field `PGPLAN_QUERYID`: the statement's query ID, as in `pg_stat_statements` and the statement charts. |
+| Plan Source | string |  |  | Field `PGPLAN_SOURCE`: `generic` for the estimated generic plan, `pg_stat_monitor` or `aurora` for a plan the server recorded. |
+| Plan Fingerprint | string |  |  | Field `PGPLAN_FINGERPRINT`: the plan's fingerprint, 16 hexadecimal digits. |
+| Previous Plan Fingerprint | string |  |  | Field `PGPLAN_PREVIOUS_FINGERPRINT`: for a `changed` event, the fingerprint of the plan in use before. |
+| Server Plan ID | string |  |  | Field `PGPLAN_ENGINE_PLAN_ID`: for a recorded plan, the server's plan ID of the plan in the Plan column, one of the plans with this fingerprint. |
+| Calls | integer | calls |  | Field `PGPLAN_CALLS`: for a recorded plan, the executions the server still counts for the plans with this fingerprint. |
+| Share of Calls (%) | float | % |  | Field `PGPLAN_CALLS_PERCENT`: for a recorded plan, its share of the statement's calls among the plans in use: in `pg_stat_monitor`'s retained buckets, or on Aurora PostgreSQL since the previous capture. |
+| Total Time (ms) | float | milliseconds |  | Field `PGPLAN_TOTAL_TIME_MS`: for a recorded plan, the execution time the server still counts for the plans with this fingerprint. |
+| Mean Time (ms) | float | milliseconds |  | Field `PGPLAN_MEAN_TIME_MS`: for a recorded plan that has calls, Total Time divided by Calls. |
+| Plan Truncated | string |  |  | Field `PGPLAN_PLAN_TRUNCATED`: `true` when the plan text misses its end, because `pg_stat_monitor` keeps at most 1023 bytes of a plan, and an event keeps at most 64 KiB. |
+| Plan | string |  |  | Field `PGPLAN_PLAN`: the plan as text, a generic plan with each node's estimates, conditions and details, as psql prints it without the output lists; a recorded plan as the server recorded it. |
+| Statement | string |  |  | Field `PGPLAN_STATEMENT`: the statement text, up to 16 KiB. |
+| Previous Plan | string |  |  | Field `PGPLAN_PREVIOUS_PLAN`: for a `changed` event, the text of the plan in use before, cut like the Plan column. |
+| Statement ID | string |  |  | Field `PGPLAN_STATEMENT_ID`: the statement's choice in Query Plan's statement selector, which the row's Query Plan action opens. Events written by earlier Agent versions have none. |
 
 
 
