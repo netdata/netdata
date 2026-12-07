@@ -8,6 +8,8 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"syscall"
+	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
@@ -139,7 +141,12 @@ func (c *Collector) Collect(ctx context.Context) error {
 		return err
 	}
 	if err := c.writer.Publish(snapshot.Flows); err != nil {
-		return err
+		// A busy viewer or a full shared-memory mount can delay only the live
+		// rows. Ownership and other unexpected errors still fail collection.
+		if !errors.Is(err, syscall.ETIMEDOUT) && !errors.Is(err, syscall.ENOSPC) && !errors.Is(err, syscall.EDQUOT) {
+			return err
+		}
+		c.Limit("dns-live-publish", 1, time.Minute).Warningf("publish live DNS rows: %v", err)
 	}
 	c.metrics.observe(snapshot.Stats)
 	return nil

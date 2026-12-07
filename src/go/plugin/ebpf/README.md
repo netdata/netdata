@@ -564,7 +564,9 @@ Three charts help explain gaps in these observations:
 Each rate uses capture-lifetime counters, independent of how often the live table
 is read and how many rows it can hold. The live table shows the domain, query
 type, transport, IP family, server address, latency and result. An idle job
-publishes an empty table and zero chart rates.
+publishes an empty table and zero chart rates. Once the job owns the live feed,
+a busy viewer or an exhausted shared-memory volume can delay the next live
+snapshot. The node charts continue to use valid capture measurements.
 
 The job reads packets continuously. Its `update_every` setting controls how
 often it publishes the most recent 20 seconds of completed queries. The default is

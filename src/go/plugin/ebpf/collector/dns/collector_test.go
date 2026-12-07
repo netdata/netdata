@@ -148,8 +148,32 @@ func testManagedDNSPublication(t *testing.T) {
 	assertDNSDeltas(t, c, native.Stats{})
 
 	out.Reset()
-	reader.snapshotErr = errors.New("packet statistics unavailable")
+	// A stalled live viewer cannot prevent publishing valid node measurements.
+	writer.err = syscall.ETIMEDOUT
+	reader.sample.Stats.Questions++
 	job.Tick(40)
+	synctest.Wait()
+	require.Empty(t, writer.snapshots)
+	require.Contains(t, out.String(), "SET 'observed' = 31")
+	require.NotContains(t, out.String(), "SET 'failed' = 1")
+
+	out.Reset()
+	writer.err = syscall.ENOSPC
+	job.Tick(50)
+	synctest.Wait()
+	require.Empty(t, writer.snapshots)
+	require.Contains(t, out.String(), "SET 'observed' = 31")
+
+	out.Reset()
+	writer.err = nil
+	job.Tick(60)
+	require.Equal(t, reader.sample.Flows, ebpftest.Receive(t, writer.snapshots))
+	synctest.Wait()
+	require.Contains(t, out.String(), "SET 'observed' = 31")
+
+	out.Reset()
+	reader.snapshotErr = errors.New("packet statistics unavailable")
+	job.Tick(70)
 	synctest.Wait()
 	require.Empty(t, writer.snapshots)
 	require.NotContains(t, out.String(), "BEGIN 'dns.dns_")
