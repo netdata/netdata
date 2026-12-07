@@ -41,24 +41,10 @@ const (
 // signal: only the buffer and arena objects stamp it per event, while the CO-RE
 // base and legacy objects write it once at map-entry creation (or never).
 //
-// Two properties are load-bearing:
-//
-//   - Store-wide, not per-PID.  apps.plugin keeps a watermark per PID and would
-//     not care, but the cgroups consumers keep ONE watermark per cgroup and
-//     compare every member PID against it.  With per-PID counters a long-lived
-//     PID's high value would sit above a freshly added PID's low value forever,
-//     so the new PID's activity would never be counted.
-//
-//   - Boot-relative, not a plain counter.  cgroups.plugin is compiled into the
-//     daemon and its watermark only ever moves forward, deliberately, so a PID
-//     leaving a cgroup cannot replay rows.  A counter restarting at 1 after an
-//     ebpf-go.plugin restart would sit below the watermark the daemon still
-//     holds and freeze the charts for as long as the previous instance ran.
-//     bootNanos() keeps rising across plugin restarts and resets only on reboot,
-//     which restarts the daemon too.  See bootNanos.
-//
-// Each publishing module owns its own instance: they collect on independent
-// intervals, and their consumers keep separate watermarks.
+// Each module stamps its active PIDs from a store-wide sequence. This keeps
+// tokens comparable across PIDs for older cgroup readers using a group-wide
+// watermark. Boot-relative tokens stay ordered across producer restarts while
+// a reader is still running. Modules publish at independent intervals.
 type ebpfFreshnessToken struct {
 	last uint64
 }
