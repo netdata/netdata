@@ -1626,6 +1626,7 @@ fn instant_absence_publishes_without_a_tick_major_range() {
     let control = Control::default();
     let engine = Engine::default();
     for expression in [
+        "absent(nonexistent)",
         "absent(rate(nonexistent[2s]))",
         "absent_over_time(nonexistent[1s])",
     ] {
