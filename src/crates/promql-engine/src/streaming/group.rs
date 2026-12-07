@@ -870,6 +870,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
 pub(super) struct ComputedAggregateState {
     pub(super) descriptors: AccountedVec<GroupDescriptor>,
     membership: AccountedVec<Membership<'static>>,
+    positions: crate::position_index::PositionIndex,
     collisions: super::graph::CollisionState,
     pub(super) output: Option<super::graph::TickVector>,
     root: NodeId,
@@ -882,7 +883,8 @@ impl ComputedAggregateState {
         Self {
             descriptors: AccountedVec::new(account, MemoryKind::Workspace),
             membership: AccountedVec::new(account, MemoryKind::Workspace),
-            collisions: super::graph::CollisionState::empty(account),
+            positions: crate::position_index::PositionIndex::new(account),
+            collisions: super::graph::CollisionState::empty_appendable(account),
             output: None,
             root,
             fixed,
@@ -899,21 +901,30 @@ impl ComputedAggregateState {
         children: &[GroupDescriptor],
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
-        let (descriptors, membership) = run
-            .plan
-            .prepare_computed_group_members(self.root, children, run)?;
-        self.collisions = super::graph::CollisionState::new(
-            descriptors.len(),
+        for child in children {
+            Plan::append_computed_group_member(
+                self.root,
+                child,
+                &mut self.descriptors,
+                &mut self.membership,
+                &mut self.positions,
+                run,
+            )?;
+        }
+        self.collisions.append(
+            self.descriptors.len(),
             |ordinal| {
-                crate::label_hash::full(&descriptors[ordinal].labels, run.control, run.account)
+                crate::label_hash::full(&self.descriptors[ordinal].labels, run.control, run.account)
                     .map_err(Into::into)
             },
-            |left, right| Ok(descriptors[left].labels.same(&descriptors[right].labels)),
+            |left, right| {
+                Ok(self.descriptors[left]
+                    .labels
+                    .same(&self.descriptors[right].labels))
+            },
             run.control,
             run.account,
         )?;
-        self.descriptors = descriptors;
-        self.membership = membership;
         self.fixed_complete = false;
         Ok(())
     }
@@ -1256,6 +1267,72 @@ impl Plan {
         }
     }
 
+    fn append_computed_group_member(
+        root: NodeId,
+        child: &GroupDescriptor,
+        descriptors: &mut AccountedVec<GroupDescriptor>,
+        membership: &mut AccountedVec<Membership<'static>>,
+        positions: &mut crate::position_index::PositionIndex,
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
+        let Expr::Aggregate {
+            grouping, without, ..
+        } = &run.compiled.expression.arena[root].expression
+        else {
+            unreachable!("computed aggregate")
+        };
+        run.control.check()?;
+        let hash = crate::evaluator_roster::group_hash(
+            &child.labels,
+            grouping.as_deref(),
+            *without,
+            run.control,
+            run.account,
+        )?;
+        let mut labels = crate::evaluator_roster::copy_group_key(
+            &child.labels,
+            grouping.as_deref(),
+            *without,
+            run.control,
+            run.account,
+        )?;
+        labels.reset_checked(run.account, run.control)?;
+        let group = positions.find(
+            hash,
+            |position| Ok(descriptors[position].labels.same(&labels)),
+            run.control,
+            run.account,
+        )?;
+        let group = if let Some(group) = group {
+            group
+        } else {
+            let group = descriptors.len();
+            descriptors.push(GroupDescriptor {
+                hash,
+                labels,
+                whole_drop_name: None,
+            });
+            positions.insert_new(
+                hash,
+                group,
+                |position| Ok(descriptors[position].hash),
+                run.control,
+                run.account,
+            )?;
+            group
+        };
+        let name = child
+            .labels
+            .get_checked(b"__name__", run.account, run.control)?;
+        let mut owned = AccountedVec::new(run.account, MemoryKind::Workspace);
+        crate::result::append_bytes_checked(&mut owned, name, run.account, run.control)?;
+        membership.push(Membership {
+            group,
+            name: MetricName::Owned(owned),
+        });
+        Ok(())
+    }
+
     pub(super) fn prepare_computed_group_members(
         &self,
         root: NodeId,
@@ -1268,67 +1345,20 @@ impl Plan {
         ),
         ExecutionError,
     > {
-        let Expr::Aggregate {
-            grouping, without, ..
-        } = &run.compiled.expression.arena[root].expression
-        else {
-            unreachable!("computed aggregate")
-        };
         let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
         let mut descriptors =
             AccountedVec::<GroupDescriptor>::new(run.account, MemoryKind::Workspace);
         let mut membership = AccountedVec::with_capacity_in(children.len(), Some(&workspace));
         let mut positions = crate::position_index::PositionIndex::new(run.account);
         for child in children {
-            run.control.check()?;
-            let hash = crate::evaluator_roster::group_hash(
-                &child.labels,
-                grouping.as_deref(),
-                *without,
-                run.control,
-                run.account,
+            Self::append_computed_group_member(
+                root,
+                child,
+                &mut descriptors,
+                &mut membership,
+                &mut positions,
+                run,
             )?;
-            let mut labels = crate::evaluator_roster::copy_group_key(
-                &child.labels,
-                grouping.as_deref(),
-                *without,
-                run.control,
-                run.account,
-            )?;
-            labels.reset_checked(run.account, run.control)?;
-            let group = positions.find(
-                hash,
-                |position| Ok(descriptors[position].labels.same(&labels)),
-                run.control,
-                run.account,
-            )?;
-            let group = if let Some(group) = group {
-                group
-            } else {
-                let group = descriptors.len();
-                descriptors.push(GroupDescriptor {
-                    hash,
-                    labels,
-                    whole_drop_name: None,
-                });
-                positions.insert_new(
-                    hash,
-                    group,
-                    |position| Ok(descriptors[position].hash),
-                    run.control,
-                    run.account,
-                )?;
-                group
-            };
-            let name = child
-                .labels
-                .get_checked(b"__name__", run.account, run.control)?;
-            let mut owned = AccountedVec::new(run.account, MemoryKind::Workspace);
-            crate::result::append_bytes_checked(&mut owned, name, run.account, run.control)?;
-            membership.push(Membership {
-                group,
-                name: MetricName::Owned(owned),
-            });
         }
         Ok((descriptors, membership))
     }

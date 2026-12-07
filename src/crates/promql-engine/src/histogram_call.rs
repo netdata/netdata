@@ -178,11 +178,23 @@ pub(crate) struct Binding {
     occurrence: usize,
     labels: OwnedLabels,
 }
+struct NativePending {
+    key: AccountedVec<u8>,
+    hash: u64,
+    rows: AccountedVec<usize>,
+    resolved: Option<usize>,
+}
+
 pub(crate) struct Plan {
     rows: AccountedVec<Descriptor>,
     metadata: AccountedVec<Row>,
     groups: AccountedVec<Group>,
     bindings: AccountedVec<Binding>,
+    keys: AccountedVec<AccountedVec<u8>>,
+    key_index: PositionIndex,
+    native_pending: AccountedVec<NativePending>,
+    native_pending_index: PositionIndex,
+    previous: Option<usize>,
     ordered_streaming: bool,
     classic_inputs: bool,
 }
@@ -219,20 +231,116 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, EvaluationError> {
-        let classic_inputs = !rows.is_empty();
         let mut result = Self {
-            rows,
+            rows: AccountedVec::new(account, MemoryKind::Workspace),
             metadata: AccountedVec::new(account, MemoryKind::Workspace),
             groups: AccountedVec::new(account, MemoryKind::Workspace),
             bindings: AccountedVec::new(account, MemoryKind::Workspace),
+            keys: AccountedVec::new(account, MemoryKind::Workspace),
+            key_index: PositionIndex::new(account),
+            native_pending: AccountedVec::new(account, MemoryKind::Workspace),
+            native_pending_index: PositionIndex::new(account),
+            previous: None,
             ordered_streaming: false,
-            classic_inputs,
+            classic_inputs: false,
         };
+        if rows.is_empty() {
+            control.check()?;
+        } else {
+            result.classic_inputs = true;
+            result.append_rows(rows, control, account)?;
+        }
+        Ok(result)
+    }
+
+    fn resolve_native(
+        &mut self,
+        group: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        if self.native_pending.is_empty() {
+            return Ok(());
+        }
+        let hash = label_hash::bytes(&self.keys[group], control, account)?;
+        let pending = self.native_pending_index.find(
+            hash,
+            |position| {
+                binary_labels::equal(
+                    &self.keys[group],
+                    &self.native_pending[position].key,
+                    control,
+                    account,
+                )
+            },
+            control,
+            account,
+        )?;
+        if let Some(pending) = pending
+            && self.native_pending[pending].resolved.is_none()
+        {
+            for row in &self.native_pending[pending].rows {
+                control.check()?;
+                account.work(1);
+                self.metadata[*row].native_group = Some(group);
+            }
+            self.native_pending[pending].resolved = Some(group);
+        }
+        Ok(())
+    }
+
+    fn record_native(
+        &mut self,
+        position: usize,
+        key: AccountedVec<u8>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        let (group, _) = lookup_group(&self.keys, &self.key_index, &key, control, account)?;
+        control.check()?;
+        if let Some(group) = group {
+            self.metadata[position].native_group = Some(group);
+            return Ok(());
+        }
+        let hash = label_hash::bytes(&key, control, account)?;
+        let pending = self.native_pending_index.find(
+            hash,
+            |prior| binary_labels::equal(&key, &self.native_pending[prior].key, control, account),
+            control,
+            account,
+        )?;
+        if let Some(pending) = pending {
+            self.native_pending[pending].rows.push(position);
+        } else {
+            let mut rows = AccountedVec::new(account, MemoryKind::Workspace);
+            rows.push(position);
+            let position = self.native_pending.len();
+            self.native_pending.push(NativePending {
+                key,
+                hash,
+                rows,
+                resolved: None,
+            });
+            self.native_pending_index.insert_new(
+                hash,
+                position,
+                |prior| Ok(self.native_pending[prior].hash),
+                control,
+                account,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn append_rows(
+        &mut self,
+        rows: AccountedVec<Descriptor>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
         let context = AllocationContext::new(account, MemoryKind::Workspace);
-        let mut keys = AccountedVec::<AccountedVec<u8>>::new(account, MemoryKind::Workspace);
-        let mut key_index = PositionIndex::new(account);
-        let mut previous = None;
-        for row in &*result.rows {
+        let start = self.rows.len();
+        for row in rows {
             control.check()?;
             account.work(1);
             let mut bound = None;
@@ -248,7 +356,8 @@ impl Plan {
                     bound = Some(parsed.value);
                     let mut key = AccountedVec::new(account, MemoryKind::Workspace);
                     binary_labels::append_without(&mut key, &row.labels, b"le", control, account)?;
-                    let (found, hash) = lookup_group(&keys, &key_index, &key, control, account)?;
+                    let (found, hash) =
+                        lookup_group(&self.keys, &self.key_index, &key, control, account)?;
                     group = found;
                     control.check()?;
                     if group.is_none() {
@@ -257,56 +366,58 @@ impl Plan {
                                 .copy_checked(account, MemoryKind::Workspace, control)?;
                         labels.reset_checked(account, control)?;
                         labels.set(b"le", b"", account, MemoryKind::Workspace, control)?;
-                        let position = result.groups.len();
+                        let position = self.groups.len();
                         group = Some(position);
-                        result.groups.push(Group { labels });
-                        keys.push(key);
-                        if keys.len() >= 3 {
-                            let first = if keys.len() == 3 { 0 } else { position };
-                            for inserted in first..keys.len() {
-                                let hash = if keys.len() == 3 {
-                                    label_hash::bytes(&keys[inserted], control, account)?
+                        self.groups.push(Group { labels });
+                        self.keys.push(key);
+                        if self.keys.len() >= 3 {
+                            let first = if self.keys.len() == 3 { 0 } else { position };
+                            for inserted in first..self.keys.len() {
+                                let hash = if self.keys.len() == 3 {
+                                    label_hash::bytes(&self.keys[inserted], control, account)?
                                 } else {
                                     hash
                                 };
-                                key_index.insert_new(
+                                self.key_index.insert_new(
                                     hash,
                                     inserted,
-                                    |prior| label_hash::bytes(&keys[prior], control, account),
+                                    |prior| label_hash::bytes(&self.keys[prior], control, account),
                                     control,
                                     account,
                                 )?;
                                 control.check()?;
                             }
                         }
+                        self.resolve_native(position, control, account)?;
                     }
                 }
             }
-            result.classic_inputs &= row.kinds == 1
+            self.classic_inputs &= row.kinds == 1
                 && !row.heads.multiple()
-                && previous.is_none_or(|ordinal| ordinal < row.ordinal)
+                && self.previous.is_none_or(|ordinal| ordinal < row.ordinal)
                 && bound.is_some()
                 && group.is_some();
-            previous = Some(row.ordinal);
-            result.metadata.push(Row {
+            self.previous = Some(row.ordinal);
+            self.metadata.push(Row {
                 bound,
                 group,
                 native_group: None,
             });
+            self.rows.push(row);
         }
-        for (position, row) in result.rows.iter().enumerate() {
+        for position in start..self.rows.len() {
+            let row = &self.rows[position];
             if row.kinds & 2 == 0 {
                 continue;
             }
             let mut key = AccountedVec::new(account, MemoryKind::Workspace);
             binary_labels::append(&mut key, &row.labels, None, control, account)?;
-            let (group, _) = lookup_group(&keys, &key_index, &key, control, account)?;
-            control.check()?;
-            result.metadata[position].native_group = group;
+            self.record_native(position, key, control, account)?;
         }
         control.check()?;
-        Ok(result)
+        Ok(())
     }
+
     pub(crate) fn finish(&mut self, cache: Cache) {
         self.bindings = cache.bindings;
     }

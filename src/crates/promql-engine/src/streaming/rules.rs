@@ -23,6 +23,10 @@ pub(super) struct Spec {
 }
 
 impl Spec {
+    pub(super) fn dynamic(&self) -> bool {
+        matches!(self.operator, Operator::CountValues)
+    }
+
     pub(super) fn prepare(
         root: NodeId,
         query: &CompiledQuery,
@@ -190,20 +194,21 @@ impl State {
         expression: &ParsedExpression,
         node: NodeId,
     ) -> Result<(), ExecutionError> {
-        self.positions.resize(rows.len(), usize::MAX);
+        self.positions
+            .resize(self.positions.len() + rows.len(), usize::MAX);
         match &mut self.kind {
             Kind::Selection(plan) => {
-                plan.prepare_current_rows(rows, expression, node, control, account)?;
+                plan.append_current_rows(rows, expression, node, control, account)?;
             }
             Kind::Quantile { plan, descriptors } => {
-                let mut rebound = plan.prepare_rows(rows, expression, node, control, account)?;
-                for descriptor in &mut *rebound {
+                let first = descriptors.len();
+                plan.append_current_rows(rows, expression, node, descriptors, control, account)?;
+                // Existing descriptors are already normalized; new groups still use raw keys.
+                for descriptor in &mut descriptors[first..] {
                     descriptor.labels.reset_checked(account, control)?;
                 }
-                *descriptors = rebound;
             }
             Kind::CountValues { inputs, .. } => {
-                inputs.clear();
                 for row in rows {
                     inputs.push(row.labels);
                 }

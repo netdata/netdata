@@ -23,6 +23,7 @@ pub(crate) struct Plan {
     pub(crate) parameters: Parameters,
     inputs: AccountedVec<Descriptor>,
     bindings: AccountedVec<usize>,
+    index: PositionIndex,
     cache: RefCell<Option<Strong<Snapshot>>>,
 }
 impl Plan {
@@ -31,6 +32,7 @@ impl Plan {
             parameters,
             inputs: AccountedVec::new(account, MemoryKind::Workspace),
             bindings: AccountedVec::new(account, MemoryKind::Workspace),
+            index: PositionIndex::new(account),
             cache: RefCell::new(None),
         }
     }
@@ -39,24 +41,22 @@ impl Plan {
         self.inputs.get(ordinal).map(|row| &row.labels)
     }
 
-    pub(crate) fn prepare_rows(
+    fn append_rows(
         &mut self,
         rows: AccountedVec<Descriptor>,
         expression: &ParsedExpression,
         node: NodeId,
+        groups: &mut AccountedVec<GroupDescriptor>,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<AccountedVec<GroupDescriptor>, EvaluationError> {
+    ) -> Result<(), EvaluationError> {
         let Expr::Aggregate {
             grouping, without, ..
         } = &expression.arena[node].expression
         else {
             unreachable!("typed quantile aggregate")
         };
-        let mut groups = AccountedVec::<GroupDescriptor>::new(account, MemoryKind::Workspace);
-        let mut index = PositionIndex::new(account);
-        let mut bindings = AccountedVec::new(account, MemoryKind::Workspace);
-        for row in &*rows {
+        for row in rows {
             control.check()?;
             account.work(1);
             // The empty index cannot contain a hit, so its first key must be retained.
@@ -72,7 +72,7 @@ impl Plan {
                 PreparedGroupKey::new(&row.labels, grouping.as_deref(), *without, control, account)
             }?;
             let hash = key.hash();
-            let position = if let Some(position) = index.find(
+            let position = if let Some(position) = self.index.find(
                 hash,
                 |position| Ok(groups[position].hash == hash),
                 control,
@@ -86,7 +86,7 @@ impl Plan {
                     labels: key.into_owned(control, account)?,
                     whole_drop_name: None,
                 });
-                index.insert_new(
+                self.index.insert_new(
                     hash,
                     position,
                     |prior| Ok(groups[prior].hash),
@@ -95,11 +95,39 @@ impl Plan {
                 )?;
                 position
             };
-            bindings.push(position);
+            self.inputs.push(row);
+            self.bindings.push(position);
         }
-        self.inputs = rows;
-        self.bindings = bindings;
+        Ok(())
+    }
+
+    pub(crate) fn prepare_rows(
+        &mut self,
+        rows: AccountedVec<Descriptor>,
+        expression: &ParsedExpression,
+        node: NodeId,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<AccountedVec<GroupDescriptor>, EvaluationError> {
+        self.inputs.clear();
+        self.bindings.clear();
+        self.index = PositionIndex::new(account);
+        let mut groups = AccountedVec::<GroupDescriptor>::new(account, MemoryKind::Workspace);
+        self.append_rows(rows, expression, node, &mut groups, control, account)?;
         Ok(groups)
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn append_current_rows(
+        &mut self,
+        rows: AccountedVec<Descriptor>,
+        expression: &ParsedExpression,
+        node: NodeId,
+        groups: &mut AccountedVec<GroupDescriptor>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        self.append_rows(rows, expression, node, groups, control, account)
     }
 }
 

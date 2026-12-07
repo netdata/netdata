@@ -214,6 +214,8 @@ pub(crate) struct Plan {
     inputs: AccountedVec<Descriptor>,
     bindings: AccountedVec<Binding>,
     groups: usize,
+    hashes: AccountedVec<u64>,
+    index: PositionIndex,
     projected_rows: Option<usize>,
     emit_certified: bool,
     cache: RefCell<Option<Strong<Snapshot>>>,
@@ -231,6 +233,8 @@ impl Plan {
             inputs: AccountedVec::new(account, MemoryKind::Workspace),
             bindings: AccountedVec::new(account, MemoryKind::Workspace),
             groups: 0,
+            hashes: AccountedVec::new(account, MemoryKind::Workspace),
+            index: PositionIndex::new(account),
             projected_rows: None,
             emit_certified: false,
             cache: RefCell::new(None),
@@ -269,12 +273,11 @@ impl Plan {
         self.prepare_rows_with_validation(rows, expression, node, false, control, account)
     }
 
-    fn prepare_rows_with_validation(
+    fn append_rows(
         &mut self,
         rows: AccountedVec<Descriptor>,
         expression: &ParsedExpression,
         node: NodeId,
-        validate: bool,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
@@ -284,31 +287,53 @@ impl Plan {
         else {
             unreachable!("typed selection aggregate")
         };
-        let mut hashes = AccountedVec::<u64>::new(account, MemoryKind::Workspace);
-        let mut index = PositionIndex::new(account);
-        let mut bindings = AccountedVec::new(account, MemoryKind::Workspace);
-        for row in &*rows {
+        for row in rows {
             control.check()?;
             account.work(1);
             let hash = group_hash(&row.labels, grouping.as_deref(), *without, control, account)?;
-            let group = if let Some(group) = index.find(
+            let group = if let Some(group) = self.index.find(
                 hash,
-                |position| Ok(hashes[position] == hash),
+                |position| Ok(self.hashes[position] == hash),
                 control,
                 account,
             )? {
                 group
             } else {
-                let position = hashes.len();
-                hashes.push(hash);
-                index.insert_new(hash, position, |prior| Ok(hashes[prior]), control, account)?;
+                let position = self.hashes.len();
+                self.hashes.push(hash);
+                self.index.insert_new(
+                    hash,
+                    position,
+                    |prior| Ok(self.hashes[prior]),
+                    control,
+                    account,
+                )?;
                 position
             };
-            bindings.push(Binding {
+            self.inputs.push(row);
+            self.bindings.push(Binding {
                 group,
                 canonical: None,
             });
         }
+        self.groups = self.hashes.len();
+        Ok(())
+    }
+
+    fn prepare_rows_with_validation(
+        &mut self,
+        rows: AccountedVec<Descriptor>,
+        expression: &ParsedExpression,
+        node: NodeId,
+        validate: bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        self.inputs.clear();
+        self.bindings.clear();
+        self.hashes.clear();
+        self.index = PositionIndex::new(account);
+        self.append_rows(rows, expression, node, control, account)?;
         // Frozen supplies the complete parameter summary here. Current-tick callers validate
         // after the body has completed, preserving the source's late-body error priority.
         self.productive = if validate {
@@ -316,11 +341,21 @@ impl Plan {
         } else {
             true
         };
-        self.inputs = rows;
-        self.bindings = bindings;
-        self.groups = hashes.len();
         Ok(())
     }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn append_current_rows(
+        &mut self,
+        rows: AccountedVec<Descriptor>,
+        expression: &ParsedExpression,
+        node: NodeId,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        self.append_rows(rows, expression, node, control, account)
+    }
+
     pub(crate) fn add_annotations(
         &self,
         annotations: &mut AnnotationBuilder,

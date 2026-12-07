@@ -123,6 +123,7 @@ struct Node<'q> {
     label_operation: Option<AccountedBox<crate::label_functions::LabelOperation<'q>>>,
     histogram: Option<HistogramSpec<'q>>,
     rule: Option<rules::Spec>,
+    dynamic: bool,
 }
 
 pub(super) enum MapOperator {
@@ -259,23 +260,67 @@ where
     }
 }
 
+struct CollisionGrowth {
+    hashes: AccountedVec<u64>,
+    positions: crate::position_index::PositionIndex,
+}
+
 pub(super) struct CollisionState {
     by_ordinal: AccountedVec<usize>,
     stamps: AccountedVec<u64>,
     generation: u64,
+    growth: Option<AccountedBox<CollisionGrowth>>,
 }
 
 impl CollisionState {
     pub(super) fn empty(account: &QueryAccounting) -> Self {
+        Self::empty_with_growth(account, false)
+    }
+
+    pub(super) fn empty_appendable(account: &QueryAccounting) -> Self {
+        Self::empty_with_growth(account, true)
+    }
+
+    fn empty_with_growth(account: &QueryAccounting, appendable: bool) -> Self {
         Self {
             by_ordinal: AccountedVec::new(account, MemoryKind::Workspace),
             stamps: AccountedVec::new(account, MemoryKind::Workspace),
             generation: 0,
+            growth: appendable.then(|| {
+                AccountedBox::new(
+                    CollisionGrowth {
+                        hashes: AccountedVec::new(account, MemoryKind::Workspace),
+                        positions: crate::position_index::PositionIndex::new(account),
+                    },
+                    &AllocationContext::new(account, MemoryKind::Workspace),
+                )
+            }),
         }
     }
 
     pub(super) fn new(
         count: usize,
+        hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
+        same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        Self::new_with_growth(count, false, hash, same, control, account)
+    }
+
+    pub(super) fn new_appendable(
+        count: usize,
+        hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
+        same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        Self::new_with_growth(count, true, hash, same, control, account)
+    }
+
+    fn new_with_growth(
+        count: usize,
+        appendable: bool,
         mut hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
         mut same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
         control: &Control,
@@ -324,7 +369,60 @@ impl CollisionState {
             by_ordinal,
             stamps,
             generation: 0,
+            growth: appendable.then(|| {
+                AccountedBox::new(
+                    CollisionGrowth { hashes, positions },
+                    &AllocationContext::new(account, MemoryKind::Workspace),
+                )
+            }),
         })
+    }
+
+    pub(super) fn append(
+        &mut self,
+        count: usize,
+        mut hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
+        mut same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        let start = self.by_ordinal.len();
+        if count < start {
+            return Err(ExecutionError::Internal);
+        }
+        if count == start {
+            return Ok(());
+        }
+        self.by_ordinal.resize(count, usize::MAX);
+        let growth = self.growth.as_deref_mut().expect("appendable collisions");
+        for ordinal in start..count {
+            let hash = hash(ordinal)?;
+            growth.hashes.push(hash);
+            if let Some(prior) =
+                growth
+                    .positions
+                    .find(hash, |prior| same(ordinal, prior), control, account)?
+            {
+                let class = if self.by_ordinal[prior] == usize::MAX {
+                    let class = self.stamps.len();
+                    self.stamps.push(0);
+                    self.by_ordinal[prior] = class;
+                    class
+                } else {
+                    self.by_ordinal[prior]
+                };
+                self.by_ordinal[ordinal] = class;
+            } else {
+                growth.positions.insert_new(
+                    hash,
+                    ordinal,
+                    |position| Ok(growth.hashes[position]),
+                    control,
+                    account,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn check(
@@ -618,8 +716,13 @@ impl HistogramState {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        self.positions.resize(rows.len(), usize::MAX);
-        self.plan = Some(crate::histogram_call::Plan::new(rows, control, account)?);
+        self.positions
+            .resize(self.positions.len() + rows.len(), usize::MAX);
+        if let Some(plan) = &mut self.plan {
+            plan.append_rows(rows, control, account)?;
+        } else {
+            self.plan = Some(crate::histogram_call::Plan::new(rows, control, account)?);
+        }
         self.fixed_complete = false;
         Ok(())
     }
@@ -858,6 +961,7 @@ impl<'q> Graph<'q> {
             label_operation: None,
             histogram: None,
             rule: None,
+            dynamic: false,
         });
         let mut parent = 0;
         for (aggregate, rule) in aggregates.into_iter().rev() {
@@ -877,6 +981,7 @@ impl<'q> Graph<'q> {
                     label_operation: None,
                     histogram: None,
                     rule: None,
+                    dynamic: false,
                 });
                 children.push(nodes.len() - 1);
             }
@@ -895,6 +1000,7 @@ impl<'q> Graph<'q> {
                 label_operation: None,
                 histogram: None,
                 rule,
+                dynamic: false,
             });
             parent = nodes.len() - 1;
         }
@@ -963,6 +1069,7 @@ impl<'q> Graph<'q> {
                     label_operation: None,
                     histogram: None,
                     rule: None,
+                    dynamic: false,
                 });
                 parameter_nodes.push(nodes.len() - 1);
             }
@@ -989,6 +1096,7 @@ impl<'q> Graph<'q> {
                         label_operation: None,
                         histogram: None,
                         rule: None,
+                        dynamic: false,
                     });
                     parameter_nodes.push(nodes.len() - 1);
                 }
@@ -1031,6 +1139,7 @@ impl<'q> Graph<'q> {
                 label_operation,
                 histogram,
                 rule: None,
+                dynamic: false,
             });
             parent = nodes.len() - 1;
         }
@@ -1045,8 +1154,28 @@ impl<'q> Graph<'q> {
                 label_operation: None,
                 histogram: None,
                 rule: None,
+                dynamic: false,
             });
             parent = nodes.len() - 1;
+        }
+        for index in 0..nodes.len() {
+            let child_dynamic = nodes[index]
+                .children
+                .first()
+                .is_some_and(|child| nodes[*child].dynamic);
+            nodes[index].dynamic = match &nodes[index].operation {
+                Operation::Rule => {
+                    nodes[index].rule.as_ref().is_some_and(rules::Spec::dynamic) || child_dynamic
+                }
+                Operation::Map(MapOperator::HistogramCall(_)) => true,
+                Operation::Aggregate | Operation::Map(_) => child_dynamic,
+                Operation::Selector(_)
+                | Operation::Window(_)
+                | Operation::Absence
+                | Operation::Scalar(_)
+                | Operation::ToScalar
+                | Operation::ToVector => false,
+            };
         }
         if delayed && nodes[parent].projection == LabelProjection::DropName {
             nodes[parent].projection = LabelProjection::DropReserved;
@@ -1351,6 +1480,7 @@ impl<'q> Graph<'q> {
         states: &mut [RuntimeState<'_, '_, '_, Q>],
         roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
         input: usize,
+        start: usize,
         drop_name: bool,
         control: &Control,
         account: &QueryAccounting,
@@ -1360,8 +1490,8 @@ impl<'q> Graph<'q> {
     {
         let count = Self::cardinality(nodes, states, input);
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-        let mut rows = AccountedVec::with_capacity_in(count, Some(&workspace));
-        for ordinal in 0..count {
+        let mut rows = AccountedVec::with_capacity_in(count - start, Some(&workspace));
+        for ordinal in start..count {
             let labels = Self::labels(nodes, states, roster, input, ordinal, control, account)?;
             let owned =
                 OwnedLabels::copy_from_checked(&labels, account, MemoryKind::Workspace, control)?;
@@ -1419,9 +1549,12 @@ impl<'q> Graph<'q> {
         }
         let count = Self::cardinality(nodes, inputs, input);
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-        let mut labels = match state.labels.take() {
-            Some(MapLabels::Owned { labels, .. }) => labels,
-            _ => AccountedVec::with_capacity_in(count, Some(&workspace)),
+        let (mut labels, previous_collisions) = match state.labels.take() {
+            Some(MapLabels::Owned { labels, collisions }) => (labels, Some(collisions)),
+            _ => (
+                AccountedVec::with_capacity_in(count, Some(&workspace)),
+                None,
+            ),
         };
         let start = labels.len();
         for ordinal in start..count {
@@ -1460,15 +1593,19 @@ impl<'q> Graph<'q> {
         if start != count {
             state.fixed_complete = false;
         }
-        let collisions = CollisionState::new(
-            labels.len(),
-            |ordinal| {
-                crate::label_hash::full(&labels[ordinal], control, account).map_err(Into::into)
-            },
-            |left, right| Ok(labels[left].same(&labels[right])),
-            control,
-            account,
-        )?;
+        let hash = |ordinal| {
+            crate::label_hash::full(&labels[ordinal], control, account).map_err(Into::into)
+        };
+        let same =
+            |left: usize, right: usize| Ok::<_, Interrupted>(labels[left].same(&labels[right]));
+        let collisions = if let Some(mut collisions) = previous_collisions {
+            collisions.append(labels.len(), hash, same, control, account)?;
+            collisions
+        } else if nodes[input].dynamic {
+            CollisionState::new_appendable(labels.len(), hash, same, control, account)?
+        } else {
+            CollisionState::new(labels.len(), hash, same, control, account)?
+        };
         state.labels = Some(MapLabels::Owned { labels, collisions });
         Ok(())
     }
@@ -1502,6 +1639,7 @@ impl<'q> Graph<'q> {
                     inputs,
                     roster,
                     input,
+                    0,
                     false,
                     control,
                     account,
@@ -1552,6 +1690,7 @@ impl<'q> Graph<'q> {
                     inputs,
                     roster,
                     input,
+                    *bound,
                     nodes[input].projection != LabelProjection::All,
                     run.control,
                     run.account,
@@ -1570,6 +1709,7 @@ impl<'q> Graph<'q> {
                     inputs,
                     roster,
                     input,
+                    *bound,
                     false,
                     run.control,
                     run.account,
@@ -1594,6 +1734,7 @@ impl<'q> Graph<'q> {
                     inputs,
                     roster,
                     input,
+                    *bound,
                     false,
                     run.control,
                     run.account,
@@ -1839,6 +1980,7 @@ impl<'q> Graph<'q> {
                                 &mut states,
                                 roster,
                                 node.children[0],
+                                0,
                                 self.nodes[node.children[0]].projection != LabelProjection::All,
                                 control,
                                 account,
