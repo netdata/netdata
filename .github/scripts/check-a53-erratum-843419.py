@@ -195,7 +195,9 @@ def scan_code(code, addr):
             hits.append(addr + off)
         elif end - off >= 16 and not is_branch(i3):
             i4, = struct.unpack_from('<I', code, off + 12)
-            if is_erratum_sequence(i1, i2, i4):
+            # Sequence 1 forbids the optional instruction from writing the first ADRP's destination.
+            overwrites_base = is_adrp(i3) and get_rt(i3) == get_rt(i1)
+            if not overwrites_base and is_erratum_sequence(i1, i2, i4):
                 hits.append(addr + off)
         off += 4 if ((addr + off) & 0xfff) == 0xff8 else 0xffc
     return hits
