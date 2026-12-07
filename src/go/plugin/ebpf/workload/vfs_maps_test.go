@@ -18,6 +18,7 @@ type vfsMapReader struct {
 	batch                         vfs.WitnessBatch
 	apps                          []vfs.AppCounter
 	cgroups                       []vfs.CgroupCounter
+	drainErr                      error
 	appErr, cgroupErr             error
 	terminalAppErr                error
 	deleteAppErr, deleteCgroupErr error
@@ -26,6 +27,9 @@ type vfsMapReader struct {
 }
 
 func (r *vfsMapReader) Drain() (vfs.WitnessBatch, error) {
+	if r.drainErr != nil {
+		return vfs.WitnessBatch{}, r.drainErr
+	}
 	batch := r.batch
 	r.batch.Witnesses = nil
 	return batch, nil
@@ -254,37 +258,57 @@ func TestVFSMapLateSubscriberKeepsFirstCompleteScan(t *testing.T) {
 }
 
 func TestVFSMapDiscardedScanReleasesOnlyCoveredTerminalRows(t *testing.T) {
-	r := &vfsMapReader{}
-	sub, publish := subscribeVFSMapFeed(t, r, t.Logf)
-	first, later := vfsWorker, vfsWorker
-	later.generation++
-	r.apps = []vfs.AppCounter{testVFSApp(first, 4, 14), testVFSApp(later, 6, 24)}
-	r.apps[0].TerminalNS, r.apps[1].TerminalNS = 15, 25
+	for _, failure := range []string{"witness loss", "failed drain"} {
+		t.Run(failure, func(t *testing.T) {
+			r := &vfsMapReader{}
+			sub, publish := subscribeVFSMapFeed(t, r, t.Logf)
+			first, later := vfsWorker, vfsWorker
+			later.generation++
+			r.apps = []vfs.AppCounter{testVFSApp(first, 4, 14), testVFSApp(later, 6, 24)}
+			r.apps[0].TerminalNS, r.apps[1].TerminalNS = 15, 25
 
-	for i, end := range []uint64{20, 30} {
-		r.batch.WitnessLoss++
-		publish(classification{role: "apps", end: end})
-		sub.update()
-		require.Empty(t, vfsScopeSample(t, sub))
-		require.Equal(t, []appImage{first, later}[:i+1], r.deletedApps)
+			for i, end := range []uint64{20, 30} {
+				if failure == "failed drain" {
+					r.drainErr = errors.New("temporary witness read failure")
+				} else {
+					r.batch.WitnessLoss++
+				}
+				publish(classification{role: "apps", end: end})
+				sub.update()
+				r.drainErr = nil
+				require.Empty(t, vfsScopeSample(t, sub))
+				require.Equal(t, []appImage{first, later}[:i+1], r.deletedApps)
+			}
+		})
 	}
 }
 
-func TestVFSMapFirstAppProofAfterCounterReadFailure(t *testing.T) {
-	r := &vfsMapReader{appErr: errors.New("temporary map read failure")}
-	sub := newVFSMapSubscription(r)
-	require.NoError(t, sub.runtime.setWitnessReader(t.Context(), vfsReaderID))
+func TestVFSMapFirstAppProofDoesNotRequireLiveCounterSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		available bool
+	}{
+		{"unavailable", false},
+		{"ahead of witnesses", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := &vfsMapReader{appErr: errors.New("temporary map read failure")}
+			sub := newVFSMapSubscription(r)
+			require.NoError(t, sub.runtime.setWitnessReader(t.Context(), vfsReaderID))
 
-	// A later snapshot of the live map can already be ahead of both proc reads.
-	r.appErr = nil
-	r.apps = []vfs.AppCounter{testVFSApp(vfsWorker, 12, 21)}
-	addVFSBracket(r, vfsWorker, 20, 8, 10, true)
-	applyVFSScan(t, sub, vfsWorker, "new", 20)
-	require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["new"])
+			if tc.available {
+				r.appErr = nil
+				r.apps = []vfs.AppCounter{testVFSApp(vfsWorker, 12, 21)}
+			}
+			addVFSBracket(r, vfsWorker, 20, 8, 10, true)
+			applyVFSScan(t, sub, vfsWorker, "new", 20)
+			require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["new"])
 
-	addVFSProof(r, vfsWorker, 30, 12, true)
-	applyVFSScan(t, sub, vfsWorker, "new", 30)
-	require.Equal(t, testVFSActivity(4), vfsScopeSample(t, sub)["new"])
+			addVFSProof(r, vfsWorker, 30, 12, true)
+			applyVFSScan(t, sub, vfsWorker, "new", 30)
+			require.Equal(t, testVFSActivity(4), vfsScopeSample(t, sub)["new"])
+		})
+	}
 }
 
 func TestVFSMapFirstAppProofExcludesEarlierActivity(t *testing.T) {
