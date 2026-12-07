@@ -552,6 +552,7 @@ int netdata_main(int argc, char **argv) {
 
                             // first: its drain joins every exited thread, so run it before other tests start threads
                             if (threads_unittest()) return 1;
+                            if (mallocz_out_of_memory_unittest()) return 1;
                             if (pluginsd_parser_unittest()) return 1;
                             if (websocket_compression_unittest()) return 1;
                             if (websocket_client_removal_unittest()) return 1;
