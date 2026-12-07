@@ -80,6 +80,9 @@ impl Plan {
                 let mut vector_row = Row::new(control, account);
                 loop {
                     vector_row.begin()?;
+                    let next = tick
+                        .checked_add(self.schedule.step_ms)
+                        .filter(|next| *next <= self.last);
                     let tick_result: Result<(), ExecutionError> = (|| {
                         for member in &mut *members {
                             let series = &roster[member.ordinal].value;
@@ -90,15 +93,25 @@ impl Plan {
                                 &mut member.decoder,
                                 &mut vector_row,
                             )?;
-                            let (result, units) = scan.evaluate_tick(
+                            let released = next.and_then(|next| {
+                                member
+                                    .reader
+                                    .scanned_to()
+                                    .map(|scanned| (next - self.schedule.width).min(scanned))
+                            });
+                            let (result, units, release_from) = scan.evaluate_tick(
                                 operator,
                                 &mut member.reader,
                                 tick,
+                                released,
                                 &mut vector_row,
                                 control,
                                 account,
                                 &mut run.work,
                             )?;
+                            if next.is_none() {
+                                member.reader.close(&mut vector_row)?;
+                            }
                             let time = tick - future_ms;
                             if matches!(self.root, SeriesRoot::AbsentOverTime(_)) {
                                 run.progress.add(units);
@@ -157,26 +170,14 @@ impl Plan {
                                     }
                                 }
                             }
-                            if let (Some(next), Some(scanned)) = (
-                                tick.checked_add(self.schedule.step_ms),
-                                member.reader.scanned_to(),
-                            ) {
-                                let released = (next - self.schedule.width).min(scanned);
-                                if member
+                            if let Some(released) = released
+                                && member
                                     .reader
                                     .keep_from()
                                     .is_some_and(|first| first <= released)
-                                {
-                                    let from = if matches!(
-                                        operator,
-                                        WindowOperator::Transitions { anchored: true, .. }
-                                    ) {
-                                        released
-                                    } else {
-                                        released.saturating_add(1)
-                                    };
-                                    member.reader.release(from, &mut vector_row)?;
-                                }
+                            {
+                                let from = release_from.unwrap_or(released.saturating_add(1));
+                                member.reader.release(from, &mut vector_row)?;
                             }
                         }
                         if let Some(absence) = missing.as_mut() {
@@ -197,10 +198,7 @@ impl Plan {
                     }
                     vector_row.end();
                     tick_result?;
-                    let Some(next) = tick
-                        .checked_add(self.schedule.step_ms)
-                        .filter(|next| *next <= self.last)
-                    else {
+                    let Some(next) = next.filter(|next| *next <= self.last) else {
                         break;
                     };
                     tick = next;

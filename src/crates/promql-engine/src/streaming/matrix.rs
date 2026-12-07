@@ -176,7 +176,6 @@ impl MatrixPlan {
                                 }
                                 let value = window_value(sample.value, sample.time_ms, self.end_ms);
                                 let sample_units = weight(value);
-                                source_row.samples_read(sample_units);
                                 add_units(&mut units, sample_units, account);
                                 check_statistics()?;
                                 emit_point(
@@ -472,7 +471,8 @@ mod tests {
             let stats = report.observations.statistics.samples;
             assert_eq!(stats.samples_read, 42);
             assert_eq!(stats.total_queryable_samples, 42);
-            assert_eq!(report.observations.samples_fetched, 6 + page.min(6) as u64);
+            // The retained-vector replay adds six visits to the frozen initial-plus-forward walk.
+            assert_eq!(report.observations.samples_fetched, 12 + page.min(6) as u64);
             assert_eq!(report.observations.output_samples, 5);
             assert_eq!(series_opens(&provider), 1);
             provider.assert_closed();
@@ -513,7 +513,7 @@ mod tests {
             ] {
                 let mut provider = FixtureProvider::new(2, page, 1);
                 provider.series[0].source.sample = sample;
-                provider.series[0].source.fail_page = Some(1 + 2usize.div_ceil(page));
+                provider.series[0].source.fail_position = Some(2usize.div_ceil(page));
                 let account = EngineAccounting::default().query();
                 let mut sink = Collector::new(&account);
                 let report = query.execute_streaming_reported(

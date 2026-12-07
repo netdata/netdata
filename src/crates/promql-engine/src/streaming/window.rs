@@ -57,15 +57,26 @@ impl MovingScan {
         operator: WindowOperator,
         reader: &mut SeriesReader<S>,
         tick: i64,
+        released: Option<i64>,
         row: &mut Row,
         control: &Control,
         account: &QueryAccounting,
         work: &mut WindowWork,
-    ) -> Result<(Output, u64), ExecutionError> {
+    ) -> Result<(Output, u64, Option<i64>), ExecutionError> {
         let anchored = matches!(operator, WindowOperator::Transitions { anchored: true, .. });
         let lower = tick - self.schedule.width;
-        let start = (if anchored { lower } else { lower + 1 })
-            .max(reader.keep_from().expect("retained vector lower bound"));
+        let nominal_lower = tick - self.schedule.range_ns / 1_000_000;
+        let start = (lower + 1).max(reader.keep_from().expect("retained vector lower bound"));
+        let replay_start = if self.statistics_only {
+            start.min(reader.keep_from().expect("retained vector lower bound"))
+        } else {
+            start
+        };
+        let mut release_from = if self.statistics_only {
+            released.and_then(|released| reader.keep_from().filter(|first| *first <= released))
+        } else {
+            None
+        };
         let grid = Grid {
             start_ms: self.ticks.start_ms,
             end_ms: tick,
@@ -84,8 +95,15 @@ impl MovingScan {
                 .statistics_only
                 .then(crate::histogram_stats::StatisticsDecoder::default);
             let mut index = 0;
-            reader.window(start, row, &mut |point| {
+            reader.window(replay_start, row, &mut |point| {
                 let sample = point.sample;
+                if self.statistics_only
+                    && !sample.value.is_stale()
+                    && !matches!(sample.value, SampleValueRef::Float(_))
+                    && released.is_some_and(|released| sample.time_ms <= released)
+                {
+                    release_from = Some(sample.time_ms);
+                }
                 let projected = decoder
                     .as_mut()
                     .map(|decoder| {
@@ -95,6 +113,10 @@ impl MovingScan {
                         )
                     })
                     .transpose()?;
+                // A retained predecessor primes hint inference but is not a window member.
+                if sample.time_ms < start {
+                    return Ok(ControlFlow::Continue(()));
+                }
                 let sample = projected.as_ref().map_or(sample, |(value, _)| SampleRef {
                     value: value.as_ref(),
                     ..sample
@@ -103,8 +125,13 @@ impl MovingScan {
                 if sample.value.is_stale() {
                     return Ok(ControlFlow::Continue(()));
                 }
-                let member = sample.time_ms > lower;
-                if member && measure {
+                let widened = sample.time_ms > lower;
+                let member = if anchored {
+                    sample.time_ms > nominal_lower
+                } else {
+                    widened
+                };
+                if widened && measure {
                     add_units(&mut units, weight(sample.value), account);
                 }
                 consume(index, sample, member)?;
@@ -234,6 +261,6 @@ impl MovingScan {
         })();
         row.absorb(&arithmetic);
         let result = outcome?;
-        Ok((result, units))
+        Ok((result, units, release_from))
     }
 }

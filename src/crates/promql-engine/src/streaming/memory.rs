@@ -20,7 +20,6 @@ struct MemoryVector<P> {
     position: usize,
     terminal: Option<ExecutionError>,
     terminal_at: usize,
-    exhausted: bool,
 }
 
 /// The producer receives the next interval and publishes (time, start time, value).
@@ -50,7 +49,6 @@ where
             position: 0,
             terminal: None,
             terminal_at: 0,
-            exhausted: false,
         },
         bounds,
         account,
@@ -131,10 +129,6 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
         ProviderResources::default()
     }
 
-    fn exhausted(&self) -> bool {
-        self.exhausted
-    }
-
     fn next_point(
         &mut self,
         bounds: TimeBounds,
@@ -144,14 +138,10 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
             if self.position == self.terminal_at
                 && let Some(error) = self.terminal.take()
             {
-                self.exhausted = true;
                 return Err(error);
             }
-            if self.exhausted {
-                return Ok(None);
-            }
+            // An empty interval does not end a computed vector; its next tick may produce.
             if bounds.start_ms > bounds.end_ms {
-                self.exhausted = true;
                 return Ok(None);
             }
             let result = (self.produce)(bounds, row.control, &mut |time, start, value| {
@@ -171,10 +161,8 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
                 if self.position == self.terminal_at
                     && let Some(error) = self.terminal.take()
                 {
-                    self.exhausted = true;
                     return Err(error);
                 }
-                self.exhausted = true;
                 return Ok(None);
             }
         }

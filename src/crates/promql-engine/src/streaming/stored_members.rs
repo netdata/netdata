@@ -51,6 +51,8 @@ impl FoldRun<'_> {
             let mut source_row = crate::streaming::Row::new(control, account);
             loop {
                 source_row.begin()?;
+                let final_tick =
+                    time.wrapping_add(window.output.interval_ms) > window.output.end_ms;
                 let tick_result: Result<(), ExecutionError> = (|| {
                     let mut at = window;
                     at.value_time_ms = time;
@@ -65,6 +67,9 @@ impl FoldRun<'_> {
                             if first { Read::Forward } else { Read::Replay },
                             &mut source_row,
                         )?;
+                        if final_tick {
+                            member.reader.close(&mut source_row)?;
+                        }
                         let Some(value) = self.stored_output(at, series, result, units)? else {
                             continue;
                         };
@@ -142,10 +147,6 @@ impl FoldRun<'_> {
                 };
                 time = next;
             }
-            for member in members {
-                member.reader.release(&mut source_row)?;
-            }
-            source_row.end();
             Ok(())
         })
     }

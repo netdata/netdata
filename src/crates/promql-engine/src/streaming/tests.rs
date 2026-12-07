@@ -355,8 +355,11 @@ fn abi_vector_next_uses_the_held_page_without_a_suffix_copy() {
 fn computed_ring_rotates_without_growth_and_rejects_overflow() {
     let account = EngineAccounting::default().query();
     let control = Control::default();
-    let mut reader = computed_floats(bounds(0, 3), 2, &account, |span, _, emit| {
-        emit(span.end_ms, 0, span.end_ms as f64)
+    let mut produced = 0;
+    let mut reader = computed_floats(bounds(0, 3), 2, &account, move |_, _, emit| {
+        let time = produced;
+        produced += 1;
+        emit(time, 0, time as f64)
     })
     .unwrap();
     let mut row = Row::new(&control, &account);
@@ -381,7 +384,7 @@ fn computed_ring_rotates_without_growth_and_rejects_overflow() {
     );
     drop(reader);
 
-    let mut overflow = computed_floats(bounds(0, 0), 2, &account, |_, _, emit| {
+    let mut overflow = computed_floats(bounds(0, 2), 2, &account, |_, _, emit| {
         for time in 0..3 {
             emit(time, 0, time as f64)?;
         }

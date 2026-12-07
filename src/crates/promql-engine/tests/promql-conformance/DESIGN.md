@@ -246,9 +246,9 @@ still progress together so DBengine can unpack a shared extent once.
 **Implementation status.** The private Rust reader exposes independent forward, replay and release
 operations for stored samples and completed float outputs. Its ABI4 adapter opens one cursor per consumer.
 It can seek that cursor again to replay an interval or resume inside a previously borrowed page.
-The computed source serves replays from its accounted buffer. Qualification fixtures drive the same
+The computed source serves replays from its fixed-capacity accounted ring. Qualification fixtures drive the same
 operations against a provider that pins pages and one that reloads them.
-[Series reader](../../src/streaming.rs) · [ABI4 adapter](../../src/streaming/cursor.rs) · [Computed floats](../../src/streaming/computed.rs)
+[Series reader](../../src/streaming.rs) · [ABI4 adapter](../../src/streaming/cursor.rs) · [Computed floats](../../src/streaming/memory.rs)
 
 The query fixture selects the new evaluator per request with `"evaluator": "streaming"` in a qualification
 build. The first parsed chains take `rate` or `avg_over_time` of a named float series on contiguous or

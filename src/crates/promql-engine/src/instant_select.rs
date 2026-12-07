@@ -777,6 +777,28 @@ pub(crate) fn visit_once_with<P: Projector>(
     })
 }
 
+#[cfg(any(test, feature = "qualification"))]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn visit_selected_with<P: Projector>(
+    series: impl ScheduledInput<P::Error>,
+    window: InstantWindow,
+    row: &crate::streaming::Row,
+    projector: &mut P,
+) -> Result<Selected<P::Value>, P::Error> {
+    scheduled(
+        series,
+        window,
+        row.control,
+        row.account,
+        row,
+        projector,
+        || Ok(None),
+        |_, _| Ok(false),
+        None,
+    )
+    .map(|outcome| outcome.selected.map(|point| point.0.tuple()))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn scheduled<P: Projector, R: ScheduleRow>(
     series: impl ScheduledInput<P::Error>,

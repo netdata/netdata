@@ -479,10 +479,17 @@ impl Plan {
                     .ok_or(StorageError::Invalid("invalid group window schedule"))?,
             };
             scan.advance_tick(reader, tick, bounds, &mut member.input.decoder, row)?;
-            let (result, units) = scan.evaluate_tick(
+            let next = tick.checked_add(self.schedule.step_ms);
+            let released = next.and_then(|next| {
+                reader
+                    .scanned_to()
+                    .map(|scanned| (next - self.schedule.width).min(scanned))
+            });
+            let (result, units, release_from) = scan.evaluate_tick(
                 member.input.operator,
                 reader,
                 tick,
+                released,
                 row,
                 run.control,
                 run.account,
@@ -513,13 +520,10 @@ impl Plan {
                 member.state.pending.put(tick, value);
             }
             member.examined(ordinal, tick, discard_pending, run)?;
-            if let (Some(next), Some(scanned)) =
-                (tick.checked_add(self.schedule.step_ms), reader.scanned_to())
+            if let Some(released) = released
+                && reader.keep_from().is_some_and(|first| first <= released)
             {
-                let released = (next - self.schedule.width).min(scanned);
-                if reader.keep_from().is_some_and(|first| first <= released) {
-                    reader.release(released.saturating_add(1), row)?;
-                }
+                reader.release(release_from.unwrap_or(released.saturating_add(1)), row)?;
             }
         }
         Ok(())

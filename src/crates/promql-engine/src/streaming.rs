@@ -21,7 +21,7 @@ pub(crate) use cursor::{
 mod memory;
 pub(crate) use memory::computed_floats;
 mod scheduled;
-pub(crate) use scheduled::visit_once_row;
+pub(crate) use scheduled::{visit_once_row, visit_selected_row};
 pub(crate) mod selector;
 mod vector;
 pub(crate) use vector::{Point, Row, Vector, checked_point};
@@ -83,8 +83,6 @@ pub(crate) trait SeriesSource {
     fn next_sample_ms(&self) -> Option<i64> {
         None
     }
-    /// Replay can invalidate the provider's physical page without moving logical anchors.
-    fn finish_replay(&mut self) {}
     /// A computed producer finishes its interval before a scheduled Stop becomes visible.
     fn scheduled_terminal(&mut self) -> Option<ExecutionError> {
         None
@@ -171,6 +169,22 @@ impl<S: SeriesSource> SeriesReader<S> {
         };
         source.value.sync_resources();
         source.lease.update(source.value.resources());
+    }
+
+    /// Terminal publication must follow the producing cursor's release and destruction.
+    pub(crate) fn close(&mut self, row: &Row) -> Result<(), ExecutionError> {
+        self.sync_resources();
+        let result = if let Some(through) = self.scanned_to {
+            let mut release_row = Row::new(row.control, row.account);
+            let result = self.release(through.saturating_add(1), &mut release_row);
+            row.absorb(&release_row);
+            result
+        } else {
+            Ok(())
+        };
+        self.sync_resources();
+        drop(self.source.take());
+        result
     }
 
     pub(crate) fn bounds(&self) -> TimeBounds {
@@ -503,9 +517,6 @@ impl<S: SeriesSource> SeriesReader<S> {
             }
         };
         let result = source.value.visit(read, bounds, control, account, dispatch);
-        if read == Read::Replay {
-            source.value.finish_replay();
-        }
         let exhausted = stop == Stop::AtEndpoint && source.value.exhausted();
         source.lease.update(source.value.resources());
         self.finish(consumer_error.map_or(result, Err), control, account)?;
@@ -557,9 +568,13 @@ impl<S: SeriesSource> SeriesReader<S> {
             let result = (|| -> Result<(), ExecutionError> {
                 let (samples, range) = match batch {
                     Batch::Computed(sample) => {
+                        if sample.time_ms > to {
+                            stopped = true;
+                            return Ok(());
+                        }
                         validate_stream_sample(sample, bounds, first_ms, &mut previous, row)?;
                         let flow = visit(checked_point(sample, 0)?)?;
-                        stopped = flow.is_break();
+                        stopped = flow.is_break() || sample.time_ms == to;
                         return Ok(());
                     }
                     Batch::Page(page) => {
@@ -578,13 +593,15 @@ impl<S: SeriesSource> SeriesReader<S> {
                 let interval_ms = samples.rollup_interval_ms();
                 for index in range {
                     let sample = samples.sample(index);
+                    if sample.time_ms > to {
+                        stopped = true;
+                        break;
+                    }
                     validate_stream_sample(sample, physical, first_ms, &mut previous, row)?;
-                    if sample.time_ms <= to {
-                        let flow = visit(checked_point(sample, interval_ms)?)?;
-                        if flow.is_break() {
-                            stopped = true;
-                            break;
-                        }
+                    let flow = visit(checked_point(sample, interval_ms)?)?;
+                    if flow.is_break() || sample.time_ms == to {
+                        stopped = true;
+                        break;
                     }
                 }
                 Ok(())
@@ -601,7 +618,6 @@ impl<S: SeriesSource> SeriesReader<S> {
         let result = source
             .value
             .visit_row(Read::Replay, bounds, &mut source_row, &mut dispatch);
-        source.value.finish_replay();
         row.absorb(&source_row);
         if let Err(error) = failure.map_or(result, Err) {
             source.value.sync_resources();
@@ -631,9 +647,6 @@ impl<S: SeriesSource> SeriesReader<S> {
         let start = self
             .scanned_to
             .map_or(self.bounds.start_ms, |last| last.saturating_add(1));
-        if start > end_ms && !opening_end {
-            return Ok(None);
-        }
         let bounds = TimeBounds {
             start_ms: start,
             end_ms,

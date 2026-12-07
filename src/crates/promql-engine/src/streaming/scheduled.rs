@@ -152,6 +152,25 @@ pub(crate) fn visit_once_row<
     outcome
 }
 
+/// A one-shot fixed lookup needs the selected source start, which a compact resume seed omits.
+pub(crate) fn visit_selected_row<
+    S: SeriesSource,
+    P: crate::instant_select::Projector<Error = ExecutionError>,
+>(
+    reader: &mut SeriesReader<S>,
+    window: crate::instant_select::InstantWindow,
+    row: &mut Row,
+    projector: &mut P,
+) -> Result<Option<(i64, i64, P::Value)>, ExecutionError> {
+    let arithmetic = Row::new(row.control, row.account);
+    let outcome = {
+        let input = RowScheduledInput { reader, row };
+        crate::instant_select::visit_selected_with(input, window, &arithmetic, projector)
+    };
+    row.absorb(&arithmetic);
+    outcome
+}
+
 impl<S: SeriesSource> SeriesReader<S> {
     fn scheduled_terminal(&mut self) -> Result<(), ExecutionError> {
         let terminal = self

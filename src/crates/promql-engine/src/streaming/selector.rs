@@ -319,17 +319,13 @@ impl<S: SeriesSource> ClockMember<S> {
             self.reader.bounds,
             true,
         );
-        let state = crate::streaming::visit_once_row(
+        let selected = crate::streaming::visit_selected_row(
             &mut self.reader,
             window,
             row,
             &mut ClockProjection,
-            None,
         )?;
-        Ok(state.selected().map(|point| {
-            let (time, start, _) = point.parts();
-            clock_sample(time, start)
-        }))
+        Ok(selected.map(|(time, start, ())| clock_sample(time, start)))
     }
 
     pub(crate) fn sync_resources(&mut self) {
@@ -906,11 +902,14 @@ mod tests {
                 &Control::default(),
                 &account,
                 || {
-                    computed_floats(input, 16, &account, move |span, _, emit| {
-                        for index in 1..=count + 1 {
+                    let mut index = 1;
+                    computed_floats(input, 1, &account, move |span, _, emit| {
+                        while index <= count + 1 {
                             let time = index * STEP;
+                            index += 1;
                             if (span.start_ms..=span.end_ms).contains(&time) {
-                                emit(time, time - 71, index as f64)?;
+                                emit(time, time - 71, index as f64 - 1.0)?;
+                                break;
                             }
                         }
                         Ok(())
@@ -936,7 +935,9 @@ mod tests {
                 observed.memory[MemoryKind::Workspace as usize].peak,
             )
         });
-        assert_eq!(peaks, [(1, 0); 2]);
+        let fixed_slot = std::mem::size_of::<crate::range_float::Point>() as u64;
+        // The retained ring slot and the selector's owned projection coexist at each tick.
+        assert_eq!(peaks, [(2, fixed_slot); 2]);
     }
 
     #[test]
@@ -955,8 +956,12 @@ mod tests {
                 &Control::default(),
                 &account,
                 || {
-                    computed_floats(input, 16, &account, move |_, _, emit| {
-                        emit(1000, 71, -0.0)?;
+                    let mut produced = false;
+                    computed_floats(input, 1, &account, move |_, _, emit| {
+                        if !produced {
+                            produced = true;
+                            emit(1000, 71, -0.0)?;
+                        }
                         if failed {
                             return Err(StorageError::Invalid("computed terminal failure").into());
                         }
@@ -998,10 +1003,15 @@ mod tests {
             &control,
             &account,
             || {
-                computed_floats(input, 16, &account, move |span, _, emit| {
-                    for time in (span.start_ms..=span.end_ms).step_by(1000) {
-                        produced_count.set(produced_count.get() + 1);
-                        emit(time, 71, time as f64)?;
+                let mut next = 1000;
+                computed_floats(input, 1, &account, move |span, _, emit| {
+                    if next <= 3000 {
+                        let time = next;
+                        next += 1000;
+                        if (span.start_ms..=span.end_ms).contains(&time) {
+                            produced_count.set(produced_count.get() + 1);
+                            emit(time, 71, time as f64)?;
+                        }
                     }
                     Ok(())
                 })

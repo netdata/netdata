@@ -490,7 +490,10 @@ pub(crate) struct GeneratedSeries {
     pub sample: fn(usize) -> Sample,
     pub seek_index: Option<fn(i64) -> usize>,
     pub counters: Arc<CursorCounts>,
+    /// Lifetime next-operation fault used by the original cursor tests.
     pub fail_page: Option<usize>,
+    /// Physical page fault that remains stable when a vector replays an earlier interval.
+    pub fail_position: Option<usize>,
     #[cfg(test)]
     pub fail_acquisition: Option<usize>,
     pub failure_message: Option<&'static [u8]>,
@@ -506,6 +509,7 @@ impl GeneratedSeries {
             seek_index: None,
             counters: Arc::new(CursorCounts::default()),
             fail_page: None,
+            fail_position: None,
             #[cfg(test)]
             fail_acquisition: None,
             failure_message: None,
@@ -591,6 +595,10 @@ impl SampleCursor for GeneratedCursor<'_> {
     fn max_page_samples(&self) -> usize {
         self.source.page_size
     }
+    #[cfg(any(test, feature = "qualification"))]
+    fn current_page(&self) -> Option<PageSamples<'_>> {
+        (!self.values.is_empty()).then(|| PageSamples::Samples(&self.values))
+    }
     fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
         control.check()?;
         self.values.clear();
@@ -617,7 +625,13 @@ impl SampleCursor for GeneratedCursor<'_> {
             .fetch_add(1, Ordering::Relaxed);
         self.values.clear();
         *resources = self.resources();
-        let fail_page = self.source.fail_page == Some(self.pages);
+        let position = if self.index == self.source.count {
+            self.index.div_ceil(self.source.page_size)
+        } else {
+            self.index / self.source.page_size
+        };
+        let fail_page = self.source.fail_page == Some(self.pages)
+            || self.source.fail_position == Some(position);
         #[cfg(test)]
         let fail_page = fail_page
             || (self.pages == 0 && self.source.fail_acquisition == Some(self.acquisition));

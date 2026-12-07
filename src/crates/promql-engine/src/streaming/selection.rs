@@ -1601,8 +1601,8 @@ mod tests {
         let samples = report.observations.statistics.samples;
         assert_eq!(samples.samples_read, 4);
         assert_eq!(samples.total_queryable_samples, 8);
-        // The clipped ordinary provider page supplies the lookahead and is read again at its own tick.
-        assert_eq!(report.observations.samples_fetched, 6);
+        // Page reborrow retains the lookahead for its own tick instead of fetching it twice.
+        assert_eq!(report.observations.samples_fetched, 4);
         provider.assert_closed();
         report.observations.assert_memory_released();
     }

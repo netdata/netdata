@@ -236,6 +236,9 @@ impl SelectionPlan {
                 let mut row = crate::streaming::Row::new(control, account);
                 loop {
                     row.begin()?;
+                    let next = tick
+                        .checked_add(scan.schedule.step_ms)
+                        .filter(|next| *next <= scan.ticks.end_ms);
                     let tick_result: Result<(), ExecutionError> = (|| {
                         for member in &mut *members {
                             let series = &roster[member.ordinal].value;
@@ -246,15 +249,25 @@ impl SelectionPlan {
                                 &mut member.decoder,
                                 &mut row,
                             )?;
-                            let (result, _) = scan.evaluate_tick(
+                            let released = next.and_then(|next| {
+                                member
+                                    .reader
+                                    .scanned_to()
+                                    .map(|scanned| (next - scan.schedule.width).min(scanned))
+                            });
+                            let (result, _, release_from) = scan.evaluate_tick(
                                 WindowOperator::SmoothedSelector,
                                 &mut member.reader,
                                 tick,
+                                released,
                                 &mut row,
                                 control,
                                 account,
                                 &mut work,
                             )?;
+                            if next.is_none() {
+                                member.reader.close(&mut row)?;
+                            }
                             let lookup = tick - self.schedule.lookback_ms;
                             if result.annotations.iter().any(Option::is_some) {
                                 let name =
@@ -295,20 +308,16 @@ impl SelectionPlan {
                                     0,
                                 )?;
                             }
-                            if let (Some(next), Some(scanned)) = (
-                                tick.checked_add(scan.schedule.step_ms),
-                                member.reader.scanned_to(),
-                            ) {
-                                let released = (next - scan.schedule.width).min(scanned);
-                                if member
+                            if let Some(released) = released
+                                && member
                                     .reader
                                     .keep_from()
                                     .is_some_and(|first| first <= released)
-                                {
-                                    member
-                                        .reader
-                                        .release(released.saturating_add(1), &mut row)?;
-                                }
+                            {
+                                member.reader.release(
+                                    release_from.unwrap_or(released.saturating_add(1)),
+                                    &mut row,
+                                )?;
                             }
                         }
                         if let SelectionTarget::Missing(absence) = &mut output.target {
@@ -328,10 +337,7 @@ impl SelectionPlan {
                     }
                     row.end();
                     tick_result?;
-                    let Some(next) = tick
-                        .checked_add(scan.schedule.step_ms)
-                        .filter(|next| *next <= scan.ticks.end_ms)
-                    else {
+                    let Some(next) = next.filter(|next| *next <= scan.ticks.end_ms) else {
                         break;
                     };
                     tick = next;

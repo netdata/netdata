@@ -340,7 +340,7 @@ fn moving_windows_read_only_as_far_as_the_final_tick_requires() {
         for (samples, count, end, fail_page, succeeds) in cases {
             let mut provider = FixtureProvider::new(count, 1, 1);
             provider.series[0].source.sample = samples;
-            provider.series[0].source.fail_page = Some(fail_page);
+            provider.series[0].source.fail_position = Some(fail_page);
             let report =
                 query.collect_streaming_reported(&provider, range(300_000, end, 60_000), &control);
             if succeeds {
@@ -998,7 +998,7 @@ fn a_completed_moving_tick_keeps_its_memberships_when_the_next_read_fails() {
             .compile(expr.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let mut provider = FixtureProvider::new(3, 1, 1);
-        provider.series[0].source.fail_page = Some(3);
+        provider.series[0].source.fail_position = Some(3);
         let output = EngineAccounting::default().query();
         let mut sink = Collector::new(&output);
         let report = query.execute_streaming_reported(
@@ -2038,7 +2038,7 @@ fn moving_literal_filters_keep_source_ticks_memberships_and_rate_info() {
 }
 
 #[test]
-fn parsed_range_folds_and_maps_scan_each_physical_input_once() {
+fn parsed_range_folds_and_maps_account_replay() {
     let engine = Engine::default();
     let control = Control::default();
     let request = range(600_000, 1_200_000, 15_000);
@@ -2085,17 +2085,23 @@ fn parsed_range_folds_and_maps_scan_each_physical_input_once() {
             }
             let counts = &p.series[0].source.counters;
             assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
-            assert_eq!(counts.samples_returned.load(Ordering::Relaxed), 1800);
-            assert_eq!(
-                counts.next_calls.load(Ordering::Relaxed),
-                2 * 900usize.div_ceil(page_size)
-            );
+            let (returned, calls) = match (avg, page_size) {
+                (false, 1) => (51000, 51000),
+                (false, 17) => (52116, 3068),
+                (false, 1024) => (100200, 166),
+                (true, 1) => (26400, 26400),
+                (true, 17) => (27036, 1592),
+                (true, 1024) => (51000, 84),
+                _ => unreachable!(),
+            };
+            assert_eq!(counts.samples_returned.load(Ordering::Relaxed), returned);
+            assert_eq!(counts.next_calls.load(Ordering::Relaxed), calls);
             assert_eq!(stats.statistics.samples.total_queryable_samples, 24_600);
             assert_eq!(
                 p.counts.folds.load(Ordering::Relaxed),
-                if avg { 24_600 } else { 0 }
+                if avg { 24_600 } else { 49_200 }
             );
-            assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 20);
+            assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 1);
             assert_eq!(
                 stats.statistics.samples.total_queryable_samples,
                 reference_stats.statistics.samples.total_queryable_samples
@@ -2118,14 +2124,22 @@ fn wider_steps_reduce_average_fold_work_on_the_same_source_span() {
     let (answer, _) = collect(&q, &p, range(600_000, 1_200_000, 60_000), true);
     assert_eq!(answer.series[0].points.len(), 11);
     assert_eq!(p.counts.folds.load(Ordering::Relaxed), 6600);
-    assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 5);
+    assert_eq!(p.counts.max_windows.load(Ordering::Relaxed), 1);
     assert_eq!(
         p.series[0]
             .source
             .counters
             .samples_returned
             .load(Ordering::Relaxed),
-        1800
+        8664
+    );
+    assert_eq!(
+        p.series[0]
+            .source
+            .counters
+            .next_calls
+            .load(Ordering::Relaxed),
+        512
     );
 }
 
@@ -3512,7 +3526,8 @@ fn singletons_and_stale_points_have_separate_membership_and_read_counts() {
                 .counters
                 .samples_returned
                 .load(Ordering::Relaxed),
-            7
+            if function == "increase" { 35 } else { 23 },
+            "{function}"
         );
         let endpoints = matches!(function, "increase" | "delta" | "irate");
         assert_eq!(
@@ -3868,7 +3883,7 @@ fn grouped_raw_selector_failure_drains_every_remaining_tick() {
 }
 
 #[test]
-fn grouped_member_failures_keep_roster_order_and_success_has_no_extra_reads() {
+fn grouped_member_failures_keep_roster_order_and_replay_is_accounted() {
     fn member_a(index: usize) -> Sample {
         let time_ms = (index as i64 + 1) * 1000;
         Sample {
@@ -3915,7 +3930,7 @@ fn grouped_member_failures_keep_roster_order_and_success_has_no_extra_reads() {
                         b"member b: data ends at 3000"
                     });
                     if mask & (1 << ordinal) != 0 {
-                        row.source.fail_page = Some(count.div_ceil(page));
+                        row.source.fail_position = Some(count.div_ceil(page));
                     }
                 }
                 let mut sink = Transaction::default();
@@ -3938,11 +3953,9 @@ fn grouped_member_failures_keep_roster_order_and_success_has_no_extra_reads() {
                         21
                     );
                     assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
-                    assert_eq!(counts.samples_returned.load(Ordering::Relaxed), 8);
-                    assert_eq!(
-                        counts.next_calls.load(Ordering::Relaxed),
-                        if page == 1 { 10 } else { 4 }
-                    );
+                    let (returned, calls) = if page == 1 { (29, 35) } else { (36, 17) };
+                    assert_eq!(counts.samples_returned.load(Ordering::Relaxed), returned);
+                    assert_eq!(counts.next_calls.load(Ordering::Relaxed), calls);
                 } else {
                     let (message, logical) = match mode {
                         "a-only" | "both" => (&b"member a: data ends at 5000"[..], 11),
@@ -3985,7 +3998,7 @@ fn grouped_member_failures_keep_roster_order_and_success_has_no_extra_reads() {
 fn grouped_open_failure_arbitrates_an_earlier_required_read() {
     let provider_count = 5;
     let mut provider = FixtureProvider::new(provider_count, 1, 2);
-    provider.series[0].source.fail_page = Some(provider_count);
+    provider.series[0].source.fail_position = Some(provider_count);
     provider.series[0].source.failure_message = Some(b"member a: data ends at 5000");
     provider.series[1].source.fail_open = true;
     provider.series[1].source.failure_message =
@@ -4057,7 +4070,14 @@ fn grouped_rate_uses_one_cursor_per_member_and_releases_a_short_member() {
         );
         let counts = &source.series[0].source.counters;
         assert_eq!(counts.opened.load(Ordering::Relaxed), 3);
-        assert_eq!(counts.samples_returned.load(Ordering::Relaxed), 900 + 350);
+        let (returned, calls) = match page {
+            1 => (34150, 34250),
+            17 => (34758, 2167),
+            1024 => (58970, 232),
+            _ => unreachable!(),
+        };
+        assert_eq!(counts.samples_returned.load(Ordering::Relaxed), returned);
+        assert_eq!(counts.next_calls.load(Ordering::Relaxed), calls);
         observed.assert_memory_released();
     }
 }
@@ -4192,9 +4212,9 @@ fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
         (8000, 10.0f64.to_bits()),
         (11000, 12.0f64.to_bits()),
     ];
-    for (first, want, total, raw, present) in [
-        (5000, &points[..], 5, 14, 13),
-        (8000, &points[1..], 3, 8, 7),
+    for (first, want, total, returned, present) in [
+        (5000, &points[..], 5, [41, 45, 105], 13),
+        (8000, &points[1..], 3, [22, 25, 44], 7),
     ] {
         let request = range(first, 12000, 3000);
         let (reference, reference_stats) = collect(&q, &grouped_clock_fixture(2), request, false);
@@ -4203,8 +4223,8 @@ fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
             reference_stats.statistics.samples.total_queryable_samples,
             total
         );
-        // The last tick is at 10 s. Its borrowed page can also carry 11 and 12 s.
-        for (size, lookahead) in [(1, 0), (2, 1), (1024, 2)] {
+        // R1 replays retained inner windows; larger pages include more physical positions.
+        for (size, returned) in [1, 2, 1024].into_iter().zip(returned) {
             let p = grouped_clock_fixture(size);
             let (answer, stats) = collect(&q, &p, request, true);
             assert_eq!(answer.series.len(), 1);
@@ -4213,10 +4233,7 @@ fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
             assert_eq!(stats.statistics.samples.samples_read, present);
             let counts = &p.series[0].source.counters;
             assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
-            assert_eq!(
-                counts.samples_returned.load(Ordering::Relaxed),
-                raw + lookahead
-            );
+            assert_eq!(counts.samples_returned.load(Ordering::Relaxed), returned);
             stats.assert_memory_released();
         }
     }
@@ -4331,7 +4348,7 @@ fn private_execution_declines_before_open_and_aborts_late_failures_once() {
     assert_eq!((sparse.begins, sparse.aborts), (0, 1));
     assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 0);
 
-    p.series[0].source.fail_page = Some(6);
+    p.series[0].source.fail_position = Some(6);
     let q = engine
         .compile(
             b"abs(rate(counter_total[4s]))",

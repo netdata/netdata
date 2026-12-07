@@ -12,6 +12,7 @@ use std::cell::Cell;
 pub(super) struct Average {
     pub(super) node: NodeId,
     pub(super) schedule: WindowSchedule,
+    pub(super) ring_capacity: usize,
     pub(super) first: i64,
     pub(super) last: i64,
 }
@@ -80,7 +81,7 @@ impl Average {
             // The producer has completed this tick for every group, including those with no value.
             let input = computed_floats(
                 child,
-                self.schedule.max_windows.max(1),
+                self.ring_capacity,
                 account,
                 move |bounds, _, emit| {
                     if let Some(value) = slot.take() {

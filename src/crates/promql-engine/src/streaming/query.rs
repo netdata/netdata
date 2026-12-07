@@ -447,13 +447,16 @@ impl Plan {
                     return Err(unsupported().into());
                 }
                 let (schedule, last) = window_schedule(grid, *range, 0).ok_or_else(unsupported)?;
+                inner_grid = prepared.subquery_scope(arg, control, account)?;
+                let ring_capacity = computed_ring_capacity(schedule, inner_grid.interval_ms)
+                    .ok_or_else(unsupported)?;
                 outer = Some(subquery::Average {
                     node: root,
                     first: grid.start_ms,
                     last,
                     schedule,
+                    ring_capacity,
                 });
-                inner_grid = prepared.subquery_scope(arg, control, account)?;
                 node = arena.unparenthesized(*expression, control, account)?;
             }
         }
@@ -1134,6 +1137,16 @@ struct MovingScan {
 
 fn plain_time(m: &crate::frontend::ast::SelectorModifiers, offset_ns: i64) -> bool {
     offset_ns == 0 && m.timestamp.is_none() && m.start_or_end.is_none()
+}
+
+fn computed_ring_capacity(outer: WindowSchedule, inner_step_ms: i64) -> Option<usize> {
+    if inner_step_ms <= 0 {
+        return None;
+    }
+    let inner = i128::from(inner_step_ms);
+    // Retain one outer window, points arriving before its next outer settlement, and the current point.
+    let span = i128::from(outer.width).checked_add(i128::from(outer.step_ms))?;
+    usize::try_from((span + inner - 1) / inner + 1).ok()
 }
 
 fn window_schedule(grid: Grid, range_ns: i64, lookback_ms: i64) -> Option<(WindowSchedule, i64)> {
