@@ -86,11 +86,12 @@ func newVFSMapSubscription(reader *vfsMapReader) *Subscription {
 }
 
 func testVFSActivity(calls uint64) vfs.Snapshot {
-	return vfs.Snapshot{
-		Calls:     [vfs.OperationCount]uint64{vfs.Read: calls},
-		Errors:    [vfs.OperationCount]uint64{vfs.Read: calls / 2},
-		ReadBytes: calls * 3,
+	sample := vfs.Snapshot{ReadBytes: calls * 3, WriteBytes: calls * 7}
+	for i := range sample.Calls {
+		sample.Calls[i] = calls * uint64(i+1)
+		sample.Errors[i] = sample.Calls[i] / 2
 	}
+	return sample
 }
 
 func testVFSApp(image appImage, calls, at uint64) vfs.AppCounter {
@@ -134,9 +135,15 @@ func vfsScopeSample(t *testing.T, sub *Subscription) map[string]vfs.Snapshot {
 		for _, label := range s.Labels {
 			if label.Key == "app_id" || label.Key == "scope_target" {
 				got[label.Value] = vfs.Snapshot{
-					Calls:     [vfs.OperationCount]uint64{vfs.Read: s.Total(process.VFSRead)},
-					Errors:    [vfs.OperationCount]uint64{vfs.Read: s.Total(process.VFSReadError)},
-					ReadBytes: s.Total(process.VFSReadBytes),
+					Calls: [vfs.OperationCount]uint64{
+						s.Total(process.VFSRead), s.Total(process.VFSWrite), s.Total(process.VFSOpen),
+						s.Total(process.VFSCreate), s.Total(process.VFSUnlink), s.Total(process.VFSFsync),
+					},
+					Errors: [vfs.OperationCount]uint64{
+						s.Total(process.VFSReadError), s.Total(process.VFSWriteError), s.Total(process.VFSOpenError),
+						s.Total(process.VFSCreateError), s.Total(process.VFSUnlinkError), s.Total(process.VFSFsyncError),
+					},
+					ReadBytes: s.Total(process.VFSReadBytes), WriteBytes: s.Total(process.VFSWriteBytes),
 				}
 			}
 		}
@@ -211,23 +218,73 @@ func TestVFSMapQueuedScansRecoverAfterOverflow(t *testing.T) {
 	sub.update()
 	require.Equal(t, map[string]vfs.Snapshot{"old": testVFSActivity(2)}, vfsScopeSample(t, sub))
 
-	// Five frames overrun the four-scan queue. The unknown ownership
-	// interval cannot contribute to either app, even with witness data.
+	// The evicted frame can hide a change of owner. The four retained
+	// frames still carry their own opening and closing witnesses.
 	publishVFSMapScan(r, publish, "old", 20, 4, 4)
-	publishVFSMapScan(r, publish, "temporary", 30, 6, 6)
+	publishVFSMapScan(r, publish, "temporary", 30, 4, 6)
 	publishVFSMapScan(r, publish, "new", 40, 8, 8)
 	publishVFSMapScan(r, publish, "new", 50, 10, 10)
 	publishVFSMapScan(r, publish, "new", 60, 12, 12)
 	sub.update()
-	require.Empty(t, vfsScopeSample(t, sub))
+	require.Equal(t, map[string]vfs.Snapshot{
+		"temporary": testVFSActivity(4), "new": testVFSActivity(4),
+	}, vfsScopeSample(t, sub))
 	require.Equal(t, []string{"vfs missed 1 apps classification scans; app rates may undercount"}, warnings)
 
 	publishVFSMapScan(r, publish, "new", 70, 16, 16)
 	sub.update()
-	require.Equal(t, map[string]vfs.Snapshot{"new": {}}, vfsScopeSample(t, sub))
+	require.Equal(t, testVFSActivity(8), vfsScopeSample(t, sub)["new"])
 	publishVFSMapScan(r, publish, "new", 80, 20, 20)
 	sub.update()
-	require.Equal(t, map[string]vfs.Snapshot{"new": testVFSActivity(4)}, vfsScopeSample(t, sub))
+	require.Equal(t, testVFSActivity(12), vfsScopeSample(t, sub)["new"])
+}
+
+func TestVFSMapLateSubscriberKeepsFirstCompleteScan(t *testing.T) {
+	anchor, publish := subscribeVFSMapFeed(t, &vfsMapReader{}, t.Logf)
+	r := &vfsMapReader{}
+	sub, err := anchor.service.SubscribeVFS(t.Context(), r, t.Logf)
+	require.NoError(t, err)
+	t.Cleanup(sub.remove)
+	sub.update()
+
+	publishVFSMapScan(r, publish, "partial", 10, 2, 6)
+	publishVFSMapScan(r, publish, "complete", 20, 8, 12)
+	sub.update()
+	require.Equal(t, map[string]vfs.Snapshot{"complete": testVFSActivity(4)}, vfsScopeSample(t, sub))
+}
+
+func TestVFSMapDiscardedScanReleasesOnlyCoveredTerminalRows(t *testing.T) {
+	r := &vfsMapReader{}
+	sub, publish := subscribeVFSMapFeed(t, r, t.Logf)
+	first, later := vfsWorker, vfsWorker
+	later.generation++
+	r.apps = []vfs.AppCounter{testVFSApp(first, 4, 14), testVFSApp(later, 6, 24)}
+	r.apps[0].TerminalNS, r.apps[1].TerminalNS = 15, 25
+
+	for i, end := range []uint64{20, 30} {
+		r.batch.WitnessLoss++
+		publish(classification{role: "apps", end: end})
+		sub.update()
+		require.Empty(t, vfsScopeSample(t, sub))
+		require.Equal(t, []appImage{first, later}[:i+1], r.deletedApps)
+	}
+}
+
+func TestVFSMapFirstAppProofAfterCounterReadFailure(t *testing.T) {
+	r := &vfsMapReader{appErr: errors.New("temporary map read failure")}
+	sub := newVFSMapSubscription(r)
+	require.NoError(t, sub.runtime.setWitnessReader(t.Context(), vfsReaderID))
+
+	// A later snapshot of the live map can already be ahead of both proc reads.
+	r.appErr = nil
+	r.apps = []vfs.AppCounter{testVFSApp(vfsWorker, 12, 21)}
+	addVFSBracket(r, vfsWorker, 20, 8, 10, true)
+	applyVFSScan(t, sub, vfsWorker, "new", 20)
+	require.Equal(t, testVFSActivity(2), vfsScopeSample(t, sub)["new"])
+
+	addVFSProof(r, vfsWorker, 30, 12, true)
+	applyVFSScan(t, sub, vfsWorker, "new", 30)
+	require.Equal(t, testVFSActivity(4), vfsScopeSample(t, sub)["new"])
 }
 
 func TestVFSMapFirstAppProofExcludesEarlierActivity(t *testing.T) {

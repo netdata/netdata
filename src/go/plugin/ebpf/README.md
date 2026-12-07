@@ -240,10 +240,10 @@ totals.
 
 The VFS reader queues up to four complete app classifications and applies
 them in order. If a fifth arrives before the reader takes the queue, the
-oldest pending scan is evicted. A gap can hide an ownership change, so the
-reader logs how many scans it missed and starts a fresh app counter baseline.
-Work already included in that baseline can still appear in the cgroup and host
-totals.
+oldest pending scan is evicted. A gap can hide an ownership change. The
+reader logs how many scans it missed and resumes app accounting at the
+opening observation of the first retained complete scan. Earlier I/O can
+still appear in the cgroup and host totals.
 
 The collector releases a process image's counter slot after exec replaces
 the image or the kernel frees the thread group's last signal reference.

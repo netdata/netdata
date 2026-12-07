@@ -38,16 +38,16 @@ type vfsAppTail struct {
 }
 
 type vfsScopes struct {
-	reader           vfsCounterReader
-	witnesses        map[uint32][]vfs.Witness
-	appBaselines     map[appImage]vfsBaseline
-	appTails         map[appImage]vfsAppTail
-	appScanEnd       uint64
-	cgroupBaselines  map[uint64]vfsCgroupBaseline
-	rebaseApps       bool
-	rebaseCgroups    bool
-	skipNewCgroups   bool
-	reportedFailures vfs.ScopeFailures
+	reader              vfsCounterReader
+	witnesses           map[uint32][]vfs.Witness
+	appBaselines        map[appImage]vfsBaseline
+	appTails            map[appImage]vfsAppTail
+	verifiedAppScanEnd  uint64
+	processedAppScanEnd uint64
+	cgroupBaselines     map[uint64]vfsCgroupBaseline
+	rebaseCgroups       bool
+	skipNewCgroups      bool
+	reportedFailures    vfs.ScopeFailures
 }
 
 func newVFSScopes(reader vfsCounterReader) *vfsScopes {
@@ -116,25 +116,18 @@ func (v *vfsScopes) skipAppDelta(image appImage) {
 }
 
 func (v *vfsScopes) clearApps(assigned map[appImage]*scopeTotals) error {
-	// The lost or replaced publisher supplies no new cut. The previously
-	// accepted scan can still cover activity after its closing witnesses.
-	err := v.finishOmittedApps(assigned, nil, v.appScanEnd)
 	clear(v.witnesses)
-	v.rebaseApps = true
-	return err
+	return v.resetAppAssignments(assigned)
 }
 
-func (v *vfsScopes) baselineApps() error {
-	rows, err := v.reader.ReadApps()
-	if err != nil {
-		return fmt.Errorf("reading VFS app counter baselines: %w", err)
-	}
+func (v *vfsScopes) resetAppAssignments(assigned map[appImage]*scopeTotals) error {
+	// The lost or replaced publisher supplies no new cut. The previously
+	// accepted scan can still cover activity after its closing witnesses.
+	err := v.finishOmittedApps(assigned, nil, v.verifiedAppScanEnd)
+	// Pending tails keep their own counter cuts. New assignments start at
+	// their opening witness, including after a lost scan or reader change.
 	clear(v.appBaselines)
-	for _, row := range rows {
-		v.appBaselines[appImage{row.Process, row.ImageID}] = vfsBaseline{totals: row.Counts, skip: !row.CountsValid}
-	}
-	v.rebaseApps = false
-	return nil
+	return err
 }
 
 type vfsAssignment struct {
@@ -209,7 +202,12 @@ func (v *vfsScopes) setApps(c *scopedCounts, rows []appRow, end uint64) error {
 	}
 	err := v.finishOmittedApps(c.apps, next, end)
 	c.apps = next
-	v.appScanEnd = max(v.appScanEnd, end)
+	v.verifiedAppScanEnd = max(v.verifiedAppScanEnd, end)
+	return errors.Join(retryErr, err)
+}
+
+func (v *vfsScopes) discardWitnessesThrough(end uint64) int {
+	remaining := 0
 	for pid, ws := range v.witnesses {
 		keep := ws[:0]
 		for _, w := range ws {
@@ -221,9 +219,10 @@ func (v *vfsScopes) setApps(c *scopedCounts, rows []appRow, end uint64) error {
 			delete(v.witnesses, pid)
 		} else {
 			v.witnesses[pid] = keep
+			remaining += len(keep)
 		}
 	}
-	return errors.Join(retryErr, err)
+	return remaining
 }
 
 func (v *vfsScopes) finishOmittedApps(previous, next map[appImage]*scopeTotals, end uint64) error {
@@ -323,7 +322,7 @@ func (v *vfsScopes) reclaimApps(c *scopedCounts) error {
 		}
 		// Pending scans may still carry older cuts. A currently classified
 		// image can settle its final delta through the next accepted omission.
-		if c.reader.TID != 0 && (row.TerminalNS > v.appScanEnd || c.apps[image] != nil) {
+		if c.reader.TID != 0 && (row.TerminalNS > v.processedAppScanEnd || c.apps[image] != nil) {
 			continue
 		}
 		if err := v.reader.DeleteApp(image.process, image.generation); err != nil {

@@ -241,11 +241,6 @@ func (s *scopedRuntime) setWitnessReader(ctx context.Context, r native.ProcReade
 		}
 	}
 	s.counts.setReader(r)
-	if s.vfs != nil && r.TID != 0 {
-		if err := s.vfs.baselineApps(); err != nil {
-			s.warn("%v", err)
-		}
-	}
 	s.witnessCount = 0
 	s.appGap = false
 	return err
@@ -294,34 +289,35 @@ func (s *scopedRuntime) applyApps(ctx context.Context, scan *appClassification, 
 }
 
 func (s *scopedRuntime) applyVFSApps(scan *appClassification, complete bool, missed uint64, partial bool) {
-	if !complete || s.appGap || missed != 0 || partial {
-		// With cumulative counters, a missing scan may hide a move between
-		// owners. Drop that interval and establish another baseline.
+	v := s.vfs
+	end := scan.message.end
+	// The subscriber consumes this frame even if it cannot attribute I/O.
+	// Older retired images need only wait for frames still to be processed.
+	v.processedAppScanEnd = max(v.processedAppScanEnd, end)
+	if !complete || s.appGap {
 		s.clearApps()
 		s.appGap = false
-		if complete && s.counts.reader.TID != 0 {
-			if err := s.vfs.baselineApps(); err != nil {
-				s.warn("%v", err)
-			}
-		}
 		return
 	}
 	if s.counts.reader.TID == 0 {
 		return
 	}
-	if s.vfs.rebaseApps {
-		if err := s.vfs.baselineApps(); err != nil {
+	if missed != 0 || partial {
+		if err := v.resetAppAssignments(s.counts.apps); err != nil {
 			s.warn("%v", err)
+		}
+		s.counts.clearAppAssignments()
+		// Draining one frame can also deliver the witnesses for later frames.
+		if partial {
+			s.witnessCount = v.discardWitnessesThrough(end)
 			return
 		}
+		v.discardWitnessesThrough(scan.previousEnd)
 	}
-	if err := s.vfs.setApps(s.counts, scan.message.apps, scan.message.end); err != nil {
+	if err := v.setApps(s.counts, scan.message.apps, end); err != nil {
 		s.warn("%v", err)
 	}
-	s.witnessCount = 0
-	for _, ws := range s.vfs.witnesses {
-		s.witnessCount += len(ws)
-	}
+	s.witnessCount = v.discardWitnessesThrough(end)
 }
 
 func (s *scopedRuntime) drainAvailable() {
