@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package otelorchestrator_test
+package otelcol_test
 
 import (
 	"context"
@@ -18,11 +18,11 @@ import (
 	_ "google.golang.org/grpc/encoding/gzip" // The Collector exporter uses gzip by default.
 )
 
-const pipeline = "otel-orchestrator:collector:pipeline"
+const pipeline = "otelcol:collector:pipeline"
 
-// Run with NETDATA_OTEL_ORCHESTRATOR_BIN pointing to a built plugin:
+// Run with NETDATA_OTELCOL_PLUGIN_BIN pointing to a built plugin:
 //
-//	NETDATA_OTEL_ORCHESTRATOR_BIN=/path/to/otel-orchestrator.plugin go -C tests/otel-orchestrator test -v -count=1
+//	NETDATA_OTELCOL_PLUGIN_BIN=/path/to/otelcol.plugin go -C tests/otelcol test -v -count=1
 //
 // Place netdata-otelcol beside the plugin and build the plugin with a usable
 // nd-run path. The tests need loopback sockets and permission to run ps.
@@ -41,9 +41,9 @@ func TestPipelineLifecycle(t *testing.T) {
 	f.pipeline("updated.yaml", b, "updated", "")
 	f.pipeline("conflict.yaml", a, "conflict", "")
 	const privateValue = "private_validation_fixture_7d2c19"
-	f.write(filepath.Join(f.configDir, "otel-orchestrator", "pipelines", "invalid.yaml"),
+	f.write(filepath.Join(f.configDir, "otelcol", "pipelines", "invalid.yaml"),
 		fmt.Sprintf("receivers: {%s: {}}\nservice: {pipelines: {logs: {receivers: [%s]}}}\n", privateValue, privateValue))
-	f.write(filepath.Join(f.configDir, "otel-orchestrator", "pipeline.conf"),
+	f.write(filepath.Join(f.configDir, "otelcol", "pipeline.conf"),
 		"jobs:\n  - name: discovered\n    config_file: discovered.yaml\n")
 	p := f.start()
 
@@ -167,9 +167,9 @@ type fixture struct {
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
 	t.Setenv("NETDATA_TEST_OTEL_SYSLOG_PROTOCOL", "rfc5424")
-	binary := os.Getenv("NETDATA_OTEL_ORCHESTRATOR_BIN")
+	binary := os.Getenv("NETDATA_OTELCOL_PLUGIN_BIN")
 	if binary == "" {
-		t.Skip("set NETDATA_OTEL_ORCHESTRATOR_BIN to the built otel-orchestrator.plugin")
+		t.Skip("set NETDATA_OTELCOL_PLUGIN_BIN to the built otelcol.plugin")
 	}
 
 	binary, err := filepath.Abs(binary)
@@ -183,7 +183,7 @@ func newFixture(t *testing.T) *fixture {
 	}
 
 	configDir := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(configDir, "otel-orchestrator", "pipelines"), 0700); err != nil {
+	if err := os.MkdirAll(filepath.Join(configDir, "otelcol", "pipelines"), 0700); err != nil {
 		t.Fatal(err)
 	}
 	listener, err := net.Listen("tcp4", "127.0.0.1:0")
@@ -244,7 +244,7 @@ service:
       level: none
   pipelines:
 %s`, receivers, jobTag, f.exportAddress, pipelines)
-	f.write(filepath.Join(f.configDir, "otel-orchestrator", "pipelines", file), content)
+	f.write(filepath.Join(f.configDir, "otelcol", "pipelines", file), content)
 }
 
 func (f *fixture) syslogEndpoint() string {

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package otelorchestrator_test
+package otelcol_test
 
 import (
 	"bufio"
@@ -39,7 +39,7 @@ func (f *fixture) start() *manager {
 		"NETDATA_STOCK_CONFIG_DIR="+t.TempDir(),
 		"NETDATA_LIB_DIR="+t.TempDir(),
 	)
-	p.stderrPath = filepath.Join(t.TempDir(), "orchestrator.log")
+	p.stderrPath = filepath.Join(t.TempDir(), "otelcol.log")
 	stderr, err := os.OpenFile(p.stderrPath, os.O_CREATE|os.O_WRONLY, 0600)
 	if err != nil {
 		t.Fatal(err)

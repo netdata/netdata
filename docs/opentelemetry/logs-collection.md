@@ -6,21 +6,21 @@ Before you begin, complete [Ingest OpenTelemetry Metrics, Logs, and Traces](/doc
 
 ## Run a Collector as a Netdata job
 
-On Linux, Netdata builds that include the Go plugin ship `otel-orchestrator.plugin` and a pinned `netdata-otelcol` worker. The native package is `netdata-plugin-go`. Each enabled job runs one worker with the complete native Collector configuration you supply. That file can define several pipelines.
+On Linux, Netdata builds that include the Go plugin ship `otelcol.plugin` and a pinned `netdata-otelcol` worker. The native package is `netdata-plugin-go`. Each enabled job runs one worker with the complete native Collector configuration you supply. That file can define several pipelines.
 
 The bundled Collector uses components from the upstream `0.166.0` release. It includes the `file_log` receiver with its container parser, the `syslog` receiver, the `k8s_attributes` and `transform` processors, the `file_storage` extension, and the `otlp_grpc` exporter. These support the Kubernetes container-log and network-device syslog workflows. Run `netdata-otelcol components` in the Agent's plugins directory to inspect the installed binary.
 
 To run the [network-device syslog configuration](/docs/npm/syslog/otel-collector.md#a-working-configuration) as a job:
 
-1. Save its YAML as `otel-orchestrator/pipelines/syslog.yaml` under the Netdata **user** configuration directory (normally `/etc/netdata`). An administrator can also place a symlink there to an existing pipeline file. Give the Netdata service account read access to that file and the permissions its pipeline needs.
+1. Save its YAML as `otelcol/pipelines/syslog.yaml` under the Netdata **user** configuration directory (normally `/etc/netdata`). An administrator can also place a symlink there to an existing pipeline file. Give the Netdata service account read access to that file and the permissions its pipeline needs.
 2. Enable the manager in `netdata.conf` and restart the Agent:
 
    ```ini
    [plugins]
-       otel-orchestrator = yes
+       otelcol = yes
    ```
 
-3. Add a `pipeline` job under `otel-orchestrator` in Dynamic Configuration, enter `syslog.yaml` as the pipeline file, and enable the job. For file configuration, put the same job in `otel-orchestrator/pipeline.conf` under the Netdata user configuration directory:
+3. Add a `pipeline` job under `otelcol` in Dynamic Configuration, enter `syslog.yaml` as the pipeline file, and enable the job. For file configuration, put the same job in `otelcol/pipeline.conf` under the Netdata user configuration directory:
 
    ```yaml
    jobs:

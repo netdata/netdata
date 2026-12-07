@@ -831,7 +831,7 @@ set(CPACK_RPM_PLUGIN-GO_USER_FILELIST
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/snmp-trap-profile-gen")
 if(OS_LINUX)
   list(APPEND CPACK_RPM_PLUGIN-GO_USER_FILELIST
-      "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/otel-orchestrator.plugin"
+      "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/otelcol.plugin"
       "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/netdata-otelcol")
 endif()
 

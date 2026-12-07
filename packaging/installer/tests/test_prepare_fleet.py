@@ -174,15 +174,15 @@ class PrepareFleetTests(unittest.TestCase):
                 for path in paths:
                     self.assertEqual((target / path).is_file(), keep == 'wmi', path)
 
-    def test_otel_orchestrator_follows_go_selection(self):
-        paths = ('usr/libexec/netdata/plugins.d/otel-orchestrator.plugin',
+    def test_otelcol_follows_go_selection(self):
+        paths = ('usr/libexec/netdata/plugins.d/otelcol.plugin',
                  'usr/libexec/netdata/plugins.d/netdata-otelcol',
-                 'usr/lib/netdata/conf.d/otel-orchestrator/pipeline.conf')
+                 'usr/lib/netdata/conf.d/otelcol/pipeline.conf')
         for path in paths:
-            self.put(path, 'stock OpenTelemetry orchestrator')
+            self.put(path, 'stock otelcol plugin')
         for keep in ('go', 'none'):
             with self.subTest(keep=keep):
-                target = self.root / ('otel-orchestrator-' + keep)
+                target = self.root / ('otelcol-' + keep)
                 self.run_script('--source', self.source, '--keep', keep,
                                 '--strip-mode', 'none', '--apply', '--output', target)
                 for path in paths:

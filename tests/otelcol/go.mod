@@ -1,4 +1,4 @@
-module github.com/netdata/netdata/tests/otel-orchestrator
+module github.com/netdata/netdata/tests/otelcol
 
 go 1.27.0
 

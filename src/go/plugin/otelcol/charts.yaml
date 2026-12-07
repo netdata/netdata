@@ -1,5 +1,5 @@
 version: v1
-context_namespace: otel_orchestrator
+context_namespace: otelcol
 groups:
   - family: worker
     metrics: [worker_uptime]

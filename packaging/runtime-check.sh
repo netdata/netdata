@@ -60,7 +60,7 @@ libexec_parts() {
         plugins.d/xenstat.plugin
 
     if [ "$(uname -s)" = Linux ] && ! skip_libexec_part plugins.d/go.d.plugin; then
-        printf '%s\n' plugins.d/otel-orchestrator.plugin plugins.d/netdata-otelcol
+        printf '%s\n' plugins.d/otelcol.plugin plugins.d/netdata-otelcol
     fi
 }
 

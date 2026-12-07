@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// otel-orchestrator.plugin manages one bundled OpenTelemetry Collector per job.
+// otelcol.plugin manages one bundled OpenTelemetry Collector per job.
 package main
 
 import (
@@ -22,12 +22,12 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/file"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
-	"github.com/netdata/netdata/go/plugins/plugin/otelorchestrator"
+	"github.com/netdata/netdata/go/plugins/plugin/otelcol"
 	"go.uber.org/automaxprocs/maxprocs"
 )
 
 func main() {
-	executable.Name = "otel-orchestrator"
+	executable.Name = "otelcol"
 	_, _ = maxprocs.Set(maxprocs.Logger(func(string, ...any) {}))
 
 	opts, err := cli.Parse(os.Args)
@@ -56,7 +56,7 @@ func main() {
 		CollectorsConfigDir:       pluginconfig.CollectorsDir(),
 		CollectorsConfigWatchPath: pluginconfig.CollectorsConfigWatchPaths(),
 		VarLibDir:                 pluginconfig.VarLibDir(),
-		ModuleRegistry:            otelorchestrator.Registry(filepath.Join(executable.Directory, "netdata-otelcol"), userDirs),
+		ModuleRegistry:            otelcol.Registry(filepath.Join(executable.Directory, "netdata-otelcol"), userDirs),
 		IsInsideK8s:               hostinfo.IsInsideK8sCluster(),
 		RunModePolicy:             policy.Agent(terminal.IsTerminal()),
 		DiscoveryProviders:        []discovery.ProviderFactory{discovery.NewProviderFactory("file", jobFiles)},

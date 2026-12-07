@@ -32,21 +32,21 @@ if(ENABLE_PLUGIN_GO)
             DESTINATION ${PLUGINS_DEST})
 
     if(OS_LINUX)
-        add_go_target(otel-orchestrator-plugin otel-orchestrator.plugin src/go cmd/otelorchestratorplugin)
-        add_custom_command(OUTPUT otel-orchestrator.plugin APPEND DEPENDS
-                           src/go/plugin/otelorchestrator/charts.yaml
-                           src/go/plugin/otelorchestrator/config_schema.json)
+        add_go_target(otelcol-plugin otelcol.plugin src/go cmd/otelcolplugin)
+        add_custom_command(OUTPUT otelcol.plugin APPEND DEPENDS
+                           src/go/plugin/otelcol/charts.yaml
+                           src/go/plugin/otelcol/config_schema.json)
         add_go_target(netdata-otelcol-worker netdata-otelcol src/go/otel-collector .)
 
         install(PROGRAMS
-                ${CMAKE_BINARY_DIR}/otel-orchestrator.plugin
+                ${CMAKE_BINARY_DIR}/otelcol.plugin
                 ${CMAKE_BINARY_DIR}/netdata-otelcol
                 COMPONENT plugin-go
                 DESTINATION ${PLUGINS_DEST})
-        install(DIRECTORY COMPONENT plugin-go DESTINATION ${CONFIG_DEST}/otel-orchestrator/pipelines)
-        install(FILES src/go/plugin/otelorchestrator/config/pipeline.conf
+        install(DIRECTORY COMPONENT plugin-go DESTINATION ${CONFIG_DEST}/otelcol/pipelines)
+        install(FILES src/go/plugin/otelcol/config/pipeline.conf
                 COMPONENT plugin-go
-                DESTINATION ${LIBCONFIG_DEST}/otel-orchestrator)
+                DESTINATION ${LIBCONFIG_DEST}/otelcol)
     endif()
 
     # Build and install nd-mcp (stdio-golang bridge) exactly like go.d.plugin

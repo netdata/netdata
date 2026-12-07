@@ -481,7 +481,7 @@ void *pluginsd_main(void *ptr) {
 
     // disable some plugins by default
     inicfg_get_boolean(&netdata_config, CONFIG_SECTION_PLUGINS, "slabinfo", CONFIG_BOOLEAN_NO);
-    inicfg_get_boolean(&netdata_config, CONFIG_SECTION_PLUGINS, "otel-orchestrator", CONFIG_BOOLEAN_NO);
+    inicfg_get_boolean(&netdata_config, CONFIG_SECTION_PLUGINS, "otelcol", CONFIG_BOOLEAN_NO);
     // Preserve the container opt-in policy for IPMI. FreeIPMI can crash without
     // an exposed device: https://github.com/netdata/netdata/pull/15564
     char ipmi_path[FILENAME_MAX + 1];

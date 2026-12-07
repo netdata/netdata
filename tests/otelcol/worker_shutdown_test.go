@@ -2,7 +2,7 @@
 
 //go:build linux || darwin
 
-package otelorchestrator_test
+package otelcol_test
 
 import (
 	"bytes"
@@ -19,9 +19,9 @@ import (
 )
 
 func TestWorkerLifetimeEOFWhileBlocked(t *testing.T) {
-	manager := os.Getenv("NETDATA_OTEL_ORCHESTRATOR_BIN")
+	manager := os.Getenv("NETDATA_OTELCOL_PLUGIN_BIN")
 	if manager == "" {
-		t.Skip("set NETDATA_OTEL_ORCHESTRATOR_BIN to the built otel-orchestrator.plugin")
+		t.Skip("set NETDATA_OTELCOL_PLUGIN_BIN to the built otelcol.plugin")
 	}
 	worker, err := filepath.Abs(filepath.Join(filepath.Dir(manager), "netdata-otelcol"))
 	if err != nil {

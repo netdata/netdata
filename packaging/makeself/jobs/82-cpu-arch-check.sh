@@ -13,7 +13,7 @@ check_files=(
   "${plugins_dir}/go.d.plugin"
   "${plugins_dir}/ipmi.plugin"
   "${plugins_dir}/wmi.plugin"
-  "${plugins_dir}/otel-orchestrator.plugin"
+  "${plugins_dir}/otelcol.plugin"
   "${plugins_dir}/netdata-otelcol"
 )
 

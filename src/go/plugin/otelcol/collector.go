@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package otelorchestrator runs an operator-provisioned pipeline in the bundled Collector.
-package otelorchestrator
+// Package otelcol runs an operator-provisioned pipeline in the bundled Collector.
+package otelcol
 
 import (
 	"context"
@@ -69,7 +69,7 @@ func (*Collector) Cleanup(context.Context)              {}
 func (c *Collector) Init(context.Context) error {
 	// Only files provisioned in the administrator's pipeline directory can be selected by DynCfg.
 	if !filepath.IsLocal(c.ConfigFile) || filepath.Base(c.ConfigFile) != c.ConfigFile || strings.ContainsAny(c.ConfigFile, "\\\r\n") {
-		return errors.New("config_file must be a YAML filename in the otel-orchestrator/pipelines directory")
+		return errors.New("config_file must be a YAML filename in the otelcol/pipelines directory")
 	}
 	switch filepath.Ext(c.ConfigFile) {
 	case ".yaml", ".yml":

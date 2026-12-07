@@ -74,7 +74,7 @@ jobs:
             src/collectors/utils/nd-run.c
             src/collectors/utils/supervisor-pipes.h
             src/web/mcp/bridges/stdio-golang/**
-            tests/otel-orchestrator/**
+            tests/otelcol/**
           files_ignore: |
             **/*.md
             src/go/**/metadata.yaml
@@ -221,7 +221,7 @@ jobs:
         if: matrix.module == 'src/go/otel-collector'
         run: |
           set -euo pipefail
-          test_bin_dir="$(mktemp -d "${RUNNER_TEMP}/otel-orchestrator.XXXXXXXX")"
+          test_bin_dir="$(mktemp -d "${RUNNER_TEMP}/otelcol.XXXXXXXX")"
           cp "${RUNNER_TEMP}/go-test-build/otel-collector" "${test_bin_dir}/netdata-otelcol"
           printf '%s\n' '#define _GNU_SOURCE 1' '#define HAVE_SETRESUID 1' '#define HAVE_SETRESGID 1' \
             "#define NETDATA_USER \"$(id -un)\"" > "${test_bin_dir}/config.h"
@@ -230,9 +230,9 @@ jobs:
             src/collectors/utils/nd-process-tree.c -o "${test_bin_dir}/nd-run"
           CGO_ENABLED=0 go -C src/go build -buildvcs=false \
             -ldflags "-X github.com/netdata/netdata/go/plugins/pkg/buildinfo.NetdataBinDir=${test_bin_dir}" \
-            -o "${test_bin_dir}/otel-orchestrator.plugin" ./cmd/otelorchestratorplugin
-          NETDATA_OTEL_ORCHESTRATOR_BIN="${test_bin_dir}/otel-orchestrator.plugin" \
-            go -C tests/otel-orchestrator test -v -count=1
+            -o "${test_bin_dir}/otelcol.plugin" ./cmd/otelcolplugin
+          NETDATA_OTELCOL_PLUGIN_BIN="${test_bin_dir}/otelcol.plugin" \
+            go -C tests/otelcol test -v -count=1
       - name: Summarize Go test timings
         if: ${{ !cancelled() && (steps.go-test.outcome == 'success' || steps.go-test.outcome == 'failure') }}
         env:
