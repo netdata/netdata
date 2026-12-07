@@ -74,6 +74,35 @@ constructors. Cross-correlate with
 under pressure) and `AE_HOST_MEMORY_NETDATA` (how much
 netdata was using).
 
+Use `AE_FATAL_ERRNO` as a clue, not a verdict. With `ENOMEM`,
+plenty of free memory and a small netdata RSS point to a limit
+rather than RAM: check the requested size and the commit and
+process limits below. Those two fields come from the saved status
+snapshot (possibly refreshed during the fatal shutdown), not from
+the moment of failure; RSS is the peak, and an unavailable memory
+sample reads as 100% free. Another errno, such as `EACCES`, points
+away from memory.
+A file-backed ARAL page whose file cannot be opened, sized or
+mapped also reports `out of memory`, with the path in
+`Additional details`. The event keeps 511 message bytes, so the
+path can be cut short or missing; the Agent's own fatal log line
+has all of it. Open and sizing failures log an error naming the
+path first, which usually leaves errno at zero, so
+`AE_FATAL_ERRNO` is empty there (agents with PR #24642; older
+ones may show a stale errno). A failed `mmap()` logs nothing
+before the fatal and usually keeps its errno.
+On agents that have it, the
+`Memory limits:` line in `AE_FATAL_MESSAGE` can help identify
+commit or process limits:
+`overcommit=2` with `commit=` near its limit is strict
+overcommit (Linux only; other platforms print
+`overcommit=? commit=?/?`); a finite `RLIMIT_AS` near `VmSize`
+(or `RLIMIT_DATA` near `VmData`) is a process limit. The values
+are read after the failure, so treat them as a snapshot.
+Linux can also refuse a mapping at `vm.max_map_count`, shown on
+the separate `O/S mmap limit` line. Its count covers only
+Netdata's own mmap calls, so a low count does not rule it out.
+
 Most useful slicers:
 - `AE_AGENT_DB_MODE` -- dbengine memory mode.
 - `AE_AGENT_DB_TIERS` -- number of tiers.
