@@ -946,6 +946,70 @@ These runs measure the complete plugin on this guest. During the deliberate
 an elapsed-time rate. The exact reconciliation above uses the Agent's
 as-collected cumulative values.
 
+### Opt-in DNS query history on Debian amd64
+
+The December 7 fixture ran two synthetic clients and two resolvers over loopback on Debian.
+It compared endpoint logs and a packet trace with node charts, the live DNS Function and
+journal-backed Logs queries. The DNS job was the sole shared-memory writer. A default
+job on a clean node produced charts and live rows while leaving the history directory absent.
+
+With recording enabled, 11 observed requests, including one retry, produced nine replies and
+one unanswered transaction. The unanswered row appeared in the window containing its five-second
+deadline, even when the capture process resumed later. Reply fields were absent on that row.
+The forwarding case recorded both observed legs. A burst produced 1,200 history rows and 1,000
+live rows. A client-and-time filter isolated the affected resolver without supplying its name.
+After the DNS job had been stopped for a real 30 minutes, node/time and client/time searches
+still returned the expected incident rows. Restarting the isolated Agent preserved those results.
+The timed revisit used journal SDK `4d59387`. The updated SDK `371bb58` also passed the
+incident, 1,200-row burst, job-stop and Agent-restart replay with the idle delay omitted.
+
+The paired cost run at `13448edceb` used three eight-second trials at each rate. Both modes
+produced node charts and the live table. CPU numbers below are medians, in CPU seconds per trial.
+Fixture CPU includes both client and resolver threads. Plugin CPU includes capture, collection
+and recording.
+
+| UDP transactions/s | Transactions per trial | Fixture, history off | Fixture, history on | Plugin, history off | Plugin, history on |
+|---:|---:|---:|---:|---:|---:|
+| 100 | 800 | 0.308 | 0.309 | 0.19 | 0.41 |
+| 1,600 | 12,800 | 1.759 | 1.864 | 0.78 | 1.74 |
+
+All 40,800 offered transactions appeared in the recording-on trials, with zero observed socket
+drops. The first poll showing a whole trial was 1.75–2.11 seconds after the last exchange, an
+upper bound that includes chart publication and polling. The journals used 23,126,016 allocated
+bytes, about 567 bytes per transaction in this traffic mix. The byte limit uses logical file
+sizes, including preallocation. Operators planning to retain a busy incident window should
+allow for both the event rate and whole-file rotation.
+
+Separate fault runs exercised a blocked journal open and independent age and size limits.
+Capture continued during open failure, and storage recovery made new history readable.
+With recording stopped, the original interval expired under a 20-second age limit.
+With a two-hour age limit, a 16 MiB byte budget evicted the original interval during load.
+A separate run held the private journal volume frozen before the first open. At 1,600 UDP
+transactions/s, the charts counted all 8,000 questions and replies and recorded zero socket
+drops. The live table remained available. After thaw, 4,093 retained workload rows plus
+3,907 recorder queue rejections accounted for all 8,000 transactions. The recorder also
+accepted fresh control traffic.
+
+Freezing only the DNS journal's ext4 mount exposed a limit of the in-process writer. During
+12,000 completed exchanges, one trial continued to publish charts and the 1,000-row live
+snapshot through the freeze. In another trial the live timestamp stopped advancing. The
+kernel stack showed a mapped journal write waiting in `ext4_page_mkwrite`. The DNS packet
+reader was waiting for Go garbage collection to stop the other goroutines. The test established
+a stall across the development plugin under this condition. It did not measure how frequently
+ordinary storage latency produces a similar gap.
+
+In a run allowed to thaw without signaling the plugin, live publication resumed. The affected
+interval remained partial and reported 15,468 lost socket packets. One fresh control exchange
+incremented both the question and reply charts by one and yielded exactly one retained row.
+Socket drops count packets and cannot give an exact count of missing queries. The initial opt-in
+version accepts this temporary gap. The follow-up covers reads, writes and recovery.
+[DNS history storage isolation](https://github.com/netdata/netdata/issues/25302)
+
+Anonymous requests to the stock Agent returned HTTP 403 for both DNS history metadata and
+data. Positive Logs queries and DynCfg job changes used an isolated development Agent that
+granted the required access. The fixture used the Agent HTTP API and synthetic loopback traffic.
+Production sign-in, the browser UI and Kubernetes networking were outside this run.
+
 ### DNS-over-TCP replay with reordering and incomplete handshakes
 
 We replayed the saved Debian capture through the DNS packet decoder from `49d2640da4` in #25234. The original 150 packets covered ten distinct TCP connections. The client and server had confirmed 26 replies, including six segmented replies and six small follow-ups on the same connection. All ten opening handshakes were present, and payloads arrived contiguously in each direction.

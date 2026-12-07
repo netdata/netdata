@@ -637,6 +637,12 @@ Enabling recording writes sensitive DNS names, client addresses and ports, and r
 for an active journal. Retention removes whole files. Busy nodes can exhaust the size budget before reaching
 the configured age. The process continues enforcing retention after the DNS job stops.
 
+In a Debian test, 40,800 UDP transactions occupied about 22 MiB of allocated journal blocks
+(567 bytes per transaction). At that density, 30 minutes at 100 transactions/s needs about
+97 MiB. At 1,600/s the same window needs about 1.5 GiB. Allow room for whole-file rotation
+and preallocation. Names, traffic mix and event rate affect how much history fits.
+[Debian DNS history measurements](validation-findings.md#opt-in-dns-query-history-on-debian-amd64)
+
 In **Logs → DNS Query History**, choose the node and the same absolute window as the DNS chart. Group by
 resolver and compare reply latency bands, then filter by query name or client. A client-first investigation
 can start with the client address and incident time alone. Each matched reply shows its latency, response
@@ -649,8 +655,11 @@ Results include recording coverage for the requested interval. A verified empty 
 covered the interval and no retained rows matched. Other results identify disabled recording, expiration,
 known loss or a gap that the recorder cannot verify. Queries can still return retained rows from a partial
 interval. The recording worker reports queue and storage losses separately from packet drops, pending
-limit skips and TCP reassembly discards. Capture and the node charts continue when the recording worker
-falls behind or storage fails.
+limit skips and TCP reassembly discards. A full history queue or a failed journal open allows capture and
+node charts to continue. A hard filesystem stall, such as a guest filesystem freeze during a snapshot,
+can pause the entire development eBPF plugin while it accesses the journal. In the Debian test the same
+plugin resumed after thaw, reported the affected window as partial and counted fresh traffic normally.
+[Storage isolation follow-up](https://github.com/netdata/netdata/issues/25302)
 
 ## Arena drop charts
 
