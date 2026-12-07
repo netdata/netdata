@@ -64,6 +64,7 @@ typedef struct netdata_ebpfgo_shared_pid_memory {
     uint32_t shm_flags;             /* EBPFGO_SHM_FLAG_* bits from last refresh */
     uint32_t update_every_s;        /* publish interval from SHM header; 0 = unknown */
     uint64_t last_publish_ut;       /* monotonic usec of the payload in snapshot */
+    usec_t snapshot_age_ut;         /* age sampled during the most recent refresh */
     size_t shm_total;
     size_t mapped_size;             /* byte length passed to mmap; used verbatim by munmap */
     size_t snapshot_total;          /* valid sorted entries in snapshot (= live_count from header) */

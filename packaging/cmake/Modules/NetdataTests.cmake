@@ -53,6 +53,19 @@ if(OS_LINUX)
             src/collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_fd_rate.c)
     target_link_libraries(cgroup-ebpfgo-fd-rate-test libnetdata)
 
+    add_executable(cgroup-ebpfgo-socket-bandwidth-test EXCLUDE_FROM_ALL
+            src/collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c
+            src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c
+            src/collectors/cgroups.plugin/cgroup_ebpfgo_shared_memory.c
+            src/collectors/collectors-ipc/ebpfgo_shared_memory.c)
+    # Preserve the calls the fixture wraps for private IPC and a controlled clock.
+    set_property(TARGET cgroup-ebpfgo-socket-bandwidth-test PROPERTY INTERPROCEDURAL_OPTIMIZATION FALSE)
+    target_compile_options(cgroup-ebpfgo-socket-bandwidth-test PRIVATE -ffunction-sections -fdata-sections)
+    target_link_options(cgroup-ebpfgo-socket-bandwidth-test PRIVATE
+            -Wl,--no-export-dynamic -Wl,--gc-sections
+            -Wl,--wrap=netdata_ebpfgo_shared_pid_memory_refresh -Wl,--wrap=now_monotonic_high_precision_usec)
+    target_link_libraries(cgroup-ebpfgo-socket-bandwidth-test libnetdata)
+
     add_executable(cgroup-ebpfgo-cachestat-test EXCLUDE_FROM_ALL
             src/collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_cachestat.c
             src/collectors/cgroups.plugin/cgroup_ebpfgo_cachestat.c)

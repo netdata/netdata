@@ -213,6 +213,55 @@ The worker spent one reader poll in the destination and returned 2.684 s and 2.7
 
 The C reader regression failed on parent `257a74324b`. The idle move added 10 hits, 81 misses and 2 dirty pages to the destination. In a separate poll, the reader missed 1 hit and 4 misses when the timestamp stayed fixed but the counters advanced. The same test passed with the fix on Linux arm64, including a fresh interval counted at the destination and a PID listed twice in one group and once in another. The apps cachestat regression also passed. [Cgroup reader regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_cachestat.c)
 
+### Socket collection faster than the shipped shared-memory publisher
+
+The shipped `ebpf-go.plugin` elects a single publisher for the merged PID rows. With socket collecting every five seconds and cachestat publishing every ten, the shipped store at `b5be3f0dec` replaced the first socket delta with the second. Extending the reader's expiry can reproduce a steady rate, but cannot recover a burst overwritten before publication.
+
+On Debian amd64 we supplied known per-PID counter readings to the shipped Go store, published through a private v6 shared-memory segment, and ran the stack's C cgroup socket reader against it. We integrated one-second chart inputs over each publication window. The fixture used distinct values for all ten socket fields. The table shows sent bytes.
+
+| Socket / publisher interval | Traffic | Expected bytes | Before | With producer fix |
+| --- | --- | ---: | ---: | ---: |
+| 5 s / 10 s | Steady 100 B/s for 10 s | 1,000 | 500 | 1,000 |
+| 1 s / 10 s | Steady 100 B/s for 10 s | 1,000 | 100 | 1,000 |
+| 5 s / 10 s | 100 B in the first half, then idle | 100 | 0 | 100 |
+| 5 s / 10 s | 100 B in the second half, then idle | 100 | 100 | 100 |
+| 3 s / 10 s | Steady 100 B/s across three publications | 3,000 | 900 | 3,000 |
+
+When the elected publisher is slower, the corrected producer accumulates each live PID's socket deltas until they are copied successfully. The exported divisor is the publisher's configured interval. At 3 s / 10 s the three publications carried 900, 900 and 1,200 B. A failed write can move earlier traffic into a later publication. A PID absent from a successful socket scan loses its pending data and baseline because v6 identifies the row by PID. Already-installed writers that export only the last socket sample need the producer fix to recover early bursts. [Producer regression tests](../../../collectors/ebpf.plugin/ebpfgo.plugin/socket_shared_memory_test.go)
+
+The socket-only control still counted exactly 1 MiB across twelve one-second polls of a six-second row. The development writer also counted a single 100 B burst once during a ten-second publication stall with a one-second socket row and a ten-second header. It publishes independently on each contributor's update and advertises the longest active interval in the header. Extending expiry to that header interval would count the burst ten times. [Development writer](internal/pidshm/writer_linux.go)
+
+A separate live run on Debian 6.12.111 confirmed the shipped binary elected the six-second cachestat publisher with socket configured at one second. The receiving peer read both 6,000 B warm-up sends, but the sender's merged row had zero in every socket field, including the divisor. A previous direct check of the released buffer object also recorded zero per-PID ring events for loopback and non-loopback TCP. This live run verified election only. The byte and call totals above come from the controlled producer-to-reader replay.
+
+The IPv4, IPv6 and TCP/UDP call-rate changes use the same socket row and benefit from the producer fix. A separate replay of the shipped fd and dcstat stores found a similar pre-existing sampling limit. With two five-second samples between ten-second publications, they exposed 500 of 1,000 steady events, zero of an early 100-event burst and all 100 of a late one. The fd reader counted the same 500 stationary calls before and after the cgroup-move fix. Cachestat itself owns publication when enabled for these scopes. Its ratio follows the hit and miss counts the reader actually receives. [Shipped publisher election](../../../collectors/ebpf.plugin/ebpfgo.plugin/main.go) · [Cgroup fd reader](../../../collectors/cgroups.plugin/cgroup_ebpfgo_fd.c)
+
+### Cgroup socket bandwidth after a delayed publication
+
+On Debian 13 amd64 (Linux 6.12.111), master `37a1a067dc` charted a single 1 MiB TCP transfer as **1 MiB with normal publication and 2 MiB when the next publication was delayed**. We ran each case twice in reverse order. The sender stayed alone in its cgroup and the receiver stayed outside it on the same host. In every trial, the sender wrote and the receiver read exactly 1,048,576 bytes with matching payload hashes. Both endpoints then stayed connected and idle.
+
+The development socket collector published every six seconds and the cgroup reader polled every second. After the transfer appeared in shared memory, we let the writer run normally or paused it through its next deadline. In all four trials, the kernel PID map and the semaphore-protected PID rows independently showed 1,048,576 bytes sent by the sender and received by the peer. The published rows covered six seconds.
+
+| Next publication | Measured gaps in the two runs | Nonzero one-second samples per run | Bytes from stored outbound chart per run |
+| --- | ---: | ---: | ---: |
+| On time | 5.999 s, 6.001 s | 6 | 1,048,575.975 |
+| Delayed | 11.653 s, 11.722 s | 12 | 2,097,151.950 |
+
+We integrated the `sent` dimension of `cgroup.net_total_bandwidth` through its return to zero. Each nonzero one-second sample was 1,398.1013 kilobits/s. Multiplying the sum by 125 converts it to bytes. At full precision the raw chart inputs gave exactly 1 MiB and 2 MiB, respectively.
+
+The cgroup reader sums the published PID byte deltas on every poll. The bandwidth chart uses the socket interval in its dimension divisor to convert that total to kilobits per second. During the missed deadline the publication timestamp and PID rows stayed fixed, and the endpoints and kernel counters showed no additional payload. The reader continued reporting the previous transfer’s rate for six extra polls, until the writer published again. [Socket PID delta and interval](https://github.com/netdata/netdata/blob/37a1a067dc5a97d4613144c09624a62a02a64016/src/go/plugin/ebpf/collector/socket/pids.go#L33-L55) · [Cgroup PID aggregation](https://github.com/netdata/netdata/blob/37a1a067dc5a97d4613144c09624a62a02a64016/src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c#L21-L50) · [Bandwidth chart conversion](https://github.com/netdata/netdata/blob/37a1a067dc5a97d4613144c09624a62a02a64016/src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c#L139-L158)
+
+#### After expiring bandwidth from a delayed publication
+
+With the patched Agent at `dc6e176844`, **all four Debian trials charted 1 MiB**. We repeated the normal and delayed cases twice with the same Go writer and TCP workload. The endpoints, kernel PID counters and protected PID rows each confirmed 1,048,576 bytes per transfer. All four runs had six positive one-second samples. The raw chart inputs integrated to exactly 1,048,576 bytes and the stored rates to 1,048,575.975 bytes.
+
+The next publication arrived after 6.001 s and 6.000 s in the normal trials and after 11.653 s in both delayed trials. In each delayed trial, polls 7–12 reported zero outbound bandwidth while the protected snapshot still held the original 1 MiB row.
+
+A later reader change at `8424cb059a` measures age during snapshot refresh and uses that age for every PID row in the poll. If the snapshot is at least as old as a PID row’s socket interval, that row contributes zero sent and received bytes, even if the PID first appears in the cgroup after expiry. A fresh publication with identical byte counts starts a new interval. The C regression failed on the parent reader and passed with the fix. [Cgroup reader regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c)
+
+The shipped Go writer can publish nonzero per-PID retransmit deltas. The development writer counts retransmits at host scope and writes zero to the PID row. The cgroup reader aggregates TCP close deltas from both writers. The same expiry applies to both the retransmit and TCP close fields. [Shipped Go socket rows](../../../collectors/ebpf.plugin/ebpfgo.plugin/socket_shared_memory.go) · [Development socket rows](internal/pidshm/writer_linux.go)
+
+The v6 timestamp belongs to the whole publication. When another module republishes a cached socket row, the reader sees the same bytes and interval it would see for a new socket sample with identical traffic. Such a publication can still extend the old rate. The Debian comparison used the socket collector as the sole publisher. [v6 socket row and snapshot header](../../../collectors/ebpf.plugin/ebpfgo.plugin/apps_ebpf_shared_pid_row.h) · [Development publisher’s retained samples](pidpublish/service.go)
+
 ## Recovery, framing and configuration
 
 | Check | Workload and independent reference | Finding |

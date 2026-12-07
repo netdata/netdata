@@ -5,10 +5,6 @@
 
 #if defined(OS_LINUX)
 
-#include <fcntl.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
 // Snapshot readiness is set externally to share the single SHM refresh
 // performed by cgroup_ebpfgo_cachestat_refresh() each tick.
 static bool cgroup_ebpfgo_socket_snapshot_ready = false;
@@ -18,7 +14,7 @@ void cgroup_ebpfgo_socket_set_snapshot_ready(bool ready)
     cgroup_ebpfgo_socket_snapshot_ready = ready;
 }
 
-static void cgroup_ebpfgo_socket_sum_pids(struct cgroup *cg)
+static void cgroup_ebpfgo_socket_sum_pids(struct cgroup *cg, usec_t snapshot_age)
 {
     memset(&cg->net, 0, sizeof(cg->net));
 
@@ -35,14 +31,19 @@ static void cgroup_ebpfgo_socket_sum_pids(struct cgroup *cg)
         /* SHM holds per-interval deltas pre-computed by the Go producer;
          * sum directly without further diffing. */
         const struct ebpf_socket_publish_apps *s = &item->socket;
-        cg->net.bytes_sent             += s->bytes_sent;
-        cg->net.bytes_received         += s->bytes_received;
+        // v6 timestamps the merged publication. The row interval bounds how
+        // long the same byte, retransmit, and close deltas can contribute.
+        uint32_t interval_s = s->socket_update_every_s ? s->socket_update_every_s : (uint32_t)cgroup_update_every;
+        if (snapshot_age < interval_s * USEC_PER_SEC) {
+            cg->net.bytes_sent     += s->bytes_sent;
+            cg->net.bytes_received += s->bytes_received;
+            cg->net.retransmit     += s->retransmit;
+            cg->net.call_close     += s->call_close;
+        }
         cg->net.call_tcp_sent          += s->call_tcp_sent;
         cg->net.call_tcp_received      += s->call_tcp_received;
-        cg->net.retransmit             += s->retransmit;
         cg->net.call_udp_sent          += s->call_udp_sent;
         cg->net.call_udp_received      += s->call_udp_received;
-        cg->net.call_close             += s->call_close;
         cg->net.call_tcp_v4_connection += s->call_tcp_v4_connection;
         cg->net.call_tcp_v6_connection += s->call_tcp_v6_connection;
         if (s->socket_update_every_s)
@@ -52,11 +53,12 @@ static void cgroup_ebpfgo_socket_sum_pids(struct cgroup *cg)
 
 void cgroup_ebpfgo_socket_update_locked(void)
 {
+    usec_t snapshot_age = cgroup_ebpfgo_shared_memory_age_usec();
     for (struct cgroup *cg = cgroup_root; cg; cg = cg->next) {
         if (unlikely(!cg->enabled || cg->pending_renames))
             continue;
 
-        cgroup_ebpfgo_socket_sum_pids(cg);
+        cgroup_ebpfgo_socket_sum_pids(cg, snapshot_age);
     }
 }
 
@@ -83,8 +85,8 @@ void cgroup_ebpfgo_socket_update_charts(struct cgroup *cg)
     const bool is_service = is_cgroup_systemd_service(cg);
     const int prio = (is_service ? NETDATA_CHART_PRIO_CGROUPS_SYSTEMD : NETDATA_CHART_PRIO_CGROUPS_CONTAINERS) + 5300;
 
-    /* Socket deltas are collected on socket.conf's cadence, which may differ
-     * from the SHM publisher cadence when cachestat owns publishing. */
+    /* Each row carries its rate divisor. A slower elected publisher can
+     * combine several socket collections into one publication. */
     long ebpf_divisor = (cg->net.socket_update_every_s > 0) ?
         (long)cg->net.socket_update_every_s : (long)cgroup_update_every;
 
