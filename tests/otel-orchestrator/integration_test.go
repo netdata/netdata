@@ -58,8 +58,8 @@ func TestPipelineLifecycle(t *testing.T) {
 	f.sink.requireLog(t, "discovered", "file-pipeline-initial")
 	discoveredPID := p.workerExcept(0)
 
-	p.call(pipeline+" test dynamic", config("dynamic", "dynamic.yaml"), 200)
-	p.call(pipeline+" add dynamic", config("dynamic", "dynamic.yaml"), 202)
+	p.call(pipeline+" test dynamic", config("dynamic.yaml"), 200)
+	p.call(pipeline+" add dynamic", config("dynamic.yaml"), 202)
 	p.requireConfig(dynamic, "dynamic.yaml")
 	p.call(dynamic+" enable", "", 202)
 	p.status(0, dynamic, "running")
@@ -67,7 +67,7 @@ func TestPipelineLifecycle(t *testing.T) {
 	f.sink.requireLog(t, "dynamic", "dynamic-initial")
 	dynamicPID := p.workerExcept(discoveredPID)
 
-	p.call(dynamic+" update", config("dynamic", "invalid.yaml"), 422)
+	p.call(dynamic+" update", config("invalid.yaml"), 422)
 	p.requireConfig(dynamic, "dynamic.yaml")
 	p.requireWorkers(discoveredPID, dynamicPID)
 	f.sendSyslog(b, "after-invalid-update")
@@ -75,8 +75,8 @@ func TestPipelineLifecycle(t *testing.T) {
 
 	// A second job pointing at a valid config for the occupied port passes
 	// preflight, then fails when the Collector tries to bind the receiver.
-	p.call(pipeline+" test conflict", config("conflict", "conflict.yaml"), 200)
-	p.call(pipeline+" add conflict", config("conflict", "conflict.yaml"), 202)
+	p.call(pipeline+" test conflict", config("conflict.yaml"), 200)
+	p.call(pipeline+" add conflict", config("conflict.yaml"), 202)
 	mark := p.mark()
 	p.call(conflict+" enable", "", 202)
 	p.status(mark, conflict, "failed")
@@ -87,7 +87,7 @@ func TestPipelineLifecycle(t *testing.T) {
 	f.sink.requireLog(t, "discovered", "after-bind-failure")
 
 	mark = p.mark()
-	p.call(dynamic+" update", config("dynamic", "updated.yaml"), 202)
+	p.call(dynamic+" update", config("updated.yaml"), 202)
 	p.status(mark, dynamic, "running")
 	p.requireConfig(dynamic, "updated.yaml")
 	requireStopped(t, dynamicPID)
@@ -139,7 +139,7 @@ func TestAbruptManagerExit(t *testing.T) {
 	f.pipeline("orphan.yaml", endpoint, "orphan", "")
 	p := f.start()
 	const id = pipeline + ":orphan"
-	p.call(pipeline+" add orphan", config("orphan", "orphan.yaml"), 202)
+	p.call(pipeline+" add orphan", config("orphan.yaml"), 202)
 	p.call(id+" enable", "", 202)
 	p.status(0, id, "running")
 	f.sendSyslog(endpoint, "before-manager-exit")
@@ -272,8 +272,8 @@ func (f *fixture) sendSyslog(endpoint, body string) {
 	}
 }
 
-func config(name, file string) string {
-	payload, _ := json.Marshal(map[string]string{"name": name, "config_file": file})
+func config(file string) string {
+	payload, _ := json.Marshal(map[string]string{"config_file": file})
 	return string(payload)
 }
 

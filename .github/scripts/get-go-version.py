@@ -11,7 +11,7 @@ GO_SRC = REPO_ROOT / 'src' / 'go'
 GITHUB_OUTPUT = pathlib.Path(os.environ['GITHUB_OUTPUT'])
 
 # Platforms the Go programs are cross-compiled for.
-PLATFORMS = [
+PLATFORMS = (
     'linux/386',
     'linux/amd64',
     'linux/arm',
@@ -21,7 +21,7 @@ PLATFORMS = [
     'darwin/amd64',
     'darwin/arm64',
     'freebsd/amd64',
-]
+)
 
 # Programs (repository-relative directories) skipped on some platforms, mirroring where CMake builds them.
 UNSUPPORTED_PLATFORMS = {

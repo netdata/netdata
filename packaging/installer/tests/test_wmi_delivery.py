@@ -247,11 +247,13 @@ class WMIPrivilegeTests(unittest.TestCase):
 
     def test_runtime_check_requires_wmi_plugin_with_group_only_mode(self):
         source = (ROOT / 'packaging/runtime-check.sh').read_text()
-        checks = source[source.index('NETDATA_LIBEXEC_PARTS="'):]
-        parts = list(filter(None, checks.split('"', 2)[1].splitlines()))
+        functions = source[:source.index('\nwait_for localhost 19999 netdata\n')]
+        checks = source[source.index('NETDATA_LIBEXEC_PARTS="$(libexec_parts)"'):]
+        parts = subprocess.check_output(['sh', '-c', functions + '\nlibexec_parts'], text=True,
+                                        env=dict(os.environ, NETDATA_SKIP_LIBEXEC_PARTS='')).split()
         self.assertIn('plugins.d/wmi.plugin', parts)
         stat = 'stat() { if [ "$2" = "%a" ]; then echo "$TEST_MODE"; else echo "$TEST_OWNER"; fi; }\n'
-        script = 'check_systemd_capability_bounding_set() { return 0; }\n' + stat + checks
+        script = functions + '\ncheck_systemd_capability_bounding_set() { return 0; }\n' + stat + checks
         with tempfile.TemporaryDirectory(prefix='netdata-wmi-runtime-check-') as temporary:
             root = Path(temporary)
             for part in parts:

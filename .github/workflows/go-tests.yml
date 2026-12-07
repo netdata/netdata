@@ -72,6 +72,7 @@ jobs:
             src/collectors/utils/nd-file-reader.*
             src/collectors/utils/nd-process-tree.*
             src/collectors/utils/nd-run.c
+            src/collectors/utils/supervisor-pipes.h
             src/web/mcp/bridges/stdio-golang/**
             tests/otel-orchestrator/**
           files_ignore: |

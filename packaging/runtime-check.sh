@@ -35,6 +35,35 @@ skip_libexec_part() {
     [ -n "${NETDATA_SKIP_LIBEXEC_PARTS}" ] && printf "%s\n" "${1}" | grep -qE "${NETDATA_SKIP_LIBEXEC_PARTS}"
 }
 
+libexec_parts() {
+    printf '%s\n' \
+        plugins.d/apps.plugin \
+        plugins.d/cgroup-network \
+        plugins.d/cgroup-name \
+        plugins.d/charts.d.plugin \
+        plugins.d/cups.plugin \
+        plugins.d/debugfs.plugin \
+        plugins.d/ebpf.plugin \
+        plugins.d/freeipmi.plugin \
+        plugins.d/ipmi.plugin \
+        plugins.d/go.d.plugin \
+        plugins.d/snmp-trap-profile-gen \
+        plugins.d/local-listeners \
+        plugins.d/ndsudo \
+        plugins.d/network-viewer.plugin \
+        plugins.d/nfacct.plugin \
+        plugins.d/otel-plugin \
+        plugins.d/perf.plugin \
+        plugins.d/python.d.plugin \
+        plugins.d/slabinfo.plugin \
+        plugins.d/wmi.plugin \
+        plugins.d/xenstat.plugin
+
+    if [ "$(uname -s)" = Linux ] && ! skip_libexec_part plugins.d/go.d.plugin; then
+        printf '%s\n' plugins.d/otel-orchestrator.plugin plugins.d/netdata-otelcol
+    fi
+}
+
 find_netdata_systemd_unit() {
     if [ -n "${NETDATA_SYSTEMD_UNIT}" ]; then
         if [ -f "${NETDATA_SYSTEMD_UNIT}" ] && [ -r "${NETDATA_SYSTEMD_UNIT}" ]; then
@@ -256,42 +285,12 @@ curl -sfS http://127.0.0.1:19999/v0/index.html || exit 1
 curl -sfS http://127.0.0.1:19999/v1/index.html || exit 1
 curl -sfS http://127.0.0.1:19999/v2/index.html || exit 1
 
-NETDATA_LIBEXEC_PARTS="
-plugins.d/apps.plugin
-plugins.d/cgroup-network
-plugins.d/cgroup-name
-plugins.d/charts.d.plugin
-plugins.d/cups.plugin
-plugins.d/debugfs.plugin
-plugins.d/ebpf.plugin
-plugins.d/freeipmi.plugin
-plugins.d/ipmi.plugin
-plugins.d/go.d.plugin
-plugins.d/snmp-trap-profile-gen
-plugins.d/local-listeners
-plugins.d/ndsudo
-plugins.d/network-viewer.plugin
-plugins.d/nfacct.plugin
-plugins.d/otel-plugin
-plugins.d/perf.plugin
-plugins.d/python.d.plugin
-plugins.d/slabinfo.plugin
-plugins.d/wmi.plugin
-plugins.d/xenstat.plugin
-"
-
-if [ "$(uname -s)" = Linux ] && ! skip_libexec_part plugins.d/go.d.plugin; then
-    NETDATA_LIBEXEC_PARTS="${NETDATA_LIBEXEC_PARTS}
-plugins.d/otel-orchestrator.plugin
-plugins.d/netdata-otelcol
-"
-fi
+NETDATA_LIBEXEC_PARTS="$(libexec_parts)"
 
 if [ -d "${NETDATA_LIBEXEC_PREFIX}" ]; then
     success=1
     for part in ${NETDATA_LIBEXEC_PARTS}; do
-        # shellcheck disable=SC2254
-        if echo "${part}" | grep -qE "${NETDATA_SKIP_LIBEXEC_PARTS}"; then
+        if skip_libexec_part "${part}"; then
             continue
         fi
 
