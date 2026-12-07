@@ -225,11 +225,48 @@ dimensions in the grouped charts above.
 Set `collect_pids: true` to publish the same measurements for verified apps,
 unified v2 cgroups and services. A blocked read appears when it returns. If the
 worker moved to another cgroup while waiting, that cgroup receives the call
-and its bytes. Host counters include every observed completion. Scoped counts
-can fall short if the event ring fills or classification is unavailable. A VFS
-completion also uses one of the 131,072 pending observations available for app
-classification. Exceeding that limit discards the incomplete app scan. The
-host and cgroup counters continue collecting.
+and its bytes. Host counters include every observed completion.
+
+With scopes enabled, the prototype accumulates calls, errors and returned
+bytes in two kernel maps. One holds up to 4,096 cgroup IDs. The other holds
+up to 16,384 process images, identified by PID, original leader birth time and
+exec generation. The ring carries identity observations from the classifier's
+proc reads. Each observation includes a counter snapshot, so a change of app
+can close the previous app's interval. A previously classified process that
+exits between polls can contribute its final counters if the reader can verify
+the end of its activity. App accounting starts at the opening verified proc
+read for each process image. Earlier I/O can still appear in host and cgroup
+totals.
+
+The VFS reader queues up to four complete app classifications and applies
+them in order. If a fifth arrives before the reader takes the queue, the
+oldest pending scan is evicted. A gap can hide an ownership change. The
+reader logs how many scans it missed and resumes app accounting at the
+opening observation of the first retained complete scan. Earlier I/O can
+still appear in the cgroup and host totals.
+
+The collector releases a process image's counter slot after exec replaces
+the image or the kernel frees the thread group's last signal reference.
+A thread that continues after its leader exits can still contribute I/O.
+When the running kernel's BTF supports the cgroup lifetime callback, the
+collector waits until Linux frees the deleted cgroup after an RCU grace period.
+This lets a concurrent migration finish accounting. Without that callback,
+cgroup counts remain available and their counter slots stay occupied until
+the collector detaches.
+
+The reader settles the final counters before reusing a slot. An enrolled
+app reader waits for a complete classification scan covering the end of the
+image. Kernel references, a delayed scan or more simultaneous writers than
+slots can delay admission. Established keys keep accumulating while a map is
+full. A live process whose first counter insertion failed keeps its lifetime
+slot so it can retry on later I/O. If all 16,384 lifetime slots are occupied,
+a new process image can be refused even when the counter map has room.
+
+The collector logs failed insertions and skipped lifetime probe invocations.
+On preemptible kernels, a skipped release can leave an image slot occupied
+until reuse of its signal address supplies another lifetime observation or
+the collector detaches. The kernel reports how many callbacks it skipped
+without identifying the affected images. [Debian churn measurements](validation-findings.md#reclaiming-final-vfs-counters)
 
 ## System V shared-memory calls
 

@@ -4,6 +4,7 @@ package workload
 
 import (
 	"context"
+	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -19,6 +20,7 @@ const maxScopeEntries = 131072
 type scopedRuntime struct {
 	mu                                sync.Mutex
 	reader                            Reader
+	vfs                               *vfsScopes
 	counts                            *scopedCounts
 	warn                              func(string, ...any)
 	job                               string
@@ -35,6 +37,11 @@ type scopedRuntime struct {
 }
 
 func (s *scopedRuntime) clearApps() {
+	if s.vfs != nil {
+		if err := s.vfs.clearApps(s.counts.apps); err != nil {
+			s.warn("%v", err)
+		}
+	}
 	s.counts.finishVerifiedReleases()
 	s.counts.setReader(s.counts.reader)
 	s.witnessCount = 0
@@ -58,6 +65,9 @@ func (s *scopedRuntime) endRecovery() {
 func (s *scopedRuntime) drain() (native.Batch, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.vfs != nil {
+		return s.drainVFS()
+	}
 	b, err := s.reader.Drain()
 	if err != nil {
 		if !s.unreadable {
@@ -110,31 +120,75 @@ func (s *scopedRuntime) drain() (native.Batch, error) {
 	return b, nil
 }
 
+func (s *scopedRuntime) drainVFS() (native.Batch, error) {
+	batch, err := s.vfs.reader.Drain()
+	if err != nil {
+		if !s.unreadable {
+			s.warn("reading scoped VFS witnesses: %v", err)
+			s.clearApps()
+			s.appGap = true
+		}
+		s.unreadable = true
+		return batch.Batch, err
+	}
+	s.unreadable = false
+	if batch.WitnessLoss != s.lostWitness {
+		s.lostWitness = batch.WitnessLoss
+		s.clearApps()
+		s.appGap = true
+	}
+	if !s.appGap && s.counts.reader.TID != 0 {
+		for _, w := range batch.Witnesses {
+			e := w.Event
+			if e.Kind == native.ProcWitness && e.Reader == s.counts.reader {
+				s.vfs.witnesses[e.SubjectPID] = append(s.vfs.witnesses[e.SubjectPID], w)
+				s.witnessCount++
+			}
+		}
+	}
+	if s.witnessCount > maxScopeEntries {
+		s.warn("apps classification scan for VFS exceeded %d witnesses; restarting app attribution", maxScopeEntries)
+		s.clearApps()
+		s.appGap = true
+	}
+	return batch.Batch, nil
+}
+
 // Drain through the cursor sampled after receipt of the classification. Every
 // preceding observation is then available even under continuous newer traffic.
 func (s *scopedRuntime) syncEvents(ctx context.Context) bool {
 	b, err := s.drain()
 	fence := b.Produced
+	lastConsumed := uint64(0)
 	for err == nil && b.Consumed < fence && ctx.Err() == nil {
-		if len(b.Events) == 0 {
+		if (s.vfs == nil && len(b.Events) == 0) || (s.vfs != nil && b.Consumed == lastConsumed) {
 			select {
 			case <-ctx.Done():
 				return false
 			case <-time.After(time.Millisecond):
 			}
 		}
+		lastConsumed = b.Consumed
 		b, err = s.drain()
 	}
 	return err == nil && ctx.Err() == nil
 }
 
 func (s *scopedRuntime) setCgroups(ctx context.Context, m *classification) {
-	s.syncEvents(ctx)
+	if s.vfs == nil {
+		s.syncEvents(ctx)
+	}
 	if ctx.Err() != nil {
 		return
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.vfs != nil {
+		if err := s.vfs.setCgroups(s.counts, m); err != nil {
+			s.warn("%v", err)
+		}
+		return
+	}
 	if m.closed {
 		s.counts.withdrawCgroups()
 	} else {
@@ -146,6 +200,9 @@ func (s *scopedRuntime) invalidateCgroups(missed uint64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.missedCgroupUpdates += missed
+	if s.vfs != nil {
+		s.vfs.rebaseCgroups = true
+	}
 	s.counts.withdrawCgroups()
 	// Discard unresolved observations across the gap. A previously verified
 	// exit remains pinned to its original scope until its release.
@@ -163,7 +220,12 @@ func (s *scopedRuntime) setWitnessReader(ctx context.Context, r native.ProcReade
 	// beyond the last applied scan. A release paired with a verified exit
 	// still belongs to that exit's original scope.
 	s.counts.finishVerifiedReleases()
-	err := s.reader.SetWitnessReader(r)
+	var err error
+	if s.vfs != nil {
+		err = s.vfs.reader.SetWitnessReader(r)
+	} else {
+		err = s.reader.SetWitnessReader(r)
+	}
 	if err != nil {
 		if !s.witnessFailed {
 			s.warn("cannot verify apps.plugin process classifications for %s: %v", s.job, err)
@@ -172,6 +234,11 @@ func (s *scopedRuntime) setWitnessReader(ctx context.Context, r native.ProcReade
 		r = native.ProcReader{}
 	} else if r.TID != 0 {
 		s.witnessFailed = false
+	}
+	if s.vfs != nil {
+		if err := s.vfs.clearApps(s.counts.apps); err != nil {
+			s.warn("%v", err)
+		}
 	}
 	s.counts.setReader(r)
 	s.witnessCount = 0
@@ -191,6 +258,10 @@ func (s *scopedRuntime) applyApps(ctx context.Context, scan *appClassification, 
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.missedAppScans += missed
+	if s.vfs != nil {
+		s.applyVFSApps(scan, complete, missed, partial)
+		return
+	}
 	if !complete || s.appGap || s.recovering {
 		s.clearApps()
 		s.appGap = s.recovering
@@ -217,14 +288,51 @@ func (s *scopedRuntime) applyApps(ctx context.Context, scan *appClassification, 
 	}
 }
 
+func (s *scopedRuntime) applyVFSApps(scan *appClassification, complete bool, missed uint64, partial bool) {
+	v := s.vfs
+	end := scan.message.end
+	// The subscriber consumes this frame even if it cannot attribute I/O.
+	// Older retired images need only wait for frames still to be processed.
+	v.processedAppScanEnd = max(v.processedAppScanEnd, end)
+	if !complete || s.appGap {
+		s.clearApps()
+		s.appGap = false
+		return
+	}
+	if s.counts.reader.TID == 0 {
+		return
+	}
+	if missed != 0 || partial {
+		if err := v.resetAppAssignments(s.counts.apps); err != nil {
+			s.warn("%v", err)
+		}
+		s.counts.clearAppAssignments()
+		// Draining one frame can also deliver the witnesses for later frames.
+		if partial {
+			s.witnessCount = v.discardWitnessesThrough(end)
+			return
+		}
+		v.discardWitnessesThrough(scan.previousEnd)
+	}
+	if err := v.setApps(s.counts, scan.message.apps, end); err != nil {
+		s.warn("%v", err)
+	}
+	s.witnessCount = v.discardWitnessesThrough(end)
+}
+
 func (s *scopedRuntime) drainAvailable() {
 	// Yield to metadata and host sampling even during continuous forks.
 	until := time.Now().Add(5 * time.Millisecond)
+	lastConsumed := uint64(0)
 	for {
 		b, err := s.drain()
-		if err != nil || !b.More || len(b.Events) == 0 || time.Now().After(until) {
+		if err != nil || !b.More || time.Now().After(until) {
 			return
 		}
+		if (s.vfs == nil && len(b.Events) == 0) || (s.vfs != nil && b.Consumed == lastConsumed) {
+			return
+		}
+		lastConsumed = b.Consumed
 	}
 }
 
@@ -262,6 +370,16 @@ func (sub *Subscription) collect(read func() error, observe func(Series), withBa
 	defer s.mu.Unlock()
 	if err := read(); err != nil {
 		return err
+	}
+	if s.vfs != nil {
+		if err := s.vfs.reclaimApps(s.counts); err != nil {
+			s.warn("%v", err)
+		}
+		read, err := s.vfs.readCgroups(s.counts)
+		if err := errors.Join(err, s.vfs.reclaimCgroups(read.terminal)); err != nil {
+			s.warn("%v", err)
+		}
+		s.vfs.reportFailures(s.warn)
 	}
 	if s.counts.cgroupOverflow {
 		s.warn("%s scope discovery exceeded %d directory IDs; unclassified cgroup rates may undercount", s.job, maxScopeEntries)

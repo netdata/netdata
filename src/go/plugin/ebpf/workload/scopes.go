@@ -181,41 +181,33 @@ func (s *scopedCounts) withdrawCgroups() {
 	}
 }
 
-func (s *scopedCounts) chargeCgroup(e native.Event, pin bool) {
-	if e.CgroupID == 0 {
-		return
+func (s *scopedCounts) cgroupFor(id uint64) *scopeTotals {
+	if id == 0 {
+		return nil
 	}
-	g, found := s.cgroups[e.CgroupID]
+	g, found := s.cgroups[id]
 	if !found {
 		if len(s.cgroups) >= maxScopeEntries {
 			s.cgroupOverflow = true
 		} else {
 			g = &scopeTotals{}
-			s.cgroups[e.CgroupID] = g
+			s.cgroups[id] = g
 		}
+	}
+	return g
+}
+
+func (s *scopedCounts) chargeCgroup(e native.Event, pin bool) {
+	if e.CgroupID == 0 {
+		return
 	}
 	if !pin && e.Kind == native.TaskExit {
 		e.ExitID = native.ExitIdentity{}
 	}
-	s.charge(e, g, false)
+	s.charge(e, s.cgroupFor(e.CgroupID), false)
 }
 
 type eventTotals [native.ScopeTotalCount]uint64
-
-func (totals *eventTotals) add(e native.Event) {
-	totals[e.Kind]++
-	if e.Kind < native.VFSRead || e.Kind > native.VFSFsync {
-		return
-	}
-	switch {
-	case e.Result < 0:
-		totals[native.VFSReadError+(e.Kind-native.VFSRead)]++
-	case e.Kind == native.VFSRead:
-		totals[native.VFSReadBytes] += uint64(e.Result)
-	case e.Kind == native.VFSWrite:
-		totals[native.VFSWriteBytes] += uint64(e.Result)
-	}
-}
 
 func (s *scopedCounts) charge(e native.Event, g *scopeTotals, app bool) {
 	if e.ExitID != (native.ExitIdentity{}) && (e.Kind == native.TaskExit || e.Kind == native.TaskRelease) {
@@ -247,7 +239,7 @@ func (s *scopedCounts) charge(e native.Event, g *scopeTotals, app bool) {
 		g = nil
 	}
 	if g != nil && e.Kind < native.EventKindCount && e.Kind != native.ProcWitness {
-		g.counts.add(e)
+		g.counts[e.Kind]++
 		g.dirty = true
 	}
 }
@@ -299,21 +291,27 @@ type observedApp struct {
 
 // The two stat reads bracket every input used to classify the worker. Reject
 // a switch of executable or a partially committed exec during that window.
-func verifiedImage(events []native.Event, row appRow) (native.Event, bool) {
-	var match native.Event
+func verifiedImage[T any](witnesses []T, row appRow, identity func(T) native.Event) (first, last T, ok bool) {
+	var image appImage
 	matches := 0
-	for _, w := range events {
-		if w.TimeNS < row.From || w.TimeNS > row.To {
+	for _, w := range witnesses {
+		e := identity(w)
+		if e.TimeNS < row.From || e.TimeNS > row.To {
 			continue
 		}
-		if w.Process.TGID == 0 || (matches != 0 && imageOf(match) != imageOf(w)) {
-			return native.Event{}, false
+		if e.Process.TGID == 0 || (matches != 0 && image != imageOf(e)) {
+			return first, last, false
 		}
-		match = w
+		if matches == 0 {
+			first, image = w, imageOf(e)
+		}
+		last = w
 		matches++
 	}
-	return match, matches >= 2
+	return first, last, matches >= 2
 }
+
+func ringWitnessEvent(e native.Event) native.Event { return e }
 
 func (s *scopedCounts) setApps(rows []appRow, end uint64) {
 	for _, g := range s.apps {
@@ -326,7 +324,7 @@ func (s *scopedCounts) setApps(rows []appRow, end uint64) {
 		if row.ID == "" || row.Name == "" || row.From > row.To || row.To > end {
 			continue
 		}
-		match, ok := verifiedImage(s.witness[row.PID], row)
+		_, match, ok := verifiedImage(s.witness[row.PID], row, ringWitnessEvent)
 		if !ok {
 			continue
 		}

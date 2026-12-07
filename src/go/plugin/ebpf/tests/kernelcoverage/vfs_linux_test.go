@@ -10,7 +10,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -94,55 +93,41 @@ func TestVFS(t *testing.T) {
 	}
 	checkVFSHostDeltas(t, "file workload", before, after, want)
 
-	group := beforeGroup.id
-	wantEvents := []vfsCompletion{
-		{process.VFSOpen, 0, group}, // path-only open
-		{process.VFSOpen, 0, group},
-		{process.VFSWrite, 13, group},
-		{process.VFSWrite, 18, group},
-		{process.VFSWrite, -int64(unix.EFBIG), group},
-		{process.VFSFsync, 0, group},
-		{process.VFSFsync, 0, group},
-		{process.VFSOpen, 0, group},
-		{process.VFSRead, 7, group},
-		{process.VFSRead, 24, group},
-		{process.VFSRead, 0, group},
-		{process.VFSRead, 4, group},
-		{process.VFSRead, -int64(unix.EBADF), group},
-		{process.VFSRead, -int64(unix.EBADF), group},
-		{process.VFSWrite, -int64(unix.EBADF), group},
-		{process.VFSWrite, -int64(unix.EBADF), group},
-		{process.VFSOpen, -int64(unix.ENXIO), group},
-		{process.VFSOpen, 0, group},
-		{process.VFSFsync, -int64(unix.EINVAL), group},
-		{process.VFSFsync, -int64(unix.EINVAL), group},
-		{process.VFSOpen, 0, group},
-		{process.VFSFsync, 0, group},
-		{process.VFSCreate, 0, group},
-		{process.VFSCreate, -int64(unix.EACCES), group},
-		{process.VFSUnlink, 0, group},
-		{process.VFSUnlink, -int64(unix.EACCES), group},
-	}
-	events := drainVFS(t, scoped)
-	if wantNoFsync {
-		wantEvents = slices.DeleteFunc(wantEvents, func(event vfsCompletion) bool {
-			return event.kind == process.VFSFsync
-		})
-		for _, event := range events {
-			require.NotEqual(t, process.VFSFsync, event.Kind, "unexpected scoped sync completion")
+	firstWitness := readVFSWitness(t, scoped, observer, pid)
+	require.Equal(t, vfs.Snapshot{}, firstWitness.Counts)
+	checkScope := func(app, oldGroup, newGroup vfs.Snapshot) {
+		t.Helper()
+		apps, err := scoped.ReadApps()
+		require.NoError(t, err)
+		var matches int
+		for _, row := range apps {
+			if row.Process == firstWitness.Event.Process && row.ImageID == firstWitness.Event.ImageID {
+				matches++
+				require.True(t, row.CountsValid)
+				require.Equal(t, app, row.Counts, "worker image")
+				require.GreaterOrEqual(t, row.LastNS, firstWitness.Event.TimeNS)
+			}
 		}
+		require.Equal(t, 1, matches)
+		groups, err := scoped.ReadCgroups()
+		require.NoError(t, err)
+		got := make(map[uint64]vfs.Snapshot)
+		for _, row := range groups {
+			if row.ID == beforeGroup.id || row.ID == afterGroup.id {
+				require.True(t, row.CountsValid)
+				got[row.ID] = row.Counts
+			}
+		}
+		require.Equal(t, oldGroup, got[beforeGroup.id], "original cgroup")
+		require.Equal(t, newGroup, got[afterGroup.id], "destination cgroup")
 	}
-	assert.Equal(t, wantEvents, workerVFSCompletions(events, pid), "file operation completions")
+	checkScope(want, want, vfs.Snapshot{})
 
 	worker.send(t, 'm')
 	worker.waitForRead(t)
-	pending := drainVFS(t, scoped)
-	require.Empty(t, workerVFSCompletions(pending, pid), "the blocked read must not have a completion yet")
-	events = append(events, pending...)
+	checkScope(want, want, vfs.Snapshot{})
 	afterGroup.join(t, worker.pid)
-	pending = drainVFS(t, scoped)
-	require.Empty(t, workerVFSCompletions(pending, pid), "moving the blocked worker must not complete its read")
-	events = append(events, pending...)
+	checkScope(want, want, vfs.Snapshot{})
 
 	before = readVFSHostSnapshots(t, host, scoped)
 	n, err := unix.Write(writer, []byte("abc"))
@@ -159,10 +144,19 @@ func TestVFS(t *testing.T) {
 
 	_, err = os.ReadFile(statPath)
 	require.NoError(t, err)
-	completed := drainVFS(t, scoped)
-	require.Equal(t, []vfsCompletion{{process.VFSRead, 3, afterGroup.id}},
-		workerVFSCompletions(completed, pid), "completion uses the worker's new cgroup")
-	checkVFSWitnesses(t, append(events, completed...), observer, pid)
+	lastWitness := readVFSWitness(t, scoped, observer, pid)
+	require.Equal(t, firstWitness.Event.Process, lastWitness.Event.Process)
+	require.Equal(t, firstWitness.Event.ImageID, lastWitness.Event.ImageID)
+	require.Greater(t, lastWitness.Event.TimeNS, firstWitness.Event.TimeNS)
+	total := want
+	total.Calls[vfs.Read]++
+	total.ReadBytes += 3
+	require.Equal(t, total, lastWitness.Counts)
+	checkScope(total, want, vfs.Snapshot{Calls: [vfs.OperationCount]uint64{vfs.Read: 1}, ReadBytes: 3})
+	failures, err := scoped.ScopeFailures()
+	require.NoError(t, err)
+	require.Zero(t, failures.CgroupFailures)
+	require.Zero(t, failures.AppFailures)
 }
 
 type vfsGroup struct {
@@ -215,54 +209,25 @@ func checkVFSHostDeltas(t *testing.T, phase string, before, after [2]vfs.Snapsho
 	}
 }
 
-type vfsCompletion struct {
-	kind   process.EventKind
-	result int64
-	group  uint64
-}
-
-func drainVFS(t *testing.T, reader vfs.ScopedReader) []process.Event {
+func readVFSWitness(t *testing.T, reader vfs.ScopedReader, observer process.ProcReader, pid uint32) vfs.Witness {
 	t.Helper()
 	batch, err := reader.Drain()
 	require.NoError(t, err)
-	require.Zero(t, batch.Loss, "scope loss")
-	require.Zero(t, batch.WitnessLoss, "proc witness loss")
-	require.GreaterOrEqual(t, batch.Consumed, batch.Produced, "unread records")
-	return batch.Events
-}
-
-func workerVFSCompletions(events []process.Event, pid uint32) []vfsCompletion {
-	var completions []vfsCompletion
-	for _, event := range events {
-		if event.Kind != process.ProcWitness && event.Process.TGID == pid {
-			completions = append(completions, vfsCompletion{event.Kind, event.Result, event.CgroupID})
+	require.Zero(t, batch.WitnessLoss)
+	require.GreaterOrEqual(t, batch.Consumed, batch.Produced)
+	var target []vfs.Witness
+	for _, witness := range batch.Witnesses {
+		event := witness.Event
+		require.Equal(t, process.ProcWitness, event.Kind, "identity is the only ring traffic")
+		if event.Reader == observer && event.SubjectPID == pid {
+			target = append(target, witness)
 		}
 	}
-	return completions
-}
-
-func checkVFSWitnesses(t *testing.T, events []process.Event, observer process.ProcReader, pid uint32) {
-	t.Helper()
-	var witnesses []process.Event
-	for _, event := range events {
-		if event.Kind == process.ProcWitness && event.Reader == observer && event.SubjectPID == pid {
-			witnesses = append(witnesses, event)
-		}
-	}
-	require.Len(t, witnesses, 2, "worker proc stat observations")
-	first, last := witnesses[0], witnesses[1]
-	require.Equal(t, pid, first.Process.TGID)
-	require.NotZero(t, first.Process.StartBootNS)
-	require.Equal(t, first.Process, last.Process)
-	require.Equal(t, first.ImageID, last.ImageID)
-	for _, event := range events {
-		if event.Kind != process.ProcWitness && event.Process.TGID == pid {
-			require.Equal(t, first.Process, event.Process, "issuer identity")
-			require.Equal(t, first.ImageID, event.ImageID, "issuer image")
-			require.GreaterOrEqual(t, event.TimeNS, first.TimeNS, "completion before first witness")
-			require.LessOrEqual(t, event.TimeNS, last.TimeNS, "completion after last witness")
-		}
-	}
+	require.Len(t, target, 1)
+	require.Equal(t, pid, target[0].Event.Process.TGID)
+	require.NotZero(t, target[0].Event.Process.StartBootNS)
+	require.True(t, target[0].CountsValid)
+	return target[0]
 }
 
 type vfsWorker struct {

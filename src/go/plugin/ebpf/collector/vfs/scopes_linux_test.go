@@ -22,20 +22,35 @@ import (
 
 type scopedReader struct {
 	*testReader
-	mu     sync.Mutex
-	events []process.Event
+	mu        sync.Mutex
+	witnesses []native.Witness
+	cgroups   []native.CgroupCounter
 }
 
 func (r *scopedReader) SetWitnessReader(process.ProcReader) error { return nil }
 
-func (r *scopedReader) Drain() (process.Batch, error) {
+func (r *scopedReader) Drain() (native.WitnessBatch, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	batch := process.Batch{
-		Events: r.events,
-	}
-	r.events = nil
+	batch := native.WitnessBatch{Witnesses: r.witnesses}
+	r.witnesses = nil
 	return batch, nil
+}
+
+func (r *scopedReader) ReadApps() ([]native.AppCounter, error) { return nil, nil }
+
+func (r *scopedReader) ReadTerminalApps() ([]native.AppCounter, error)  { return nil, nil }
+func (r *scopedReader) DeleteApp(process.ProcessIdentity, uint64) error { return nil }
+func (r *scopedReader) DeleteCgroup(uint64) error                       { return nil }
+
+func (r *scopedReader) ReadCgroups() ([]native.CgroupCounter, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.cgroups, nil
+}
+
+func (r *scopedReader) ScopeFailures() (native.ScopeFailures, error) {
+	return native.ScopeFailures{}, nil
 }
 
 func TestManagedVFSScopes(t *testing.T) {
@@ -103,31 +118,28 @@ func testManagedVFSScopes(t *testing.T, fsyncErr error) {
 		ImageID:    9,
 		SubjectPID: 10,
 	}
-	completion := func(kind process.EventKind, timestamp, cgroup uint64, result int64) process.Event {
-		return process.Event{
-			Kind:     kind,
-			TimeNS:   timestamp,
-			CgroupID: cgroup,
-			Process:  caller,
-			ImageID:  9,
-			Result:   result,
-		}
-	}
 	r.mu.Lock()
-	for _, at := range []uint64{20, 21} {
-		witness.TimeNS = at
-		r.events = append(r.events, witness)
+	appTotals := native.Snapshot{
+		Calls:     [native.OperationCount]uint64{3, 1, 1, 1, 1, 1},
+		Errors:    [native.OperationCount]uint64{1, 0, 0, 1, 1, 1},
+		ReadBytes: 3, WriteBytes: 8195,
 	}
-	r.events = append(r.events,
-		completion(process.VFSRead, 22, 17, 3),
-		completion(process.VFSRead, 23, 17, -5),
-		completion(process.VFSRead, 24, 21, 0),
-		completion(process.VFSWrite, 25, 21, 8195),
-		completion(process.VFSOpen, 26, 17, 0),
-		completion(process.VFSCreate, 27, 21, -17),
-		completion(process.VFSUnlink, 28, 17, -2),
-		completion(process.VFSFsync, 29, 21, -5),
-	)
+	witness.TimeNS = 20
+	r.witnesses = append(r.witnesses, native.Witness{Event: witness, CountsValid: true})
+	witness.TimeNS = 21
+	r.witnesses = append(r.witnesses, native.Witness{Event: witness, Counts: appTotals, CountsValid: true})
+	r.cgroups = []native.CgroupCounter{
+		{ID: 17, CountsValid: true, Counts: native.Snapshot{
+			Calls:     [native.OperationCount]uint64{2, 0, 1, 0, 1, 0},
+			Errors:    [native.OperationCount]uint64{1, 0, 0, 0, 1, 0},
+			ReadBytes: 3,
+		}},
+		{ID: 21, CountsValid: true, Counts: native.Snapshot{
+			Calls:      [native.OperationCount]uint64{1, 1, 0, 1, 0, 1},
+			Errors:     [native.OperationCount]uint64{0, 0, 0, 1, 0, 1},
+			WriteBytes: 8195,
+		}},
+	}
 	r.mu.Unlock()
 	send(apps, `{"type":"apps","rows":[{"pid":10,"from":19,"to":21,"id":"worker","name":"VFS worker"}]}`)
 	send(apps, `{"type":"end","time":30}`)
