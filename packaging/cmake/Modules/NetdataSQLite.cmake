@@ -4,9 +4,8 @@
 # Handle bundling of SQLite.
 #
 # This fetches the SQLite source tree (via tarball, git clone, or a local
-# source directory), generates the amalgamation at build time (with
-# --enable-update-limit so the parser supports UPDATE/DELETE ... LIMIT), then
-# compiles it as a separate static library that links into libnetdata.
+# source directory), generates the amalgamation at build time, then compiles
+# it as a separate static library that links into libnetdata.
 #
 # With ENABLE_BUNDLED_SQLITE turned off none of that happens and the SQLite
 # library of the system is used instead, see netdata_detect_sqlite3().
@@ -60,7 +59,7 @@ function(netdata_bundle_sqlite3)
                 ${SQLITE_FETCH_ARGS}
                 SOURCE_DIR "${sqlite_SOURCE_DIR}"
                 BINARY_DIR "${sqlite_BINARY_DIR}"
-                CONFIGURE_COMMAND "${sqlite_SOURCE_DIR}/configure" --enable-update-limit
+                CONFIGURE_COMMAND "${sqlite_SOURCE_DIR}/configure"
                 # GNU Make jobserver flags are not understood by FreeBSD make.
                 BUILD_COMMAND "${CMAKE_COMMAND}" -E env MAKEFLAGS= make sqlite3.c sqlite3.h
                 INSTALL_COMMAND ${CMAKE_COMMAND} -E copy
@@ -91,7 +90,6 @@ function(netdata_bundle_sqlite3)
         add_library(sqlite3 STATIC ${SQLITE_SOURCES})
 
         target_compile_definitions(sqlite3 PRIVATE
-                SQLITE_ENABLE_UPDATE_DELETE_LIMIT
                 SQLITE_ENABLE_MEMORY_MANAGEMENT
                 SQLITE_OMIT_LOAD_EXTENSION
                 SQLITE_ENABLE_DBSTAT_VTAB
@@ -120,8 +118,7 @@ endfunction()
 # The recover extension is not part of the SQLite library. It would have to be
 # built from the SQLite sources, against a library that has
 # SQLITE_ENABLE_DBPAGE_VTAB, so recovery of the metadata database is left out
-# in this mode. A system library is usually built without
-# UPDATE/DELETE ... LIMIT too, which only the unit test relies on.
+# in this mode.
 macro(netdata_detect_sqlite3)
         if(ENABLE_BUNDLED_SQLITE)
                 netdata_bundle_sqlite3()
