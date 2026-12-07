@@ -50,7 +50,8 @@ func TestHistoryConfig(t *testing.T) {
 	}
 }
 
-func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
+func historyTestEnvironment(t *testing.T) {
+	t.Helper()
 	t.Setenv("NETDATA_LOG_DIR", t.TempDir())
 	prefix := t.TempDir()
 	t.Setenv("NETDATA_HOST_PREFIX", prefix)
@@ -62,18 +63,24 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 	oldState := buildinfo.VarLibDir
 	buildinfo.VarLibDir = t.TempDir()
 	t.Cleanup(func() { buildinfo.VarLibDir = oldState })
-	start := func() (*dnshistory.Store, func()) {
-		ctx, cancel := context.WithCancel(context.Background())
-		store := NewHistory()
-		go store.Run(ctx)
-		return store, func() {
-			cancel()
-			ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
-			defer stop()
-			require.NoError(t, store.Finalize(ctx))
-		}
+}
+
+func startHistoryStore(t *testing.T) (*dnshistory.Store, func()) {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	store := NewHistory()
+	go store.Run(ctx)
+	return store, func() {
+		cancel()
+		ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		require.NoError(t, store.Finalize(ctx))
 	}
-	store, stop := start()
+}
+
+func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
+	historyTestEnvironment(t)
+	store, stop := startHistoryStore(t)
 	t.Cleanup(stop)
 	provider := HistoryProvider(store)
 	decl := provider.Functions()[0]
@@ -98,7 +105,7 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 	run.Checkpoint(now+1, native.Stats{})
 	run.End()
 	stop()
-	reopened, stopAgain := start()
+	reopened, stopAgain := startHistoryStore(t)
 	defer stopAgain()
 	handler := HistoryProvider(reopened).NewHandler().(funcapi.RawMethodHandler)
 	req.Permissions = "0x0003"
@@ -114,4 +121,65 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 	req.Payload = []byte(fmt.Sprintf(`{"after":%d,"before":%d,"last":2,"anchor":%d,"data_only":true}`, now, now, anchor))
 	second := handler.HandleRaw(t.Context(), req).RawResponse
 	require.Len(t, second["data"], 1)
+
+	// Coverage checkpoints and retention can change while the journal tail is idle.
+	req.Payload = []byte(fmt.Sprintf(`{"after":%d,"before":%d,"if_modified_since":%d,"query":"never-matches.example"}`, now, now, now+time.Hour.Microseconds()))
+	quiet := handler.HandleRaw(t.Context(), req).RawResponse
+	require.Equal(t, 200, quiet["status"])
+	require.Empty(t, quiet["data"])
+	require.Equal(t, dnshistory.StateVerified, quiet["dns_coverage"].(dnshistory.Coverage).State)
+	require.Equal(t, "No matching DNS queries", quiet["message"].(map[string]any)["title"])
+
+	req.Payload = []byte(fmt.Sprintf(`{"after":%d,"before":%d,"if_modified_since":%d,"tail":true,"data_only":true,"anchor":%d}`, now, now, now+time.Hour.Microseconds(), anchor))
+	tail := handler.HandleRaw(t.Context(), req).RawResponse
+	require.Equal(t, 200, tail["status"])
+	require.True(t, tail["_request"].(map[string]any)["tail"].(bool))
+	require.Len(t, tail["data"], 1)
+	require.Greater(t, tail["data"].([]any)[0].([]any)[index].(uint64), anchor)
+}
+
+type afterJournalRead struct {
+	funcapi.RawMethodHandler
+	after func()
+}
+
+func (r afterJournalRead) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	resp := r.RawMethodHandler.HandleRaw(ctx, req)
+	r.after()
+	return resp
+}
+
+func TestHistoryFunctionReportsIncompleteScan(t *testing.T) {
+	historyTestEnvironment(t)
+	store, stop := startHistoryStore(t)
+	defer stop()
+	policy, err := (HistoryConfig{}).policy()
+	require.NoError(t, err)
+	policy.RotationDuration = time.Second
+	run := store.Begin(policy)
+	defer run.End()
+	first := time.Now().UnixMicro()
+	write := func(at int64) {
+		run.Record(native.Event{StartUsec: at - 50, TimestampUsec: at, MonotonicUsec: 500, Domain: "rotation.example", IPVersion: 4, Protocol: 17, QueryType: 1})
+		run.Checkpoint(at+1, native.Stats{})
+		require.Equal(t, dnshistory.StateVerified, store.Coverage(t.Context(), first, at+1).State)
+	}
+	write(first)
+	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d}`, first, first))}
+	stable := newHistoryHandler(store)
+	duringRotation := &historyHandler{store: store, RawMethodHandler: afterJournalRead{stable.RawMethodHandler, func() {
+		write(first + 5*time.Second.Microseconds())
+	}}}
+	rotated := duringRotation.HandleRaw(t.Context(), req).RawResponse
+	require.Equal(t, reasonIncompleteQuery, rotated["dns_coverage"].(dnshistory.Coverage).Reason)
+	require.Equal(t, true, rotated["partial"])
+	retry := stable.HandleRaw(t.Context(), req).RawResponse
+	require.Equal(t, dnshistory.StateVerified, retry["dns_coverage"].(dnshistory.Coverage).State)
+	require.Len(t, retry["data"], 1)
+
+	// A file the SDK enumerates but cannot read is also an incomplete scan.
+	require.NoError(t, os.WriteFile(filepath.Join(store.Dir(), "unreadable.journal"), []byte("invalid journal"), 0600))
+	skipped := stable.HandleRaw(t.Context(), req).RawResponse
+	require.Equal(t, reasonIncompleteQuery, skipped["dns_coverage"].(dnshistory.Coverage).Reason)
+	require.Equal(t, true, skipped["partial"])
 }

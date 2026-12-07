@@ -194,7 +194,7 @@ func TestMalformedFramesDoNotCreateQueries(t *testing.T) {
 			var flows tracker
 			flows.observeFrame(frame, 100)
 			flows.observeFrame(response, 110)
-			require.Empty(t, flows.snapshot(queryTimeoutUsec+120))
+			require.Empty(t, flows.snapshot(QueryTimeoutUsec+120))
 		})
 	}
 }

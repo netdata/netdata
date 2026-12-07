@@ -17,7 +17,7 @@ import (
 
 const (
 	stateName    = "coverage.json"
-	stateVersion = 1
+	stateVersion = 2
 	maxStateSize = 512 << 10
 	maxIntervals = 512
 	maxFileMarks = 512
@@ -26,15 +26,16 @@ const (
 var errInvalidLedger = errors.New("invalid DNS history coverage")
 
 type ledger struct {
-	Version             int                 `json:"version"`
-	Policy              eventjournal.Policy `json:"policy"`
-	Intervals           []Interval          `json:"intervals,omitempty"`
-	Files               map[string]fileMark `json:"files,omitempty"`
-	ExpiredBefore       int64               `json:"expired_before_usec,omitempty"`
-	ClockAfter          int64               `json:"clock_after_usec,omitempty"`
-	UnverifiedOrdering  bool                `json:"unverified_ordering,omitempty"`
-	InventoryIncomplete bool                `json:"inventory_incomplete,omitempty"`
-	ClockBefore         int64               `json:"clock_before_usec,omitempty"`
+	Version                  int                 `json:"version"`
+	Policy                   eventjournal.Policy `json:"policy"`
+	Intervals                []Interval          `json:"intervals,omitempty"`
+	Files                    map[string]fileMark `json:"files,omitempty"`
+	ExpiredBefore            int64               `json:"expired_before_usec,omitempty"`
+	ClockAfter               int64               `json:"clock_after_usec,omitempty"`
+	OrderingUncertainThrough int64               `json:"ordering_uncertain_through_usec,omitempty"`
+	UnverifiedOrdering       bool                `json:"unverified_ordering,omitempty"`
+	InventoryIncomplete      bool                `json:"inventory_incomplete,omitempty"`
+	ClockBefore              int64               `json:"clock_before_usec,omitempty"`
 }
 
 type fileMark struct {
@@ -51,7 +52,7 @@ func readLedger(dir string) (ledger, error) {
 	if err := json.Unmarshal(file, &s); err != nil {
 		return ledger{}, fmt.Errorf("%w: unreadable", errInvalidLedger)
 	}
-	if s.Version != stateVersion || !finitePolicy(s.Policy) ||
+	if (s.Version != 1 && s.Version != stateVersion) || !finitePolicy(s.Policy) ||
 		len(s.Files) > maxFileMarks || len(s.Intervals) > maxIntervals {
 		return ledger{}, fmt.Errorf("%w: unsupported format", errInvalidLedger)
 	}
@@ -66,6 +67,9 @@ func readLedger(dir string) (ledger, error) {
 			return ledger{}, fmt.Errorf("%w: unsupported interval state", errInvalidLedger)
 		}
 		before = i.BeforeUsec
+	}
+	if s.Version == 1 {
+		s.UnverifiedOrdering = s.UnverifiedOrdering || s.ClockBefore != 0
 	}
 	return s, nil
 }

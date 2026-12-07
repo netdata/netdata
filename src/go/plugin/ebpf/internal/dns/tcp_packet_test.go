@@ -88,7 +88,7 @@ func TestTCPRetransmittedAndOverlappingBytesAcrossSequenceWrap(t *testing.T) {
 	flows.observeFrame(link.frameWithTCPHeader(reply, true, replyStart+uint32(len(reply)), testTCPACK), 180)
 	flows.observeFrame(link.frameWithTCPHeader(query, false, 500, testTCPACK), 190)
 	require.Equal(t, []Flow{want, link.tcpFlow("wrapped.example", dnsmessage.TypeA, 180, 30)},
-		flows.snapshot(190+queryTimeoutUsec))
+		flows.snapshot(190+QueryTimeoutUsec))
 }
 
 func TestTCPOutOfOrderReplyWithSequenceGap(t *testing.T) {
@@ -130,11 +130,11 @@ func TestTCPOutOfOrderReplyWithSequenceGap(t *testing.T) {
 				return
 			}
 
-			wantGap := link.tcpFlow("gap.example", dnsmessage.TypeA, 100+queryTimeoutUsec, 0)
-			wantLater := link.tcpFlow("later.example", dnsmessage.TypeA, 100+queryTimeoutUsec, 0)
+			wantGap := link.tcpFlow("gap.example", dnsmessage.TypeA, 100+QueryTimeoutUsec, 0)
+			wantLater := link.tcpFlow("later.example", dnsmessage.TypeA, 100+QueryTimeoutUsec, 0)
 			wantGap.TimedOut = true
 			wantLater.TimedOut = true
-			require.ElementsMatch(t, []Flow{wantGap, wantLater}, flows.snapshot(100+queryTimeoutUsec))
+			require.ElementsMatch(t, []Flow{wantGap, wantLater}, flows.snapshot(100+QueryTimeoutUsec))
 		})
 	}
 }
@@ -206,7 +206,7 @@ func TestTCPPendingQuestionsAreIsolatedAcrossReconnect(t *testing.T) {
 	reply := tcpPayload(dnsMessage(t, 1, "reused.example.", dnsmessage.TypeA, true, 0))
 
 	const firstQueryAt, secondQueryAt, replyAt = 100_000, 1_100_000, 1_200_000
-	const firstDeadline, secondDeadline = firstQueryAt + queryTimeoutUsec, secondQueryAt + queryTimeoutUsec
+	const firstDeadline, secondDeadline = firstQueryAt + QueryTimeoutUsec, secondQueryAt + QueryTimeoutUsec
 	for _, tc := range []struct {
 		name         string
 		observeSYN   bool
@@ -292,9 +292,9 @@ func TestTCPResetDiscardsPartialReply(t *testing.T) {
 	// The trailing bytes can still be in flight when the opposite direction resets the connection.
 	flows.observeFrame(link.frameWithTCPHeader(reply[2:], true, 902, testTCPACK), 160)
 	require.Empty(t, flows.snapshot(160))
-	reset := link.tcpFlow("reset.example", dnsmessage.TypeA, 100+queryTimeoutUsec, 0)
+	reset := link.tcpFlow("reset.example", dnsmessage.TypeA, 100+QueryTimeoutUsec, 0)
 	reset.TimedOut = true
-	require.Equal(t, []Flow{reset}, flows.snapshot(100+queryTimeoutUsec))
+	require.Equal(t, []Flow{reset}, flows.snapshot(100+QueryTimeoutUsec))
 }
 
 func largeTCPTestReply(t *testing.T) []byte {

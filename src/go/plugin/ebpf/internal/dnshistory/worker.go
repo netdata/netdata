@@ -30,6 +30,7 @@ type worker struct {
 	generation uint64
 	start      int64
 	offSince   int64
+	policy     eventjournal.Policy
 
 	absent                     bool
 	storageFailed              bool
@@ -42,13 +43,14 @@ type worker struct {
 	head, tail                 sdkjournal.RootRetentionFile
 	observedHead, observedTail observedEdges
 
-	last        checkpoint
-	lastEvent   int64
-	losses      Losses
-	pending     uint64
-	synced      uint64
-	confirmed   uint64
-	lastWritten int64
+	last               checkpoint
+	lastEvent          int64
+	losses             Losses
+	pending            uint64
+	synced             uint64
+	confirmed          uint64
+	captureLossThrough int64
+	lastWritten        int64
 }
 
 func (s *Store) work(startedAt int64) {
@@ -92,18 +94,25 @@ func (w *worker) reconcile() {
 	s := w.store
 	s.gate.Lock()
 	count, desired := len(s.queue), s.current.Load()
+	var skipped skippedRuns
+	if desired == nil {
+		skipped = s.skipped
+		s.skipped = skippedRuns{}
+	} else {
+		s.claim(desired)
+	}
 	s.gate.Unlock()
 	for range count {
 		w.handle(<-s.queue)
 	}
-	if w.run != desired {
-		w.transition(desired)
+	if w.run != desired || skipped.generation != 0 {
+		w.transition(desired, skipped)
 	}
 }
 
 func (w *worker) handle(m message) {
 	if w.run != m.run {
-		w.transition(m.run)
+		w.transition(m.run, skippedRuns{})
 	}
 	if p := m.checkpoint; p != nil {
 		w.checkpoint(*p)
@@ -112,18 +121,30 @@ func (w *worker) handle(m message) {
 	}
 }
 
-func (w *worker) transition(next *Run) {
+func (w *worker) transition(next *Run, skipped skippedRuns) {
 	if w.run != nil {
 		w.refresh()
 		end := w.run.end.Load()
 		w.noteDrops(w.run.dropped.Load(), w.run.droppedEarliest.Load())
+		if sample := w.run.lastSample.Load(); sample != nil {
+			w.losses.addCapture(sample.stats, w.last.stats)
+		}
 		w.addWindow(end, ReasonNoCheckpoint)
 		w.offSince = max(w.last.at, end)
 		w.persist()
 	}
 	w.run = next
 	if next == nil {
+		if skipped.generation != 0 {
+			w.recordSkipped(skipped)
+			w.setPolicy(skipped.policy)
+			w.ensureWriter(true)
+			w.persist()
+		}
 		return
+	}
+	if next.preceding.generation != 0 {
+		w.recordSkipped(next.preceding)
 	}
 	if next.generation == w.generation+1 {
 		w.recordOffUntil(next.start)
@@ -134,12 +155,32 @@ func (w *worker) transition(next *Run) {
 	w.losses = Losses{}
 	w.confirmed = 0
 	w.checkpointStorageFault = false
+	w.captureLossThrough = 0
 
-	if next.policy != w.state.Policy && finitePolicy(next.policy) {
+	w.setPolicy(next.policy)
+	w.ensureWriter(true)
+}
+
+func (w *worker) setPolicy(policy eventjournal.Policy) {
+	if policy != w.state.Policy && finitePolicy(policy) {
 		w.closeWriter()
 		w.retryAt = time.Time{}
 	}
-	w.ensureWriter(true)
+	w.policy = policy
+}
+
+func (w *worker) recordSkipped(r skippedRuns) {
+	w.recordOffUntil(r.after)
+	w.generation = r.generation
+	w.offSince = max(w.offSince, r.before)
+	if r.earliestDrop > 0 && r.earliestDrop < r.after {
+		w.state.clockOverlap(r.earliestDrop, r.after)
+	}
+	state, reason := StateUnknown, ReasonNoCheckpoint
+	if r.losses != (Losses{}) {
+		state, reason = StatePartial, ReasonKnownLoss
+	}
+	w.state.add(Interval{AfterUsec: r.after, BeforeUsec: r.before, State: state, Reason: reason, Losses: r.losses})
 }
 
 func (w *worker) recordOffUntil(before int64) {
@@ -149,9 +190,7 @@ func (w *worker) recordOffUntil(before int64) {
 }
 
 func (w *worker) checkpoint(p checkpoint) {
-	w.losses.SocketDrops += p.stats.SocketDrops - w.last.stats.SocketDrops
-	w.losses.PendingSkips += p.stats.PendingSkips - w.last.stats.PendingSkips
-	w.losses.ReassemblyDiscards += p.stats.ReassemblyDiscards - w.last.stats.ReassemblyDiscards
+	w.losses.addCapture(p.stats, w.last.stats)
 	w.noteDrops(p.dropped, p.droppedEarliest)
 	w.ensureWriter(true)
 	w.refresh()
@@ -164,6 +203,11 @@ func (w *worker) checkpoint(p checkpoint) {
 		reason = ReasonClockOverlap
 	}
 	w.addWindow(p.at, reason)
+	if p.stats.SocketDrops != w.last.stats.SocketDrops || p.stats.PendingSkips != w.last.stats.PendingSkips {
+		// A missed question could otherwise have timed out at the end of
+		// its pending lifetime. Include that exact deadline in the gap.
+		w.captureLossThrough = max(w.captureLossThrough, p.at+dns.QueryTimeoutUsec+1)
+	}
 	w.last.stats, w.last.dropped = p.stats, p.dropped
 	if w.persist() && !w.storageFailed {
 		w.checkpointStorageFault = false
@@ -191,14 +235,27 @@ func (w *worker) addWindow(before int64, reason string) {
 	case reason == ReasonVerified:
 		state = StateVerified
 	}
-	w.state.add(Interval{
+	evidence := Interval{
 		AfterUsec:  w.last.at,
 		BeforeUsec: before,
 		State:      state,
 		Reason:     reason,
 		Losses:     w.losses,
 		SyncedRows: w.confirmed,
-	})
+	}
+	if state == StateVerified && evidence.AfterUsec < w.captureLossThrough {
+		end := min(w.captureLossThrough, before)
+		tail := evidence
+		tail.BeforeUsec = end
+		tail.State, tail.Reason = StatePartial, ReasonCaptureLossTail
+		if tail.SyncedRows != 0 {
+			tail.LossAfterUsec, tail.LossBeforeUsec = evidence.AfterUsec, evidence.BeforeUsec
+		}
+		w.state.add(tail)
+		evidence.AfterUsec = end
+		evidence.SyncedRows = 0
+	}
+	w.state.add(evidence)
 	w.last.at = before
 	w.losses = Losses{}
 	w.confirmed = 0
@@ -209,7 +266,8 @@ func (w *worker) write(e dns.Event) {
 		w.losses.RecorderRejected++
 		return
 	}
-	if e.TimestampUsec < max(w.last.at, w.lastEvent) {
+	backward := e.TimestampUsec < max(w.last.at, w.lastEvent)
+	if backward {
 		w.state.clockOverlap(e.TimestampUsec, max(w.last.at, w.lastEvent))
 	}
 	w.lastEvent = e.TimestampUsec
@@ -234,6 +292,7 @@ func (w *worker) write(e dns.Event) {
 		return
 	}
 	w.pending++
+	w.state.UnverifiedOrdering = w.state.UnverifiedOrdering || backward
 	w.lastWritten = e.TimestampUsec
 }
 
@@ -266,8 +325,8 @@ func (w *worker) ensureWriter(create bool) {
 	}
 
 	policy := w.state.Policy
-	if w.run != nil && finitePolicy(w.run.policy) {
-		policy = w.run.policy
+	if finitePolicy(w.policy) {
+		policy = w.policy
 	}
 	if !finitePolicy(policy) {
 		policy = defaultPolicy()
@@ -329,7 +388,10 @@ func (w *worker) load(create bool) error {
 		return err
 	}
 	if err == nil {
-		state.clockOverlap(w.start, latestEvidence(state.Intervals))
+		last := latestEvidence(state.Intervals)
+		w.lastEvent = max(w.lastEvent, last)
+		state.clockOverlap(w.start, last)
+		state.clockOverlap(w.state.ClockAfter, w.state.ClockBefore)
 		// Preserve in-process evidence from an initial failed open only when it
 		// does not overlap the previous owner's durable evidence.
 		for _, evidence := range w.state.Intervals {

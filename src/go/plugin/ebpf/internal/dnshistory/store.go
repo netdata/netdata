@@ -46,9 +46,10 @@ type Store struct {
 
 	// The gate linearizes lifecycle transitions with the small, nonblocking
 	// channel send. No I/O or recorder work runs under the gate.
-	gate            sync.RWMutex
+	gate            sync.Mutex
 	current         atomic.Pointer[Run]
 	generation      uint64
+	skipped         skippedRuns
 	closed          bool
 	queue           chan message
 	changed         chan struct{}
@@ -56,6 +57,7 @@ type Store struct {
 	done            chan struct{}
 	queries         chan coverageQuery
 	verifiedThrough atomic.Int64
+	queryFiles      atomic.Pointer[queryView]
 }
 
 type Run struct {
@@ -66,6 +68,20 @@ type Run struct {
 	dropped         atomic.Uint64
 	droppedEarliest atomic.Int64
 	end             atomic.Int64
+	lastSample      atomic.Pointer[checkpoint]
+	tracked         bool        // protected by Store.gate
+	preceding       skippedRuns // immutable after the first queued message or worker claim
+}
+
+// Consecutive runs that ended without the worker seeing them share one
+// bounded aggregate. It belongs to the next claimed run, or to the off
+// transition if the worker catches up before any new run starts.
+type skippedRuns struct {
+	generation    uint64
+	after, before int64
+	earliestDrop  int64
+	losses        Losses
+	policy        eventjournal.Policy
 }
 
 type message struct {
@@ -138,7 +154,7 @@ func (s *Store) Run(ctx context.Context) {
 	defer s.gate.Unlock()
 	s.closed = true
 	if active := s.current.Swap(nil); active != nil {
-		active.end.Store(s.now().UnixMicro())
+		s.retire(active, s.now().UnixMicro())
 	}
 	close(s.stop)
 }
@@ -172,7 +188,7 @@ func (s *Store) Begin(policy eventjournal.Policy) *Run {
 		policy:     policy,
 	}
 	if old := s.current.Swap(r); old != nil {
-		old.end.Store(now)
+		s.retire(old, now)
 	}
 	s.notify()
 	return r
@@ -181,27 +197,13 @@ func (s *Store) Begin(policy eventjournal.Policy) *Run {
 // Record runs synchronously under the capture lock. The transaction contains
 // only value fields and an immutable parsed DNS name.
 func (r *Run) Record(e dns.Event) {
-	s := r.store
-	s.gate.RLock()
-	defer s.gate.RUnlock()
-	if s.current.Load() != r {
-		return
-	}
-	select {
-	case s.queue <- message{run: r, event: e}:
-	default:
-		r.dropped.Add(1)
-		old := r.droppedEarliest.Load()
-		if e.TimestampUsec > 0 && (old == 0 || e.TimestampUsec < old) {
-			r.droppedEarliest.Store(e.TimestampUsec)
-		}
-	}
+	r.offer(message{run: r, event: e})
 }
 
 // Checkpoint runs in capture order after expirations and socket loss sampling.
 // If busy, the next checkpoint still carries all cumulative loss counters.
 func (r *Run) Checkpoint(usec int64, stats dns.Stats) {
-	if r.offer(message{
+	r.offer(message{
 		run: r,
 		checkpoint: &checkpoint{
 			at:              usec,
@@ -209,23 +211,65 @@ func (r *Run) Checkpoint(usec int64, stats dns.Stats) {
 			dropped:         r.dropped.Load(),
 			droppedEarliest: r.droppedEarliest.Load(),
 		},
-	}) {
-		r.droppedEarliest.Store(0)
+	})
+}
+
+func (r *Run) offer(m message) {
+	s := r.store
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.current.Load() != r {
+		return
+	}
+	if m.checkpoint != nil {
+		r.lastSample.Store(m.checkpoint)
+	}
+	// All producers hold gate. The worker can only make more space, so
+	// publishing a new run's control evidence before the send is safe.
+	if len(s.queue) < cap(s.queue) {
+		s.claim(r)
+		s.queue <- m
+		if m.checkpoint != nil {
+			r.droppedEarliest.Store(0)
+		}
+	} else if m.checkpoint == nil {
+		r.dropped.Add(1)
+		old := r.droppedEarliest.Load()
+		if m.event.TimestampUsec > 0 && (old == 0 || m.event.TimestampUsec < old) {
+			r.droppedEarliest.Store(m.event.TimestampUsec)
+		}
 	}
 }
 
-func (r *Run) offer(m message) bool {
-	s := r.store
-	s.gate.RLock()
-	defer s.gate.RUnlock()
-	if s.current.Load() != r {
-		return false
+func (s *Store) claim(r *Run) {
+	if !r.tracked {
+		r.tracked = true
+		r.preceding = s.skipped
+		s.skipped = skippedRuns{}
 	}
-	select {
-	case s.queue <- m:
-		return true
-	default:
-		return false
+}
+
+func (s *Store) retire(r *Run, end int64) {
+	r.end.Store(end)
+	if r.tracked {
+		return
+	}
+	missed := &s.skipped
+	after, before := min(r.start, end), max(r.start, end)
+	if before == after && before < math.MaxInt64 {
+		before++
+	}
+	if missed.generation == 0 || after < missed.after {
+		missed.after = after
+	}
+	missed.before = max(missed.before, before)
+	missed.generation, missed.policy = r.generation, r.policy
+	missed.losses.QueueRejected += r.dropped.Load()
+	if oldest := r.droppedEarliest.Load(); oldest > 0 && (missed.earliestDrop == 0 || oldest < missed.earliestDrop) {
+		missed.earliestDrop = oldest
+	}
+	if sample := r.lastSample.Load(); sample != nil {
+		missed.losses.addCapture(sample.stats, dns.Stats{})
 	}
 }
 
@@ -235,7 +279,7 @@ func (r *Run) End() {
 	s.gate.Lock()
 	defer s.gate.Unlock()
 	if s.current.CompareAndSwap(r, nil) {
-		r.end.Store(s.now().UnixMicro())
+		s.retire(r, s.now().UnixMicro())
 		s.notify()
 	}
 }

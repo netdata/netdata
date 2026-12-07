@@ -93,7 +93,7 @@ func (streams *tcpStreams) forgetConnection(key endpoints) {
 func (streams *tcpStreams) expire(now uint64) {
 	for front := streams.recentAligned.Front(); front != nil; front = streams.recentAligned.Front() {
 		c := front.Value.(*tcpConnection)
-		if now-c.aligned.lastReply < queryTimeoutUsec {
+		if now-c.aligned.lastReply < QueryTimeoutUsec {
 			break
 		}
 		streams.releaseRecent(c)
@@ -104,7 +104,7 @@ func (streams *tcpStreams) expire(now uint64) {
 	for _, queue := range [...]*list.List{&streams.byProgress, &streams.closed} {
 		for front := queue.Front(); front != nil; front = queue.Front() {
 			s := front.Value.(*tcpStream)
-			if now-s.progress < queryTimeoutUsec {
+			if now-s.progress < QueryTimeoutUsec {
 				break
 			}
 			streams.remove(s)

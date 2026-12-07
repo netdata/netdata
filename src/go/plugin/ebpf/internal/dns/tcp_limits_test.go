@@ -36,7 +36,7 @@ func TestTCPBufferBudgetPreservesNextFrame(t *testing.T) {
 	require.Equal(t, []Flow{link.tcpFlow("after-budget.test", dnsmessage.TypeA, 4, 2)}, flows.snapshot(4))
 	require.Equal(t, tcpBufferBudget, flows.tcp.buffered)
 
-	flows.snapshot(4 + queryTimeoutUsec)
+	flows.snapshot(4 + QueryTimeoutUsec)
 	require.Zero(t, flows.tcp.buffered)
 	require.Empty(t, flows.tcp.byDirection)
 }
@@ -55,7 +55,7 @@ func TestTCPReorderWindowAndQueueLimit(t *testing.T) {
 	}
 	require.Equal(t, tcpSegmentLimit, flows.tcp.buffered)
 	// Later packets beyond the gap do not extend the lifetime of the hole.
-	flows.snapshot(1 + queryTimeoutUsec)
+	flows.snapshot(1 + QueryTimeoutUsec)
 	require.Zero(t, flows.tcp.buffered)
 	require.Empty(t, flows.tcp.byDirection)
 }
@@ -79,14 +79,14 @@ func TestTCPDirectionLimitPreservesCompleteMessages(t *testing.T) {
 	flows.observeFrame(link.tcpSYNACK(799, 600), 20)
 	flows.observeFrame(link.frameWithTCPHeader(q, false, 600, testTCPACK), 30)
 	flows.observeFrame(link.frameWithTCPHeader(r, true, 800, testTCPACK), 35)
-	timedOut := link.tcpFlow("aligned.test", dnsmessage.TypeA, 10+queryTimeoutUsec, 0)
+	timedOut := link.tcpFlow("aligned.test", dnsmessage.TypeA, 10+QueryTimeoutUsec, 0)
 	timedOut.TimedOut = true
 	require.Equal(t, []Flow{
 		link.tcpFlow("aligned.test", dnsmessage.TypeA, 3, 1),
 		link.tcpFlow("aligned.test", dnsmessage.TypeA, 35, 5),
 		timedOut,
-	}, flows.snapshot(10+queryTimeoutUsec))
-	flows.snapshot(35 + queryTimeoutUsec)
+	}, flows.snapshot(10+QueryTimeoutUsec))
+	flows.snapshot(35 + QueryTimeoutUsec)
 	require.Empty(t, flows.tcp.connections)
 }
 
@@ -126,7 +126,7 @@ func TestTCPAlignedQueryKeepsItsHandshakeAtDirectionLimit(t *testing.T) {
 		link.tcpFlow("early.test", dnsmessage.TypeA, 20, 10),
 		link.tcpFlow("aligned.test", dnsmessage.TypeA, 40, 5),
 		link.tcpFlow("early.test", dnsmessage.TypeA, 52, 7),
-	}, flows.snapshot(52+queryTimeoutUsec))
+	}, flows.snapshot(52+QueryTimeoutUsec))
 	require.Empty(t, flows.tcp.connections)
 }
 
@@ -165,10 +165,10 @@ func TestTCPAlignedReconnectAfterCompletedQuery(t *testing.T) {
 			flows.observeFrame(link.frameWithTCPHeaderAndAck(r, true, 900, testTCPACK, 500+uint32(len(q))), 40)
 			want := link.tcpFlow("reuse.test", dnsmessage.TypeA, 40, 10)
 			if tc.reset {
-				want = link.tcpFlow("reuse.test", dnsmessage.TypeA, 30+queryTimeoutUsec, 0)
+				want = link.tcpFlow("reuse.test", dnsmessage.TypeA, 30+QueryTimeoutUsec, 0)
 				want.TimedOut = true
 			}
-			require.Equal(t, []Flow{link.tcpFlow("reuse.test", dnsmessage.TypeA, 20, 10), want}, flows.snapshot(40+queryTimeoutUsec))
+			require.Equal(t, []Flow{link.tcpFlow("reuse.test", dnsmessage.TypeA, 20, 10), want}, flows.snapshot(40+QueryTimeoutUsec))
 		})
 	}
 }
@@ -206,9 +206,9 @@ func TestTCPRecentAlignedHandshakesStayBounded(t *testing.T) {
 	require.Len(t, flows.tcp.connections, tcpDirectionLimit+pendingLimit)
 
 	// Only the last matched reply remains within the retention window.
-	flows.snapshot(now + 2 + queryTimeoutUsec)
+	flows.snapshot(now + 2 + QueryTimeoutUsec)
 	require.Len(t, flows.tcp.connections, 1)
-	flows.snapshot(now + 3 + queryTimeoutUsec)
+	flows.snapshot(now + 3 + QueryTimeoutUsec)
 	require.Empty(t, flows.tcp.connections)
 	require.Zero(t, flows.tcp.recentAligned.Len())
 }
@@ -248,7 +248,7 @@ func TestTCPAlignedHandshakeSurvivesStreamAdmission(t *testing.T) {
 		link.tcpFlow("second.test", dnsmessage.TypeA, 30, 5),
 		link.tcpFlow("first.test", dnsmessage.TypeA, 40, 25),
 		earlyLink.tcpFlow("first.test", dnsmessage.TypeA, 48, 30),
-	}, flows.snapshot(48+queryTimeoutUsec))
+	}, flows.snapshot(48+QueryTimeoutUsec))
 }
 
 // Closed connections still reject retransmits, but must not exclude new
@@ -280,7 +280,7 @@ func TestTCPClosedDirectionsIgnoreRetransmissions(t *testing.T) {
 	flows.observeFrame(query, 1)
 	flows.observeFrame(link.frameWithTCPHeader(r, true, 800, testTCPACK|testTCPFIN), 2)
 	flows.observeFrame(query, 3)
-	require.Equal(t, []Flow{link.tcpFlow("done.test", dnsmessage.TypeTXT, 2, 1)}, flows.snapshot(3+queryTimeoutUsec))
+	require.Equal(t, []Flow{link.tcpFlow("done.test", dnsmessage.TypeTXT, 2, 1)}, flows.snapshot(3+QueryTimeoutUsec))
 	require.Empty(t, flows.tcp.byDirection)
 	require.Empty(t, flows.pending)
 }

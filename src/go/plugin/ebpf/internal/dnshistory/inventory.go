@@ -29,6 +29,7 @@ func (w *worker) refresh() {
 		w.writerFailed()
 		return
 	}
+	w.store.observeQueryFiles(inventory.Files)
 	w.synced += w.pending
 	w.confirmed += w.pending
 	w.pending = 0
@@ -85,13 +86,19 @@ func (w *worker) refresh() {
 	w.state.Files = files
 	retained.FirstJournalUsec = int64(head.HeadRealtime)
 	retained.LastJournalUsec = int64(tail.TailRealtime)
-	switch {
-	case expected < retained.Rows:
+	if expected < retained.Rows {
 		// A crash can leave rows beyond the last durable recorder checkpoint;
 		// their source ordering has not been verified by this owner.
 		w.state.UnverifiedOrdering = true
-	case retained.Rows == 0:
-		w.state.UnverifiedOrdering = false
+	}
+	if !incomplete {
+		if w.state.UnverifiedOrdering {
+			w.state.OrderingUncertainThrough = max(w.state.OrderingUncertainThrough, retained.LastJournalUsec)
+			w.state.UnverifiedOrdering = false
+		}
+		if retained.Rows == 0 || retained.FirstJournalUsec > w.state.OrderingUncertainThrough {
+			w.state.OrderingUncertainThrough = 0
+		}
 	}
 	w.head, w.tail = head, tail
 	w.retained = retained
@@ -101,7 +108,7 @@ func (w *worker) refresh() {
 // checkpoint. The unchanged edge uses the previous exact source time.
 func (w *worker) readObservedEdges() {
 	r := w.retained
-	if r == nil || r.Rows == 0 || w.state.UnverifiedOrdering || w.state.ClockBefore != 0 || w.state.InventoryIncomplete {
+	if r == nil || r.Rows == 0 || w.state.UnverifiedOrdering || w.state.OrderingUncertainThrough != 0 || w.state.InventoryIncomplete {
 		return
 	}
 	head, errHead := observedEdge(w.head, false, w.observedHead)

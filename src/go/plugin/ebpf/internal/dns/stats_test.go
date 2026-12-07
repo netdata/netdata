@@ -43,7 +43,7 @@ func TestQuestionStatsAtPendingLimit(t *testing.T) {
 	tr.observeFrame(udp.frame(admitted, true), start+3)
 	// The delayed scan still counts all expirations, even when the live rows
 	// and the successful reply have both aged out.
-	now := uint64(start + queryTimeoutUsec + flowTTLUsec + 1)
+	now := uint64(start + QueryTimeoutUsec + flowTTLUsec + 1)
 	require.Empty(t, tr.snapshot(now))
 	expected := Stats{
 		Questions:             pendingLimit + 3,
@@ -98,7 +98,7 @@ func TestTCPReassemblyDiscardStats(t *testing.T) {
 		require.EqualValues(t, 2, tr.stats.ReassemblyDiscards)
 		require.EqualValues(t, 1, tr.stats.Replies[RCodeSuccess])
 		require.Len(t, tr.snapshot(5), 1)
-		tr.snapshot(5 + queryTimeoutUsec)
+		tr.snapshot(5 + QueryTimeoutUsec)
 		require.EqualValues(t, 2, tr.stats.ReassemblyDiscards)
 	})
 
@@ -116,7 +116,7 @@ func TestTCPReassemblyDiscardStats(t *testing.T) {
 		require.EqualValues(t, 1, tr.stats.ReassemblyDiscards)
 		tr.observeFrame(link.frameWithTCPHeader([]byte{1}, true, 101+2*tcpSegmentLimit, testTCPACK), 5)
 		require.EqualValues(t, 2, tr.stats.ReassemblyDiscards)
-		tr.snapshot(5 + queryTimeoutUsec)
+		tr.snapshot(5 + QueryTimeoutUsec)
 		require.EqualValues(t, 2, tr.stats.ReassemblyDiscards)
 	})
 

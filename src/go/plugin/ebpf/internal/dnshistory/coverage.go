@@ -2,7 +2,11 @@
 
 package dnshistory
 
-import "slices"
+import (
+	"slices"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
+)
 
 const (
 	StateVerified = "verified"
@@ -15,6 +19,7 @@ const (
 	ReasonDisabled        = "recording_off"
 	ReasonExpired         = "retention_evicted"
 	ReasonKnownLoss       = "known_loss"
+	ReasonCaptureLossTail = "capture_loss_pending_horizon"
 	ReasonIncomplete      = "mixed_coverage"
 	ReasonNoCheckpoint    = "no_durable_checkpoint"
 	ReasonStorage         = "storage_unavailable"
@@ -53,6 +58,12 @@ type Losses struct {
 	QueueRejected      uint64 `json:"queue_rejected,omitempty"`
 	RecorderRejected   uint64 `json:"recorder_rejected,omitempty"`
 	UncertainWrites    uint64 `json:"uncertain_writes,omitempty"`
+}
+
+func (l *Losses) addCapture(current, previous dns.Stats) {
+	l.SocketDrops += current.SocketDrops - previous.SocketDrops
+	l.PendingSkips += current.PendingSkips - previous.PendingSkips
+	l.ReassemblyDiscards += current.ReassemblyDiscards - previous.ReassemblyDiscards
 }
 
 // Retained is the actual stream inventory, before applying query filters.
@@ -145,20 +156,18 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 		if evidence.AfterUsec > preceding {
 			uncertain(preceding, evidence.AfterUsec)
 		}
-		if evidence.State == StateVerified {
-			switch {
-			case w.storageFailed || w.state.InventoryIncomplete:
-				evidence.State, evidence.Reason = StateUnknown, ReasonStorage
-			case evidence.AfterUsec < w.state.ClockBefore && evidence.BeforeUsec > w.state.ClockAfter:
-				evidence.State, evidence.Reason = StateUnknown, ReasonClockOverlap
-			}
+		if evidence.State == StateVerified && (w.storageFailed || w.state.InventoryIncomplete) {
+			evidence.State, evidence.Reason = StateUnknown, ReasonStorage
 		}
-		if evidence.Losses != (Losses{}) || evidence.SyncedRows != 0 {
+		if (evidence.Losses != (Losses{}) || evidence.SyncedRows != 0) && evidence.LossBeforeUsec == 0 {
 			evidence.LossAfterUsec, evidence.LossBeforeUsec = evidence.AfterUsec, evidence.BeforeUsec
 		}
 		evidence.AfterUsec = max(evidence.AfterUsec, preceding)
 		evidence.BeforeUsec = min(evidence.BeforeUsec, q.before)
 		preceding = evidence.BeforeUsec
+		if evidence.State == StateVerified && evidence.AfterUsec < w.state.ClockBefore && evidence.BeforeUsec > w.state.ClockAfter {
+			evidence.State, evidence.Reason = StateUnknown, ReasonClockOverlap
+		}
 		if evidence.State == StateVerified && evidence.BeforeUsec > q.proof {
 			if evidence.AfterUsec < q.proof {
 				prefix := evidence
@@ -196,7 +205,8 @@ func (s *ledger) add(i Interval) {
 			return
 		}
 		if i.AfterUsec == last.BeforeUsec && i.State == last.State && i.Reason == last.Reason &&
-			i.Losses == (Losses{}) && last.Losses == (Losses{}) {
+			i.Losses == (Losses{}) && last.Losses == (Losses{}) &&
+			i.LossBeforeUsec == 0 && last.LossBeforeUsec == 0 {
 			last.BeforeUsec = i.BeforeUsec
 			last.SyncedRows += i.SyncedRows
 			return

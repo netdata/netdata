@@ -79,7 +79,7 @@ func (h *historyCapture) timeout(key questionKey, deadline uint64) {
 	if !ok {
 		return
 	}
-	event := key.historyEvent(start, start+queryTimeoutUsec, deadline)
+	event := key.historyEvent(start, start+QueryTimeoutUsec, deadline)
 	event.TimedOut = true
 	h.record(event)
 }

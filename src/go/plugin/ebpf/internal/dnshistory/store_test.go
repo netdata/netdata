@@ -492,6 +492,12 @@ func TestStoreCrashLeavesUncheckpointedTimeUnknown(t *testing.T) {
 		childDir  = "NETDATA_TEST_DNS_HISTORY_CRASH_DIR"
 		childTime = "NETDATA_TEST_DNS_HISTORY_CRASH_USEC"
 	)
+
+	policy := defaultPolicy()
+	policy.MaxSize = 8 << 20
+	policy.RotationSize = 128 << 10
+	policy.RotationDuration = 10 * time.Second
+
 	if dir := os.Getenv(childDir); dir != "" {
 		c := newClock()
 		start, err := strconv.ParseInt(os.Getenv(childTime), 10, 64)
@@ -499,7 +505,7 @@ func TestStoreCrashLeavesUncheckpointedTimeUnknown(t *testing.T) {
 		c.usec.Store(start)
 		s := storeWithJournal(dir, c, 8)
 		startStore(t, s)
-		run := s.Begin(defaultPolicy())
+		run := s.Begin(policy)
 		run.Record(transaction(c.step(time.Second), "verified.example"))
 		checkpoint := c.step(time.Second)
 		run.Checkpoint(checkpoint, dns.Stats{})
@@ -533,6 +539,16 @@ func TestStoreCrashLeavesUncheckpointedTimeUnknown(t *testing.T) {
 
 	unknown := s.Coverage(t.Context(), checkpoint, before)
 	assert.Equal(t, StateUnknown, unknown.State)
+
+	run := s.Begin(policy)
+	latest := c.step(10 * time.Second)
+	run.Record(transaction(latest, "after-crash-rotation.example"))
+	end := c.step(time.Microsecond)
+	run.Checkpoint(end, dns.Stats{})
+	current := s.Coverage(t.Context(), latest, end)
+	require.NotNil(t, current.Retained)
+	assert.Equal(t, uint64(1), current.Retained.Rows)
+	assert.Equal(t, latest, current.Retained.FirstObservedUsec)
 }
 
 func TestStoreCheckpointCannotVerifyAnEarlierJournalRead(t *testing.T) {
@@ -562,4 +578,160 @@ func TestStoreCheckpointCannotVerifyAnEarlierJournalRead(t *testing.T) {
 	nextProof := s.VerifiedThrough()
 	require.Equal(t, end, nextProof)
 	assert.Equal(t, StateVerified, s.CoverageAt(t.Context(), start, end, nextProof).State)
+}
+
+func TestStorePreservesShortRunsWhileWorkerIsBlocked(t *testing.T) {
+	for _, next := range []bool{false, true} {
+		t.Run(fmt.Sprintf("successor-%t", next), func(t *testing.T) {
+			testStoreShortRuns(t, next)
+		})
+	}
+}
+
+func testStoreShortRuns(t *testing.T, next bool) {
+	t.Helper()
+	dir := testDir(t)
+	c := newClock()
+	s := storeWithJournal(dir, c, 1)
+	entered, unblock := make(chan struct{}), make(chan struct{})
+	defer func() {
+		select {
+		case <-unblock:
+		default:
+			close(unblock)
+		}
+	}()
+	openReal := s.open
+	var attempt atomic.Int64
+	s.open = func(ctx context.Context, policy eventjournal.Policy) (streamWriter, error) {
+		if attempt.Add(1) == 1 {
+			close(entered)
+			<-unblock
+		}
+		return openReal(ctx, policy)
+	}
+	stop := startStore(t, s)
+	first := s.Begin(defaultPolicy())
+	select {
+	case <-entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("recorder never entered the blocked open")
+	}
+	first.Record(transaction(c.step(time.Second), "queued.example"))
+	c.step(time.Second)
+	first.End()
+
+	begin := c.step(time.Second)
+	short := s.Begin(defaultPolicy())
+	for i := range 3 {
+		short.Record(transaction(c.step(time.Microsecond), fmt.Sprintf("rejected-%d.example", i)))
+	}
+	c.step(time.Second)
+	short.End()
+
+	c.step(time.Second)
+	short = s.Begin(defaultPolicy())
+	short.Record(transaction(c.step(time.Microsecond), "second-rejected.example"))
+	short.Checkpoint(c.step(time.Microsecond), dns.Stats{PendingSkips: 2})
+	end := c.step(time.Second)
+	short.End()
+
+	now := c.step(time.Second)
+	if next {
+		successor := s.Begin(defaultPolicy())
+		defer successor.End()
+	}
+	close(unblock)
+
+	check := func(store *Store) {
+		t.Helper()
+		result := store.Coverage(t.Context(), begin, end)
+		require.Equal(t, StatePartial, result.State)
+		require.Len(t, result.Intervals, 1)
+		assert.Equal(t, Losses{QueueRejected: 4, PendingSkips: 2}, result.Intervals[0].Losses)
+		assert.Equal(t, StateDisabled, store.Coverage(t.Context(), end, now).State)
+	}
+	check(s)
+	stop()
+
+	c.step(time.Second)
+	restarted := storeWithJournal(dir, c, 1)
+	startStore(t, restarted)
+	check(restarted)
+}
+
+func TestStoreObservedBoundsRecoverWhenSuspectFilesRotate(t *testing.T) {
+	dir := testDir(t)
+	c := newClock()
+	s := storeWithJournal(dir, c, 8)
+	stop := startStore(t, s)
+	policy := defaultPolicy()
+	policy.MaxSize = 8 << 20
+	policy.RotationSize = 128 << 10
+	policy.RotationDuration = time.Second
+
+	start := c.now().UnixMicro()
+	run := s.Begin(policy)
+	first := c.step(time.Second)
+	run.Record(transaction(first, "early.example"))
+	end := c.step(time.Microsecond)
+	run.Checkpoint(end, dns.Stats{})
+	require.Equal(t, StateVerified, s.Coverage(t.Context(), start, end).State)
+
+	run.Record(transaction(first-1, "overlap.example"))
+	suspect := c.step(time.Microsecond)
+	run.Checkpoint(suspect, dns.Stats{})
+	uncertain := s.Coverage(t.Context(), first-1, suspect)
+	require.NotNil(t, uncertain.Retained)
+	assert.Equal(t, uint64(2), uncertain.Retained.Rows)
+	assert.Zero(t, uncertain.Retained.FirstObservedUsec)
+	run.End()
+	stop()
+
+	restarted := storeWithJournal(dir, c, 8)
+	startStore(t, restarted)
+	beforeRotation := restarted.Coverage(t.Context(), first-1, suspect)
+	require.NotNil(t, beforeRotation.Retained)
+	assert.Zero(t, beforeRotation.Retained.FirstObservedUsec)
+
+	c.step(time.Second)
+	run = restarted.Begin(policy)
+	latest := c.step(time.Second)
+	run.Record(transaction(latest, "rotated.example"))
+	afterRotation := c.step(time.Microsecond)
+	run.Checkpoint(afterRotation, dns.Stats{})
+	current := restarted.Coverage(t.Context(), latest, afterRotation)
+	require.NotNil(t, current.Retained)
+	assert.Equal(t, StateVerified, current.State)
+	assert.Equal(t, uint64(1), current.Retained.Rows)
+	assert.Equal(t, latest, current.Retained.FirstObservedUsec)
+	assert.Equal(t, latest, current.Retained.LastObservedUsec)
+	assert.Equal(t, StateExpired, restarted.Coverage(t.Context(), first-1, first).State)
+}
+
+func TestStoreCaptureLossAffectsPendingTerminalHorizon(t *testing.T) {
+	for _, stats := range []dns.Stats{{PendingSkips: 1}, {SocketDrops: 1}} {
+		t.Run(fmt.Sprintf("stats-%d-%d", stats.PendingSkips, stats.SocketDrops), func(t *testing.T) {
+			dir := testDir(t)
+			c := newClock()
+			s := storeWithJournal(dir, c, 8)
+			startStore(t, s)
+			start := c.now().UnixMicro()
+			run := s.Begin(defaultPolicy())
+			checkpoint := c.step(time.Second)
+			run.Checkpoint(checkpoint, stats)
+			first := s.Coverage(t.Context(), start, checkpoint)
+			require.Equal(t, StatePartial, first.State)
+			require.Len(t, first.Intervals, 1)
+			assert.Equal(t, stats.PendingSkips+stats.SocketDrops, first.Intervals[0].Losses.PendingSkips+first.Intervals[0].Losses.SocketDrops)
+
+			end := c.step(10 * time.Second)
+			run.Checkpoint(end, stats)
+			affected := s.Coverage(t.Context(), checkpoint, checkpoint+dns.QueryTimeoutUsec+1)
+			require.Equal(t, StatePartial, affected.State)
+			require.Len(t, affected.Intervals, 1)
+			assert.Equal(t, Losses{}, affected.Intervals[0].Losses)
+			assert.Equal(t, StateVerified, s.Coverage(t.Context(), checkpoint+dns.QueryTimeoutUsec+1, end).State)
+		})
+	}
 }

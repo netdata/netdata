@@ -8,11 +8,14 @@ import (
 	"strings"
 )
 
+// QueryTimeoutUsec is the maximum time between admitting a question and
+// producing its terminal timeout observation.
+const QueryTimeoutUsec = 5_000_000
+
 const (
-	pendingLimit     = 512
-	flowLimit        = 1000
-	queryTimeoutUsec = 5_000_000
-	flowTTLUsec      = 20_000_000
+	pendingLimit = 512
+	flowLimit    = 1000
+	flowTTLUsec  = 20_000_000
 )
 
 type questionKey struct {
@@ -57,7 +60,7 @@ func (t *tracker) query(key questionKey, now uint64) {
 		key.connection.refs++
 	}
 	if t.nextExpiry == 0 {
-		t.nextExpiry = now + queryTimeoutUsec
+		t.nextExpiry = now + QueryTimeoutUsec
 	}
 }
 
@@ -100,7 +103,7 @@ func (t *tracker) expire(now uint64) {
 	expired := batch[:0]
 	t.nextExpiry = 0
 	for key, timestamp := range t.pending {
-		deadline := timestamp + queryTimeoutUsec
+		deadline := timestamp + QueryTimeoutUsec
 		if now >= deadline {
 			t.removeQuestion(key)
 			t.stats.Expirations++

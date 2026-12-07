@@ -25,16 +25,16 @@ func TestPendingSaturationDoesNotFabricateTimeout(t *testing.T) {
 	for id := range pendingLimit + 1 {
 		flows.observeFrame(query(id), start)
 	}
-	require.Empty(t, flows.snapshot(start+queryTimeoutUsec-2))
-	flows.observeFrame(response(pendingLimit), start+queryTimeoutUsec-1)
-	flows.observeFrame(response(0), start+queryTimeoutUsec-1)
+	require.Empty(t, flows.snapshot(start+QueryTimeoutUsec-2))
+	flows.observeFrame(response(pendingLimit), start+QueryTimeoutUsec-1)
+	flows.observeFrame(response(0), start+QueryTimeoutUsec-1)
 
-	rows := flows.snapshot(start + queryTimeoutUsec - 1)
+	rows := flows.snapshot(start + QueryTimeoutUsec - 1)
 	require.Len(t, rows, 1)
 	require.False(t, rows[0].TimedOut)
 	require.Equal(t, "0.synthetic.example", rows[0].Domain)
 
-	rows = flows.snapshot(start + queryTimeoutUsec)
+	rows = flows.snapshot(start + QueryTimeoutUsec)
 	require.Len(t, rows, pendingLimit)
 	for _, row := range rows[1:] {
 		require.True(t, row.TimedOut)
@@ -42,9 +42,9 @@ func TestPendingSaturationDoesNotFabricateTimeout(t *testing.T) {
 		require.Zero(t, row.LatencyUsec)
 	}
 
-	flows.observeFrame(query(pendingLimit), start+queryTimeoutUsec+1)
-	flows.observeFrame(response(pendingLimit), start+queryTimeoutUsec+2)
-	rows = flows.snapshot(start + queryTimeoutUsec + 2)
+	flows.observeFrame(query(pendingLimit), start+QueryTimeoutUsec+1)
+	flows.observeFrame(response(pendingLimit), start+QueryTimeoutUsec+2)
+	rows = flows.snapshot(start + QueryTimeoutUsec + 2)
 	require.Len(t, rows, pendingLimit+1)
 	require.Equal(t, "512.synthetic.example", rows[len(rows)-1].Domain)
 	require.False(t, rows[len(rows)-1].TimedOut)
@@ -86,13 +86,13 @@ func TestDelayedSnapshotUsesActualTimeoutDeadlines(t *testing.T) {
 		flows.observeFrame(query, start+uint64(i))
 	}
 
-	now := uint64(start + queryTimeoutUsec + flowTTLUsec + 1)
+	now := uint64(start + QueryTimeoutUsec + flowTTLUsec + 1)
 	rows := flows.snapshot(now)
 	require.Len(t, rows, 2)
 	require.Equal(t, "1.idle.example", rows[0].Domain)
 	require.Equal(t, "2.idle.example", rows[1].Domain)
-	require.EqualValues(t, start+queryTimeoutUsec+1, rows[0].TimestampUsec)
-	require.EqualValues(t, start+queryTimeoutUsec+2, rows[1].TimestampUsec)
+	require.EqualValues(t, start+QueryTimeoutUsec+1, rows[0].TimestampUsec)
+	require.EqualValues(t, start+QueryTimeoutUsec+2, rows[1].TimestampUsec)
 	require.True(t, rows[0].TimedOut)
 	require.True(t, rows[1].TimedOut)
 
