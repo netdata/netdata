@@ -133,10 +133,24 @@ typedef bool (*rrdeng_window_visit_t)(void *context, const STORAGE_POINT *point)
 bool rrdeng_reader_window_visit(RRDENG_READER *reader, time_t first, time_t last,
                        rrdeng_window_visit_t visit, void *context,
                        const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
+// Pull replay uses an immutable from snapshot and an active decoder preserved across early termination.
+bool rrdeng_reader_window_begin(RRDENG_READER *reader, time_t first, time_t last,
+                        const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
+RRDENG_DEMAND_STATUS rrdeng_reader_window_read(RRDENG_READER *reader, STORAGE_POINT *point,
+                        const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
+void rrdeng_reader_window_reset(RRDENG_READER *reader);
+bool rrdeng_reader_window_extend(RRDENG_READER *reader, time_t last, RRDENG_READ_ERROR *error);
+PGD *rrdeng_reader_window_page(RRDENG_READER *reader);
+uint32_t rrdeng_reader_window_position(RRDENG_READER *reader);
+bool rrdeng_reader_window_last_gap(RRDENG_READER *reader);
+bool rrdeng_reader_window_release(RRDENG_READER *reader, time_t first,
+                        const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
 bool rrdeng_reader_point(RRDENG_READER *reader, uint32_t position, STORAGE_POINT *point,
                        const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
 bool rrdeng_reader_counter_before(RRDENG_READER *reader, uint32_t position, double *counter,
                        const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
+bool rrdeng_reader_window_counter_before(RRDENG_READER *reader, uint32_t position, double *counter,
+                        const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
 void rrdeng_reader_close(RRDENG_READER *reader, const RRDENG_READ_OPERATION *operation);
 
 #ifdef __cplusplus

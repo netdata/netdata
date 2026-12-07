@@ -48,8 +48,9 @@ typedef struct {
 typedef struct {
     fixture *owner;
     netdata_promql_bounds_t bounds;
-    uint64_t index, capacity;
-    netdata_promql_sample_t *page;
+    uint64_t index, replay;
+    int64_t from_ms, to_ms;
+    netdata_promql_sample_t point;
 } cursor;
 
 static netdata_promql_bytes_t bytes(const void *data, uint64_t len) {
@@ -328,13 +329,11 @@ static uint32_t cursor_open(void *context, void *series, netdata_promql_bounds_t
     if (status != NETDATA_PROMQL_OK) return status;
     cursor *c = (cursor *)calloc(1, sizeof(*c));
     if (!c) return NETDATA_PROMQL_PROVIDER_ERROR;
-    c->page = (netdata_promql_sample_t *)calloc((size_t)f->maximum, sizeof(*c->page));
-    if (!c->page) { free(c); return NETDATA_PROMQL_PROVIDER_ERROR; }
-    c->capacity = f->maximum;
     c->owner = f;
     c->bounds = bounds;
+    c->from_ms = bounds.start_ms;
+    c->to_ms = bounds.start_ms - 1;
     out->handle = c;
-    out->max_page_samples = c->capacity;
     return NETDATA_PROMQL_OK;
 }
 static void cursor_close(void *context, void *handle, const netdata_promql_accounting_context_t *account) {
@@ -343,7 +342,6 @@ static void cursor_close(void *context, void *handle, const netdata_promql_accou
     assert(account != NULL);
     account_fixture(f, account, 8);
     f->closed[3]++;
-    free(c->page);
     free(c);
     memset(f->error, 'X', sizeof(f->error));
 }
@@ -352,57 +350,93 @@ static netdata_promql_resources_t cursor_resources(void *context, void *handle,
     account_fixture((fixture *)context, account, 7);
     cursor *c = (cursor *)handle;
     netdata_promql_resources_t result = no_resources(context, handle, account);
-    result.held_bytes = sizeof(*c) + c->capacity * sizeof(*c->page);
+    result.held_bytes = sizeof(*c) + sizeof(c->point);
     result.shared_cache_bytes = 7;
     return result;
 }
-static uint32_t cursor_seek(void *context, void *handle, int64_t time_ms,
+static void cursor_fill(cursor *c, uint64_t index, netdata_promql_sample_t *sample) {
+    fixture *f = c->owner;
+    memset(sample, 0, sizeof(*sample));
+    sample->time_ms = (int64_t)(index + 1) * 1000;
+    sample->value.kind = NETDATA_PROMQL_VALUE_FLOAT;
+    static const uint64_t mixed[] = {UINT64_C(0xbff0000000000000), UINT64_C(0x8000000000000000), 0, UINT64_C(0x3ff0000000000000)};
+    sample->value.payload.float_bits = f->mixed_values ? mixed[index % 4] : netdata_promql_double_bits((double)(index + 1));
+}
+
+static uint32_t cursor_next(void *context, void *handle, int64_t until_ms,
                             const netdata_promql_callback_control_t *control,
-                            netdata_promql_bytes_t *error) {
+                            netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
+    fixture *f = (fixture *)context;
+    cursor *c = (cursor *)handle;
+    uint32_t status = checked_control(control);
+    if (status != NETDATA_PROMQL_OK) return status;
+    status = returned(f, 6, error);
+    if (status != NETDATA_PROMQL_OK) return status;
+    while (c->index < f->rows) {
+        int64_t time_ms = (int64_t)(c->index + 1) * 1000;
+        if (time_ms > c->bounds.end_ms) return NETDATA_PROMQL_END;
+        if (time_ms < c->from_ms) { c->index++; continue; }
+        if (time_ms > until_ms) return NETDATA_PROMQL_BEFORE_NEXT;
+        cursor_fill(c, c->index, &c->point);
+        out->sample = c->point;
+        out->rollup_interval_s = 0;
+        c->to_ms = time_ms;
+        c->index++;
+        f->samples_returned++;
+        return NETDATA_PROMQL_OK;
+    }
+    return NETDATA_PROMQL_END;
+}
+
+static uint32_t cursor_release(void *context, void *handle, int64_t from_ms,
+                               const netdata_promql_callback_control_t *control,
+                               netdata_promql_bytes_t *error) {
     fixture *f = (fixture *)context;
     cursor *c = (cursor *)handle;
     uint32_t status = checked_control(control);
     if (status != NETDATA_PROMQL_OK) return status;
     status = returned(f, 5, error);
     if (status != NETDATA_PROMQL_OK) return status;
-    c->index = time_ms <= 1000 ? 0 : (uint64_t)((time_ms - 1) / 1000);
+    if (from_ms < c->from_ms) return NETDATA_PROMQL_PROVIDER_ERROR;
+    c->from_ms = from_ms;
+    // The point at from stays unread in the forward decoder.
+    while (c->index < f->rows && (int64_t)(c->index + 1) * 1000 < from_ms) c->index++;
     return NETDATA_PROMQL_OK;
 }
-static uint32_t cursor_next(void *context, void *handle,
-                            const netdata_promql_callback_control_t *control,
-                            netdata_promql_page_t *out, netdata_promql_resources_t *resources,
-                            netdata_promql_bytes_t *error) {
+
+static uint32_t cursor_window(void *context, void *handle, int64_t first_ms,
+                              const netdata_promql_callback_control_t *control,
+                              netdata_promql_bytes_t *error) {
     fixture *f = (fixture *)context;
     cursor *c = (cursor *)handle;
-    *resources = cursor_resources(context, handle, callback_account(control));
     uint32_t status = checked_control(control);
     if (status != NETDATA_PROMQL_OK) return status;
-    status = returned(f, 6, error);
-    if (status != NETDATA_PROMQL_OK) return status;
-    uint64_t count = 0;
-    while (count < c->capacity && c->index < f->rows) {
-        int64_t time_ms = (int64_t)(c->index + 1) * 1000;
-        if (time_ms > c->bounds.end_ms) break;
-        if (time_ms < c->bounds.start_ms) {
-            c->index++;
-            continue;
-        }
-        netdata_promql_sample_t *sample = &c->page[count++];
-        memset(sample, 0, sizeof(*sample));
-        sample->time_ms = time_ms;
-        sample->value.kind = NETDATA_PROMQL_VALUE_FLOAT;
-        static const uint64_t mixed[] = {UINT64_C(0xbff0000000000000), UINT64_C(0x8000000000000000), 0, UINT64_C(0x3ff0000000000000)};
-        sample->value.payload.float_bits = f->mixed_values ? mixed[c->index % 4] : netdata_promql_double_bits((double)(c->index + 1));
-        c->index++;
-    }
-    if (!count) return NETDATA_PROMQL_END;
-    out->samples.data = c->page;
-    out->samples.len = count;
-    out->resources = *resources;
-    f->pages_returned++;
-    f->samples_returned += count;
+    if (first_ms < c->from_ms) return NETDATA_PROMQL_PROVIDER_ERROR;
+    c->replay = 0;
+    while (c->replay < f->rows && (int64_t)(c->replay + 1) * 1000 < first_ms) c->replay++;
     return NETDATA_PROMQL_OK;
 }
+
+static uint32_t cursor_window_next(void *context, void *handle, int64_t until_ms,
+                                   const netdata_promql_callback_control_t *control,
+                                   netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
+    fixture *f = (fixture *)context;
+    cursor *c = (cursor *)handle;
+    uint32_t status = checked_control(control);
+    if (status != NETDATA_PROMQL_OK) return status;
+    while (c->replay < f->rows) {
+        int64_t time_ms = (int64_t)(c->replay + 1) * 1000;
+        if (time_ms > c->bounds.end_ms || time_ms > c->to_ms || time_ms > until_ms) return NETDATA_PROMQL_END;
+        cursor_fill(c, c->replay, &c->point);
+        out->sample = c->point;
+        out->rollup_interval_s = 0;
+        c->replay++;
+        f->samples_returned++;
+        return NETDATA_PROMQL_OK;
+    }
+    return NETDATA_PROMQL_END;
+}
+
 static void init_fixture(fixture *f, uint64_t rows, uint64_t maximum) {
     static const uint8_t name[] = "__name__", metric[] = "m", zone[] = "zone";
     static const uint8_t value[] = {'v','a','l','u','e',0,255};
@@ -426,7 +460,8 @@ static netdata_promql_provider_t provider(fixture *f) {
     p.selection_resources = selection_resources; p.selection_next = selection_next;
     p.series_close = series_close; p.series_resources = series_resources;
     p.cursor_open = cursor_open; p.cursor_close = cursor_close; p.cursor_resources = cursor_resources;
-    p.cursor_seek = cursor_seek; p.cursor_next = cursor_next;
+    p.cursor_next = cursor_next; p.cursor_release = cursor_release;
+    p.cursor_window = cursor_window; p.cursor_window_next = cursor_window_next;
     return p;
 }
 static void temporary_probe(fixture *f, const netdata_promql_accounting_context_t *account, unsigned phase) {
@@ -609,7 +644,7 @@ static uint64_t temporary_window(netdata_promql_engine_t *engine, uint64_t rows,
     assert(observed.statistics.samples.total_queryable_samples == rows);
     assert(observed.statistics.samples.samples_read >= rows);
     *sample_peak = observed.statistics.samples.peak_samples;
-    assert(observed.samples_fetched == f.samples_returned && observed.pages == f.pages_returned);
+    assert(observed.samples_fetched == f.samples_returned);
     assert(observed.temporary_storage.extent.peak == rows * 8);
     assert(observed.temporary_storage.stores.peak == 1);
     assert(observed.temporary_storage.stores.acquired == f.temporary_opened);
@@ -641,10 +676,10 @@ static uint64_t temporary_window(netdata_promql_engine_t *engine, uint64_t rows,
     assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
     if (derived) {
-        printf("{\"derived_kind_backing\":\"pass\",\"page\":%" PRIu64 ",\"fetched\":%" PRIu64
+        printf("{\"derived_kind_backing\":\"pass\",\"fetched\":%" PRIu64
                ",\"pages\":%" PRIu64 ",\"work\":%" PRIu64 ",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64
                "],\"extent_peak\":%" PRIu64 ",\"stores\":%" PRIu64 ",\"memory\":[",
-               maximum, observed.samples_fetched, observed.pages, observed.work,
+               maximum, observed.samples_fetched, observed.work,
                observed.statistics.samples.total_queryable_samples, observed.statistics.samples.samples_read,
                observed.statistics.samples.peak_samples, observed.temporary_storage.extent.peak,
                observed.temporary_storage.stores.acquired);
@@ -790,7 +825,7 @@ static uint64_t long_window(netdata_promql_engine_t *engine, uint64_t rows, uint
     /* Physical reads include replay; every successfully returned page must be charged once. */
     assert(f.samples_returned >= rows);
     assert(observed.samples_fetched == f.samples_returned);
-    assert(observed.pages == f.pages_returned);
+
     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == maximum * sizeof(netdata_promql_sample_t));
     assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
@@ -802,9 +837,9 @@ static uint64_t long_window(netdata_promql_engine_t *engine, uint64_t rows, uint
     assert(point.value_bits == netdata_promql_double_bits((double)(rows * (rows + 1) / 2)));
     assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
     printf("{\"rows\":%" PRIu64 ",\"page_size\":%" PRIu64 ",\"workspace_peak\":%" PRIu64 ",\"borrowed_peak\":%" PRIu64
-           ",\"samples_fetched\":%" PRIu64 ",\"pages\":%" PRIu64 "}\n",
+           ",\"samples_fetched\":%" PRIu64 "}\n",
            rows, maximum, observed.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].peak,
-           observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak, observed.samples_fetched, observed.pages);
+           observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak, observed.samples_fetched);
     return observed.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].peak;
 }
 static void error_phases(netdata_promql_engine_t *engine) {
@@ -1116,17 +1151,16 @@ static uint32_t join_cursor_open(void *context, void *series, netdata_promql_bou
     return status;
 }
 
-static uint32_t join_cursor_next(void *context, void *handle,
+static uint32_t join_cursor_next(void *context, void *handle, int64_t until_ms,
                                  const netdata_promql_callback_control_t *control,
-                                 netdata_promql_page_t *out, netdata_promql_resources_t *resources,
-                                 netdata_promql_bytes_t *error) {
+                                 netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
     join_fixture *f = (join_fixture *)context;
     if (f->fail_on_cursor && f->source.opened[3] == f->fail_on_cursor) {
         assert(handle == f->latest_cursor && f->latest_series == 3);
         f->failed_cursor = f->source.opened[3];
         f->source.failure = 6;
     }
-    return cursor_next(&f->source, handle, control, out, resources, error);
+    return cursor_next(&f->source, handle, until_ms, control, out, error);
 }
 
 enum { FOUR_SERIES_JOIN, FOUR_SERIES_NUMERIC, FOUR_SERIES_RATE, FOUR_SERIES_FLOAT_MAP,
@@ -1326,7 +1360,7 @@ static void four_series_float_query_members(netdata_promql_engine_t *engine, uin
                 statistics_valid(&observations.statistics);
                 if (completed_group) {
                     assert(observations.samples_fetched == source.source.samples_returned);
-                    assert(observations.pages == source.source.pages_returned);
+
                 }
                 fputs(completed_group ? "{\"completed_single_group_case\":\"pass\",\"mode\":\"stream\",\"expression\":" :
                       aggregate_members ? "{\"group_contributor_case\":\"pass\",\"expression\":" :
@@ -1409,7 +1443,7 @@ static void completed_group_value_expressions(netdata_promql_engine_t *engine, c
                 released(&source.source);
                 netdata_promql_query_observations_t observed;
                 assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
-                assert(observed.samples_fetched == source.source.samples_returned && observed.pages == source.source.pages_returned);
+                assert(observed.samples_fetched == source.source.samples_returned);
                 assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
                 statistics_valid(&observed.statistics);
                 unsigned points = kind == 2 ? 2u : 1u;
@@ -1470,17 +1504,16 @@ typedef struct {
     uint32_t first_output_series, request_kind, arm;
 } instant_set_delivery;
 
-static uint32_t instant_set_cursor_next(void *context, void *handle,
+static uint32_t instant_set_cursor_next(void *context, void *handle, int64_t until_ms,
                                         const netdata_promql_callback_control_t *control,
-                                        netdata_promql_page_t *out, netdata_promql_resources_t *resources,
-                                        netdata_promql_bytes_t *error) {
+                                        netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
     join_fixture *f = (join_fixture *)context;
     if (f->fail_on_cursor && f->source.opened[3] == f->fail_on_cursor) {
         assert(handle == f->latest_cursor);
         f->failed_cursor = f->source.opened[3];
         f->source.failure = 6;
     }
-    return cursor_next(&f->source, handle, control, out, resources, error);
+    return cursor_next(&f->source, handle, until_ms, control, out, error);
 }
 
 static uint32_t instant_set_begin(void *context, const netdata_promql_output_header_t *header,
@@ -1633,25 +1666,19 @@ static uint32_t average_cursor_open(void *context, void *series, netdata_promql_
     return status;
 }
 
-static uint32_t average_cursor_next(void *context, void *handle,
+static uint32_t average_cursor_next(void *context, void *handle, int64_t until_ms,
                                     const netdata_promql_callback_control_t *control,
-                                    netdata_promql_page_t *out, netdata_promql_resources_t *resources,
-                                    netdata_promql_bytes_t *error) {
+                                    netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
     average_fixture *f = (average_fixture *)context;
     assert(handle == f->latest_cursor);
     if (f->fail_on_cursor && f->source.opened[3] == f->fail_on_cursor) {
         f->failed_cursor = f->source.opened[3];
         f->source.failure = 6;
     }
-    uint32_t status = cursor_next(&f->source, handle, control, out, resources, error);
-    if (status == NETDATA_PROMQL_OK && f->stale_histogram) {
-        cursor *c = (cursor *)handle;
-        for (uint64_t i = 0; i < out->samples.len; i++) {
-            if (c->page[i].time_ms == 2000) {
-                c->page[i].value.kind = NETDATA_PROMQL_VALUE_FLOAT_HISTOGRAM;
-                c->page[i].value.payload.float_histogram = &f->stale;
-            }
-        }
+    uint32_t status = cursor_next(&f->source, handle, until_ms, control, out, error);
+    if (status == NETDATA_PROMQL_OK && f->stale_histogram && out->sample.time_ms == 2000) {
+        out->sample.value.kind = NETDATA_PROMQL_VALUE_FLOAT_HISTOGRAM;
+        out->sample.value.payload.float_histogram = &f->stale;
     }
     return status;
 }
@@ -1706,7 +1733,6 @@ static uint32_t average_commit(void *context, const netdata_promql_query_observa
     assert(observations->statistics.samples.total_queryable_samples == (d->input->stale_histogram ? 8u : 16u));
     assert(observations->statistics.samples.samples_read == (d->input->stale_histogram ? 16u : 32u));
     assert(observations->samples_fetched == d->input->source.samples_returned);
-    assert(observations->pages == d->input->source.pages_returned);
     assert(observations->memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
     released(&d->input->source);
     return output_status(&d->output, 3, control, error);
@@ -2351,7 +2377,7 @@ static uint32_t metadata_chunk(void *context, const netdata_promql_chunk_t *chun
 static uint32_t metadata_commit(void *context, const netdata_promql_query_observations_t *observations,
                                 const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     metadata_output *output = (metadata_output *)context;
-    assert(observations->pages == 0 && observations->samples_fetched == 0 && observations->output_samples == 0);
+    assert(observations->samples_fetched == 0 && observations->output_samples == 0);
     assert(observations->statistics.samples.total_queryable_samples == 0 && observations->statistics.samples.samples_read == 0);
     assert(observations->statistics.samples.peak_samples == 0 && observations->memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
     released(output->source);
@@ -2760,7 +2786,7 @@ static void count_values_lookup_outputs(netdata_promql_engine_t *engine, unsigne
             statistics_valid(&observed.statistics);
             assert(observed.statistics.samples.total_queryable_samples == (range ? 12 : 4));
             assert(observed.output_samples == (range ? 12 : 4));
-            assert(observed.samples_fetched == source.source.samples_returned && observed.pages == source.source.pages_returned);
+            assert(observed.samples_fetched == source.source.samples_returned);
             assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
             printf("{\"count_values_lookup\":\"pass\",\"page\":%" PRIu64 ",\"nested\":%u,\"range\":%u,\"borrowed\":%u,\"work\":%" PRIu64
                    ",\"fetched\":%" PRIu64 ",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "],\"workspace_peak\":%" PRIu64 "}\n",

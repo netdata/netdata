@@ -1328,10 +1328,6 @@
           "pinnedReplayPoints": 0,
           "codecPrefixPoints": 104546,
           "counterPrefixPoints": 0,
-          "foldUpdates": 0,
-          "maxOpenWindows": 0,
-          "maxResetEvents": 0,
-          "forwardSelectors": 0,
           "cursorsOpened": 240,
           "readersOpened": 240
         },
@@ -1733,7 +1729,6 @@
             "logical": 3600,
             "samplesFetched": 113286,
             "providerCalls": 736,
-            "sampleBatches": 250,
             "outputSamples": 120,
             "selection": {
               "cursorsOpened": 240,
@@ -1763,7 +1758,6 @@
             "logical": 3600,
             "samplesFetched": 113286,
             "providerCalls": 736,
-            "sampleBatches": 250,
             "outputSamples": 120,
             "selection": {
               "cursorsOpened": 240,
@@ -1793,7 +1787,6 @@
             "logical": 3600,
             "samplesFetched": 113286,
             "providerCalls": 736,
-            "sampleBatches": 250,
             "outputSamples": 120,
             "selection": {
               "cursorsOpened": 240,
@@ -1895,7 +1888,6 @@
             "logical": 3600,
             "samplesFetched": 3600,
             "providerCalls": 12,
-            "sampleBatches": 5,
             "outputSamples": 120,
             "selection": {
               "cursorsOpened": 1,
@@ -1925,7 +1917,6 @@
             "logical": 3600,
             "samplesFetched": 3600,
             "providerCalls": 12,
-            "sampleBatches": 5,
             "outputSamples": 120,
             "selection": {
               "cursorsOpened": 1,
@@ -1955,7 +1946,6 @@
             "logical": 3600,
             "samplesFetched": 3600,
             "providerCalls": 12,
-            "sampleBatches": 5,
             "outputSamples": 120,
             "selection": {
               "cursorsOpened": 1,

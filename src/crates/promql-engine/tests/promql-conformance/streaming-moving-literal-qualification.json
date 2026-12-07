@@ -1538,7 +1538,6 @@
               "acquiredPages": 12,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 1431,
-              "forwardSelectors": 0,
               "cursorsOpened": 3,
               "readersOpened": 3
             },
@@ -1550,7 +1549,6 @@
               "pinnedFinal": 0
             },
             "samplesFetched": 10800,
-            "sampleBatches": 12,
             "providerCalls": 59,
             "outputSamples": 3600,
             "bodySha256": "72c107212a263b072087a4708b7bc50a032c7cb695d1bf9515840ec7f4d7096d",
@@ -1573,7 +1571,6 @@
               "acquiredPages": 12,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 1431,
-              "forwardSelectors": 0,
               "cursorsOpened": 3,
               "readersOpened": 3
             },
@@ -1585,7 +1582,6 @@
               "pinnedFinal": 0
             },
             "samplesFetched": 10800,
-            "sampleBatches": 12,
             "providerCalls": 59,
             "outputSamples": 3600,
             "bodySha256": "979c9a2a3a67cdf1e645eb66bf3f683818d44c5b43eb7a182ccc5b035122c5d0",
@@ -1608,7 +1604,6 @@
               "acquiredPages": 12,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 1431,
-              "forwardSelectors": 0,
               "cursorsOpened": 3,
               "readersOpened": 3
             },
@@ -1620,7 +1615,6 @@
               "pinnedFinal": 0
             },
             "samplesFetched": 10800,
-            "sampleBatches": 12,
             "providerCalls": 59,
             "outputSamples": 3600,
             "bodySha256": "8546c1799f1e12e497871739b86834fddffbc5023fcf524a4cb0dc3f9bf9a542",
@@ -1677,7 +1671,6 @@
               "acquiredPages": 4,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 477,
-              "forwardSelectors": 1,
               "cursorsOpened": 1,
               "readersOpened": 1
             },
@@ -1689,7 +1682,6 @@
               "pinnedFinal": 0
             },
             "samplesFetched": 3600,
-            "sampleBatches": 4,
             "providerCalls": 49,
             "outputSamples": 3600,
             "bodySha256": "1fe1874e72ccc7d5a8e18e3b3d2033630f4d554123fbd1375c9fe4f983c10c3f",
@@ -1712,7 +1704,6 @@
               "acquiredPages": 4,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 477,
-              "forwardSelectors": 1,
               "cursorsOpened": 1,
               "readersOpened": 1
             },
@@ -1724,7 +1715,6 @@
               "pinnedFinal": 0
             },
             "samplesFetched": 3600,
-            "sampleBatches": 4,
             "providerCalls": 49,
             "outputSamples": 3600,
             "bodySha256": "488af91162680cc7604400a8b8082a898aafaaec03fe798d41a5b375f2247857",
@@ -1747,7 +1737,6 @@
               "acquiredPages": 4,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 477,
-              "forwardSelectors": 1,
               "cursorsOpened": 1,
               "readersOpened": 1
             },
@@ -1759,7 +1748,6 @@
               "pinnedFinal": 0
             },
             "samplesFetched": 3600,
-            "sampleBatches": 4,
             "providerCalls": 49,
             "outputSamples": 3600,
             "bodySha256": "851c47ca0799ec808a2be84a03bc034b63ace17b685087cbf852e8411d211c2f",

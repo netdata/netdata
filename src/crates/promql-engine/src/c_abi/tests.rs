@@ -92,8 +92,12 @@ impl Fixture {
             cursor_open: Some(cursor_open),
             cursor_close: Some(cursor_close),
             cursor_resources: Some(cursor_resources),
-            cursor_seek: Some(cursor_seek),
             cursor_next: Some(cursor_next),
+            cursor_release: Some(cursor_release),
+            cursor_window: Some(cursor_window),
+            cursor_window_next: Some(cursor_window_next),
+            query_tier_plan: None,
+            series_selector_span: None,
             temporary_create: None,
             temporary_read: None,
             temporary_write: None,
@@ -118,9 +122,12 @@ impl Fixture {
     }
 }
 struct Cursor {
-    index: usize,
     bounds: types::Bounds,
-    page: Vec<types::Sample>,
+    forward: usize,
+    from: usize,
+    to: Option<i64>,
+    replay: usize,
+    replay_first: i64,
 }
 unsafe fn fixture<'a>(context: *mut c_void) -> &'a Fixture {
     unsafe { &*context.cast::<Fixture>() }
@@ -273,14 +280,16 @@ unsafe extern "C" fn cursor_open(
         return types::PROVIDER_ERROR;
     }
     let cursor = Box::new(Cursor {
-        index: 0,
         bounds,
-        page: Vec::new(),
+        forward: 0,
+        from: 0,
+        to: None,
+        replay: 0,
+        replay_first: bounds.start_ms,
     });
     unsafe {
         out.write(types::CursorOpen {
             handle: Box::into_raw(cursor).cast(),
-            max_page_samples: fixture.page_size as u64,
         })
     };
     fixture.cancel(4);
@@ -305,76 +314,166 @@ unsafe extern "C" fn cursor_resources(
 }
 fn cursor_memory(value: &Cursor) -> types::Resources {
     types::Resources {
-        held_bytes: (size_of::<Cursor>() + value.page.capacity() * size_of::<types::Sample>())
-            as u64,
+        held_bytes: size_of::<Cursor>() as u64,
         shared_cache_bytes: 7,
     }
 }
-unsafe extern "C" fn cursor_seek(
+unsafe fn cursor_lower_bound(fixture: &Fixture, time_ms: i64) -> usize {
+    fixture
+        .points
+        .partition_point(|point| point.time_ms < time_ms)
+}
+
+unsafe fn cursor_point(
     context: *mut c_void,
     value: *mut c_void,
-    time_ms: i64,
+    until_ms: i64,
+    replay: bool,
+    out: *mut types::Point,
+    error: *mut types::Bytes,
+) -> u32 {
+    if unsafe { failure(context, 6, error) } {
+        return types::PROVIDER_ERROR;
+    }
+    let fixture = unsafe { fixture(context) };
+    let cursor = unsafe { &mut *value.cast::<Cursor>() };
+    if replay {
+        if cursor.to.is_none() {
+            return types::END;
+        }
+        while cursor.replay < fixture.points.len()
+            && fixture.points[cursor.replay].time_ms < cursor.replay_first
+        {
+            cursor.replay += 1;
+        }
+        let Some(point) = fixture.points.get(cursor.replay) else {
+            return types::END;
+        };
+        if point.time_ms > cursor.to.expect("checked replay bound") || point.time_ms > until_ms {
+            return types::END;
+        }
+        cursor.replay += 1;
+        fixture
+            .samples_returned
+            .set(fixture.samples_returned.get() + 1);
+        unsafe {
+            out.write(types::Point {
+                sample: *point,
+                rollup_interval_s: 0,
+                reserved: 0,
+            })
+        };
+        fixture.cancel(6);
+        return types::OK;
+    }
+    let Some(point) = fixture.points.get(cursor.forward) else {
+        return types::END;
+    };
+    if point.time_ms > cursor.bounds.end_ms {
+        return types::END;
+    }
+    if point.time_ms > until_ms {
+        return types::BEFORE_NEXT;
+    }
+    cursor.forward += 1;
+    cursor.to = Some(point.time_ms);
+    fixture
+        .samples_returned
+        .set(fixture.samples_returned.get() + 1);
+    unsafe {
+        out.write(types::Point {
+            sample: *point,
+            rollup_interval_s: 0,
+            reserved: 0,
+        })
+    };
+    fixture.cancel(6);
+    types::OK
+}
+
+unsafe extern "C" fn cursor_next(
+    context: *mut c_void,
+    value: *mut c_void,
+    until_ms: i64,
+    _: *const types::CallbackControl,
+    out: *mut types::Point,
+    error: *mut types::Bytes,
+) -> u32 {
+    unsafe { cursor_point(context, value, until_ms, false, out, error) }
+}
+
+unsafe extern "C" fn cursor_window_next(
+    context: *mut c_void,
+    value: *mut c_void,
+    until_ms: i64,
+    _: *const types::CallbackControl,
+    out: *mut types::Point,
+    error: *mut types::Bytes,
+) -> u32 {
+    unsafe { cursor_point(context, value, until_ms, true, out, error) }
+}
+
+unsafe extern "C" fn cursor_release(
+    context: *mut c_void,
+    value: *mut c_void,
+    from_ms: i64,
     _: *const types::CallbackControl,
     error: *mut types::Bytes,
 ) -> u32 {
     if unsafe { failure(context, 5, error) } {
         return types::PROVIDER_ERROR;
     }
-    let value = unsafe { &mut *value.cast::<Cursor>() };
-    value.page.clear();
-    value.index = unsafe { fixture(context) }
-        .points
-        .partition_point(|point| point.time_ms < time_ms);
-    unsafe { fixture(context) }.cancel(5);
-    types::OK
-}
-unsafe extern "C" fn cursor_next(
-    context: *mut c_void,
-    value: *mut c_void,
-    _: *const types::CallbackControl,
-    out: *mut types::Page,
-    resources: *mut types::Resources,
-    error: *mut types::Bytes,
-) -> u32 {
-    let cursor = unsafe { &mut *value.cast::<Cursor>() };
-    cursor.page.clear();
     let fixture = unsafe { fixture(context) };
-    if unsafe { failure(context, 6, error) } {
-        unsafe { resources.write(cursor_memory(cursor)) };
+    let cursor = unsafe { &mut *value.cast::<Cursor>() };
+    let lower = fixture
+        .points
+        .get(cursor.from)
+        .map_or(cursor.bounds.end_ms, |point| point.time_ms);
+    if from_ms < lower {
         return types::PROVIDER_ERROR;
     }
-    while cursor.page.len() < fixture.page_size {
-        let Some(point) = fixture.points.get(cursor.index) else {
-            break;
-        };
-        if point.time_ms > cursor.bounds.end_ms {
-            break;
-        }
-        cursor.index += 1;
-        if point.time_ms >= cursor.bounds.start_ms {
-            cursor.page.push(*point);
+    let target = unsafe { cursor_lower_bound(fixture, from_ms) };
+    if cursor.to.is_none_or(|to| from_ms > to) {
+        cursor.forward = cursor.forward.max(target);
+        cursor.to = Some(from_ms);
+    }
+    else {
+        cursor.replay = cursor.from;
+        while cursor.replay < target {
+            cursor.replay += 1;
         }
     }
-    let observed = cursor_memory(cursor);
-    unsafe { resources.write(observed) };
-    if cursor.page.is_empty() {
-        return types::END;
-    }
-    fixture
-        .samples_returned
-        .set(fixture.samples_returned.get() + cursor.page.len());
-    unsafe {
-        out.write(types::Page {
-            samples: types::Samples {
-                data: cursor.page.as_ptr(),
-                len: cursor.page.len() as u64,
-            },
-            resources: observed,
-        })
-    };
-    fixture.cancel(6);
+    cursor.from = target;
+    cursor.replay = target;
+    fixture.cancel(5);
     types::OK
 }
+
+unsafe extern "C" fn cursor_window(
+    context: *mut c_void,
+    value: *mut c_void,
+    first_ms: i64,
+    _: *const types::CallbackControl,
+    error: *mut types::Bytes,
+) -> u32 {
+    if unsafe { failure(context, 5, error) } {
+        return types::PROVIDER_ERROR;
+    }
+    let fixture = unsafe { fixture(context) };
+    let cursor = unsafe { &mut *value.cast::<Cursor>() };
+    let lower = fixture
+        .points
+        .get(cursor.from)
+        .map_or(cursor.bounds.end_ms, |point| point.time_ms);
+    if first_ms < lower {
+        return types::PROVIDER_ERROR;
+    }
+    cursor.replay = cursor.from;
+    cursor.replay_first = first_ms;
+    fixture.cancel(5);
+    types::OK
+}
+
 unsafe fn engine() -> *mut types::Engine {
     let mut value = ptr::null_mut();
     assert_eq!(

@@ -52,6 +52,7 @@ pub(crate) struct MemoryVector<P> {
     len: usize,
     samples: OwnedSamples,
     position: usize,
+    replay: usize,
     terminal: Option<ExecutionError>,
     terminal_at: usize,
 }
@@ -79,6 +80,7 @@ fn memory_vector<P: ProduceFloat>(
             len: 0,
             samples: OwnedSamples::new(account, 0),
             position: 0,
+            replay: 0,
             terminal: None,
             terminal_at: 0,
         },
@@ -139,40 +141,6 @@ impl<P: ProduceFloat> MemoryVector<P> {
         samples.resize(*len as u64);
         Ok(())
     }
-
-    fn forward(
-        &mut self,
-        bounds: TimeBounds,
-        control: &Control,
-        retain_for_replay: bool,
-        mut emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
-    ) -> Result<(), ExecutionError> {
-        let mut stopped = false;
-        let result = self
-            .produce
-            .produce(bounds, control, &mut |time, start, value| {
-                if stopped {
-                    return Err(ExecutionError::Internal);
-                }
-                let point = Point { time, start, value };
-                if retain_for_replay {
-                    Self::push_parts(
-                        &mut self.values,
-                        self.head,
-                        &mut self.len,
-                        &mut self.samples,
-                        point,
-                    )?;
-                }
-                stopped = emit(Batch::Computed(sample(point))).is_break();
-                if stopped {
-                    Err(ExecutionError::Internal)
-                } else {
-                    Ok(())
-                }
-            });
-        if stopped { Ok(()) } else { result }
-    }
 }
 
 impl SeriesReader<MemoryVector<()>> {
@@ -230,7 +198,7 @@ impl<P: ProduceFloat> SeriesSource for MemoryVector<P> {
         &mut self,
         bounds: TimeBounds,
         row: &mut Row,
-    ) -> Result<Option<VectorPoint<'_>>, ExecutionError> {
+    ) -> Result<CursorNext<'_>, ExecutionError> {
         if self.position == self.len {
             if self.position == self.terminal_at
                 && let Some(error) = self.terminal.take()
@@ -239,7 +207,7 @@ impl<P: ProduceFloat> SeriesSource for MemoryVector<P> {
             }
             // An empty interval does not end a computed vector; its next tick may produce.
             if bounds.start_ms > bounds.end_ms {
-                return Ok(None);
+                return Ok(CursorNext::BeforeNext);
             }
             let result = self
                 .produce
@@ -262,15 +230,15 @@ impl<P: ProduceFloat> SeriesSource for MemoryVector<P> {
                 {
                     return Err(error);
                 }
-                return Ok(None);
+                return Ok(CursorNext::BeforeNext);
             }
         }
         let point = self.point(self.position);
         if point.time > bounds.end_ms {
-            return Ok(None);
+            return Ok(CursorNext::BeforeNext);
         }
         self.position += 1;
-        Ok(Some(VectorPoint {
+        Ok(CursorNext::Point(VectorPoint {
             sample: sample(point),
             rollup_interval_s: 0,
         }))
@@ -285,47 +253,44 @@ impl<P: ProduceFloat> SeriesSource for MemoryVector<P> {
         self.terminal.take()
     }
 
-    fn visit(
-        &mut self,
-        read: Read,
-        bounds: TimeBounds,
-        control: &Control,
-        _account: &QueryAccounting,
-        mut emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
-    ) -> Result<(), ExecutionError> {
-        if read == Read::Forward {
-            return self.forward(bounds, control, true, emit);
-        }
-        for index in 0..self.len {
-            let point = self.point(index);
-            if point.time < bounds.start_ms {
-                continue;
-            }
-            if point.time > bounds.end_ms {
-                break;
-            }
-            if emit(Batch::Computed(sample(point))).is_break() {
-                break;
-            }
-        }
-        Ok(())
-    }
-
-    fn release_through(
-        &mut self,
-        time_ms: i64,
-        _: &Control,
-        _account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
+    fn release(&mut self, from_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
         let mut expired = 0;
-        while expired < self.len && self.point(expired).time <= time_ms {
+        while expired < self.len && self.point(expired).time < from_ms {
             expired += 1;
         }
         self.head = (self.head + expired) % self.values.len();
         self.len -= expired;
         self.position = self.position.saturating_sub(expired);
+        self.replay = self.replay.saturating_sub(expired);
         self.terminal_at = self.terminal_at.saturating_sub(expired);
         self.samples.resize(self.len as u64);
         Ok(())
+    }
+
+    fn window(&mut self, first_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
+        self.replay = 0;
+        while self.replay < self.len && self.point(self.replay).time < first_ms {
+            self.replay += 1;
+        }
+        Ok(())
+    }
+
+    fn window_next(
+        &mut self,
+        until_ms: i64,
+        _: &mut Row,
+    ) -> Result<CursorNext<'_>, ExecutionError> {
+        if self.replay == self.len {
+            return Ok(CursorNext::End);
+        }
+        let point = self.point(self.replay);
+        if point.time > until_ms {
+            return Ok(CursorNext::End);
+        }
+        self.replay += 1;
+        Ok(CursorNext::Point(VectorPoint {
+            sample: sample(point),
+            rollup_interval_s: 0,
+        }))
     }
 }

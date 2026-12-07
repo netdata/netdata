@@ -2091,10 +2091,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 18575,
             "counterPrefixPoints": 18575,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 24,
             "readersOpened": 24
           },
@@ -2147,10 +2143,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 773,
             "counterPrefixPoints": 773,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 1,
             "readersOpened": 1
           },
@@ -2206,10 +2198,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 12383,
             "counterPrefixPoints": 12383,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 16,
             "readersOpened": 16
           },
@@ -2262,10 +2250,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 773,
             "counterPrefixPoints": 773,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 1,
             "readersOpened": 1
           },
@@ -2321,10 +2305,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 12383,
             "counterPrefixPoints": 12383,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 16,
             "readersOpened": 16
           },
@@ -2377,10 +2357,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 773,
             "counterPrefixPoints": 773,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 1,
             "readersOpened": 1
           },
@@ -2436,10 +2412,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 18575,
             "counterPrefixPoints": 18575,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 24,
             "readersOpened": 24
           },
@@ -2492,10 +2464,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 773,
             "counterPrefixPoints": 773,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 1,
             "readersOpened": 1
           },
@@ -2905,7 +2873,6 @@
                   "samplesRead": 264,
                   "samplesFetched": 1056,
                   "providerCalls": 70,
-                  "sampleBatches": 32,
                   "outputSamples": 1,
                   "observedSpans": [
                     [
@@ -2935,10 +2902,7 @@
                     "counterPrefixPoints": 12383,
                     "acquiredPages": 16,
                     "cursorsOpened": 16,
-                    "readersOpened": 16,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 16
                   }
                 },
                 {
@@ -2961,7 +2925,6 @@
                   "samplesRead": 264,
                   "samplesFetched": 1056,
                   "providerCalls": 70,
-                  "sampleBatches": 32,
                   "outputSamples": 1,
                   "observedSpans": [
                     [
@@ -2991,10 +2954,7 @@
                     "counterPrefixPoints": 12383,
                     "acquiredPages": 16,
                     "cursorsOpened": 16,
-                    "readersOpened": 16,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 16
                   }
                 },
                 {
@@ -3017,7 +2977,6 @@
                   "samplesRead": 264,
                   "samplesFetched": 1056,
                   "providerCalls": 70,
-                  "sampleBatches": 32,
                   "outputSamples": 1,
                   "observedSpans": [
                     [
@@ -3047,10 +3006,7 @@
                     "counterPrefixPoints": 12383,
                     "acquiredPages": 16,
                     "cursorsOpened": 16,
-                    "readersOpened": 16,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 16
                   }
                 }
               ],
@@ -3075,7 +3031,6 @@
                   "samplesRead": 33,
                   "samplesFetched": 66,
                   "providerCalls": 10,
-                  "sampleBatches": 2,
                   "outputSamples": 1,
                   "observedSpans": [
                     [
@@ -3105,10 +3060,7 @@
                     "counterPrefixPoints": 773,
                     "acquiredPages": 1,
                     "cursorsOpened": 1,
-                    "readersOpened": 1,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 1
                   }
                 },
                 {
@@ -3131,7 +3083,6 @@
                   "samplesRead": 33,
                   "samplesFetched": 66,
                   "providerCalls": 10,
-                  "sampleBatches": 2,
                   "outputSamples": 1,
                   "observedSpans": [
                     [
@@ -3161,10 +3112,7 @@
                     "counterPrefixPoints": 773,
                     "acquiredPages": 1,
                     "cursorsOpened": 1,
-                    "readersOpened": 1,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 1
                   }
                 },
                 {
@@ -3187,7 +3135,6 @@
                   "samplesRead": 33,
                   "samplesFetched": 66,
                   "providerCalls": 10,
-                  "sampleBatches": 2,
                   "outputSamples": 1,
                   "observedSpans": [
                     [
@@ -3217,10 +3164,7 @@
                     "counterPrefixPoints": 773,
                     "acquiredPages": 1,
                     "cursorsOpened": 1,
-                    "readersOpened": 1,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 1
                   }
                 }
               ]
@@ -3444,7 +3388,6 @@
                   "samplesRead": 264,
                   "samplesFetched": 1056,
                   "providerCalls": 70,
-                  "sampleBatches": 32,
                   "outputSamples": 4,
                   "observedSpans": [
                     [
@@ -3474,10 +3417,7 @@
                     "counterPrefixPoints": 12383,
                     "acquiredPages": 16,
                     "cursorsOpened": 16,
-                    "readersOpened": 16,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 16
                   }
                 },
                 {
@@ -3500,7 +3440,6 @@
                   "samplesRead": 264,
                   "samplesFetched": 1056,
                   "providerCalls": 70,
-                  "sampleBatches": 32,
                   "outputSamples": 4,
                   "observedSpans": [
                     [
@@ -3530,10 +3469,7 @@
                     "counterPrefixPoints": 12383,
                     "acquiredPages": 16,
                     "cursorsOpened": 16,
-                    "readersOpened": 16,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 16
                   }
                 },
                 {
@@ -3556,7 +3492,6 @@
                   "samplesRead": 264,
                   "samplesFetched": 1056,
                   "providerCalls": 70,
-                  "sampleBatches": 32,
                   "outputSamples": 4,
                   "observedSpans": [
                     [
@@ -3586,10 +3521,7 @@
                     "counterPrefixPoints": 12383,
                     "acquiredPages": 16,
                     "cursorsOpened": 16,
-                    "readersOpened": 16,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 16
                   }
                 }
               ],
@@ -3614,7 +3546,6 @@
                   "samplesRead": 33,
                   "samplesFetched": 66,
                   "providerCalls": 10,
-                  "sampleBatches": 2,
                   "outputSamples": 4,
                   "observedSpans": [
                     [
@@ -3644,10 +3575,7 @@
                     "counterPrefixPoints": 773,
                     "acquiredPages": 1,
                     "cursorsOpened": 1,
-                    "readersOpened": 1,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 1
                   }
                 },
                 {
@@ -3670,7 +3598,6 @@
                   "samplesRead": 33,
                   "samplesFetched": 66,
                   "providerCalls": 10,
-                  "sampleBatches": 2,
                   "outputSamples": 4,
                   "observedSpans": [
                     [
@@ -3700,10 +3627,7 @@
                     "counterPrefixPoints": 773,
                     "acquiredPages": 1,
                     "cursorsOpened": 1,
-                    "readersOpened": 1,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 1
                   }
                 },
                 {
@@ -3726,7 +3650,6 @@
                   "samplesRead": 33,
                   "samplesFetched": 66,
                   "providerCalls": 10,
-                  "sampleBatches": 2,
                   "outputSamples": 4,
                   "observedSpans": [
                     [
@@ -3756,10 +3679,7 @@
                     "counterPrefixPoints": 773,
                     "acquiredPages": 1,
                     "cursorsOpened": 1,
-                    "readersOpened": 1,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 1
                   }
                 }
               ]
@@ -4141,7 +4061,6 @@
                   "samplesRead": 272,
                   "samplesFetched": 1088,
                   "providerCalls": 70,
-                  "sampleBatches": 32,
                   "outputSamples": 1,
                   "observedSpans": [
                     [
@@ -4171,10 +4090,7 @@
                     "counterPrefixPoints": 12383,
                     "acquiredPages": 16,
                     "cursorsOpened": 16,
-                    "readersOpened": 16,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 16
                   }
                 },
                 {
@@ -4197,7 +4113,6 @@
                   "samplesRead": 272,
                   "samplesFetched": 1088,
                   "providerCalls": 70,
-                  "sampleBatches": 32,
                   "outputSamples": 1,
                   "observedSpans": [
                     [
@@ -4227,10 +4142,7 @@
                     "counterPrefixPoints": 12383,
                     "acquiredPages": 16,
                     "cursorsOpened": 16,
-                    "readersOpened": 16,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 16
                   }
                 },
                 {
@@ -4253,7 +4165,6 @@
                   "samplesRead": 272,
                   "samplesFetched": 1088,
                   "providerCalls": 70,
-                  "sampleBatches": 32,
                   "outputSamples": 1,
                   "observedSpans": [
                     [
@@ -4283,10 +4194,7 @@
                     "counterPrefixPoints": 12383,
                     "acquiredPages": 16,
                     "cursorsOpened": 16,
-                    "readersOpened": 16,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 16
                   }
                 }
               ],
@@ -4311,7 +4219,6 @@
                   "samplesRead": 34,
                   "samplesFetched": 68,
                   "providerCalls": 10,
-                  "sampleBatches": 2,
                   "outputSamples": 1,
                   "observedSpans": [
                     [
@@ -4341,10 +4248,7 @@
                     "counterPrefixPoints": 773,
                     "acquiredPages": 1,
                     "cursorsOpened": 1,
-                    "readersOpened": 1,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 1
                   }
                 },
                 {
@@ -4367,7 +4271,6 @@
                   "samplesRead": 34,
                   "samplesFetched": 68,
                   "providerCalls": 10,
-                  "sampleBatches": 2,
                   "outputSamples": 1,
                   "observedSpans": [
                     [
@@ -4397,10 +4300,7 @@
                     "counterPrefixPoints": 773,
                     "acquiredPages": 1,
                     "cursorsOpened": 1,
-                    "readersOpened": 1,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 1
                   }
                 },
                 {
@@ -4423,7 +4323,6 @@
                   "samplesRead": 34,
                   "samplesFetched": 68,
                   "providerCalls": 10,
-                  "sampleBatches": 2,
                   "outputSamples": 1,
                   "observedSpans": [
                     [
@@ -4453,10 +4352,7 @@
                     "counterPrefixPoints": 773,
                     "acquiredPages": 1,
                     "cursorsOpened": 1,
-                    "readersOpened": 1,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 1
                   }
                 }
               ]
@@ -4680,7 +4576,6 @@
                   "samplesRead": 272,
                   "samplesFetched": 1088,
                   "providerCalls": 70,
-                  "sampleBatches": 32,
                   "outputSamples": 4,
                   "observedSpans": [
                     [
@@ -4710,10 +4605,7 @@
                     "counterPrefixPoints": 12383,
                     "acquiredPages": 16,
                     "cursorsOpened": 16,
-                    "readersOpened": 16,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 16
                   }
                 },
                 {
@@ -4736,7 +4628,6 @@
                   "samplesRead": 272,
                   "samplesFetched": 1088,
                   "providerCalls": 70,
-                  "sampleBatches": 32,
                   "outputSamples": 4,
                   "observedSpans": [
                     [
@@ -4766,10 +4657,7 @@
                     "counterPrefixPoints": 12383,
                     "acquiredPages": 16,
                     "cursorsOpened": 16,
-                    "readersOpened": 16,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 16
                   }
                 },
                 {
@@ -4792,7 +4680,6 @@
                   "samplesRead": 272,
                   "samplesFetched": 1088,
                   "providerCalls": 70,
-                  "sampleBatches": 32,
                   "outputSamples": 4,
                   "observedSpans": [
                     [
@@ -4822,10 +4709,7 @@
                     "counterPrefixPoints": 12383,
                     "acquiredPages": 16,
                     "cursorsOpened": 16,
-                    "readersOpened": 16,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 16
                   }
                 }
               ],
@@ -4850,7 +4734,6 @@
                   "samplesRead": 34,
                   "samplesFetched": 68,
                   "providerCalls": 10,
-                  "sampleBatches": 2,
                   "outputSamples": 4,
                   "observedSpans": [
                     [
@@ -4880,10 +4763,7 @@
                     "counterPrefixPoints": 773,
                     "acquiredPages": 1,
                     "cursorsOpened": 1,
-                    "readersOpened": 1,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 1
                   }
                 },
                 {
@@ -4906,7 +4786,6 @@
                   "samplesRead": 34,
                   "samplesFetched": 68,
                   "providerCalls": 10,
-                  "sampleBatches": 2,
                   "outputSamples": 4,
                   "observedSpans": [
                     [
@@ -4936,10 +4815,7 @@
                     "counterPrefixPoints": 773,
                     "acquiredPages": 1,
                     "cursorsOpened": 1,
-                    "readersOpened": 1,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 1
                   }
                 },
                 {
@@ -4962,7 +4838,6 @@
                   "samplesRead": 34,
                   "samplesFetched": 68,
                   "providerCalls": 10,
-                  "sampleBatches": 2,
                   "outputSamples": 4,
                   "observedSpans": [
                     [
@@ -4992,10 +4867,7 @@
                     "counterPrefixPoints": 773,
                     "acquiredPages": 1,
                     "cursorsOpened": 1,
-                    "readersOpened": 1,
-                    "foldUpdates": 0,
-                    "maxOpenWindows": 0,
-                    "maxResetEvents": 0
+                    "readersOpened": 1
                   }
                 }
               ]

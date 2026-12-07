@@ -550,7 +550,6 @@ mod tests {
         assert_eq!(provider.counts.scopes_opened.load(Ordering::Relaxed), 1);
         assert_eq!(provider.counts.selections_opened.load(Ordering::Relaxed), 0);
         assert_eq!(provider.counts.series_opened.load(Ordering::Relaxed), 0);
-        assert_eq!(report.observations.pages, 0);
         assert_eq!(report.observations.samples_fetched, 0);
         assert_eq!(report.observations.statistics.samples.samples_read, 0);
         assert_eq!(

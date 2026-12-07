@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Test-only immutable snapshots; engine reads remain bounded borrowed pages.
-use std::io::{self, BufRead, Write};
+use std::{collections::BTreeSet, io::{self, BufRead, Write}};
 
 use netdata_promql_engine::{
     accounting::{MemoryKind, QueryObservations},
@@ -13,10 +13,11 @@ use netdata_promql_engine::{
     frontend::ast::{MatchType, ParseError, ParserOptions, ValueType},
     result::{CollectedResult, OwnedValue},
     storage::{
-        Control, LabelRef, PageSamples, Provider, ProviderDiagnosticRef, ProviderResources,
-        QueryProvider, SampleCursor, SamplePage, SelectionRequest, Series, SeriesSelection,
-        StorageError, TimeBounds,
+        Control, CursorNext, LabelRef, PageSamples, Provider, ProviderDiagnosticRef,
+        ProviderResources, QueryProvider, SampleCursor, SamplePage, SelectionRequest, Series,
+        SeriesSelection, StorageError, TimeBounds, VectorCursor,
     },
+    point::Point,
     value::{Sample, SampleValue},
 };
 use serde_json::{Value, json};
@@ -207,6 +208,90 @@ struct FixtureCursor<'a> {
     failed: Option<&'a [u8]>,
     seek_landing: bool,
 }
+
+/// Bounded-point owner. It retains page identities, never a decoded page array.
+struct FixtureVector<'a> {
+    points: &'a [Sample],
+    page_size: usize,
+    fault: Option<&'a Fault>,
+    opening_end: i64,
+    forward: usize,
+    from: usize,
+    to: Option<i64>,
+    replay: usize,
+    replay_first: i64,
+    failed: Option<Vec<u8>>,
+    pins: BTreeSet<usize>,
+    loaded: Option<usize>,
+}
+
+impl FixtureVector<'_> {
+    fn fail(&mut self, message: &[u8]) -> StorageError {
+        self.failed = Some(message.to_vec());
+        StorageError::Provider(message.to_vec().into())
+    }
+
+    fn point_fault(&mut self, index: usize) -> Result<(), StorageError> {
+        if let Some(message) = &self.failed {
+            return Err(StorageError::Provider(message.to_vec().into()));
+        }
+        let Some(fault) = self.fault else {
+            return Ok(());
+        };
+        let time_ms = self.points[index].time_ms;
+        if let Some(message) = &fault.iterator_error
+            && time_ms >= fault.fail_at
+        {
+            return Err(self.fail(message));
+        }
+        if let Some(phase) = &fault.phase
+            && phase.next_times.contains(&time_ms)
+        {
+            return Err(self.fail(&phase.message));
+        }
+        Ok(())
+    }
+
+    fn operation_fault(&mut self, target: i64) -> Result<(), StorageError> {
+        if let Some(message) = &self.failed {
+            return Err(StorageError::Provider(message.to_vec().into()));
+        }
+        let Some(phase) = self.fault.and_then(|fault| fault.phase.as_ref()) else {
+            return Ok(());
+        };
+        if phase.seek_targets.contains(&target) || phase.seek_eof && target >= self.opening_end {
+            return Err(self.fail(&phase.message));
+        }
+        Ok(())
+    }
+
+    fn touch(&mut self, index: usize) {
+        let page = index / self.page_size;
+        if self.loaded != Some(page) {
+            self.pins.insert(page);
+            self.loaded = Some(page);
+        }
+    }
+
+    fn lower_bound(&self, time_ms: i64) -> usize {
+        self.points.partition_point(|point| point.time_ms < time_ms)
+    }
+
+    fn trim(&mut self, from_ms: i64) {
+        self.pins.retain(|page| {
+            let last = ((page + 1) * self.page_size).min(self.points.len()) - 1;
+            self.points[last].time_ms >= from_ms
+        });
+        self.loaded = self.loaded.filter(|page| self.pins.contains(page));
+    }
+
+    fn point(&self, index: usize) -> CursorNext<'_> {
+        CursorNext::Point(Point {
+            sample: self.points[index].as_ref(),
+            rollup_interval_s: 0,
+        })
+    }
+}
 impl Provider for FixtureProvider {
     type Query<'a> = FixtureQuery<'a>;
     fn open(
@@ -334,6 +419,10 @@ impl Series for FixtureHandle<'_> {
         = FixtureCursor<'a>
     where
         Self: 'a;
+    type Vector<'a>
+        = FixtureVector<'a>
+    where
+        Self: 'a;
     fn label_count(&self) -> usize {
         self.series.labels.len()
     }
@@ -364,6 +453,30 @@ impl Series for FixtureHandle<'_> {
             seek_landing: false,
         })
     }
+
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        control.check()?;
+        let points = &self.series.points;
+        let start = points.partition_point(|point| point.time_ms < bounds.start_ms);
+        Ok(FixtureVector {
+            points,
+            page_size: self.page_size,
+            fault: self.fault,
+            opening_end: bounds.end_ms,
+            forward: start,
+            from: start,
+            to: None,
+            replay: start,
+            replay_first: bounds.start_ms,
+            failed: None,
+            pins: BTreeSet::new(),
+            loaded: None,
+        })
+    }
 }
 impl SampleCursor for FixtureCursor<'_> {
     type Owner = netdata_promql_engine::storage::TrackResources;
@@ -384,7 +497,7 @@ impl SampleCursor for FixtureCursor<'_> {
             self.current = None;
         }
         control.check()?;
-        if let Some(message) = self.failed {
+        if let Some(message) = &self.failed {
             return Err(StorageError::Provider(message.to_vec().into()));
         }
         self.index = self.points.partition_point(|p| p.time_ms < time_ms);
@@ -409,7 +522,7 @@ impl SampleCursor for FixtureCursor<'_> {
         }
         *resources = self.resources();
         control.check()?;
-        if let Some(message) = self.failed {
+        if let Some(message) = &self.failed {
             return Err(StorageError::Provider(message.to_vec().into()));
         }
         let seek_landing = std::mem::take(&mut self.seek_landing);
@@ -467,6 +580,128 @@ impl SampleCursor for FixtureCursor<'_> {
     }
 }
 
+impl VectorCursor for FixtureVector<'_> {
+    type Owner = netdata_promql_engine::storage::TrackResources;
+
+    fn resources(&self) -> ProviderResources {
+        ProviderResources {
+            held_bytes: size_of::<Self>() as u64,
+            shared_cache_bytes: (self.pins.len() * self.page_size * size_of::<Sample>()) as u64,
+        }
+    }
+
+    fn next(&mut self, until_ms: i64, _: &Control) -> Result<CursorNext<'_>, StorageError> {
+        if let Some(message) = &self.failed {
+            return Err(StorageError::Provider(message.to_vec().into()));
+        }
+        let next_eof = self
+            .fault
+            .and_then(|fault| fault.phase.as_ref())
+            .filter(|phase| phase.next_eof)
+            .map(|phase| phase.message.clone());
+        let Some(time_ms) = self.points.get(self.forward).map(|point| point.time_ms) else {
+            return match next_eof {
+                Some(message) => Err(self.fail(&message)),
+                None => Ok(CursorNext::End),
+            };
+        };
+        if time_ms > self.opening_end {
+            return match next_eof {
+                Some(message) => Err(self.fail(&message)),
+                None => Ok(CursorNext::End),
+            };
+        }
+        self.touch(self.forward);
+        self.point_fault(self.forward)?;
+        if time_ms > until_ms {
+            return Ok(CursorNext::BeforeNext);
+        }
+        let index = self.forward;
+        self.forward += 1;
+        self.to = Some(time_ms);
+        Ok(self.point(index))
+    }
+
+    fn release(&mut self, from_ms: i64, _: &Control) -> Result<(), StorageError> {
+        self.operation_fault(from_ms)?;
+        let lower = self
+            .points
+            .get(self.from)
+            .map_or(self.opening_end, |point| point.time_ms);
+        if from_ms < lower {
+            return Err(StorageError::Invalid("release before retained lower bound"));
+        }
+        let target = self.lower_bound(from_ms);
+        if self.to.is_none_or(|to| from_ms > to) {
+            while self.forward < target {
+                self.touch(self.forward);
+                self.point_fault(self.forward)?;
+                self.forward += 1;
+            }
+            self.to = Some(from_ms);
+        } else {
+            self.replay = self.from;
+            while self.replay < target {
+                self.touch(self.replay);
+                self.point_fault(self.replay)?;
+                self.replay += 1;
+            }
+        }
+        self.from = target;
+        self.replay = target;
+        self.trim(from_ms);
+        Ok(())
+    }
+
+    fn window(&mut self, first_ms: i64, _: &Control) -> Result<(), StorageError> {
+        self.operation_fault(first_ms)?;
+        let lower = self
+            .points
+            .get(self.from)
+            .map_or(self.opening_end, |point| point.time_ms);
+        if first_ms < lower {
+            return Err(StorageError::Invalid("replay before retained lower bound"));
+        }
+        self.replay = self.from;
+        self.replay_first = first_ms;
+        Ok(())
+    }
+
+    fn window_next(
+        &mut self,
+        until_ms: i64,
+        _: &Control,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        if let Some(message) = &self.failed {
+            return Err(StorageError::Provider(message.to_vec().into()));
+        }
+        let Some(to) = self.to else {
+            return Ok(CursorNext::End);
+        };
+        while self.replay < self.points.len()
+            && self.points[self.replay].time_ms < self.replay_first
+        {
+            self.touch(self.replay);
+            self.point_fault(self.replay)?;
+            self.replay += 1;
+        }
+        let Some(time_ms) = self.points.get(self.replay).map(|point| point.time_ms) else {
+            return Ok(CursorNext::End);
+        };
+        if time_ms > to || time_ms > self.opening_end {
+            return Ok(CursorNext::End);
+        }
+        self.touch(self.replay);
+        self.point_fault(self.replay)?;
+        if time_ms > until_ms {
+            return Ok(CursorNext::End);
+        }
+        let index = self.replay;
+        self.replay += 1;
+        Ok(self.point(index))
+    }
+}
+
 fn messages(annotations: &Annotations, severity: Severity) -> Vec<String> {
     let mut messages: Vec<_> = annotations
         .iter()
@@ -504,7 +739,7 @@ fn observations(observed: &QueryObservations) -> Value {
     let memory: Vec<_> = observed.memory.iter().copied().map(bytes).collect();
     let references = |value: netdata_promql_engine::accounting::ReferenceObservation| json!({"current": value.current, "peak": value.peak, "acquired": value.acquired, "released": value.released, "overflowed": value.overflowed});
     let temporary = observed.temporary_storage;
-    json!({"memory": memory, "cancellation_references": {"engine_owned": references(observed.cancellation_references.engine_owned), "external": references(observed.cancellation_references.external)}, "temporary_storage": {"extent": bytes(temporary.extent), "stores": references(temporary.stores), "read_calls": temporary.read_calls, "write_calls": temporary.write_calls, "read_bytes": temporary.read_bytes, "written_bytes": temporary.written_bytes, "counter_overflowed": temporary.counter_overflowed}, "pages": observed.pages, "samples_fetched": observed.samples_fetched, "work": observed.work, "provider_calls": observed.provider_calls, "output_samples": observed.output_samples, "elapsed_ns": observed.elapsed.as_nanos().to_string(), "counter_overflowed": observed.counter_overflowed})
+    json!({"memory": memory, "cancellation_references": {"engine_owned": references(observed.cancellation_references.engine_owned), "external": references(observed.cancellation_references.external)}, "temporary_storage": {"extent": bytes(temporary.extent), "stores": references(temporary.stores), "read_calls": temporary.read_calls, "write_calls": temporary.write_calls, "read_bytes": temporary.read_bytes, "written_bytes": temporary.written_bytes, "counter_overflowed": temporary.counter_overflowed}, "samples_fetched": observed.samples_fetched, "work": observed.work, "provider_calls": observed.provider_calls, "output_samples": observed.output_samples, "elapsed_ns": observed.elapsed.as_nanos().to_string(), "counter_overflowed": observed.counter_overflowed})
 }
 fn failure(phase: &str, kind: &str, message: &[u8]) -> Value {
     json!({"phase": phase, "type": kind, "message": encoded_bytes(message)})

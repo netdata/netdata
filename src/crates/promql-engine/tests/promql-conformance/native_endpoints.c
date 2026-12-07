@@ -13,35 +13,31 @@ typedef struct {
     double buckets[4][8];
 } native_fixture;
 
-static uint32_t native_next(void *context, void *handle,
+static uint32_t native_next(void *context, void *handle, int64_t until_ms,
                             const netdata_promql_callback_control_t *control,
-                            netdata_promql_page_t *out, netdata_promql_resources_t *resources,
-                            netdata_promql_bytes_t *error) {
+                            netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
     native_fixture *source = (native_fixture *)context;
-    uint32_t status = cursor_next(&source->source, handle, control, out, resources, error);
+    uint32_t status = cursor_next(&source->source, handle, until_ms, control, out, error);
     if (status != NETDATA_PROMQL_OK) return status;
-    cursor *c = (cursor *)handle;
-    for (uint64_t i = 0; i < out->samples.len; i++) {
-        uint64_t index = (uint64_t)c->page[i].time_ms / 1000 - 1;
-        assert(index < 4);
-        double value = (double)(index + 1);
-        netdata_promql_float_histogram_t *histogram = &source->histograms[index];
-        memset(histogram, 0, sizeof(*histogram));
-        histogram->reset_hint = source->reset_hint;
-        histogram->count_bits = netdata_promql_double_bits(value * source->width);
-        histogram->sum_bits = netdata_promql_double_bits(value * 5.0);
-        source->spans[index].offset = 0;
-        source->spans[index].length = source->width;
-        histogram->positive_spans.data = &source->spans[index];
-        histogram->positive_spans.len = histogram->positive_spans.present = 1;
-        for (unsigned bucket = 0; bucket < source->width; bucket++)
-            source->buckets[index][bucket] = value;
-        histogram->positive_buckets.data = source->buckets[index];
-        histogram->positive_buckets.len = source->width;
-        histogram->positive_buckets.present = 1;
-        c->page[i].value.kind = NETDATA_PROMQL_VALUE_FLOAT_HISTOGRAM;
-        c->page[i].value.payload.float_histogram = histogram;
-    }
+    uint64_t index = (uint64_t)out->sample.time_ms / 1000 - 1;
+    assert(index < 4);
+    double value = (double)(index + 1);
+    netdata_promql_float_histogram_t *histogram = &source->histograms[index];
+    memset(histogram, 0, sizeof(*histogram));
+    histogram->reset_hint = source->reset_hint;
+    histogram->count_bits = netdata_promql_double_bits(value * source->width);
+    histogram->sum_bits = netdata_promql_double_bits(value * 5.0);
+    source->spans[index].offset = 0;
+    source->spans[index].length = source->width;
+    histogram->positive_spans.data = &source->spans[index];
+    histogram->positive_spans.len = histogram->positive_spans.present = 1;
+    for (unsigned bucket = 0; bucket < source->width; bucket++)
+        source->buckets[index][bucket] = value;
+    histogram->positive_buckets.data = source->buckets[index];
+    histogram->positive_buckets.len = source->width;
+    histogram->positive_buckets.present = 1;
+    out->sample.value.kind = NETDATA_PROMQL_VALUE_FLOAT_HISTOGRAM;
+    out->sample.value.payload.float_histogram = histogram;
     return status;
 }
 

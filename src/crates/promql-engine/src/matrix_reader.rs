@@ -552,6 +552,7 @@ mod tests {
     impl Series for ObservedSeries {
         type Owner = crate::storage::TrackResources;
         type Cursor<'a> = ObservedCursor<'a>;
+        type Vector<'a> = crate::storage::PageVector<Self::Cursor<'a>>;
         fn label_count(&self) -> usize {
             0
         }
@@ -571,6 +572,14 @@ mod tests {
                 owner: self,
             })
         }
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        crate::storage::legacy_vector_cursor(self, bounds, control)
+    }
+
     }
     impl SampleCursor for ObservedCursor<'_> {
         type Owner = crate::storage::TrackResources;

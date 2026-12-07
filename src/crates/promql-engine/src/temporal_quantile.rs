@@ -627,7 +627,6 @@ mod tests {
                     assert_eq!(counters.peak.load(Ordering::Relaxed), 1);
                     let measured = (
                         snapshot.samples_fetched,
-                        snapshot.pages,
                         counters.opened.load(Ordering::Relaxed),
                         snapshot.work,
                         snapshot.memory[MemoryKind::Workspace as usize].peak,
@@ -637,15 +636,14 @@ mod tests {
                     drop(query);
                     engine.accounting.snapshot().assert_memory_released();
                     println!(
-                        "{{\"derived_quantile_points\":{count},\"computed\":{computed},\"page_size\":{page},\"fetched\":{},\"pages\":{},\"cursors\":{},\"work\":{},\"workspace_peak\":{}}}",
-                        measured.0, measured.1, measured.2, measured.3, measured.4
+                        "{{\"derived_quantile_points\":{count},\"computed\":{computed},\"page_size\":{page},\"fetched\":{},\"cursors\":{},\"work\":{},\"workspace_peak\":{}}}",
+                        measured.0, measured.1, measured.2, measured.3
                     );
                     if computed {
                         assert!(
                             measured.0 <= 50 * count as u64,
                             "scheduled quantile ranks must avoid a second traversal: {measured:?} for {count} points/page{page}"
                         );
-                        assert!(measured.1 <= 50 * count.div_ceil(page) as u64);
                         assert!(measured.2 <= 50);
                     }
                 }

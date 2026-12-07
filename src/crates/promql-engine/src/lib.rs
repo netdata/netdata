@@ -87,6 +87,8 @@ mod numerical_exponential;
 mod numerical_hyperbolic;
 mod numerical_math;
 mod numerical_trigonometric;
+#[doc(hidden)]
+pub mod point;
 pub(crate) mod pointwise;
 mod position_index;
 mod query_bounds;

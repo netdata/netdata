@@ -226,6 +226,10 @@ impl Series for Handle<'_> {
         = GeneratedCursor<'a>
     where
         Self: 'a;
+    type Vector<'a>
+        = crate::storage::PageVector<Self::Cursor<'a>>
+    where
+        Self: 'a;
     fn label_count(&self) -> usize {
         self.inner.label_count()
     }
@@ -250,6 +254,14 @@ impl Series for Handle<'_> {
         }
         self.inner.cursor(bounds, control)
     }
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        crate::storage::legacy_vector_cursor(self, bounds, control)
+    }
+
 }
 impl Drop for Handle<'_> {
     fn drop(&mut self) {

@@ -94,7 +94,7 @@ static uint32_t capacity_commit(void *context, const netdata_promql_query_observ
     assert(output->rows == output->source->count && output->begun == 1);
     assert(observations->output_samples == (output->metadata ? 0 : output->rows));
     if (output->metadata) {
-        assert(!observations->pages && !observations->samples_fetched);
+        assert(!observations->samples_fetched);
         assert(!observations->statistics.samples.total_queryable_samples);
         assert(!observations->statistics.samples.samples_read && !observations->statistics.samples.peak_samples);
     }
@@ -176,7 +176,7 @@ int main(int argc, char **argv) {
         printf("{\"mode\":\"%s\",\"width\":%" PRIu64 ",\"rows\":%" PRIu64 ",\"repeat\":%u,\"ns\":%" PRIu64
                ",\"calls\":%" PRIu64 ",\"pages\":%" PRIu64 ",\"fetched\":%" PRIu64 ",\"work\":%" PRIu64
                ",\"output_samples\":%" PRIu64 ",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "],\"memory\":[",
-               argv[3], source.width, source.count, repeat, elapsed, observed.provider_calls, observed.pages,
+               argv[3], source.width, source.count, repeat, elapsed, observed.provider_calls,
                observed.samples_fetched, observed.work, observed.output_samples,
                observed.statistics.samples.total_queryable_samples, observed.statistics.samples.samples_read,
                observed.statistics.samples.peak_samples);

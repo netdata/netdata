@@ -3,14 +3,18 @@ use crate::{
     accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     frontend::ast::Matcher,
     storage::{
-        Control, LabelRef, PageSamples, ProviderResources, SampleCursor, SamplePage, Series,
-        StorageError, TimeBounds, matches_checked,
+        Control, CursorNext, LabelRef, PageSamples, ProviderResources, SampleCursor, SamplePage,
+        Series, StorageError, TimeBounds, VectorCursor, matches_checked,
     },
+    point::Point,
     value::{Sample, SampleValue},
 };
-use std::sync::{
-    Arc,
-    atomic::{AtomicUsize, Ordering},
+use std::{
+    collections::BTreeSet,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 #[cfg(test)]
@@ -520,6 +524,27 @@ impl GeneratedSeries {
     fn failure_message(&self) -> &'static [u8] {
         self.failure_message.unwrap_or(b"injected page failure")
     }
+
+    fn opened(&self) -> usize {
+        let acquisition = self.counters.opened.fetch_add(1, Ordering::Relaxed);
+        let active = self.counters.active.fetch_add(1, Ordering::Relaxed) + 1;
+        self.counters.peak.fetch_max(active, Ordering::Relaxed);
+        acquisition + 1
+    }
+
+    /// First index at or after `start` whose timestamp is at or after `time_ms`.
+    fn landing(&self, start: usize, time_ms: i64) -> usize {
+        let (mut low, mut high) = (start.min(self.count), self.count);
+        while low < high {
+            let middle = low + (high - low) / 2;
+            if (self.sample)(middle).time_ms < time_ms {
+                low = middle + 1;
+            } else {
+                high = middle;
+            }
+        }
+        low
+    }
 }
 
 pub(crate) struct GeneratedCursor<'a> {
@@ -532,9 +557,308 @@ pub(crate) struct GeneratedCursor<'a> {
     acquisition: usize,
 }
 
+/// Bounded-point owner with PGC-style page identities and no decoded page array.
+pub(crate) struct GeneratedVector<'a> {
+    source: &'a GeneratedSeries,
+    opening_end: i64,
+    /// Permanent lower bound; nothing below it stays retained.
+    from_ms: i64,
+    /// First retained point.
+    from: usize,
+    /// Forward decoder position: the next unread point.
+    forward: usize,
+    /// Last timestamp the forward decoder delivered.
+    to: Option<i64>,
+    /// Active replay decoder position and its first member.
+    replay: usize,
+    replay_first: i64,
+    /// The single current point view both decoders borrow.
+    decoded: Option<usize>,
+    current: Option<Sample>,
+    /// PGC ownership: pinned pages and this cursor's page-load ordinal.
+    pins: BTreeSet<usize>,
+    acquisitions: usize,
+    #[cfg(test)]
+    acquisition: usize,
+}
+
+impl GeneratedVector<'_> {
+    /// Landing search over the retained suffix; the streaming path never seeks.
+    fn lower_bound(&self, time_ms: i64) -> usize {
+        self.source.landing(self.from, time_ms)
+    }
+
+    fn time_at(&self, index: usize) -> Option<i64> {
+        (index < self.source.count).then(|| (self.source.sample)(index).time_ms)
+    }
+
+    /// Acquire one page. Retained pages stay pinned and are never re-acquired.
+    fn load(
+        &mut self,
+        index: usize,
+        control: &Control,
+        work: &mut dyn FnMut(u64),
+    ) -> Result<(), StorageError> {
+        let page = index / self.source.page_size;
+        if self.pins.contains(&page) {
+            return Ok(());
+        }
+        // U5 keeps the cancellation poll at page load, never per sample.
+        control.check()?;
+        let acquisition = self.acquisitions;
+        self.acquisitions += 1;
+        self.source
+            .counters
+            .next_calls
+            .fetch_add(1, Ordering::Relaxed);
+        if self.source.fail_page == Some(acquisition)
+            || self.source.fail_position == Some(page)
+            || self.fail_first_acquisition(acquisition)
+        {
+            return Err(StorageError::Provider(
+                self.source.failure_message().to_vec().into(),
+            ));
+        }
+        work(1);
+        self.pins.insert(page);
+        Ok(())
+    }
+
+    #[cfg(test)]
+    fn fail_first_acquisition(&self, acquisition: usize) -> bool {
+        acquisition == 0 && self.source.fail_acquisition == Some(self.acquisition)
+    }
+
+    #[cfg(not(test))]
+    fn fail_first_acquisition(&self, _: usize) -> bool {
+        false
+    }
+
+    /// Retain one decoded point; an already retained successor is never decoded twice.
+    fn decode(&mut self, index: usize, work: &mut dyn FnMut(u64)) {
+        if self.decoded == Some(index) {
+            return;
+        }
+        self.current = Some((self.source.sample)(index));
+        self.decoded = Some(index);
+        work(1);
+    }
+
+    /// Drop every pinned page that ends below the permanent lower bound.
+    fn trim(&mut self, from_ms: i64) {
+        let count = self.source.count;
+        if count == 0 {
+            self.pins.clear();
+            return;
+        }
+        let (page_size, sample) = (self.source.page_size, self.source.sample);
+        self.pins.retain(|page| {
+            let last = ((page + 1) * page_size).min(count) - 1;
+            sample(last).time_ms >= from_ms
+        });
+    }
+
+    fn point(&self) -> CursorNext<'_> {
+        CursorNext::Point(Point {
+            sample: self.current.as_ref().expect("decoded point").as_ref(),
+            rollup_interval_s: 0,
+        })
+    }
+
+    fn next_impl(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+        work: &mut dyn FnMut(u64),
+    ) -> Result<CursorNext<'_>, StorageError> {
+        let Some(time_ms) = self.time_at(self.forward) else {
+            return Ok(CursorNext::End);
+        };
+        if time_ms > self.opening_end {
+            return Ok(CursorNext::End);
+        }
+        self.load(self.forward, control, &mut *work)?;
+        self.decode(self.forward, &mut *work);
+        if time_ms > until_ms {
+            // Interior-empty: the decoded successor stays in the forward decoder.
+            return Ok(CursorNext::BeforeNext);
+        }
+        self.to = Some(time_ms);
+        self.forward += 1;
+        self.source
+            .counters
+            .samples_returned
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(self.point())
+    }
+
+    fn release_impl(
+        &mut self,
+        from_ms: i64,
+        control: &Control,
+        work: &mut dyn FnMut(u64),
+    ) -> Result<(), StorageError> {
+        if from_ms < self.from_ms {
+            return Err(StorageError::Invalid("release before retained lower bound"));
+        }
+        if from_ms == self.from_ms {
+            return Ok(());
+        }
+        let target = self.lower_bound(from_ms);
+        // The point at from_ms stays unconsumed; unread points below it are discarded.
+        let mut forward = self.forward;
+        while forward < target {
+            self.load(forward, control, &mut *work)?;
+            forward += 1;
+        }
+        // Commit the new lower snapshot only after the whole advance succeeded.
+        self.forward = forward;
+        self.from = target;
+        self.from_ms = from_ms;
+        self.replay = target;
+        if self.decoded.is_some_and(|index| index < target) {
+            self.decoded = None;
+            self.current = None;
+        }
+        self.trim(from_ms);
+        Ok(())
+    }
+
+    fn window_impl(&mut self, first_ms: i64, _: &Control) -> Result<(), StorageError> {
+        if first_ms < self.from_ms {
+            return Err(StorageError::Invalid("replay before retained lower bound"));
+        }
+        self.replay = self.from;
+        self.replay_first = first_ms;
+        Ok(())
+    }
+
+    fn window_next_impl(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+        work: &mut dyn FnMut(u64),
+    ) -> Result<CursorNext<'_>, StorageError> {
+        let Some(to) = self.to else {
+            return Ok(CursorNext::End);
+        };
+        let mut replay = self.replay;
+        while let Some(time_ms) = self.time_at(replay) {
+            if time_ms >= self.replay_first {
+                break;
+            }
+            self.load(replay, control, &mut *work)?;
+            replay += 1;
+        }
+        self.replay = replay;
+        let Some(time_ms) = self.time_at(replay) else {
+            return Ok(CursorNext::End);
+        };
+        if time_ms > to || time_ms > until_ms {
+            return Ok(CursorNext::End);
+        }
+        self.load(replay, control, &mut *work)?;
+        self.decode(replay, &mut *work);
+        self.replay = replay + 1;
+        self.source
+            .counters
+            .samples_returned
+            .fetch_add(1, Ordering::Relaxed);
+        Ok(self.point())
+    }
+}
+
+impl VectorCursor for GeneratedVector<'_> {
+    type Owner = crate::storage::TrackResources;
+
+    fn resources(&self) -> ProviderResources {
+        let mut bytes = size_of::<Self>();
+        if let Some(sample) = &self.current {
+            let (buffers, bounds) = histogram_buffers(&sample.value);
+            bytes += buffers;
+            if let Some(bounds) = bounds {
+                bytes += size_of_val(bounds);
+            }
+        }
+        ProviderResources {
+            held_bytes: bytes as u64,
+            shared_cache_bytes: (self.pins.len() * self.source.page_size * size_of::<Sample>())
+                as u64,
+        }
+    }
+
+    fn next(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        self.next_impl(until_ms, control, &mut |_| {})
+    }
+
+    fn next_with(
+        &mut self,
+        until_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        let control = row.control;
+        let mut charge = |amount: u64| row.work(amount);
+        self.next_impl(until_ms, control, &mut charge)
+    }
+
+    fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
+        self.release_impl(from_ms, control, &mut |_| {})
+    }
+
+    fn release_with(
+        &mut self,
+        from_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<(), StorageError> {
+        let control = row.control;
+        let mut charge = |amount: u64| row.work(amount);
+        self.release_impl(from_ms, control, &mut charge)
+    }
+
+    fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
+        self.window_impl(first_ms, control)
+    }
+
+    fn window_next(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        self.window_next_impl(until_ms, control, &mut |_| {})
+    }
+
+    fn window_next_with(
+        &mut self,
+        until_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        let control = row.control;
+        let mut charge = |amount: u64| row.work(amount);
+        self.window_next_impl(until_ms, control, &mut charge)
+    }
+}
+
+impl Drop for GeneratedVector<'_> {
+    fn drop(&mut self) {
+        self.source
+            .counters
+            .closed
+            .fetch_add(1, Ordering::Relaxed);
+        self.source
+            .counters
+            .active
+            .fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 impl Series for GeneratedSeries {
     type Owner = crate::storage::TrackResources;
     type Cursor<'a> = GeneratedCursor<'a>;
+    type Vector<'a> = GeneratedVector<'a>;
     fn label_count(&self) -> usize {
         0
     }
@@ -555,9 +879,7 @@ impl Series for GeneratedSeries {
                 self.failure_message().to_vec().into(),
             ));
         }
-        let _acquisition = self.counters.opened.fetch_add(1, Ordering::Relaxed);
-        let active = self.counters.active.fetch_add(1, Ordering::Relaxed) + 1;
-        self.counters.peak.fetch_max(active, Ordering::Relaxed);
+        let acquisition = self.opened();
         Ok(GeneratedCursor {
             source: self,
             bounds,
@@ -565,7 +887,37 @@ impl Series for GeneratedSeries {
             pages: 0,
             values: Vec::with_capacity(self.page_size),
             #[cfg(test)]
-            acquisition: _acquisition + 1,
+            acquisition,
+        })
+    }
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        control.check()?;
+        if self.fail_open {
+            return Err(StorageError::Provider(
+                self.failure_message().to_vec().into(),
+            ));
+        }
+        let acquisition = self.opened();
+        let start = self.landing(0, bounds.start_ms);
+        Ok(GeneratedVector {
+            source: self,
+            opening_end: bounds.end_ms,
+            from_ms: bounds.start_ms,
+            from: start,
+            forward: start,
+            to: None,
+            replay: start,
+            replay_first: bounds.start_ms,
+            decoded: None,
+            current: None,
+            pins: BTreeSet::new(),
+            acquisitions: 0,
+            #[cfg(test)]
+            acquisition,
         })
     }
 }
@@ -958,6 +1310,10 @@ impl Series for FixtureHandle<'_> {
         = GeneratedCursor<'a>
     where
         Self: 'a;
+    type Vector<'a>
+        = crate::storage::PageVector<Self::Cursor<'a>>
+    where
+        Self: 'a;
     fn label_count(&self) -> usize {
         self.data.labels.len()
     }
@@ -984,6 +1340,14 @@ impl Series for FixtureHandle<'_> {
     ) -> Result<Self::Cursor<'_>, StorageError> {
         self.data.source.cursor(bounds, control)
     }
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        crate::storage::legacy_vector_cursor(self, bounds, control)
+    }
+
 }
 impl Drop for FixtureQuery<'_> {
     fn drop(&mut self) {

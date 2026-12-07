@@ -26,22 +26,89 @@ struct Work {
 struct Pages<'a> {
     disk: &'a [DiskPage],
     pins: Vec<Option<DiskPage>>,
-    scratch: Vec<Sample>,
-    remainder: Option<(i64, usize)>,
     keep: bool,
     work: &'a Work,
+    opening_end: i64,
+    from_index: usize,
+    forward_index: usize,
+    forward_to: Option<i64>,
+    replay_index: usize,
+    replay_first: i64,
+    loaded: Option<usize>,
+    current: Option<Sample>,
 }
 
 impl<'a> Pages<'a> {
-    fn new(disk: &'a [DiskPage], keep: bool, work: &'a Work) -> Self {
+    fn new(disk: &'a [DiskPage], keep: bool, work: &'a Work, bounds: TimeBounds) -> Self {
         Self {
             disk,
             pins: vec![None; disk.len()],
-            scratch: Vec::new(),
-            remainder: None,
             keep,
             work,
+            opening_end: bounds.end_ms,
+            from_index: 0,
+            forward_index: 0,
+            forward_to: None,
+            replay_index: 0,
+            replay_first: bounds.start_ms,
+            loaded: None,
+            current: None,
         }
+    }
+
+    fn locate(&self, index: usize) -> Option<(usize, usize)> {
+        let mut remaining = index;
+        for (page, disk) in self.disk.iter().enumerate() {
+            if remaining < disk.len() {
+                return Some((page, remaining));
+            }
+            remaining -= disk.len();
+        }
+        None
+    }
+
+    fn len(&self) -> usize {
+        self.disk.iter().map(|page| page.len()).sum()
+    }
+
+    fn time(&self, index: usize) -> Option<i64> {
+        let (page, offset) = self.locate(index)?;
+        Some(self.disk[page][offset].0)
+    }
+
+    fn touch(&mut self, page: usize) {
+        if self.loaded != Some(page) {
+            if self.pins[page].is_none() {
+                self.work.reads.set(self.work.reads.get() + 1);
+                if self.keep {
+                    self.pins[page] = Some(self.disk[page].clone());
+                }
+            }
+            self.loaded = Some(page);
+        }
+    }
+
+    fn decode(&self, index: usize) -> Option<Sample> {
+        let (page, offset) = self.locate(index)?;
+        let (time_ms, datum) = self.disk[page][offset];
+        let value = match datum {
+            Datum::Float(bits) => SampleValue::Float(f64::from_bits(bits)),
+            Datum::Histogram(count) => SampleValue::IntegerHistogram(IntegerHistogram {
+                count,
+                ..Default::default()
+            }),
+        };
+        Some(Sample {
+            time_ms,
+            start_time_ms: time_ms.saturating_sub(1),
+            value,
+        })
+    }
+
+    fn lower_bound(&self, time_ms: i64) -> usize {
+        (0..self.len())
+            .find(|index| self.time(*index).is_none_or(|time| time >= time_ms))
+            .unwrap_or(self.len())
     }
 }
 
@@ -49,121 +116,131 @@ impl SeriesSource for Pages<'_> {
     type Owner = crate::storage::TrackResources;
     fn resources(&self) -> ProviderResources {
         ProviderResources {
-            held_bytes: (self.scratch.capacity() * size_of::<Sample>()) as u64,
+            held_bytes: self
+                .current
+                .as_ref()
+                .map_or(0, |sample| size_of_val(sample) as u64),
             shared_cache_bytes: self
                 .pins
                 .iter()
                 .flatten()
-                .map(|p| size_of_val(p.as_ref()) as u64)
+                .map(|page| size_of_val(page.as_ref()) as u64)
                 .sum(),
         }
-    }
-
-    fn max_page_samples(&self) -> usize {
-        2
     }
 
     fn next_point(
         &mut self,
         bounds: TimeBounds,
         row: &mut Row,
-    ) -> Result<Option<Point<'_>>, ExecutionError> {
-        if bounds.start_ms > bounds.end_ms {
-            return Ok(None);
-        }
-        let remainder = self
-            .remainder
-            .take()
-            .filter(|(at, _)| *at == bounds.start_ms);
-        if remainder.is_none() {
-            let mut loaded = false;
-            self.visit(Read::Forward, bounds, row.control, row.account, |_| {
-                loaded = true;
-                ControlFlow::Break(())
-            })?;
-            if !loaded {
-                return Ok(None);
-            }
-        }
-        let first = remainder.map_or(0, |(_, index)| index);
-        if first >= self.scratch.len() {
-            return Err(StorageError::Invalid("invalid fixture cursor position").into());
-        }
-        let sample = self.scratch[first].as_ref();
-        let next = first + 1;
-        self.remainder = sample
-            .time_ms
-            .checked_add(1)
-            .and_then(|time| (next < self.scratch.len()).then_some((time, next)));
-        checked_point(sample, 0).map(Some)
-    }
-
-    fn visit(
-        &mut self,
-        _: Read,
-        bounds: TimeBounds,
-        _: &Control,
-        _account: &QueryAccounting,
-        mut visit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<CursorNext<'_>, ExecutionError> {
         if self.work.expired.get() {
             return Err(StorageError::Invalid("fixture snapshot expired").into());
         }
-        for (index, disk) in self.disk.iter().enumerate() {
-            if disk[0].0 > bounds.end_ms || disk.last().unwrap().0 < bounds.start_ms {
-                continue;
+        if bounds.start_ms > bounds.end_ms {
+            return Ok(CursorNext::BeforeNext);
+        }
+        if self
+            .time(self.forward_index)
+            .is_none_or(|time| time > self.opening_end)
+        {
+            return Ok(CursorNext::End);
+        }
+        let index = self.forward_index;
+        let Some(time_ms) = self.time(index) else {
+            return Ok(CursorNext::End);
+        };
+        let (page, _) = self.locate(index).expect("located forward point");
+        self.touch(page);
+        if time_ms > bounds.end_ms {
+            return Ok(CursorNext::BeforeNext);
+        }
+        self.current = self.decode(index);
+        self.forward_to = Some(time_ms);
+        self.forward_index += 1;
+        Ok(CursorNext::Point(Point {
+            sample: self.current.as_ref().expect("decoded point").as_ref(),
+            rollup_interval_s: 0,
+        }))
+    }
+
+    fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
+        self.work.releases.set(self.work.releases.get() + 1);
+        let target = self.lower_bound(from_ms);
+        if self.forward_to.is_none_or(|to| from_ms > to) {
+            // Fold through the discarded prefix and retain the first unread successor.
+            while self.forward_index < target {
+                let (page, _) = self.locate(self.forward_index).expect("forward point");
+                self.touch(page);
+                row.work(1);
+                self.forward_index += 1;
             }
-            if self.pins[index].is_none() {
-                self.work.reads.set(self.work.reads.get() + 1);
-                if self.keep {
-                    self.pins[index] = Some(disk.clone());
-                }
+            self.forward_to = Some(from_ms);
+        } else {
+            // Advance the immutable lower snapshot with the active replay decoder.
+            self.replay_index = self.from_index;
+            while self.replay_index < target {
+                let (page, _) = self.locate(self.replay_index).expect("replay point");
+                self.touch(page);
+                row.work(1);
+                self.replay_index += 1;
             }
-            self.scratch.clear();
-            for &(time_ms, datum) in disk.iter() {
-                if (bounds.start_ms..=bounds.end_ms).contains(&time_ms) {
-                    let value = match datum {
-                        Datum::Float(bits) => SampleValue::Float(f64::from_bits(bits)),
-                        Datum::Histogram(count) => {
-                            SampleValue::IntegerHistogram(IntegerHistogram {
-                                count,
-                                ..Default::default()
-                            })
-                        }
-                    };
-                    self.scratch.push(Sample {
-                        time_ms,
-                        start_time_ms: time_ms.saturating_sub(1),
-                        value,
-                    });
-                }
-            }
-            if !self.scratch.is_empty()
-                && visit(Batch::Page(SamplePage {
-                    samples: PageSamples::Samples(&self.scratch),
-                    resources: self.resources(),
-                }))
-                .is_break()
+        }
+        self.from_index = target;
+        self.replay_index = target;
+        self.loaded = None;
+        for (page, pin) in self.pins.iter_mut().enumerate() {
+            if pin
+                .as_ref()
+                .is_some_and(|disk| disk.last().expect("nonempty page").0 < from_ms)
             {
-                return Ok(());
+                *pin = None;
+                self.loaded = self.loaded.filter(|loaded| *loaded != page);
             }
         }
         Ok(())
     }
 
-    fn release_through(
-        &mut self,
-        time_ms: i64,
-        _: &Control,
-        _account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
-        self.work.releases.set(self.work.releases.get() + 1);
-        for pin in &mut self.pins {
-            if pin.as_ref().is_some_and(|p| p.last().unwrap().0 <= time_ms) {
-                *pin = None;
-            }
+    fn window(&mut self, first_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
+        if first_ms < self.time(self.from_index).unwrap_or(self.opening_end) {
+            return Err(StorageError::Invalid("replay before retained lower bound").into());
         }
+        self.replay_first = first_ms;
+        self.replay_index = self.from_index;
+        self.loaded = None;
         Ok(())
+    }
+
+    fn window_next(
+        &mut self,
+        until_ms: i64,
+        row: &mut Row,
+    ) -> Result<CursorNext<'_>, ExecutionError> {
+        if self.work.expired.get() {
+            return Err(StorageError::Invalid("fixture snapshot expired").into());
+        }
+        loop {
+            let Some(time_ms) = self.time(self.replay_index) else {
+                return Ok(CursorNext::End);
+            };
+            if time_ms > self.opening_end || time_ms > until_ms {
+                return Ok(CursorNext::End);
+            }
+            let (page, _) = self.locate(self.replay_index).expect("replay point");
+            self.touch(page);
+            if time_ms < self.replay_first {
+                row.work(1);
+                self.replay_index += 1;
+                continue;
+            }
+            let index = self.replay_index;
+            self.current = self.decode(index);
+            self.replay_index += 1;
+            return Ok(CursorNext::Point(Point {
+                sample: self.current.as_ref().expect("decoded point").as_ref(),
+                rollup_interval_s: 0,
+            }));
+        }
     }
 }
 
@@ -197,7 +274,7 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
         let control = Control::default();
         let work = Work::default();
         let mut reader =
-            SeriesReader::new(Pages::new(&disk, keep, &work), bounds(0, 9), &account).unwrap();
+            SeriesReader::new(Pages::new(&disk, keep, &work, bounds(0, 9)), bounds(0, 9), &account).unwrap();
         assert_eq!((reader.keep_from(), reader.scanned_to()), (Some(0), None));
         assert!(
             reader
@@ -281,7 +358,7 @@ fn vector_next_and_window_preserve_one_point_streaming_and_permanent_release() {
     let control = Control::default();
     let work = Work::default();
     let mut reader =
-        SeriesReader::new(Pages::new(&disk, true, &work), bounds(0, 8), &account).unwrap();
+        SeriesReader::new(Pages::new(&disk, true, &work, bounds(0, 8)), bounds(0, 8), &account).unwrap();
     let mut row = Row::new(&control, &account);
     let mut points = Vec::new();
     for time in [0, 2, 3, 8] {
@@ -453,7 +530,7 @@ fn both_ends_of_the_timestamp_domain_can_be_scanned_replayed_and_released() {
     let work = Work::default();
     let control = Control::default();
     let mut reader = SeriesReader::new(
-        Pages::new(&disk, true, &work),
+        Pages::new(&disk, true, &work, bounds(i64::MIN, i64::MAX)),
         bounds(i64::MIN, i64::MAX),
         &account,
     )
@@ -499,9 +576,9 @@ fn a_failed_replay_closes_only_its_reader_and_reports_the_error() {
     let second = Work::default();
     let control = Control::default();
     let account = EngineAccounting::default().query();
-    let mut a = SeriesReader::new(Pages::new(&disk, true, &first), bounds(0, 8), &account).unwrap();
+    let mut a = SeriesReader::new(Pages::new(&disk, true, &first, bounds(0, 8)), bounds(0, 8), &account).unwrap();
     let mut b =
-        SeriesReader::new(Pages::new(&disk, true, &second), bounds(0, 8), &account).unwrap();
+        SeriesReader::new(Pages::new(&disk, true, &second, bounds(0, 8)), bounds(0, 8), &account).unwrap();
     a.advance_to(3, &control, &account, ignore).unwrap();
     b.advance_to(2, &control, &account, ignore).unwrap();
     assert_eq!(Rc::strong_count(&disk[0]), 3);

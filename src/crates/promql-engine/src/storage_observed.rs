@@ -100,6 +100,17 @@ where
     lease: RefCell<ResourceLease>,
     parent: &'a ObservedSeries<'q, Q, S, P>,
 }
+pub(crate) struct ObservedVectorCursor<'a, 'q, Q, S, P, V>
+where
+    Q: QueryProvider,
+    S: Series,
+    P: SeriesSelection,
+    V: VectorCursor,
+{
+    value: Option<V>,
+    lease: RefCell<ResourceLease>,
+    parent: &'a ObservedSeries<'q, Q, S, P>,
+}
 impl<Q: QueryProvider> QueryProvider for ObservedQuery<Q> {
     fn requests_tier_plan(&self) -> bool {
         self.value.requests_tier_plan()
@@ -498,6 +509,10 @@ impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSer
         = ObservedCursor<'a, 'q, Q, S, P, S::Cursor<'a>>
     where
         Self: 'a;
+    type Vector<'a>
+        = ObservedVectorCursor<'a, 'q, Q, S, P, S::Vector<'a>>
+    where
+        Self: 'a;
     fn resources(&self) -> ProviderResources {
         ProviderResources::default()
     }
@@ -526,6 +541,37 @@ impl<'q, Q: QueryProvider, S: Series, P: SeriesSelection> Series for ObservedSer
             Ok(value) => {
                 let resources = value.resources();
                 let cursor = ObservedCursor {
+                    value: Some(value),
+                    lease: RefCell::new(ResourceLease::new(
+                        &self.query.account,
+                        ProviderResources::default(),
+                    )),
+                    parent: self,
+                };
+                self.reconcile(&cursor.lease, resources);
+                Ok(cursor)
+            }
+            Err(error) => {
+                self.observe();
+                Err(error)
+            }
+        }
+    }
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        let result = self
+            .value
+            .as_ref()
+            .expect("live series")
+            .vector_cursor(bounds, control)
+            .map_err(|error| error.accounted(&self.query.account));
+        match result {
+            Ok(value) => {
+                let resources = value.resources();
+                let cursor = ObservedVectorCursor {
                     value: Some(value),
                     lease: RefCell::new(ResourceLease::new(
                         &self.query.account,
@@ -606,6 +652,99 @@ impl<Q: QueryProvider, S: Series, P: SeriesSelection, C: SampleCursor> SampleCur
             }
             other => other,
         }
+    }
+}
+impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor>
+    VectorCursor for ObservedVectorCursor<'_, '_, Q, S, P, V>
+{
+    type Owner = SelfAccounting;
+
+    fn resources(&self) -> ProviderResources {
+        self.parent.reconcile(
+            &self.lease,
+            self.value.as_ref().expect("live cursor").resources(),
+        );
+        ProviderResources::default()
+    }
+
+    fn next(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        self.value
+            .as_mut()
+            .expect("live cursor")
+            .next(until_ms, control)
+    }
+
+    fn next_with(
+        &mut self,
+        until_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        self.value
+            .as_mut()
+            .expect("live cursor")
+            .next_with(until_ms, row)
+    }
+
+    fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
+        self.value
+            .as_mut()
+            .expect("live cursor")
+            .release(from_ms, control)
+    }
+
+    fn release_with(
+        &mut self,
+        from_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<(), StorageError> {
+        self.value
+            .as_mut()
+            .expect("live cursor")
+            .release_with(from_ms, row)
+    }
+
+    fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
+        self.value
+            .as_mut()
+            .expect("live cursor")
+            .window(first_ms, control)
+    }
+
+    fn window_with(
+        &mut self,
+        first_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<(), StorageError> {
+        self.value
+            .as_mut()
+            .expect("live cursor")
+            .window_with(first_ms, row)
+    }
+
+    fn window_next(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        self.value
+            .as_mut()
+            .expect("live cursor")
+            .window_next(until_ms, control)
+    }
+
+    fn window_next_with(
+        &mut self,
+        until_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        self.value
+            .as_mut()
+            .expect("live cursor")
+            .window_next_with(until_ms, row)
     }
 }
 impl<Q: QueryProvider, S> Drop for ObservedSelection<'_, Q, S> {
@@ -755,6 +894,10 @@ mod tests {
             = Cursor<'a>
         where
             Self: 'a;
+        type Vector<'a>
+            = crate::storage::PageVector<Self::Cursor<'a>>
+        where
+            Self: 'a;
         fn label_count(&self) -> usize {
             if self.query.mode.lazy {
                 self.metadata.get_or_init(|| vec![0; 37]);
@@ -787,6 +930,14 @@ mod tests {
                 }],
             })
         }
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        crate::storage::legacy_vector_cursor(self, bounds, control)
+    }
+
     }
     impl Drop for Selection<'_> {
         fn drop(&mut self) {
@@ -1377,7 +1528,6 @@ mod tests {
             report.result,
             Err(ExecutionError::Evaluation(EvaluationError::Interrupted(_)))
         ));
-        assert_eq!(report.observations.pages, 1);
         assert_eq!(report.observations.samples_fetched, 1);
         assert_eq!(
             report.observations.memory[MemoryKind::BorrowedView as usize].peak,

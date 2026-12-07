@@ -376,34 +376,12 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     report = NULL;
     request->execution_started = true;
     __typeof__(&netdata_promql_execute_native_range) execute_with_reader = range ? netdata_promql_execute_native_range : NULL;
-    PROMQL_NATIVE_RANGE hooks = promql_native_range;
-    hooks.window = NULL;
-    hooks.group = NULL;
-    hooks.resolution = NULL;
-    hooks.selector_span = NULL;
-    hooks.page_interval = NULL;
 #ifdef NETDATA_PROMQL_QUALIFICATION
     const char *streaming = getenv("PROMQL_QUALIFICATION_STREAMING");
-    if(streaming && !strcmp(streaming, "1")) {
-        execute_with_reader = netdata_promql_execute_streaming_precise;
-        hooks.window = promql_native_range.window;
-        request->context.compact_cursor_batches = true;
-    }
-    const char *grouped = getenv("PROMQL_QUALIFICATION_GROUP_READ");
-    if(grouped && !strcmp(grouped, "1")) hooks.group = promql_native_range.group;
-    const char *window = getenv("PROMQL_QUALIFICATION_MEDIAN_WINDOW");
-    if(window && !strcmp(window, "1")) hooks.window = promql_native_range.window;
-    const char *automatic = getenv("PROMQL_QUALIFICATION_AUTO_TIERS");
-    if(range && !request->context.tier_forced && automatic && (!strcmp(automatic, "1") || !strcmp(automatic, "lookback"))) {
-        hooks.resolution = promql_native_range.resolution;
-        if(!strcmp(automatic, "lookback") && lookback <= 0) {
-            hooks.selector_span = promql_native_range.selector_span;
-            hooks.page_interval = promql_native_range.page_interval;
-        }
-    }
+    if(streaming && !strcmp(streaming, "1")) execute_with_reader = netdata_promql_execute_streaming_precise;
 #endif
     status = execute_with_reader ? execute_with_reader(request->query, &provider, &request->request,
-                        hooks, request->operation.control, &output, &report) :
+                        request->operation.control, &output, &report) :
                      netdata_promql_execute_precise(request->query, &provider, &request->request,
                         request->operation.control, &output, &report);
     promql_api_replace_report(request, report);

@@ -1043,9 +1043,7 @@
                   "acquiredPages": 3,
                   "codecPrefixPoints": 1463,
                   "cursorsOpened": 1,
-                  "readersOpened": 1,
-                  "foldUpdates": 1848,
-                  "maxOpenWindows": 2
+                  "readersOpened": 1
                 }
               },
               "repeat-1": {
@@ -1072,9 +1070,7 @@
                   "acquiredPages": 3,
                   "codecPrefixPoints": 1463,
                   "cursorsOpened": 1,
-                  "readersOpened": 1,
-                  "foldUpdates": 1848,
-                  "maxOpenWindows": 2
+                  "readersOpened": 1
                 }
               }
             },
@@ -1103,9 +1099,7 @@
                   "acquiredPages": 1904,
                   "codecPrefixPoints": 1311743,
                   "cursorsOpened": 896,
-                  "readersOpened": 896,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 896
                 }
               },
               "repeat-1": {
@@ -1132,9 +1126,7 @@
                   "acquiredPages": 1904,
                   "codecPrefixPoints": 1311743,
                   "cursorsOpened": 896,
-                  "readersOpened": 896,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 896
                 }
               }
             },
@@ -1163,9 +1155,7 @@
                   "acquiredPages": 1904,
                   "codecPrefixPoints": 1311743,
                   "cursorsOpened": 896,
-                  "readersOpened": 896,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 896
                 }
               },
               "repeat-1": {
@@ -1192,9 +1182,7 @@
                   "acquiredPages": 1904,
                   "codecPrefixPoints": 1311743,
                   "cursorsOpened": 896,
-                  "readersOpened": 896,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 896
                 }
               }
             },
@@ -1245,9 +1233,7 @@
                   "acquiredPages": 3,
                   "codecPrefixPoints": 1463,
                   "cursorsOpened": 1,
-                  "readersOpened": 1,
-                  "foldUpdates": 1904,
-                  "maxOpenWindows": 2
+                  "readersOpened": 1
                 }
               },
               "repeat-1": {
@@ -1274,9 +1260,7 @@
                   "acquiredPages": 3,
                   "codecPrefixPoints": 1463,
                   "cursorsOpened": 1,
-                  "readersOpened": 1,
-                  "foldUpdates": 1904,
-                  "maxOpenWindows": 2
+                  "readersOpened": 1
                 }
               }
             }
@@ -1486,9 +1470,7 @@
                   "acquiredPages": 3,
                   "codecPrefixPoints": 1463,
                   "cursorsOpened": 1,
-                  "readersOpened": 1,
-                  "foldUpdates": 3960,
-                  "maxOpenWindows": 3
+                  "readersOpened": 1
                 }
               },
               "repeat-1": {
@@ -1515,9 +1497,7 @@
                   "acquiredPages": 3,
                   "codecPrefixPoints": 1463,
                   "cursorsOpened": 1,
-                  "readersOpened": 1,
-                  "foldUpdates": 3960,
-                  "maxOpenWindows": 3
+                  "readersOpened": 1
                 }
               }
             },
@@ -1546,9 +1526,7 @@
                   "acquiredPages": 4096,
                   "codecPrefixPoints": 2810879,
                   "cursorsOpened": 1920,
-                  "readersOpened": 1920,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 1920
                 }
               },
               "repeat-1": {
@@ -1575,9 +1553,7 @@
                   "acquiredPages": 4096,
                   "codecPrefixPoints": 2810879,
                   "cursorsOpened": 1920,
-                  "readersOpened": 1920,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 1920
                 }
               }
             },
@@ -1606,9 +1582,7 @@
                   "acquiredPages": 4096,
                   "codecPrefixPoints": 2810879,
                   "cursorsOpened": 1920,
-                  "readersOpened": 1920,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 1920
                 }
               },
               "repeat-1": {
@@ -1635,9 +1609,7 @@
                   "acquiredPages": 4096,
                   "codecPrefixPoints": 2810879,
                   "cursorsOpened": 1920,
-                  "readersOpened": 1920,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 1920
                 }
               }
             },
@@ -1666,9 +1638,7 @@
                   "acquiredPages": 3,
                   "codecPrefixPoints": 731,
                   "cursorsOpened": 1,
-                  "readersOpened": 1,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 3
+                  "readersOpened": 1
                 }
               },
               "repeat-1": {
@@ -1695,9 +1665,7 @@
                   "acquiredPages": 3,
                   "codecPrefixPoints": 731,
                   "cursorsOpened": 1,
-                  "readersOpened": 1,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 3
+                  "readersOpened": 1
                 }
               }
             },
@@ -1726,9 +1694,7 @@
                   "acquiredPages": 3,
                   "codecPrefixPoints": 1463,
                   "cursorsOpened": 1,
-                  "readersOpened": 1,
-                  "foldUpdates": 4080,
-                  "maxOpenWindows": 3
+                  "readersOpened": 1
                 }
               },
               "repeat-1": {
@@ -1755,9 +1721,7 @@
                   "acquiredPages": 3,
                   "codecPrefixPoints": 1463,
                   "cursorsOpened": 1,
-                  "readersOpened": 1,
-                  "foldUpdates": 4080,
-                  "maxOpenWindows": 3
+                  "readersOpened": 1
                 }
               }
             }
@@ -2009,9 +1973,7 @@
                   "acquiredPages": 56,
                   "codecPrefixPoints": 22496,
                   "cursorsOpened": 20,
-                  "readersOpened": 20,
-                  "foldUpdates": 36960,
-                  "maxOpenWindows": 2
+                  "readersOpened": 20
                 }
               },
               "repeat-1": {
@@ -2038,9 +2000,7 @@
                   "acquiredPages": 56,
                   "codecPrefixPoints": 22496,
                   "cursorsOpened": 20,
-                  "readersOpened": 20,
-                  "foldUpdates": 36960,
-                  "maxOpenWindows": 2
+                  "readersOpened": 20
                 }
               }
             },
@@ -2069,9 +2029,7 @@
                   "acquiredPages": 34816,
                   "codecPrefixPoints": 20174316,
                   "cursorsOpened": 17920,
-                  "readersOpened": 17920,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 17920
                 }
               },
               "repeat-1": {
@@ -2098,9 +2056,7 @@
                   "acquiredPages": 34816,
                   "codecPrefixPoints": 20174316,
                   "cursorsOpened": 17920,
-                  "readersOpened": 17920,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 17920
                 }
               }
             },
@@ -2129,9 +2085,7 @@
                   "acquiredPages": 34832,
                   "codecPrefixPoints": 20174316,
                   "cursorsOpened": 17920,
-                  "readersOpened": 17920,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 17920
                 }
               },
               "repeat-1": {
@@ -2158,9 +2112,7 @@
                   "acquiredPages": 34832,
                   "codecPrefixPoints": 20174316,
                   "cursorsOpened": 17920,
-                  "readersOpened": 17920,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 17920
                 }
               }
             },
@@ -2211,9 +2163,7 @@
                   "acquiredPages": 56,
                   "codecPrefixPoints": 22496,
                   "cursorsOpened": 20,
-                  "readersOpened": 20,
-                  "foldUpdates": 38080,
-                  "maxOpenWindows": 2
+                  "readersOpened": 20
                 }
               },
               "repeat-1": {
@@ -2240,9 +2190,7 @@
                   "acquiredPages": 56,
                   "codecPrefixPoints": 22496,
                   "cursorsOpened": 20,
-                  "readersOpened": 20,
-                  "foldUpdates": 38080,
-                  "maxOpenWindows": 2
+                  "readersOpened": 20
                 }
               }
             }
@@ -2452,9 +2400,7 @@
                   "acquiredPages": 56,
                   "codecPrefixPoints": 22496,
                   "cursorsOpened": 20,
-                  "readersOpened": 20,
-                  "foldUpdates": 79200,
-                  "maxOpenWindows": 3
+                  "readersOpened": 20
                 }
               },
               "repeat-1": {
@@ -2481,9 +2427,7 @@
                   "acquiredPages": 56,
                   "codecPrefixPoints": 22496,
                   "cursorsOpened": 20,
-                  "readersOpened": 20,
-                  "foldUpdates": 79200,
-                  "maxOpenWindows": 3
+                  "readersOpened": 20
                 }
               }
             },
@@ -2512,9 +2456,7 @@
                   "acquiredPages": 75088,
                   "codecPrefixPoints": 43230700,
                   "cursorsOpened": 38400,
-                  "readersOpened": 38400,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 38400
                 }
               },
               "repeat-1": {
@@ -2541,9 +2483,7 @@
                   "acquiredPages": 75088,
                   "codecPrefixPoints": 43230700,
                   "cursorsOpened": 38400,
-                  "readersOpened": 38400,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 38400
                 }
               }
             },
@@ -2572,9 +2512,7 @@
                   "acquiredPages": 75120,
                   "codecPrefixPoints": 43230700,
                   "cursorsOpened": 38400,
-                  "readersOpened": 38400,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 38400
                 }
               },
               "repeat-1": {
@@ -2601,9 +2539,7 @@
                   "acquiredPages": 75120,
                   "codecPrefixPoints": 43230700,
                   "cursorsOpened": 38400,
-                  "readersOpened": 38400,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 0
+                  "readersOpened": 38400
                 }
               }
             },
@@ -2632,9 +2568,7 @@
                   "acquiredPages": 56,
                   "codecPrefixPoints": 11238,
                   "cursorsOpened": 20,
-                  "readersOpened": 20,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 3
+                  "readersOpened": 20
                 }
               },
               "repeat-1": {
@@ -2661,9 +2595,7 @@
                   "acquiredPages": 56,
                   "codecPrefixPoints": 11238,
                   "cursorsOpened": 20,
-                  "readersOpened": 20,
-                  "foldUpdates": 0,
-                  "maxOpenWindows": 3
+                  "readersOpened": 20
                 }
               }
             },
@@ -2692,9 +2624,7 @@
                   "acquiredPages": 56,
                   "codecPrefixPoints": 22496,
                   "cursorsOpened": 20,
-                  "readersOpened": 20,
-                  "foldUpdates": 81600,
-                  "maxOpenWindows": 3
+                  "readersOpened": 20
                 }
               },
               "repeat-1": {
@@ -2721,9 +2651,7 @@
                   "acquiredPages": 56,
                   "codecPrefixPoints": 22496,
                   "cursorsOpened": 20,
-                  "readersOpened": 20,
-                  "foldUpdates": 81600,
-                  "maxOpenWindows": 3
+                  "readersOpened": 20
                 }
               }
             }
@@ -3044,9 +2972,7 @@
             "acquiredPages": 1,
             "codecPrefixPoints": 85,
             "cursorsOpened": 1,
-            "readersOpened": 1,
-            "foldUpdates": 0,
-            "maxOpenWindows": 5000
+            "readersOpened": 1
           }
         },
         "repeat-1": {
@@ -3073,9 +2999,7 @@
             "acquiredPages": 1,
             "codecPrefixPoints": 85,
             "cursorsOpened": 1,
-            "readersOpened": 1,
-            "foldUpdates": 0,
-            "maxOpenWindows": 5000
+            "readersOpened": 1
           }
         },
         "repeat-2": {
@@ -3102,9 +3026,7 @@
             "acquiredPages": 1,
             "codecPrefixPoints": 85,
             "cursorsOpened": 1,
-            "readersOpened": 1,
-            "foldUpdates": 0,
-            "maxOpenWindows": 5000
+            "readersOpened": 1
           }
         }
       },
@@ -3133,9 +3055,7 @@
             "acquiredPages": 1,
             "codecPrefixPoints": 170,
             "cursorsOpened": 1,
-            "readersOpened": 1,
-            "foldUpdates": 40005,
-            "maxOpenWindows": 5000
+            "readersOpened": 1
           }
         },
         "repeat-1": {
@@ -3162,9 +3082,7 @@
             "acquiredPages": 1,
             "codecPrefixPoints": 170,
             "cursorsOpened": 1,
-            "readersOpened": 1,
-            "foldUpdates": 40005,
-            "maxOpenWindows": 5000
+            "readersOpened": 1
           }
         },
         "repeat-2": {
@@ -3191,9 +3109,7 @@
             "acquiredPages": 1,
             "codecPrefixPoints": 170,
             "cursorsOpened": 1,
-            "readersOpened": 1,
-            "foldUpdates": 40005,
-            "maxOpenWindows": 5000
+            "readersOpened": 1
           }
         }
       },
@@ -3222,9 +3138,7 @@
             "acquiredPages": 1,
             "codecPrefixPoints": 170,
             "cursorsOpened": 1,
-            "readersOpened": 1,
-            "foldUpdates": 48006,
-            "maxOpenWindows": 6000
+            "readersOpened": 1
           }
         },
         "repeat-1": {
@@ -3251,9 +3165,7 @@
             "acquiredPages": 1,
             "codecPrefixPoints": 170,
             "cursorsOpened": 1,
-            "readersOpened": 1,
-            "foldUpdates": 48006,
-            "maxOpenWindows": 6000
+            "readersOpened": 1
           }
         },
         "repeat-2": {
@@ -3280,9 +3192,7 @@
             "acquiredPages": 1,
             "codecPrefixPoints": 170,
             "cursorsOpened": 1,
-            "readersOpened": 1,
-            "foldUpdates": 48006,
-            "maxOpenWindows": 6000
+            "readersOpened": 1
           }
         }
       }

@@ -136,8 +136,7 @@ pub struct QueryObservations {
     pub cancellation_references: CancellationReferences,
     pub temporary_storage: TemporaryStorageObservations,
     pub provider_calls: u64,
-    pub pages: u64,
-    /// Samples received in accepted pages, including a page discarded on cancellation.
+    /// Samples delivered by accepted provider operations, including replayed points.
     pub samples_fetched: u64,
     pub work: u64,
     pub output_samples: u64,
@@ -320,10 +319,13 @@ impl QueryAccounting {
     pub fn provider_call(&self) {
         self.count(|s| &mut s.provider_calls, 1);
     }
+    /// Frozen/test page adapters retain this entry point; ABI5 providers charge one point at a time.
     pub fn page(&self, samples: usize) {
+        self.samples_fetched(samples);
+    }
+    pub fn samples_fetched(&self, samples: usize) {
         let mut observations = lock(&self.0.observations);
         let mut overflowed = observations.counter_overflowed;
-        add(&mut observations.pages, 1, &mut overflowed);
         add(
             &mut observations.samples_fetched,
             samples as u64,
@@ -1280,9 +1282,8 @@ mod tests {
             while handles.iter().any(|handle| !handle.is_finished()) {
                 let observed = query.snapshot();
                 assert!(observed.work >= previous);
-                assert!(observed.work >= observed.pages * 2);
-                assert_eq!(observed.pages, observed.samples_fetched);
-                assert!(observed.pages >= observed.output_samples);
+                assert!(observed.work >= observed.samples_fetched * 2);
+                assert!(observed.samples_fetched >= observed.output_samples);
                 assert!(!observed.counter_overflowed);
                 previous = observed.work;
                 std::thread::yield_now();
@@ -1293,13 +1294,8 @@ mod tests {
         });
         let observed = query.snapshot();
         assert_eq!(
-            (
-                observed.work,
-                observed.pages,
-                observed.samples_fetched,
-                observed.output_samples
-            ),
-            (16384, 8192, 8192, 8192)
+            (observed.work, observed.samples_fetched, observed.output_samples),
+            (16384, 8192, 8192)
         );
         observed.assert_memory_released();
         drop(query);
@@ -1384,27 +1380,23 @@ mod tests {
     }
 
     #[test]
-    fn page_counters_preserve_independent_saturation_and_other_observations() {
+    fn fetched_counters_preserve_independent_saturation_and_other_observations() {
         let maximum = u64::MAX;
-        for (pages, fetched, overflowed, samples, next_pages, next_fetched, next_overflowed) in [
-            (0, 0, false, 0, 1, 0, false),
-            (7, 5, false, 3, 8, 8, false),
-            (maximum - 1, maximum - 2, false, 2, maximum, maximum, false),
-            (maximum - 1, 17, false, 1, maximum, 18, false),
-            (17, maximum - 1, false, 1, 18, maximum, false),
-            (maximum, 17, false, 1, maximum, 18, true),
-            (17, maximum, false, 1, 18, maximum, true),
-            (maximum, maximum, false, 1, maximum, maximum, true),
-            (4, 7, true, 2, 5, 9, true),
-            (maximum, maximum, false, 0, maximum, maximum, true),
-            (maximum - 1, maximum, false, 0, maximum, maximum, false),
-            (0, 0, false, usize::MAX, 1, usize::MAX as u64, false),
+        for (fetched, overflowed, samples, next_fetched, next_overflowed) in [
+            (0, false, 0, 0, false),
+            (5, false, 3, 8, false),
+            (maximum - 2, false, 2, maximum, false),
+            (17, false, 1, 18, false),
+            (maximum - 1, false, 1, maximum, false),
+            (maximum, false, 1, maximum, true),
+            (7, true, 2, 9, true),
+            (maximum, false, 0, maximum, false),
+            (0, false, usize::MAX, usize::MAX as u64, false),
         ] {
             let engine = EngineAccounting::default();
             let query = engine.query();
             {
                 let mut observed = lock(&query.0.observations);
-                observed.pages = pages;
                 observed.samples_fetched = fetched;
                 observed.counter_overflowed = overflowed;
                 observed.provider_calls = 11;
@@ -1413,7 +1405,6 @@ mod tests {
             }
             query.work(13);
             let mut expected = query.snapshot();
-            expected.pages = next_pages;
             expected.samples_fetched = next_fetched;
             expected.counter_overflowed = next_overflowed;
             query.page(samples);
@@ -1710,7 +1701,7 @@ mod tests {
         assert_eq!(query.snapshot().cancellation_references.external.current, 1);
         query.page(3);
         let observed = query.snapshot();
-        assert_eq!((observed.pages, observed.samples_fetched), (1, 3));
+        assert_eq!(observed.samples_fetched, 3);
         assert!(!observed.counter_overflowed);
         drop((observation, lease));
         query.snapshot().assert_memory_released();

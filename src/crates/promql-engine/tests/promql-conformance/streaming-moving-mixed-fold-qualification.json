@@ -671,7 +671,7 @@
   "nativeComparison": {
     "method": "One positive period-seven gauge on tier zero with 120 thirty-second windows. Native max uses absolute magnitudes on this engine. All values on this fixture are positive. Separate sum and latest checks distinguish the bucket boundaries. Four rotated restores provided first requests and the mean of two repeats per restore. Dedicated runs observe memory and storage.",
     "fixtureSha256": "e184b486a8b97cd74f3a17f0983e4ae81c846a62f3f52456ad4dbd1d27a14574",
-    "stddevDefinition": "Native stddev divides by n−1. PromQL divides by n. The two definitions returned different values on all 120 windows, so the timings compare max only.",
+    "stddevDefinition": "Native stddev divides by n\u22121. PromQL divides by n. The two definitions returned different values on all 120 windows, so the timings compare max only.",
     "stddevControls": {
       "native": {
         "native-stddev": {
@@ -1058,7 +1058,6 @@
                 "acquiredPages": 5,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 30,
-                "forwardSelectors": 1,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -1070,7 +1069,6 @@
                 "pinnedFinal": 0
               },
               "samplesFetched": 3600,
-              "sampleBatches": 5,
               "providerCalls": 13,
               "outputSamples": 120
             },
@@ -1091,7 +1089,6 @@
                 "acquiredPages": 5,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 30,
-                "forwardSelectors": 1,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -1103,7 +1100,6 @@
                 "pinnedFinal": 0
               },
               "samplesFetched": 3600,
-              "sampleBatches": 5,
               "providerCalls": 13,
               "outputSamples": 120
             },
@@ -1124,7 +1120,6 @@
                 "acquiredPages": 5,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 30,
-                "forwardSelectors": 1,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -1136,7 +1131,6 @@
                 "pinnedFinal": 0
               },
               "samplesFetched": 3600,
-              "sampleBatches": 5,
               "providerCalls": 13,
               "outputSamples": 120
             }
@@ -1209,7 +1203,6 @@
                 "acquiredPages": 5,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 30,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -1221,7 +1214,6 @@
                 "pinnedFinal": 0
               },
               "samplesFetched": 3600,
-              "sampleBatches": 5,
               "providerCalls": 12,
               "outputSamples": 120
             },
@@ -1242,7 +1234,6 @@
                 "acquiredPages": 5,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 30,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -1254,7 +1245,6 @@
                 "pinnedFinal": 0
               },
               "samplesFetched": 3600,
-              "sampleBatches": 5,
               "providerCalls": 12,
               "outputSamples": 120
             },
@@ -1275,7 +1265,6 @@
                 "acquiredPages": 5,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 30,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -1287,7 +1276,6 @@
                 "pinnedFinal": 0
               },
               "samplesFetched": 3600,
-              "sampleBatches": 5,
               "providerCalls": 12,
               "outputSamples": 120
             }

@@ -2,7 +2,7 @@
 //! Fixed-width declarations mirrored by include/netdata-promql.h.
 use std::ffi::c_void;
 
-pub const ABI_VERSION: u32 = 4;
+pub const ABI_VERSION: u32 = 5;
 pub const OK: u32 = 0;
 pub const INVALID_ARGUMENT: u32 = 1;
 pub const PARSE_ERROR: u32 = 2;
@@ -14,6 +14,7 @@ pub const EVALUATION_ERROR: u32 = 7;
 pub const INTERNAL_ERROR: u32 = 8;
 pub const UNSUPPORTED: u32 = 9;
 pub const END: u32 = 10;
+pub const BEFORE_NEXT: u32 = 11;
 
 pub const VALUE_FLOAT: u32 = 1;
 pub const VALUE_INTEGER_HISTOGRAM: u32 = 2;
@@ -263,13 +264,19 @@ pub struct SeriesOpen {
 #[derive(Clone, Copy, Default)]
 pub struct CursorOpen {
     pub handle: *mut c_void,
-    pub max_page_samples: u64,
 }
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
-pub struct Page {
-    pub samples: Samples,
-    pub resources: Resources,
+pub struct Point {
+    pub sample: Sample,
+    pub rollup_interval_s: u32,
+    pub reserved: u32,
+}
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct SelectorSpan {
+    pub first_ms: i64,
+    pub widest_ms: i64,
 }
 
 macro_rules! opaque { ($($name:ident),*) => { $(#[repr(C)] pub struct $name { _private: [u8; 0] })* }; }
@@ -319,16 +326,21 @@ pub type CursorOpenCallback = unsafe extern "C" fn(
     *mut CursorOpen,
     *mut Bytes,
 ) -> u32;
-pub type SeekCallback =
-    unsafe extern "C" fn(*mut c_void, *mut c_void, i64, *const CallbackControl, *mut Bytes) -> u32;
 pub type NextCallback = unsafe extern "C" fn(
     *mut c_void,
     *mut c_void,
+    i64,
     *const CallbackControl,
-    *mut Page,
-    *mut Resources,
+    *mut Point,
     *mut Bytes,
 ) -> u32;
+pub type ReleaseCallback =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, i64, *const CallbackControl, *mut Bytes) -> u32;
+pub type WindowCallback =
+    unsafe extern "C" fn(*mut c_void, *mut c_void, i64, *const CallbackControl, *mut Bytes) -> u32;
+pub type TierPlanCallback =
+    unsafe extern "C" fn(*mut c_void, i64, i64, bool, bool, i64);
+pub type SelectorSpanCallback = unsafe extern "C" fn(*mut c_void) -> SelectorSpan;
 pub type TemporaryCreateCallback = unsafe extern "C" fn(
     *mut c_void,
     *mut c_void,
@@ -375,8 +387,12 @@ pub struct Provider {
     pub cursor_open: Option<CursorOpenCallback>,
     pub cursor_close: Option<Close>,
     pub cursor_resources: Option<ResourceCallback>,
-    pub cursor_seek: Option<SeekCallback>,
     pub cursor_next: Option<NextCallback>,
+    pub cursor_release: Option<ReleaseCallback>,
+    pub cursor_window: Option<WindowCallback>,
+    pub cursor_window_next: Option<NextCallback>,
+    pub query_tier_plan: Option<TierPlanCallback>,
+    pub series_selector_span: Option<SelectorSpanCallback>,
     pub temporary_create: Option<TemporaryCreateCallback>,
     pub temporary_read: Option<TemporaryReadCallback>,
     pub temporary_write: Option<TemporaryWriteCallback>,
@@ -577,7 +593,6 @@ pub struct QueryObservations {
     pub cancellation_references: CancellationReferences,
     pub temporary_storage: TemporaryStorageObservations,
     pub provider_calls: u64,
-    pub pages: u64,
     pub samples_fetched: u64,
     pub work: u64,
     pub output_samples: u64,

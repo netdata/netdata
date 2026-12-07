@@ -135,21 +135,16 @@ typedef struct {
     uint64_t second_output_cursor;
 } subset_fixture;
 
-static uint32_t subset_cursor_next(void *context, void *handle,
+static uint32_t subset_cursor_next(void *context, void *handle, int64_t until_ms,
                                    const netdata_promql_callback_control_t *control,
-                                   netdata_promql_page_t *out, netdata_promql_resources_t *resources,
-                                   netdata_promql_bytes_t *error) {
+                                   netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
     subset_fixture *f = (subset_fixture *)context;
     assert(f->input.latest_cursor == handle);
     assert(f->input.source.opened[3] == f->input.source.closed[3] + 1);
-    uint32_t status = join_cursor_next(&f->input, handle, control, out, resources, error);
+    uint32_t status = join_cursor_next(&f->input, handle, until_ms, control, out, error);
     if (status != NETDATA_PROMQL_OK) return status;
-    cursor *c = (cursor *)handle;
-    assert(out->samples.data == c->page);
-    for (uint64_t i = 0; i < out->samples.len; i++) {
-        double value = 10.0 * f->input.latest_series + (double)(c->page[i].time_ms / 1000);
-        c->page[i].value.payload.float_bits = netdata_promql_double_bits(f->negative ? -value : value);
-    }
+    double value = 10.0 * f->input.latest_series + (double)(out->sample.time_ms / 1000);
+    out->sample.value.payload.float_bits = netdata_promql_double_bits(f->negative ? -value : value);
     return status;
 }
 
@@ -277,7 +272,7 @@ static uint64_t subset_case(netdata_promql_engine_t *engine, const char *express
     assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
     assert(observed.samples_fetched == source.input.source.samples_returned);
-    assert(observed.pages == source.input.source.pages_returned);
+
     statistics_valid(&observed.statistics);
     if (expected == NETDATA_PROMQL_OK) {
         assert(observed.output_samples == 4);

@@ -150,8 +150,8 @@ unsafe extern "C" fn commit(
     rows.committed.set(Some(unsafe { value.read() }));
     let value = unsafe { &*value };
     assert_eq!(
-        (value.pages, value.samples_fetched, value.output_samples),
-        (0, 0, 0)
+        (value.samples_fetched, value.output_samples),
+        (0, 0)
     );
     assert_eq!(value.memory[MemoryKind::BorrowedView as usize].current, 0);
     unsafe { rows.status(3, control, error) }

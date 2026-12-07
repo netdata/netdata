@@ -471,6 +471,7 @@ mod tests {
     impl Series for ReplayFault {
         type Owner = crate::storage::TrackResources;
         type Cursor<'a> = ReplayCursor<'a>;
+        type Vector<'a> = crate::storage::PageVector<Self::Cursor<'a>>;
         fn label_count(&self) -> usize {
             0
         }
@@ -499,6 +500,14 @@ mod tests {
                 seek_ms: self.seek_ms,
             })
         }
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        crate::storage::legacy_vector_cursor(self, bounds, control)
+    }
+
     }
 
     #[test]

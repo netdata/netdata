@@ -5,7 +5,7 @@
     "manifestSha256": "ce7d9449ea7a788189819931149f78d42b5f4b82c24017c5bc42cb797b34e394",
     "verifiedFiles": 834
   },
-  "scope": "A moving last-value operator retains one normalized selected value per metric and shares it across that metric’s open windows. Input membership uses the original first-admission weight. The selected payload is owned before the provider may reuse its page.",
+  "scope": "A moving last-value operator retains one normalized selected value per metric and shares it across that metric\u2019s open windows. Input membership uses the original first-admission weight. The selected payload is owned before the provider may reuse its page.",
   "regressionUnit": {
     "name": "moving_last_owns_the_selected_histogram_across_ticks",
     "beforeManifestSha256": "cbc350713152c348f1c2de0b097e03d2597387a66df8e9a5606c46e2f4c419c2",
@@ -1508,7 +1508,6 @@
                 "acquiredPages": 5,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 30,
-                "forwardSelectors": 1,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -1520,7 +1519,6 @@
                 "pinnedFinal": 0
               },
               "samplesFetched": 3600,
-              "sampleBatches": 5,
               "providerCalls": 13,
               "outputSamples": 120
             },
@@ -1541,7 +1539,6 @@
                 "acquiredPages": 5,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 30,
-                "forwardSelectors": 1,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -1553,7 +1550,6 @@
                 "pinnedFinal": 0
               },
               "samplesFetched": 3600,
-              "sampleBatches": 5,
               "providerCalls": 13,
               "outputSamples": 120
             },
@@ -1574,7 +1570,6 @@
                 "acquiredPages": 5,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 30,
-                "forwardSelectors": 1,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -1586,7 +1581,6 @@
                 "pinnedFinal": 0
               },
               "samplesFetched": 3600,
-              "sampleBatches": 5,
               "providerCalls": 13,
               "outputSamples": 120
             }
@@ -1659,7 +1653,6 @@
                 "acquiredPages": 5,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 30,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -1671,7 +1664,6 @@
                 "pinnedFinal": 0
               },
               "samplesFetched": 3600,
-              "sampleBatches": 5,
               "providerCalls": 12,
               "outputSamples": 120
             },
@@ -1692,7 +1684,6 @@
                 "acquiredPages": 5,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 30,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -1704,7 +1695,6 @@
                 "pinnedFinal": 0
               },
               "samplesFetched": 3600,
-              "sampleBatches": 5,
               "providerCalls": 12,
               "outputSamples": 120
             },
@@ -1725,7 +1715,6 @@
                 "acquiredPages": 5,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 30,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -1737,7 +1726,6 @@
                 "pinnedFinal": 0
               },
               "samplesFetched": 3600,
-              "sampleBatches": 5,
               "providerCalls": 12,
               "outputSamples": 120
             }

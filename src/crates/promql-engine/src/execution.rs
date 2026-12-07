@@ -22637,7 +22637,6 @@ mod tests {
                         counters.samples_returned.load(Ordering::Relaxed) as u64
                     );
                     assert!(observed.samples_fetched <= 4 * metrics as u64 * count as u64);
-                    assert!(observed.pages <= 4 * metrics as u64 * count.div_ceil(page) as u64);
                     assert!(counters.opened.load(Ordering::Relaxed) <= 4 * metrics);
                     assert_eq!(counters.peak.load(Ordering::Relaxed), 1);
                     peaks.push(
@@ -23203,10 +23202,9 @@ mod tests {
                             );
                         }
                         println!(
-                            "{{\"count_values_lookup\":\"result\",\"count\":{count},\"delayed\":{delayed},\"range\":{range},\"family\":\"{family}\",\"work\":{},\"fetched\":{},\"pages\":{},\"logical\":{},\"owned_peak\":{},\"workspace_peak\":{}}}",
+                            "{{\"count_values_lookup\":\"result\",\"count\":{count},\"delayed\":{delayed},\"range\":{range},\"family\":\"{family}\",\"work\":{},\"fetched\":{},\"logical\":{},\"owned_peak\":{},\"workspace_peak\":{}}}",
                             observed.work,
                             observed.samples_fetched,
-                            observed.pages,
                             observed.statistics.samples.total_queryable_samples,
                             observed.statistics.samples.peak_samples,
                             observed.memory[MemoryKind::Workspace as usize].peak,
@@ -23275,7 +23273,7 @@ mod tests {
                 );
                 assert_eq!(counts.peak.load(Ordering::SeqCst), 1);
                 assert!(
-                    observations.pages <= (metrics * (depth + 3)) as u64,
+                    observations.samples_fetched <= (metrics * (depth + 3)) as u64,
                     "depth={depth}"
                 );
                 assert!(result.annotations.is_empty());

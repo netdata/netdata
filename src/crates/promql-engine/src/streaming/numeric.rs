@@ -481,8 +481,7 @@ mod tests {
         annotations::AnnotationKind,
         histogram::FloatHistogram,
         result::OwnedValue,
-        storage::{Interrupted, ProviderResources},
-        streaming::{Batch, Read},
+        storage::{CursorNext, Interrupted, ProviderResources},
         test_storage::{GeneratedSeries, NoTemporary},
         value::{Sample, SampleValue},
     };
@@ -784,6 +783,7 @@ mod tests {
         struct InterruptedRank<'a> {
             cancelled: bool,
             replayed: &'a Cell<usize>,
+            replay_at: i64,
         }
         impl SeriesSource for InterruptedRank<'_> {
             type Owner = crate::storage::TrackResources;
@@ -797,9 +797,9 @@ mod tests {
                 &mut self,
                 bounds: TimeBounds,
                 _row: &mut Row,
-            ) -> Result<Option<Point<'_>>, ExecutionError> {
+            ) -> Result<CursorNext<'_>, ExecutionError> {
                 if bounds.start_ms > bounds.end_ms {
-                    return Ok(None);
+                    return Ok(CursorNext::BeforeNext);
                 }
                 checked_point(
                     SampleRef {
@@ -809,45 +809,40 @@ mod tests {
                     },
                     0,
                 )
-                .map(Some)
+                .map(CursorNext::Point)
             }
-
-            fn visit(
+            fn release(&mut self, _: i64, _: &mut Row) -> Result<(), ExecutionError> {
+                Ok(())
+            }
+            fn window(&mut self, first_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
+                self.replay_at = first_ms;
+                Ok(())
+            }
+            fn window_next(
                 &mut self,
-                read: Read,
-                bounds: TimeBounds,
-                control: &Control,
-                _account: &QueryAccounting,
-                mut emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
-            ) -> Result<(), ExecutionError> {
-                for t in bounds.start_ms..=bounds.end_ms {
-                    if emit(Batch::Computed(SampleRef {
-                        time_ms: t,
-                        start_time_ms: 0,
-                        value: SampleValueRef::Float(t as f64),
-                    }))
-                    .is_break()
-                    {
-                        break;
+                until_ms: i64,
+                row: &mut Row,
+            ) -> Result<CursorNext<'_>, ExecutionError> {
+                if self.replayed.get() != 0 {
+                    if self.cancelled {
+                        row.control.cancellation.cancel();
+                        row.control.check()?;
                     }
-                    if read == Read::Replay {
-                        self.replayed.set(self.replayed.get() + 1);
-                        if self.cancelled {
-                            control.cancellation.cancel();
-                            control.check()?;
-                        }
-                        return Err(StorageError::Invalid("retained promise expired").into());
-                    }
+                    return Err(StorageError::Invalid("retained promise expired").into());
                 }
-                Ok(())
-            }
-            fn release_through(
-                &mut self,
-                _: i64,
-                _: &Control,
-                _account: &QueryAccounting,
-            ) -> Result<(), ExecutionError> {
-                Ok(())
+                self.replayed.set(1);
+                if self.replay_at > until_ms {
+                    return Ok(CursorNext::End);
+                }
+                checked_point(
+                    SampleRef {
+                        time_ms: self.replay_at,
+                        start_time_ms: 0,
+                        value: SampleValueRef::Float(self.replay_at as f64),
+                    },
+                    0,
+                )
+                .map(CursorNext::Point)
             }
         }
         for cancelled in [false, true] {
@@ -862,6 +857,7 @@ mod tests {
                 InterruptedRank {
                     cancelled,
                     replayed: &replayed,
+                    replay_at: 0,
                 },
                 bounds,
                 &account,

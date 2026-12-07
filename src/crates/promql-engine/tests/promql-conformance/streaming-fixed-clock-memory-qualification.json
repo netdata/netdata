@@ -570,7 +570,6 @@
                 0,
                 0
               ],
-              "sampleBatches": 1,
               "providerCalls": 47,
               "positions": [
                 4,
@@ -628,7 +627,6 @@
                 0,
                 0
               ],
-              "sampleBatches": 1,
               "providerCalls": 47,
               "positions": [
                 4,
@@ -686,7 +684,6 @@
                 0,
                 0
               ],
-              "sampleBatches": 1,
               "providerCalls": 46,
               "positions": [
                 4,
@@ -744,7 +741,6 @@
                 0,
                 0
               ],
-              "sampleBatches": 1,
               "providerCalls": 46,
               "positions": [
                 4,
@@ -1343,7 +1339,6 @@
                 0,
                 0
               ],
-              "sampleBatches": 20,
               "providerCalls": 104,
               "positions": [
                 80,
@@ -1401,7 +1396,6 @@
                 0,
                 0
               ],
-              "sampleBatches": 20,
               "providerCalls": 104,
               "positions": [
                 80,
@@ -1459,7 +1453,6 @@
                 0,
                 0
               ],
-              "sampleBatches": 20,
               "providerCalls": 84,
               "positions": [
                 80,
@@ -1517,7 +1510,6 @@
                 0,
                 0
               ],
-              "sampleBatches": 20,
               "providerCalls": 84,
               "positions": [
                 80,

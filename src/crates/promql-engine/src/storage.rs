@@ -619,6 +619,9 @@ pub trait Series {
     type Cursor<'a>: SampleCursor
     where
         Self: 'a;
+    type Vector<'a>: VectorCursor
+    where
+        Self: 'a;
     /// Label names are unique and sorted by raw bytes until this handle is released.
     fn label_count(&self) -> usize;
     fn label(&self, index: usize) -> LabelRef<'_>;
@@ -652,14 +655,27 @@ pub trait Series {
         bounds: TimeBounds,
         control: &Control,
     ) -> Result<Self::Cursor<'_>, StorageError>;
+    /// Open the bounded-point cursor used by the streaming evaluator.
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError>;
 }
+pub fn legacy_vector_cursor<'a, S: Series>(
+    series: &'a S,
+    bounds: TimeBounds,
+    control: &Control,
+) -> Result<PageVector<S::Cursor<'a>>, StorageError> {
+    Ok(PageVector::new(series.cursor(bounds, control)?, bounds))
+}
+
 pub trait SampleCursor {
     #[doc(hidden)]
     type Owner: ResourcePolicy;
     fn resources(&self) -> ProviderResources;
     fn max_page_samples(&self) -> usize;
     /// Reborrow the last successful page without moving the cursor or calling the provider.
-    #[cfg(any(test, feature = "qualification"))]
     #[doc(hidden)]
     fn current_page(&self) -> Option<PageSamples<'_>> {
         None
@@ -676,10 +692,202 @@ pub trait SampleCursor {
     #[cfg(any(test, feature = "qualification"))]
     fn next_with(
         &mut self,
-        row: &mut crate::streaming::Row,
+        row: &mut crate::point::Row,
         resources: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
         self.next(row.control, resources)
+    }
+}
+
+/// One bounded result from the C-owned disk-vector position.
+#[doc(hidden)]
+pub enum CursorNext<'a> {
+    Point(crate::point::Point<'a>),
+    BeforeNext,
+    End,
+}
+
+/// Test/frozen bridge for legacy page cursors. Production C and PGC fixtures override `Series::vector_cursor`.
+#[doc(hidden)]
+pub struct PageVector<C> {
+    cursor: C,
+    from_ms: i64,
+    next_at: Option<i64>,
+    position: usize,
+    acquired: bool,
+}
+
+impl<C: SampleCursor> PageVector<C> {
+    fn new(cursor: C, bounds: TimeBounds) -> Self {
+        Self {
+            cursor,
+            from_ms: bounds.start_ms,
+            next_at: Some(bounds.start_ms),
+            position: 0,
+            acquired: false,
+        }
+    }
+
+    fn page(&mut self, control: &Control) -> Result<Option<PageSamples<'_>>, StorageError> {
+        let mut resources = self.cursor.resources();
+        let page = self.cursor.next(control, &mut resources)?;
+        let Some(page) = page else {
+            return Ok(None);
+        };
+        if page.samples.is_empty() {
+            return Err(StorageError::Invalid("invalid cursor page size"));
+        }
+        Ok(Some(page.samples))
+    }
+
+    fn point(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+        replay: bool,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        let index = loop {
+            if self.acquired
+                && self
+                    .cursor
+                    .current_page()
+                    .is_none_or(|page| self.position >= page.len())
+            {
+                self.acquired = false;
+            }
+            if !self.acquired {
+                let target = self.next_at.unwrap_or(self.from_ms);
+                self.cursor.seek(target, control)?;
+                self.position = 0;
+                let Some(page) = self.page(control)? else {
+                    self.acquired = false;
+                    self.next_at = None;
+                    return Ok(CursorNext::End);
+                };
+                let last = page.sample(page.len() - 1).time_ms;
+                self.next_at = last.checked_add(1);
+                self.acquired = true;
+            }
+            let Some(page) = self.cursor.current_page() else {
+                return Err(StorageError::Invalid(
+                    "legacy cursor cannot reborrow its current page",
+                ));
+            };
+            if self.position >= page.len() {
+                self.acquired = false;
+                continue;
+            }
+            let time_ms = page.sample(self.position).time_ms;
+            if time_ms < self.from_ms {
+                self.position += 1;
+                continue;
+            }
+            if time_ms > until_ms {
+                return Ok(if replay {
+                    CursorNext::End
+                } else {
+                    CursorNext::BeforeNext
+                });
+            }
+            break self.position;
+        };
+        self.position = index + 1;
+        let page = self
+            .cursor
+            .current_page()
+            .ok_or(StorageError::Invalid("missing current cursor page"))?;
+        Ok(CursorNext::Point(crate::point::Point {
+            sample: page.sample(index),
+            rollup_interval_s: u32::try_from(page.rollup_interval_ms() / 1000)
+                .map_err(|_| StorageError::Invalid("invalid cursor rollup interval"))?,
+        }))
+    }
+}
+
+impl<C: SampleCursor> VectorCursor for PageVector<C> {
+    type Owner = C::Owner;
+
+    fn resources(&self) -> ProviderResources {
+        self.cursor.resources()
+    }
+
+    fn next(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        self.point(until_ms, control, false)
+    }
+
+    fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
+        self.from_ms = from_ms;
+        self.next_at = Some(from_ms);
+        self.position = 0;
+        self.acquired = false;
+        self.cursor.seek(from_ms, control)
+    }
+
+    fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
+        self.from_ms = first_ms;
+        self.next_at = Some(first_ms);
+        self.position = 0;
+        self.acquired = false;
+        self.cursor.seek(first_ms, control)
+    }
+
+    fn window_next(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        self.point(until_ms, control, true)
+    }
+}
+
+/// Streaming cursor contract. The frozen evaluator retains SampleCursor above through a temporary adapter.
+#[doc(hidden)]
+pub trait VectorCursor {
+    type Owner: ResourcePolicy;
+    fn resources(&self) -> ProviderResources;
+    fn next(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+    ) -> Result<CursorNext<'_>, StorageError>;
+    fn next_with(
+        &mut self,
+        until_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        self.next(until_ms, row.control)
+    }
+    fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError>;
+    fn release_with(
+        &mut self,
+        from_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<(), StorageError> {
+        self.release(from_ms, row.control)
+    }
+    fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError>;
+    fn window_with(
+        &mut self,
+        first_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<(), StorageError> {
+        self.window(first_ms, row.control)
+    }
+    fn window_next(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+    ) -> Result<CursorNext<'_>, StorageError>;
+    fn window_next_with(
+        &mut self,
+        until_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        self.window_next(until_ms, row.control)
     }
 }
 pub fn validate_labels(labels: LabelsRef<'_>) -> Result<(), StorageError> {
@@ -1317,7 +1525,7 @@ pub(crate) fn validate_stream_sample(
     bounds: TimeBounds,
     minimum: i64,
     previous: &mut Option<i64>,
-    row: &mut crate::streaming::Row,
+    row: &mut crate::point::Row,
 ) -> Result<(), crate::execution::ExecutionError> {
     validate_sample_fields::<crate::execution::ExecutionError>(
         sample, bounds, minimum, None, previous,
@@ -1863,6 +2071,7 @@ mod tests {
         impl Series for Source {
             type Owner = crate::storage::TrackResources;
             type Cursor<'a> = Cursor<'a>;
+            type Vector<'a> = PageVector<Self::Cursor<'a>>;
             fn label_count(&self) -> usize {
                 self.inner.label_count()
             }
@@ -1883,6 +2092,14 @@ mod tests {
                     fail_seek: self.fail_seek,
                 })
             }
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        crate::storage::legacy_vector_cursor(self, bounds, control)
+    }
+
         }
         impl SampleCursor for Cursor<'_> {
             type Owner = crate::storage::TrackResources;
@@ -2414,7 +2631,7 @@ mod tests {
         );
         assert_eq!(visited, 1);
         let observed = account.snapshot();
-        assert_eq!((observed.pages, observed.samples_fetched), (1, 3));
+        assert_eq!(observed.samples_fetched, 3);
         account.snapshot().assert_memory_released();
         assert_eq!(
             source

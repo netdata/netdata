@@ -1743,10 +1743,6 @@
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 1976,
                 "counterPrefixPoints": 0,
-                "foldUpdates": 0,
-                "maxOpenWindows": 0,
-                "maxResetEvents": 0,
-                "forwardSelectors": 0,
                 "cursorsOpened": 2,
                 "readersOpened": 2
               }
@@ -1789,10 +1785,6 @@
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 1990,
                 "counterPrefixPoints": 0,
-                "foldUpdates": 0,
-                "maxOpenWindows": 0,
-                "maxResetEvents": 0,
-                "forwardSelectors": 0,
                 "cursorsOpened": 2,
                 "readersOpened": 2
               }
@@ -1832,10 +1824,6 @@
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 1990,
                 "counterPrefixPoints": 0,
-                "foldUpdates": 0,
-                "maxOpenWindows": 0,
-                "maxResetEvents": 0,
-                "forwardSelectors": 0,
                 "cursorsOpened": 2,
                 "readersOpened": 2
               }
@@ -1880,10 +1868,6 @@
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 988,
                 "counterPrefixPoints": 0,
-                "foldUpdates": 0,
-                "maxOpenWindows": 0,
-                "maxResetEvents": 0,
-                "forwardSelectors": 1,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               }
@@ -1926,10 +1910,6 @@
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 995,
                 "counterPrefixPoints": 0,
-                "foldUpdates": 0,
-                "maxOpenWindows": 0,
-                "maxResetEvents": 0,
-                "forwardSelectors": 1,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               }
@@ -1969,10 +1949,6 @@
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 995,
                 "counterPrefixPoints": 0,
-                "foldUpdates": 0,
-                "maxOpenWindows": 0,
-                "maxResetEvents": 0,
-                "forwardSelectors": 1,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               }
@@ -2622,7 +2598,6 @@
                 "acquiredPages": 2,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 1408,
-                "forwardSelectors": 0,
                 "cursorsOpened": 2,
                 "readersOpened": 2
               }
@@ -2642,7 +2617,6 @@
                 "acquiredPages": 2,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 1408,
-                "forwardSelectors": 0,
                 "cursorsOpened": 2,
                 "readersOpened": 2
               }
@@ -2662,7 +2636,6 @@
                 "acquiredPages": 2,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 1408,
-                "forwardSelectors": 0,
                 "cursorsOpened": 2,
                 "readersOpened": 2
               }
@@ -2682,7 +2655,6 @@
                 "acquiredPages": 2,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 1408,
-                "forwardSelectors": 0,
                 "cursorsOpened": 2,
                 "readersOpened": 2
               }
@@ -2707,7 +2679,6 @@
                   "acquiredPages": 2,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 1408,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 2,
                   "readersOpened": 2
                 },
@@ -2736,7 +2707,6 @@
                   "acquiredPages": 2,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 1408,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 2,
                   "readersOpened": 2
                 },
@@ -2765,7 +2735,6 @@
                   "acquiredPages": 2,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 1408,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 2,
                   "readersOpened": 2
                 },
@@ -2796,7 +2765,6 @@
                   "acquiredPages": 2,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 1408,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 2,
                   "readersOpened": 2
                 },
@@ -2825,7 +2793,6 @@
                   "acquiredPages": 2,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 1408,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 2,
                   "readersOpened": 2
                 },
@@ -2854,7 +2821,6 @@
                   "acquiredPages": 2,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 1408,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 2,
                   "readersOpened": 2
                 },
@@ -2885,7 +2851,6 @@
                   "acquiredPages": 2,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 1408,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 2,
                   "readersOpened": 2
                 },
@@ -2914,7 +2879,6 @@
                   "acquiredPages": 2,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 1408,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 2,
                   "readersOpened": 2
                 },
@@ -2943,7 +2907,6 @@
                   "acquiredPages": 2,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 1408,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 2,
                   "readersOpened": 2
                 },
@@ -2974,7 +2937,6 @@
                   "acquiredPages": 2,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 1408,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 2,
                   "readersOpened": 2
                 },
@@ -3003,7 +2965,6 @@
                   "acquiredPages": 2,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 1408,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 2,
                   "readersOpened": 2
                 },
@@ -3032,7 +2993,6 @@
                   "acquiredPages": 2,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 1408,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 2,
                   "readersOpened": 2
                 },
@@ -3258,7 +3218,6 @@
                 "acquiredPages": 1,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 704,
-                "forwardSelectors": 1,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               }
@@ -3278,7 +3237,6 @@
                 "acquiredPages": 1,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 704,
-                "forwardSelectors": 1,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               }
@@ -3298,7 +3256,6 @@
                 "acquiredPages": 1,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 704,
-                "forwardSelectors": 1,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               }
@@ -3318,7 +3275,6 @@
                 "acquiredPages": 1,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 704,
-                "forwardSelectors": 1,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               }
@@ -3343,7 +3299,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -3372,7 +3327,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -3401,7 +3355,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -3432,7 +3385,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -3461,7 +3413,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -3490,7 +3441,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -3521,7 +3471,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -3550,7 +3499,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -3579,7 +3527,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -3610,7 +3557,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -3639,7 +3585,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -3668,7 +3613,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -3844,7 +3788,6 @@
               "acquiredPages": 40,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 18978,
-              "forwardSelectors": 0,
               "cursorsOpened": 40,
               "readersOpened": 40
             },
@@ -3873,7 +3816,6 @@
               "acquiredPages": 40,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 18978,
-              "forwardSelectors": 0,
               "cursorsOpened": 40,
               "readersOpened": 40
             },
@@ -3902,7 +3844,6 @@
               "acquiredPages": 40,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 18978,
-              "forwardSelectors": 0,
               "cursorsOpened": 40,
               "readersOpened": 40
             },
@@ -3933,7 +3874,6 @@
               "acquiredPages": 20,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 9489,
-              "forwardSelectors": 1,
               "cursorsOpened": 20,
               "readersOpened": 20
             },
@@ -3962,7 +3902,6 @@
               "acquiredPages": 20,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 9489,
-              "forwardSelectors": 1,
               "cursorsOpened": 20,
               "readersOpened": 20
             },
@@ -3991,7 +3930,6 @@
               "acquiredPages": 20,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 9489,
-              "forwardSelectors": 1,
               "cursorsOpened": 20,
               "readersOpened": 20
             },

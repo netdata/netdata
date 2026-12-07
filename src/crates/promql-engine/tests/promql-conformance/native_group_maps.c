@@ -48,25 +48,20 @@ static netdata_promql_resources_t native_resources(
     return result;
 }
 
-static uint32_t native_seek(void *context, void *handle, int64_t time_ms,
+static uint32_t native_release(void *context, void *handle, int64_t time_ms,
                            const netdata_promql_callback_control_t *control,
                            netdata_promql_bytes_t *error) {
-    return cursor_seek(context, ((native_cursor *)handle)->raw, time_ms, control, error);
+    return cursor_release(context, ((native_cursor *)handle)->raw, time_ms, control, error);
 }
 
-static uint32_t native_next(void *context, void *handle,
+static uint32_t native_next(void *context, void *handle, int64_t until_ms,
                            const netdata_promql_callback_control_t *control,
-                           netdata_promql_page_t *out, netdata_promql_resources_t *resources,
-                           netdata_promql_bytes_t *error) {
+                           netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
     native_cursor *c = (native_cursor *)handle;
-    uint32_t status = cursor_next(context, c->raw, control, out, resources, error);
-    resources->held_bytes += sizeof(*c);
+    uint32_t status = cursor_next(context, c->raw, until_ms, control, out, error);
     if (status == NETDATA_PROMQL_OK) {
-        for (uint64_t i = 0; i < out->samples.len; i++) {
-            c->raw->page[i].value.kind = NETDATA_PROMQL_VALUE_FLOAT_HISTOGRAM;
-            c->raw->page[i].value.payload.float_histogram = c->histogram;
-        }
-        out->resources = *resources;
+        out->sample.value.kind = NETDATA_PROMQL_VALUE_FLOAT_HISTOGRAM;
+        out->sample.value.payload.float_histogram = c->histogram;
     }
     return status;
 }
@@ -109,7 +104,7 @@ int main(void) {
                         input.cursor_open = native_open;
                         input.cursor_close = native_close;
                         input.cursor_resources = native_resources;
-                        input.cursor_seek = native_seek;
+                        input.cursor_release = native_release;
                         input.cursor_next = native_next;
                         char expression[100];
                         int length = snprintf(expression, sizeof(expression), "%s(%s by(job)(m_total))",

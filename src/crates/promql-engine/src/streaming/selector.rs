@@ -390,13 +390,11 @@ mod tests {
     use super::*;
     use crate::streaming::{Point, Row, checked_point};
     use crate::{
-        accounting::{EngineAccounting, MemoryLease},
+        accounting::EngineAccounting,
         evaluator::EvaluationError,
         histogram::{IntegerHistogram, Span},
-        storage::{
-            AdaptedPage, Interrupted, PageSamples, ProviderResources, SampleAccess, SamplePage,
-        },
-        streaming::{Batch, Read, computed_floats},
+        storage::{CursorNext, Interrupted, ProviderResources},
+        streaming::computed_floats,
         test_storage::{GeneratedSeries, counter},
         value::{STALE_NAN_BITS, Sample, SampleValue, SampleValueRef},
     };
@@ -499,27 +497,12 @@ mod tests {
         }
     }
 
-    #[derive(Debug)]
-    struct TierPage {
-        sample: Sample,
-        interval_s: u32,
-    }
-
-    impl SampleAccess for TierPage {
-        fn len(&self) -> usize {
-            1
-        }
-
-        fn sample(&self, index: usize) -> SampleRef<'_> {
-            assert_eq!(index, 0);
-            self.sample.as_ref()
-        }
-    }
-
     struct TierSource<'a> {
-        pages: &'a [TierPage],
-        page_credit: MemoryLease,
+        pages: &'a [Sample],
+        intervals: &'a [u32],
         releases: &'a RefCell<Vec<i64>>,
+        next_at: i64,
+        replay_at: i64,
     }
 
     impl SeriesSource for TierSource<'_> {
@@ -532,73 +515,66 @@ mod tests {
             &mut self,
             bounds: TimeBounds,
             _row: &mut Row,
-        ) -> Result<Option<Point<'_>>, ExecutionError> {
-            for page in self.pages {
-                if (bounds.start_ms..=bounds.end_ms).contains(&page.sample.time_ms) {
-                    return checked_point(page.sample.as_ref(), i64::from(page.interval_s) * 1000)
-                        .map(Some);
-                }
+        ) -> Result<CursorNext<'_>, ExecutionError> {
+            let index = self.pages.partition_point(|page| page.time_ms < self.next_at);
+            let Some(page) = self.pages.get(index) else {
+                return Ok(CursorNext::End);
+            };
+            if page.time_ms > bounds.end_ms {
+                return Ok(CursorNext::BeforeNext);
             }
-            Ok(None)
+            self.next_at = page.time_ms.saturating_add(1);
+            Ok(CursorNext::Point(Point {
+                sample: page.as_ref(),
+                rollup_interval_s: self.intervals[index],
+            }))
         }
 
-        fn visit(
-            &mut self,
-            read: Read,
-            bounds: TimeBounds,
-            _: &Control,
-            _account: &QueryAccounting,
-            mut emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
-        ) -> Result<(), ExecutionError> {
-            assert_eq!(read, Read::Forward);
-            for page in self.pages {
-                if (bounds.start_ms..=bounds.end_ms).contains(&page.sample.time_ms)
-                    && emit(Batch::Page(SamplePage {
-                        samples: PageSamples::Adapted(AdaptedPage {
-                            samples: page,
-                            observation: &self.page_credit,
-                            rollup_interval_s: page.interval_s,
-                        }),
-                        resources: self.resources(),
-                    }))
-                    .is_break()
-                {
-                    break;
-                }
-            }
+        fn release(&mut self, from_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
+            self.releases.borrow_mut().push(from_ms);
+            self.next_at = from_ms;
+            self.replay_at = from_ms;
             Ok(())
         }
 
-        fn release_through(
-            &mut self,
-            through: i64,
-            _: &Control,
-            _account: &QueryAccounting,
-        ) -> Result<(), ExecutionError> {
-            self.releases.borrow_mut().push(through);
+        fn window(&mut self, first_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
+            self.replay_at = first_ms;
             Ok(())
+        }
+
+        fn window_next(
+            &mut self,
+            until_ms: i64,
+            _: &mut Row,
+        ) -> Result<CursorNext<'_>, ExecutionError> {
+            let index = self.pages.partition_point(|page| page.time_ms < self.replay_at);
+            let Some(page) = self.pages.get(index) else {
+                return Ok(CursorNext::End);
+            };
+            if page.time_ms > until_ms {
+                return Ok(CursorNext::End);
+            }
+            self.replay_at = page.time_ms.saturating_add(1);
+            Ok(CursorNext::Point(Point {
+                sample: page.as_ref(),
+                rollup_interval_s: self.intervals[index],
+            }))
         }
     }
 
     #[test]
     fn the_newest_sample_owns_its_rollup_lookback() {
         let account = EngineAccounting::default().query();
-        let pages = [
-            TierPage {
-                sample: counter(0),
-                interval_s: 3600,
-            },
-            TierPage {
-                sample: counter(1),
-                interval_s: 1,
-            },
-        ];
+        let pages = [counter(0), counter(1)];
+        let intervals = [3600, 1];
         let releases = RefCell::new(Vec::new());
         let reader = SeriesReader::new(
             TierSource {
                 pages: &pages,
-                page_credit: account.hold(MemoryKind::BorrowedView, 0),
+                intervals: &intervals,
                 releases: &releases,
+                next_at: 999,
+                replay_at: 999,
             },
             bounds(999, 3500),
             &account,
@@ -688,7 +664,10 @@ mod tests {
         }
     }
 
-    struct ComputedSamples<'a>(&'a [Sample]);
+    struct ComputedSamples<'a> {
+        samples: &'a [Sample],
+        replay: usize,
+    }
 
     impl SeriesSource for ComputedSamples<'_> {
         type Owner = crate::storage::TrackResources;
@@ -700,40 +679,41 @@ mod tests {
             &mut self,
             bounds: TimeBounds,
             _row: &mut Row,
-        ) -> Result<Option<Point<'_>>, ExecutionError> {
-            for sample in self.0 {
-                if (bounds.start_ms..=bounds.end_ms).contains(&sample.time_ms) {
-                    return checked_point(sample.as_ref(), 0).map(Some);
-                }
+        ) -> Result<CursorNext<'_>, ExecutionError> {
+            let index = self.samples.partition_point(|sample| sample.time_ms < bounds.start_ms);
+            let Some(sample) = self.samples.get(index) else {
+                return Ok(CursorNext::End);
+            };
+            if sample.time_ms > bounds.end_ms {
+                return Ok(CursorNext::BeforeNext);
             }
-            Ok(None)
+            Ok(CursorNext::Point(checked_point(sample.as_ref(), 0)?))
         }
 
-        fn visit(
-            &mut self,
-            read: Read,
-            bounds: TimeBounds,
-            _: &Control,
-            _account: &QueryAccounting,
-            mut emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
-        ) -> Result<(), ExecutionError> {
-            assert_eq!(read, Read::Forward);
-            for sample in self.0 {
-                assert!((bounds.start_ms..=bounds.end_ms).contains(&sample.time_ms));
-                if emit(Batch::Computed(sample.as_ref())).is_break() {
-                    break;
-                }
-            }
+        fn release(&mut self, _: i64, _: &mut Row) -> Result<(), ExecutionError> {
             Ok(())
         }
 
-        fn release_through(
-            &mut self,
-            _: i64,
-            _: &Control,
-            _account: &QueryAccounting,
-        ) -> Result<(), ExecutionError> {
+        fn window(&mut self, first_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
+            self.replay = self
+                .samples
+                .partition_point(|sample| sample.time_ms < first_ms);
             Ok(())
+        }
+
+        fn window_next(
+            &mut self,
+            until_ms: i64,
+            _: &mut Row,
+        ) -> Result<CursorNext<'_>, ExecutionError> {
+            let Some(sample) = self.samples.get(self.replay) else {
+                return Ok(CursorNext::End);
+            };
+            if sample.time_ms > until_ms {
+                return Ok(CursorNext::End);
+            }
+            self.replay += 1;
+            Ok(CursorNext::Point(checked_point(sample.as_ref(), 0)?))
         }
     }
 
@@ -757,7 +737,15 @@ mod tests {
             .collect();
         let account = EngineAccounting::default().query();
         let reader =
-            SeriesReader::new(ComputedSamples(&histograms), bounds(1, 10), &account).unwrap();
+            SeriesReader::new(
+                ComputedSamples {
+                    samples: &histograms,
+                    replay: 0,
+                },
+                bounds(1, 10),
+                &account,
+            )
+            .unwrap();
         let weight = statistics::weight(histograms[0].as_ref().value);
         let mut selected = Vec::new();
         scan_computed(

@@ -185,6 +185,8 @@ struct page_details {
         struct {
             struct page_details *next;
             time_t first_position;
+            time_t preceding_gap_first;
+            bool has_preceding_gap;
         } retained;
     };
 };

@@ -16,12 +16,11 @@ typedef struct {
     int failed_read;
 } comparison_set_fixture;
 
-static uint32_t comparison_set_cursor_next(void *context, void *handle,
+static uint32_t comparison_set_cursor_next(void *context, void *handle, int64_t until_ms,
                                            const netdata_promql_callback_control_t *control,
-                                           netdata_promql_page_t *out, netdata_promql_resources_t *resources,
-                                           netdata_promql_bytes_t *error) {
+                                           netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
     comparison_set_fixture *f = (comparison_set_fixture *)context;
-    uint32_t status = instant_set_cursor_next(&f->input, handle, control, out, resources, error);
+    uint32_t status = instant_set_cursor_next(&f->input, handle, until_ms, control, out, error);
     if (status == NETDATA_PROMQL_PROVIDER_ERROR) {
         assert(!f->failed_read);
         f->failed_read = 1;

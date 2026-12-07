@@ -33,81 +33,7 @@ fn bounds(value: TimeBounds) -> types::Bounds {
     }
 }
 
-// Private Netdata integration. Callbacks are borrowed only during the synchronous request.
-#[derive(Clone, Copy)]
-#[repr(C)]
-pub struct NativeRange {
-    pub select: unsafe extern "C" fn(*mut c_void, i64, i64, i64),
-    pub work: unsafe extern "C" fn(*mut c_void, u64, u64, u64),
-    pub resolution: Option<unsafe extern "C" fn(*mut c_void, i64, i64, bool, bool, i64)>,
-    pub selector_span: Option<unsafe extern "C" fn(*mut c_void) -> storage::SelectorSpan>,
-    pub page_interval: Option<unsafe extern "C" fn(*mut c_void) -> u32>,
-    pub group: Option<&'static GroupCallbacks>,
-    pub window: Option<&'static WindowCallbacks>,
-}
-
-#[repr(C)]
-pub struct WindowCallbacks {
-    #[cfg(feature = "qualification")]
-    open: unsafe extern "C" fn(
-        *mut c_void,
-        *const storage::NativeReadMember,
-        *const types::CallbackControl,
-        *mut types::CursorOpen,
-        *mut types::Bytes,
-    ) -> u32,
-    #[cfg(feature = "qualification")]
-    next: unsafe extern "C" fn(
-        *mut c_void,
-        types::Bounds,
-        i64,
-        i64,
-        bool,
-        *const types::CallbackControl,
-        *mut types::Page,
-        *mut types::Bytes,
-    ) -> u32,
-    #[cfg(feature = "qualification")]
-    release: unsafe extern "C" fn(
-        *mut c_void,
-        i64,
-        *const types::CallbackControl,
-        *mut types::Bytes,
-    ) -> u32,
-    #[cfg(not(feature = "qualification"))]
-    _unused: [unsafe extern "C" fn(); 3],
-}
-
-// The table is process-static. A successful open owns its cursors until close.
-#[repr(C)]
-pub struct GroupCallbacks {
-    #[cfg(feature = "qualification")]
-    open: unsafe extern "C" fn(
-        *mut c_void,
-        *const storage::NativeReadMember,
-        usize,
-        *const types::CallbackControl,
-        *mut types::CursorOpen,
-        *mut types::Bytes,
-    ) -> u32,
-    #[cfg(feature = "qualification")]
-    next: unsafe extern "C" fn(
-        *mut c_void,
-        *const types::CallbackControl,
-        *mut usize,
-        *mut u32,
-        *mut i64,
-        *mut types::Page,
-        *mut types::Bytes,
-    ) -> u32,
-    #[cfg(feature = "qualification")]
-    close: types::Close,
-    #[cfg(not(feature = "qualification"))]
-    _unused: [unsafe extern "C" fn(); 3],
-}
-
 pub(crate) struct Provider<'a> {
-    pub(super) forward_range: Option<NativeRange>,
     table: types::Provider,
     account: &'a QueryAccounting,
 }
@@ -129,8 +55,10 @@ impl<'a> Provider<'a> {
             || table.cursor_open.is_none()
             || table.cursor_close.is_none()
             || table.cursor_resources.is_none()
-            || table.cursor_seek.is_none()
             || table.cursor_next.is_none()
+            || table.cursor_release.is_none()
+            || table.cursor_window.is_none()
+            || table.cursor_window_next.is_none()
         {
             return Err(Invalid("missing provider callback"));
         }
@@ -147,11 +75,7 @@ impl<'a> Provider<'a> {
         if temporary != 0 && temporary != 5 {
             return Err(Invalid("incomplete temporary storage callbacks"));
         }
-        Ok(Self {
-            table,
-            account,
-            forward_range: None,
-        })
+        Ok(Self { table, account })
     }
     unsafe fn status(&self, status: u32, error: types::Bytes) -> Result<(), StorageError> {
         match status {
@@ -209,40 +133,33 @@ pub(crate) struct Series<'a> {
 }
 pub(crate) struct Cursor<'a> {
     owner: Owner<'a>,
-    samples: ValidatedPage<'a>,
+    point: ValidatedPoint,
     borrowed: MemoryLease,
-    maximum: usize,
+    // Frozen comparison adapter state; streaming does not use these fields.
+    bounds: TimeBounds,
+    to: Option<i64>,
+    replay: bool,
+    replay_done: bool,
 }
 
-struct ValidatedPage<'a> {
-    data: *const types::Sample,
-    length: usize,
-    rollup_interval_s: u32,
-    borrow: std::marker::PhantomData<&'a types::Sample>,
-}
-impl Default for ValidatedPage<'_> {
-    fn default() -> Self {
-        Self {
-            data: std::ptr::NonNull::<types::Sample>::dangling().as_ptr(),
-            length: 0,
-            rollup_interval_s: 0,
-            borrow: std::marker::PhantomData,
-        }
-    }
+#[derive(Default)]
+struct ValidatedPoint {
+    point: types::Point,
+    valid: bool,
 }
 
-// The ABI keeps this validated page and its nested arrays immutable until cursor mutation.
-unsafe impl Send for ValidatedPage<'_> {}
-unsafe impl Sync for ValidatedPage<'_> {}
+// The ABI keeps this point and its nested arrays immutable until cursor mutation.
+unsafe impl Send for ValidatedPoint {}
+unsafe impl Sync for ValidatedPoint {}
 
-impl SampleAccess for ValidatedPage<'_> {
+impl SampleAccess for ValidatedPoint {
     fn len(&self) -> usize {
-        self.length
+        usize::from(self.valid)
     }
     fn sample(&self, index: usize) -> SampleRef<'_> {
-        // Slice references stay within this access, so moving/dropping the owner cannot protect freed data.
-        let samples = unsafe { std::slice::from_raw_parts(self.data, self.length) };
-        let sample = samples[index];
+        assert_eq!(index, 0);
+        assert!(self.valid);
+        let sample = self.point.sample;
         let value = if sample.value.kind == types::VALUE_FLOAT {
             SampleValueRef::Float(f64::from_bits(unsafe { sample.value.payload.float_bits }))
         } else {
@@ -256,7 +173,7 @@ impl SampleAccess for ValidatedPage<'_> {
         }
     }
 }
-impl std::fmt::Debug for ValidatedPage<'_> {
+impl std::fmt::Debug for ValidatedPoint {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_list()
@@ -269,37 +186,6 @@ struct Temporary<'a> {
     count: u64,
 }
 impl Query<'_> {
-    #[cfg(feature = "qualification")]
-    fn open_retained_gauge(
-        &self,
-        member: &storage::NativeReadMember,
-        control: &Control,
-        out: Option<&mut types::CursorOpen>,
-    ) -> Result<bool, StorageError> {
-        let provider = self.owner.provider;
-        let Some(window) = provider.forward_range.and_then(|hooks| hooks.window) else {
-            return Ok(false);
-        };
-        let callback = checked::Callback::new(control, provider.account);
-        let mut error = types::Bytes::default();
-        control.check()?;
-        provider.account.provider_call();
-        let status = unsafe {
-            (window.open)(
-                self.owner.handle,
-                member,
-                callback.as_ptr(),
-                out.map_or(std::ptr::null_mut(), std::ptr::from_mut),
-                &mut error,
-            )
-        };
-        if status == types::END {
-            return Ok(false);
-        }
-        unsafe { provider.status(status, error) }?;
-        Ok(true)
-    }
-
     fn temporary(
         &self,
         request: storage::TemporaryFloatBitsRequest<'_>,
@@ -455,16 +341,10 @@ impl storage::Provider for Provider<'_> {
 }
 impl storage::QueryProvider for Query<'_> {
     fn requests_tier_plan(&self) -> bool {
-        self.owner
-            .provider
-            .forward_range
-            .is_some_and(|hooks| hooks.resolution.is_some())
+        self.owner.provider.table.query_tier_plan.is_some()
     }
     fn can_use_tier_lookback(&self) -> bool {
-        self.owner
-            .provider
-            .forward_range
-            .is_some_and(|native| native.selector_span.is_some())
+        self.owner.provider.table.series_selector_span.is_some()
     }
     fn set_tier_plan_with_lookback(
         &self,
@@ -474,12 +354,7 @@ impl storage::QueryProvider for Query<'_> {
         average: bool,
         implicit_first_ms: i64,
     ) {
-        if let Some(set) = self
-            .owner
-            .provider
-            .forward_range
-            .and_then(|hooks| hooks.resolution)
-        {
+        if let Some(set) = self.owner.provider.table.query_tier_plan {
             unsafe {
                 set(
                     self.owner.handle,
@@ -490,167 +365,6 @@ impl storage::QueryProvider for Query<'_> {
                     implicit_first_ms,
                 )
             };
-        }
-    }
-    fn set_forward_range(&self, first_ms: i64, step_ms: i64, window_ms: i64) -> bool {
-        if let Some(native) = self.owner.provider.forward_range {
-            unsafe { (native.select)(self.owner.handle, first_ms, step_ms, window_ms) };
-            return true;
-        }
-        false
-    }
-
-    fn forward_range_work(&self, folds: u64, max_windows: u64, max_resets: u64) {
-        if let Some(native) = self.owner.provider.forward_range {
-            unsafe { (native.work)(self.owner.handle, folds, max_windows, max_resets) };
-        }
-    }
-
-    #[cfg(feature = "qualification")]
-    fn has_retained_gauge(&self) -> bool {
-        self.owner
-            .provider
-            .forward_range
-            .is_some_and(|hooks| hooks.window.is_some())
-    }
-
-    #[cfg(feature = "qualification")]
-    fn can_retain_gauge(
-        &self,
-        member: &storage::NativeReadMember,
-        control: &Control,
-    ) -> Result<bool, StorageError> {
-        self.open_retained_gauge(member, control, None)
-    }
-
-    #[cfg(feature = "qualification")]
-    fn with_retained_gauge<E: From<StorageError> + From<Interrupted>>(
-        &self,
-        member: &storage::NativeReadMember,
-        control: &Control,
-        run: impl FnOnce(&mut dyn storage::RetainedGauge) -> Result<(), E>,
-    ) -> Result<bool, E> {
-        let provider = self.owner.provider;
-        let mut opened = types::CursorOpen::default();
-        if !self.open_retained_gauge(member, control, Some(&mut opened))? {
-            return Ok(false);
-        }
-        let owner = Owner {
-            provider,
-            handle: opened.handle,
-            close: provider.table.cursor_close.expect("validated cursor close"),
-            resource: provider
-                .table
-                .cursor_resources
-                .expect("validated cursor resources"),
-        };
-        let mut cursor = Cursor {
-            owner,
-            samples: ValidatedPage::default(),
-            borrowed: provider.account.hold(MemoryKind::BorrowedView, 0),
-            maximum: usize::try_from(opened.max_page_samples)
-                .map_err(|_| StorageError::Invalid("retained page size overflow"))?,
-        };
-        run(&mut cursor)?;
-        Ok(true)
-    }
-
-    #[cfg(feature = "qualification")]
-    fn has_forward_group(&self) -> bool {
-        self.owner
-            .provider
-            .forward_range
-            .and_then(|hooks| hooks.group)
-            .is_some()
-    }
-    #[cfg(feature = "qualification")]
-    fn walk_forward_group<E: From<StorageError> + From<Interrupted>>(
-        &self,
-        members: &[storage::NativeReadMember],
-        control: &Control,
-        mut visit: impl FnMut(
-            usize,
-            Option<PageSamples<'_>>,
-            i64,
-        ) -> Result<std::ops::ControlFlow<()>, E>,
-    ) -> Result<bool, E> {
-        let provider = self.owner.provider;
-        let Some(group) = provider.forward_range.and_then(|hooks| hooks.group) else {
-            return Ok(false);
-        };
-        let callback = checked::Callback::new(control, provider.account);
-        let mut opened = types::CursorOpen::default();
-        let mut error = types::Bytes::default();
-        control.check()?;
-        provider.account.provider_call();
-        let status = unsafe {
-            (group.open)(
-                self.owner.handle,
-                members.as_ptr(),
-                members.len(),
-                callback.as_ptr(),
-                &mut opened,
-                &mut error,
-            )
-        };
-        if status == types::END {
-            return Ok(false);
-        }
-        unsafe { provider.status(status, error) }?;
-        let owner = Owner {
-            provider,
-            handle: opened.handle,
-            close: group.close,
-            resource: provider
-                .table
-                .cursor_resources
-                .expect("validated cursor resources"),
-        };
-        let mut cursor = Cursor {
-            owner,
-            samples: ValidatedPage::default(),
-            borrowed: provider.account.hold(MemoryKind::BorrowedView, 0),
-            maximum: usize::try_from(opened.max_page_samples)
-                .map_err(|_| StorageError::Invalid("group page size overflow"))?,
-        };
-        loop {
-            cursor.invalidate();
-            control.check()?;
-            provider.account.provider_call();
-            let mut page = types::Page::default();
-            let mut member = 0;
-            let mut interval = 0;
-            let mut through_ms = 0;
-            let status = unsafe {
-                (group.next)(
-                    cursor.owner.handle,
-                    callback.as_ptr(),
-                    &mut member,
-                    &mut interval,
-                    &mut through_ms,
-                    &mut page,
-                    &mut error,
-                )
-            };
-            if status == types::END {
-                return Ok(true);
-            }
-            unsafe { provider.status(status, error) }?;
-            if member >= members.len() {
-                return Err(StorageError::Invalid("unknown group member").into());
-            }
-            let page = if page.samples.len == 0 {
-                None
-            } else {
-                Some(
-                    cursor
-                        .validated_page(page, interval, control, ProviderResources::default())?
-                        .samples,
-                )
-            };
-            if visit(member, page, through_ms.min(members[member].end_ms))?.is_break() {
-                return Ok(true);
-            }
         }
     }
 
@@ -864,10 +578,14 @@ impl storage::Series for Series<'_> {
     fn native_selector_span(&self) -> storage::SelectorSpan {
         self.owner
             .provider
-            .forward_range
-            .and_then(|native| native.selector_span)
+            .table
+            .series_selector_span
             .map_or_else(storage::SelectorSpan::default, |span| unsafe {
-                span(self.owner.handle)
+                let span = span(self.owner.handle);
+                storage::SelectorSpan {
+                    first_ms: span.first_ms,
+                    widest_ms: span.widest_ms,
+                }
             })
     }
     #[cfg(feature = "qualification")]
@@ -875,6 +593,10 @@ impl storage::Series for Series<'_> {
         self.owner.handle
     }
     type Cursor<'a>
+        = Cursor<'a>
+    where
+        Self: 'a;
+    type Vector<'a>
         = Cursor<'a>
     where
         Self: 'a;
@@ -915,271 +637,297 @@ impl storage::Series for Series<'_> {
             close,
             resource,
         };
-        let mut result = Cursor {
+        Ok(Cursor {
             owner,
-            samples: ValidatedPage::default(),
+            point: ValidatedPoint::default(),
             borrowed: provider.account.hold(MemoryKind::BorrowedView, 0),
-            maximum: 0,
-        };
-        result.maximum = usize::try_from(cursor.max_page_samples)
-            .map_err(|_| Invalid("cursor page size overflow"))?;
-        if result.maximum == 0 {
-            return Err(StorageError::Invalid("zero cursor page size"));
-        }
-        Ok(result)
+            bounds: time,
+            to: None,
+            replay: false,
+            replay_done: false,
+        })
+    }
+
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        self.cursor(bounds, control)
     }
 }
 impl Cursor<'_> {
     fn page_samples(&self) -> PageSamples<'_> {
         PageSamples::Adapted(AdaptedPage {
-            samples: &self.samples,
+            samples: &self.point,
             observation: &self.borrowed,
-            rollup_interval_s: self.samples.rollup_interval_s,
+            rollup_interval_s: self.point.point.rollup_interval_s,
         })
     }
 
     fn invalidate(&mut self) {
-        self.samples = ValidatedPage::default();
+        self.point = ValidatedPoint::default();
         self.borrowed.resize(0);
     }
+
+    fn validated_point(
+        &mut self,
+        point: types::Point,
+        control: &Control,
+        mut work: Option<&mut dyn FnMut(u64)>,
+    ) -> Result<(), StorageError> {
+        let provider = self.owner.provider;
+        if point.reserved != 0 || point.sample.value.reserved != 0 {
+            return Err(Invalid("nonzero reserved point field").into());
+        }
+        if let Some(work) = work.as_deref_mut() {
+            work(1);
+        } else {
+            provider.account.work(1);
+        }
+        provider.account.samples_fetched(1);
+        let mut footprint = Footprint::new(provider.account);
+        if point.sample.value.kind != types::VALUE_FLOAT {
+            unsafe { histogram_value(point.sample.value, Some(&mut footprint)) }?;
+        }
+        self.borrowed.resize(footprint.bytes()?);
+        if work.is_none() {
+            control.check()?;
+        }
+        self.point = ValidatedPoint { point, valid: true };
+        Ok(())
+    }
+
+    fn next_impl(
+        &mut self,
+        until_ms: i64,
+        control: &Control,
+        replay: bool,
+        work: Option<&mut dyn FnMut(u64)>,
+    ) -> Result<storage::CursorNext<'_>, StorageError> {
+        self.invalidate();
+        let provider = self.owner.provider;
+        let callback = if replay {
+            provider.table.cursor_window_next.expect("validated window next")
+        } else {
+            provider.table.cursor_next.expect("validated cursor next")
+        };
+        let mut point = types::Point::default();
+        let mut error = types::Bytes::default();
+        let status = unsafe {
+            callback(
+                provider.table.context,
+                self.owner.handle,
+                until_ms,
+                checked::Callback::new(control, provider.account).as_ptr(),
+                &mut point,
+                &mut error,
+            )
+        };
+        match status {
+            types::OK => {
+                self.validated_point(point, control, work)?;
+                let sample = self.point.sample(0);
+                Ok(storage::CursorNext::Point(crate::point::Point {
+                    sample,
+                    rollup_interval_s: self.point.point.rollup_interval_s,
+                }))
+            }
+            types::END => Ok(storage::CursorNext::End),
+            types::BEFORE_NEXT if !replay => Ok(storage::CursorNext::BeforeNext),
+            types::BEFORE_NEXT => Err(StorageError::Invalid("replay returned BEFORE_NEXT")),
+            _ => {
+                unsafe { provider.status(status, error) }?;
+                Err(StorageError::Invalid("invalid provider point status"))
+            }
+        }
+    }
+
+    fn release_impl(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
+        self.invalidate();
+        let provider = self.owner.provider;
+        let mut error = types::Bytes::default();
+        let status = unsafe {
+            provider.table.cursor_release.expect("validated cursor release")(
+                provider.table.context,
+                self.owner.handle,
+                from_ms,
+                checked::Callback::new(control, provider.account).as_ptr(),
+                &mut error,
+            )
+        };
+        unsafe { provider.status(status, error) }
+    }
+
+    fn window_impl(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
+        self.invalidate();
+        let provider = self.owner.provider;
+        let mut error = types::Bytes::default();
+        let status = unsafe {
+            provider.table.cursor_window.expect("validated cursor window")(
+                provider.table.context,
+                self.owner.handle,
+                first_ms,
+                checked::Callback::new(control, provider.account).as_ptr(),
+                &mut error,
+            )
+        };
+        unsafe { provider.status(status, error) }
+    }
+
+    fn frozen_next(
+        &mut self,
+        control: &Control,
+        snapshot: &mut ProviderResources,
+        work: Option<&mut dyn FnMut(u64)>,
+    ) -> Result<Option<SamplePage<'_>>, StorageError> {
+        let result = if self.replay {
+            if self.replay_done {
+                Ok(None)
+            } else {
+                let until = self.to.unwrap_or(self.bounds.end_ms);
+                match self.next_impl(until, control, true, work) {
+                    Ok(storage::CursorNext::Point(_)) => Ok(Some(())),
+                    Ok(storage::CursorNext::End) => {
+                        self.replay_done = true;
+                        Ok(None)
+                    }
+                    Ok(storage::CursorNext::BeforeNext) => Err(StorageError::Invalid(
+                        "replay returned BEFORE_NEXT",
+                    )),
+                    Err(error) => Err(error),
+                }
+            }
+        } else {
+            match self.next_impl(self.bounds.end_ms, control, false, work) {
+                Ok(storage::CursorNext::Point(point)) => {
+                    self.to = Some(point.sample.time_ms);
+                    Ok(Some(()))
+                }
+                Ok(storage::CursorNext::End) => {
+                    self.to = Some(self.bounds.end_ms);
+                    Ok(None)
+                }
+                Ok(storage::CursorNext::BeforeNext) => Err(StorageError::Invalid(
+                    "opening cursor returned BEFORE_NEXT",
+                )),
+                Err(error) => Err(error),
+            }
+        };
+        // Publish the post-call owner snapshot before borrowing the returned point view.
+        *snapshot = self.owner.resources();
+        let Some(()) = result? else {
+            return Ok(None);
+        };
+        Ok(Some(SamplePage {
+            samples: self.page_samples(),
+            resources: *snapshot,
+        }))
+    }
 }
+
 impl Drop for Cursor<'_> {
     fn drop(&mut self) {
         self.invalidate();
     }
 }
-#[cfg(feature = "qualification")]
-impl storage::RetainedGauge for Cursor<'_> {
-    fn max_page_samples(&self) -> usize {
-        self.maximum
-    }
-    fn resources(&self) -> ProviderResources {
-        self.owner.resources()
-    }
-    fn visit_pages(
-        &mut self,
-        read: crate::streaming::Read,
-        keep_from_ms: i64,
-        range: TimeBounds,
-        control: &Control,
-        receive: &mut dyn FnMut(SamplePage<'_>) -> std::ops::ControlFlow<()>,
-    ) -> Result<(), StorageError> {
-        let provider = self.owner.provider;
-        let window = provider
-            .forward_range
-            .and_then(|hooks| hooks.window)
-            .ok_or(StorageError::Invalid("missing retained-window callbacks"))?;
-        let callback = checked::Callback::new(control, provider.account);
-        let mut resume = range.start_ms;
-        while resume <= range.end_ms {
-            self.invalidate();
-            control.check()?;
-            provider.account.provider_call();
-            let mut raw = types::Page::default();
-            let mut error = types::Bytes::default();
-            let status = unsafe {
-                (window.next)(
-                    self.owner.handle,
-                    bounds(range),
-                    resume,
-                    keep_from_ms,
-                    read == crate::streaming::Read::Replay,
-                    callback.as_ptr(),
-                    &mut raw,
-                    &mut error,
-                )
-            };
-            if status == types::END {
-                break;
-            }
-            unsafe { provider.status(status, error) }?;
-            let snapshot = self.owner.resources();
-            let page = self.validated_page(raw, 0, control, snapshot)?;
-            let mut last = None;
-            for index in 0..page.samples.len() {
-                let sample = page.samples.sample(index);
-                if sample.time_ms < resume
-                    || sample.time_ms > range.end_ms
-                    || last.is_some_and(|t| sample.time_ms <= t)
-                    || !matches!(sample.value, SampleValueRef::Float(_))
-                {
-                    return Err(StorageError::Invalid(
-                        "invalid sample in native gauge window",
-                    ));
-                }
-                last = Some(sample.time_ms);
-            }
-            if receive(page).is_break() {
-                break;
-            }
-            let Some(next) = last.expect("validated nonempty page").checked_add(1) else {
-                break;
-            };
-            resume = next;
-        }
-        Ok(())
-    }
-    fn release_through(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
-        self.invalidate();
-        let provider = self.owner.provider;
-        let window = provider
-            .forward_range
-            .and_then(|hooks| hooks.window)
-            .ok_or(StorageError::Invalid("missing retained-window callbacks"))?;
-        control.check()?;
-        let callback = checked::Callback::new(control, provider.account);
-        provider.account.provider_call();
-        let mut error = types::Bytes::default();
-        let status =
-            unsafe { (window.release)(self.owner.handle, time_ms, callback.as_ptr(), &mut error) };
-        unsafe { provider.status(status, error) }
-    }
-}
 
+/// Temporary frozen comparison adapter over ABI5 points. It owns no sample timeline.
 impl storage::SampleCursor for Cursor<'_> {
     type Owner = storage::TrackResources;
     fn resources(&self) -> ProviderResources {
         self.owner.resources()
     }
     fn max_page_samples(&self) -> usize {
-        self.maximum
+        1
     }
-    #[cfg(any(test, feature = "qualification"))]
     fn current_page(&self) -> Option<PageSamples<'_>> {
-        (self.samples.length != 0).then(|| self.page_samples())
+        self.point.valid.then(|| self.page_samples())
     }
     fn seek(&mut self, time_ms: i64, control: &Control) -> Result<(), StorageError> {
-        self.invalidate();
-        let provider = self.owner.provider;
-        let mut error = types::Bytes::default();
-        let status = unsafe {
-            provider.table.cursor_seek.expect("validated cursor seek")(
-                provider.table.context,
-                self.owner.handle,
-                time_ms,
-                checked::Callback::new(control, provider.account).as_ptr(),
-                &mut error,
-            )
-        };
-        unsafe { provider.status(status, error) }
+        let target = time_ms.max(self.bounds.start_ms);
+        if self.to.is_some_and(|to| target <= to) {
+            self.window_impl(target, control)?;
+            self.replay = true;
+            self.replay_done = false;
+            return Ok(());
+        }
+        self.replay = false;
+        self.replay_done = false;
+        let through = target.saturating_sub(1);
+        while self.to.is_none_or(|to| to < through) {
+            match self.next_impl(through, control, false, None)? {
+                storage::CursorNext::Point(point) => self.to = Some(point.sample.time_ms),
+                storage::CursorNext::BeforeNext => {
+                    self.to = Some(through);
+                    break;
+                }
+                storage::CursorNext::End => {
+                    self.to = Some(self.bounds.end_ms);
+                    break;
+                }
+            }
+        }
+        Ok(())
     }
     fn next(
         &mut self,
         control: &Control,
         snapshot: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        self.next_impl(control, snapshot, None)
+        self.frozen_next(control, snapshot, None)
     }
     #[cfg(any(test, feature = "qualification"))]
     fn next_with(
         &mut self,
-        row: &mut crate::streaming::Row,
+        row: &mut crate::point::Row,
         snapshot: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
         let mut charge = |amount| row.work(amount);
-        self.next_impl(row.control, snapshot, Some(&mut charge))
+        self.frozen_next(row.control, snapshot, Some(&mut charge))
     }
 }
 
-impl Cursor<'_> {
-    fn next_impl(
-        &mut self,
-        control: &Control,
-        snapshot: &mut ProviderResources,
-        work: Option<&mut dyn FnMut(u64)>,
-    ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        self.invalidate();
-        let provider = self.owner.provider;
-        let mut page = types::Page::default();
-        let mut observed = types::Resources::default();
-        let mut error = types::Bytes::default();
-        let status = unsafe {
-            provider.table.cursor_next.expect("validated cursor next")(
-                provider.table.context,
-                self.owner.handle,
-                checked::Callback::new(control, provider.account).as_ptr(),
-                &mut page,
-                &mut observed,
-                &mut error,
-            )
-        };
-        *snapshot = resources(observed);
-        if status == types::END {
-            return Ok(None);
-        }
-        unsafe { provider.status(status, error) }?;
-        if page.resources != observed {
-            return Err(StorageError::Invalid(
-                "inconsistent foreign page resource snapshot",
-            ));
-        }
-        let interval = provider
-            .forward_range
-            .and_then(|native| native.page_interval)
-            .map_or(0, |get| unsafe { get(self.owner.handle) });
-        self.validated_page_inner(page, interval, control, *snapshot, work)
-            .map(Some)
+impl storage::VectorCursor for Cursor<'_> {
+    type Owner = storage::TrackResources;
+    fn resources(&self) -> ProviderResources {
+        self.owner.resources()
     }
-
-    fn validated_page(
+    fn next(
         &mut self,
-        page: types::Page,
-        rollup_interval_s: u32,
+        until_ms: i64,
         control: &Control,
-        snapshot: ProviderResources,
-    ) -> Result<SamplePage<'_>, StorageError> {
-        self.validated_page_inner(page, rollup_interval_s, control, snapshot, None)
+    ) -> Result<storage::CursorNext<'_>, StorageError> {
+        self.next_impl(until_ms, control, false, None)
     }
-
-    fn validated_page_inner(
+    fn next_with(
         &mut self,
-        page: types::Page,
-        rollup_interval_s: u32,
+        until_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<storage::CursorNext<'_>, StorageError> {
+        let mut charge = |amount| row.work(amount);
+        self.next_impl(until_ms, row.control, false, Some(&mut charge))
+    }
+    fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
+        self.release_impl(from_ms, control)
+    }
+    fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
+        self.window_impl(first_ms, control)
+    }
+    fn window_next(
+        &mut self,
+        until_ms: i64,
         control: &Control,
-        snapshot: ProviderResources,
-        mut work: Option<&mut dyn FnMut(u64)>,
-    ) -> Result<SamplePage<'_>, StorageError> {
-        let provider = self.owner.provider;
-        let raw = unsafe { checked::slice(page.samples.data, page.samples.len) }?;
-        if raw.is_empty() || raw.len() > self.maximum {
-            return Err(StorageError::Invalid("invalid cursor page size"));
-        }
-        provider.account.page(raw.len());
-        self.borrowed.resize(std::mem::size_of_val(raw) as u64);
-        let mut footprint = Footprint::new(provider.account);
-        footprint.add(page.samples.data, page.samples.len)?;
-        for sample in raw {
-            if let Some(work) = work.as_deref_mut() {
-                work(1);
-            } else {
-                provider.account.work(1);
-            }
-            if sample.value.reserved != 0 {
-                return Err(Invalid("nonzero reserved value field").into());
-            }
-            // All float bit patterns are valid and their inline storage is already charged.
-            if sample.value.kind != types::VALUE_FLOAT {
-                unsafe { histogram_value(sample.value, Some(&mut footprint)) }?;
-            }
-        }
-        self.borrowed.resize(footprint.bytes()?);
-        raw.len()
-            .checked_mul(size_of::<SampleRef<'_>>())
-            .filter(|bytes| *bytes <= isize::MAX as usize)
-            .ok_or(Invalid("adapter descriptor size overflow"))?;
-        if work.is_none() {
-            control.check()?;
-        }
-        self.samples = ValidatedPage {
-            data: raw.as_ptr(),
-            length: raw.len(),
-            rollup_interval_s,
-            borrow: std::marker::PhantomData,
-        };
-        Ok(SamplePage {
-            samples: self.page_samples(),
-            resources: snapshot,
-        })
+    ) -> Result<storage::CursorNext<'_>, StorageError> {
+        self.next_impl(until_ms, control, true, None)
+    }
+    fn window_next_with(
+        &mut self,
+        until_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<storage::CursorNext<'_>, StorageError> {
+        let mut charge = |amount| row.work(amount);
+        self.next_impl(until_ms, row.control, true, Some(&mut charge))
     }
 }
 

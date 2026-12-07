@@ -2243,7 +2243,6 @@
                 "acquiredPages": 2,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 2820,
-                "forwardSelectors": 0,
                 "cursorsOpened": 2,
                 "readersOpened": 2
               },
@@ -2271,7 +2270,6 @@
               },
               "bodySha256": "3b56acb09c6cb139ee204c52cd0c5df45ea224266562db1d962653ecf3028a27",
               "samplesFetched": 1200,
-              "sampleBatches": 4,
               "providerCalls": 52
             },
             {
@@ -2291,7 +2289,6 @@
                 "acquiredPages": 2,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 2820,
-                "forwardSelectors": 0,
                 "cursorsOpened": 2,
                 "readersOpened": 2
               },
@@ -2319,7 +2316,6 @@
               },
               "bodySha256": "cd88e2d91cf25419274aa8c2d1d1a3d165dfce44304dd9e43d1aa0e56923fc18",
               "samplesFetched": 1200,
-              "sampleBatches": 4,
               "providerCalls": 52
             },
             {
@@ -2339,7 +2335,6 @@
                 "acquiredPages": 2,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 2820,
-                "forwardSelectors": 0,
                 "cursorsOpened": 2,
                 "readersOpened": 2
               },
@@ -2367,7 +2362,6 @@
               },
               "bodySha256": "6044dab46ada038e0e2efd08f9d3e352e91b7457ff7bbf59f931f6d2a6c30f83",
               "samplesFetched": 1200,
-              "sampleBatches": 4,
               "providerCalls": 52
             }
           ],
@@ -2389,7 +2383,6 @@
                 "acquiredPages": 1,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 1410,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -2417,7 +2410,6 @@
               },
               "bodySha256": "01f13296f6ff19a105ae811bf63ae67f205d663501d30d9eaa515a7451644a5c",
               "samplesFetched": 600,
-              "sampleBatches": 2,
               "providerCalls": 48
             },
             {
@@ -2437,7 +2429,6 @@
                 "acquiredPages": 1,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 1410,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -2465,7 +2456,6 @@
               },
               "bodySha256": "4d91230c564e33d40143a087fe4b8ffd50d5f46e48fc0782716a3d0498e1644e",
               "samplesFetched": 600,
-              "sampleBatches": 2,
               "providerCalls": 48
             },
             {
@@ -2485,7 +2475,6 @@
                 "acquiredPages": 1,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 1410,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -2513,7 +2502,6 @@
               },
               "bodySha256": "bfa5602800eb81592583474ae44a0e3b92b51f327d4aa421f9e2949b51d0c4ff",
               "samplesFetched": 600,
-              "sampleBatches": 2,
               "providerCalls": 48
             }
           ]
@@ -2799,7 +2787,6 @@
                 "acquiredPages": 8,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 1908,
-                "forwardSelectors": 0,
                 "cursorsOpened": 2,
                 "readersOpened": 2
               },
@@ -2827,7 +2814,6 @@
               },
               "bodySha256": "87f9bac2f4383c32551eaae0cfd78d130d9e69ae4e01db063a24682de5282d30",
               "samplesFetched": 8294,
-              "sampleBatches": 10,
               "providerCalls": 58
             },
             {
@@ -2847,7 +2833,6 @@
                 "acquiredPages": 8,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 1908,
-                "forwardSelectors": 0,
                 "cursorsOpened": 2,
                 "readersOpened": 2
               },
@@ -2875,7 +2860,6 @@
               },
               "bodySha256": "51dffea9868b0b4706ef7457c8cd03daa49f75681f95169257c20cd89d251e99",
               "samplesFetched": 8294,
-              "sampleBatches": 10,
               "providerCalls": 58
             },
             {
@@ -2895,7 +2879,6 @@
                 "acquiredPages": 8,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 1908,
-                "forwardSelectors": 0,
                 "cursorsOpened": 2,
                 "readersOpened": 2
               },
@@ -2923,7 +2906,6 @@
               },
               "bodySha256": "2b4504fea118a52656ea822288fd6b439a32de4ff0c31f0dc0e698c25584a168",
               "samplesFetched": 8294,
-              "sampleBatches": 10,
               "providerCalls": 58
             }
           ],
@@ -2945,7 +2927,6 @@
                 "acquiredPages": 4,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 954,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -2973,7 +2954,6 @@
               },
               "bodySha256": "e38058b34fc98b7aab578cefb8936649471c5274c13478d6f46a1c110c4f83c5",
               "samplesFetched": 4147,
-              "sampleBatches": 5,
               "providerCalls": 51
             },
             {
@@ -2993,7 +2973,6 @@
                 "acquiredPages": 4,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 954,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -3021,7 +3000,6 @@
               },
               "bodySha256": "47170737f577d6948a617a8c432674970595bcf7fac106f92f7055864dca1f5f",
               "samplesFetched": 4147,
-              "sampleBatches": 5,
               "providerCalls": 51
             },
             {
@@ -3041,7 +3019,6 @@
                 "acquiredPages": 4,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 954,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -3069,7 +3046,6 @@
               },
               "bodySha256": "efc4d18f58c8ba3e5213e8d481c1f0ffef99460be7a71776e311accfbbe7afff",
               "samplesFetched": 4147,
-              "sampleBatches": 5,
               "providerCalls": 51
             }
           ]
@@ -3355,7 +3331,6 @@
                 "acquiredPages": 14,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 18330,
-                "forwardSelectors": 0,
                 "cursorsOpened": 14,
                 "readersOpened": 14
               },
@@ -3383,7 +3358,6 @@
               },
               "bodySha256": "fb131c10df058b3845b56a4fba3420d9e7a8ac6da2cdd90dc6cf8b580722a6be",
               "samplesFetched": 7800,
-              "sampleBatches": 26,
               "providerCalls": 96
             },
             {
@@ -3403,7 +3377,6 @@
                 "acquiredPages": 14,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 18330,
-                "forwardSelectors": 0,
                 "cursorsOpened": 14,
                 "readersOpened": 14
               },
@@ -3431,7 +3404,6 @@
               },
               "bodySha256": "4786b2988a855491fef7b71c025af79aecf7165d92795beaf288c8a9bd1fc29e",
               "samplesFetched": 7800,
-              "sampleBatches": 26,
               "providerCalls": 96
             },
             {
@@ -3451,7 +3423,6 @@
                 "acquiredPages": 14,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 18330,
-                "forwardSelectors": 0,
                 "cursorsOpened": 14,
                 "readersOpened": 14
               },
@@ -3479,7 +3450,6 @@
               },
               "bodySha256": "0e66032bf4cba17f442b774e9586ae9c111c64f5af422187522b8e642da2e810",
               "samplesFetched": 7800,
-              "sampleBatches": 26,
               "providerCalls": 96
             }
           ],
@@ -3501,7 +3471,6 @@
                 "acquiredPages": 1,
                 "pinnedReplayPoints": 1800,
                 "codecPrefixPoints": 4230,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -3529,7 +3498,6 @@
               },
               "bodySha256": "be5381614f02b9958a784fd00c77a08690201983baa9f887e10c77acd0cc539a",
               "samplesFetched": 1800,
-              "sampleBatches": 6,
               "providerCalls": 52
             },
             {
@@ -3549,7 +3517,6 @@
                 "acquiredPages": 1,
                 "pinnedReplayPoints": 1800,
                 "codecPrefixPoints": 4230,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -3577,7 +3544,6 @@
               },
               "bodySha256": "57b27606a77976ee4aaa987b13a5a916364c4d0e6f3e037d04b862838e210d7b",
               "samplesFetched": 1800,
-              "sampleBatches": 6,
               "providerCalls": 52
             },
             {
@@ -3597,7 +3563,6 @@
                 "acquiredPages": 1,
                 "pinnedReplayPoints": 1800,
                 "codecPrefixPoints": 4230,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -3625,7 +3590,6 @@
               },
               "bodySha256": "a088b4c14ecc0f6afaa802ee106927e528e967d76ecf43b61cf621792b7fc616",
               "samplesFetched": 1800,
-              "sampleBatches": 6,
               "providerCalls": 52
             }
           ]
@@ -3911,7 +3875,6 @@
                 "acquiredPages": 58,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 14310,
-                "forwardSelectors": 0,
                 "cursorsOpened": 16,
                 "readersOpened": 16
               },
@@ -3939,7 +3902,6 @@
               },
               "bodySha256": "ecf591dd4c6829972c2b2d9b14206883d8449f94e977322ef8ab2886dd3eaa33",
               "samplesFetched": 59152,
-              "sampleBatches": 72,
               "providerCalls": 146
             },
             {
@@ -3959,7 +3921,6 @@
                 "acquiredPages": 58,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 14310,
-                "forwardSelectors": 0,
                 "cursorsOpened": 16,
                 "readersOpened": 16
               },
@@ -3987,7 +3948,6 @@
               },
               "bodySha256": "ec27eaf0cdb9b7026ea0f516788a902f7cfb07a713f95bc0529e5099b536b6a0",
               "samplesFetched": 59152,
-              "sampleBatches": 72,
               "providerCalls": 146
             },
             {
@@ -4007,7 +3967,6 @@
                 "acquiredPages": 58,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 14310,
-                "forwardSelectors": 0,
                 "cursorsOpened": 16,
                 "readersOpened": 16
               },
@@ -4035,7 +3994,6 @@
               },
               "bodySha256": "a832e5d9a2d4742040fc88e0ef92f399f596ca8bad2bff90111379150f6c00b0",
               "samplesFetched": 59152,
-              "sampleBatches": 72,
               "providerCalls": 146
             }
           ],
@@ -4057,7 +4015,6 @@
                 "acquiredPages": 4,
                 "pinnedReplayPoints": 25200,
                 "codecPrefixPoints": 13356,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -4085,7 +4042,6 @@
               },
               "bodySha256": "a96fdb2e2c8a993be859ba438a5cda9b68b255677dfc116fc60becef5fdf6eb2",
               "samplesFetched": 25200,
-              "sampleBatches": 28,
               "providerCalls": 74
             },
             {
@@ -4105,7 +4061,6 @@
                 "acquiredPages": 4,
                 "pinnedReplayPoints": 25200,
                 "codecPrefixPoints": 13356,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -4133,7 +4088,6 @@
               },
               "bodySha256": "497e48479b82e7c3c28a8f47b0bfd09747284a9a52baa9716cd159f7fbd35e6c",
               "samplesFetched": 25200,
-              "sampleBatches": 28,
               "providerCalls": 74
             },
             {
@@ -4153,7 +4107,6 @@
                 "acquiredPages": 4,
                 "pinnedReplayPoints": 25200,
                 "codecPrefixPoints": 13356,
-                "forwardSelectors": 0,
                 "cursorsOpened": 1,
                 "readersOpened": 1
               },
@@ -4181,7 +4134,6 @@
               },
               "bodySha256": "77b6f932c2a2f34f24a572c0b7508985e85661c10cc03cddc7d00143ff9e05a0",
               "samplesFetched": 25200,
-              "sampleBatches": 28,
               "providerCalls": 74
             }
           ]
@@ -4257,7 +4209,6 @@
                 "acquiredPages": 50,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 38036,
-                "forwardSelectors": 0,
                 "cursorsOpened": 40,
                 "readersOpened": 40
               },
@@ -4285,7 +4236,6 @@
               },
               "bodySha256": "82e7639697e4c1860b4db48c0b1801e5cd6946850e7bdae39a45d99b595284bb",
               "samplesFetched": 22726,
-              "sampleBatches": 90,
               "providerCalls": 214
             },
             {
@@ -4305,7 +4255,6 @@
                 "acquiredPages": 50,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 38036,
-                "forwardSelectors": 0,
                 "cursorsOpened": 40,
                 "readersOpened": 40
               },
@@ -4333,7 +4282,6 @@
               },
               "bodySha256": "2ba1afb38590b56af3a054f9091936cd2ad20bf5bd217cb670fd7ac8133cc3e4",
               "samplesFetched": 22726,
-              "sampleBatches": 90,
               "providerCalls": 214
             },
             {
@@ -4353,7 +4301,6 @@
                 "acquiredPages": 50,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 38036,
-                "forwardSelectors": 0,
                 "cursorsOpened": 40,
                 "readersOpened": 40
               },
@@ -4381,7 +4328,6 @@
               },
               "bodySha256": "a3026a33ddf03f131ee2a643332a48f33128d98a9587bf73095e88bafd49f017",
               "samplesFetched": 22726,
-              "sampleBatches": 90,
               "providerCalls": 214
             }
           ],
@@ -4403,7 +4349,6 @@
                 "acquiredPages": 25,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 19018,
-                "forwardSelectors": 0,
                 "cursorsOpened": 20,
                 "readersOpened": 20
               },
@@ -4431,7 +4376,6 @@
               },
               "bodySha256": "dfd1db85b3682bb40a9a8138654b6989f470e05dc56ff6e43b548d56f2f85e1a",
               "samplesFetched": 11363,
-              "sampleBatches": 45,
               "providerCalls": 129
             },
             {
@@ -4451,7 +4395,6 @@
                 "acquiredPages": 25,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 19018,
-                "forwardSelectors": 0,
                 "cursorsOpened": 20,
                 "readersOpened": 20
               },
@@ -4479,7 +4422,6 @@
               },
               "bodySha256": "bba15b23d3cf38fa38281b44faca3a23941f138d52f00655b49f5fda159ed8fe",
               "samplesFetched": 11363,
-              "sampleBatches": 45,
               "providerCalls": 129
             },
             {
@@ -4499,7 +4441,6 @@
                 "acquiredPages": 25,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 19018,
-                "forwardSelectors": 0,
                 "cursorsOpened": 20,
                 "readersOpened": 20
               },
@@ -4527,7 +4468,6 @@
               },
               "bodySha256": "ae2a80bece047b72f7c8df66d847ed7b9ad22b3a0f18827a17b1881ae4033038",
               "samplesFetched": 11363,
-              "sampleBatches": 45,
               "providerCalls": 129
             }
           ]
@@ -4603,7 +4543,6 @@
                 "acquiredPages": 180,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 40276,
-                "forwardSelectors": 0,
                 "cursorsOpened": 40,
                 "readersOpened": 40
               },
@@ -4631,7 +4570,6 @@
               },
               "bodySha256": "d6c9ce6d9b259c1f27e2101d0ee9d17bcc4d44dc97a2873ff80a8a889fcee1d3",
               "samplesFetched": 164822,
-              "sampleBatches": 220,
               "providerCalls": 344
             },
             {
@@ -4651,7 +4589,6 @@
                 "acquiredPages": 180,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 40276,
-                "forwardSelectors": 0,
                 "cursorsOpened": 40,
                 "readersOpened": 40
               },
@@ -4679,7 +4616,6 @@
               },
               "bodySha256": "d7c1f70b49c418ef454200cbf272d751baf8a1d2dae76df55fc38b61e9d0da55",
               "samplesFetched": 164822,
-              "sampleBatches": 220,
               "providerCalls": 344
             },
             {
@@ -4699,7 +4635,6 @@
                 "acquiredPages": 180,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 40276,
-                "forwardSelectors": 0,
                 "cursorsOpened": 40,
                 "readersOpened": 40
               },
@@ -4727,7 +4662,6 @@
               },
               "bodySha256": "053618b95fe485d4aca29a9d58572e6b8fe49001c7d9125bc1e1edd5deb65418",
               "samplesFetched": 164822,
-              "sampleBatches": 220,
               "providerCalls": 344
             }
           ],
@@ -4749,7 +4683,6 @@
                 "acquiredPages": 90,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 20138,
-                "forwardSelectors": 0,
                 "cursorsOpened": 20,
                 "readersOpened": 20
               },
@@ -4777,7 +4710,6 @@
               },
               "bodySha256": "28605217582696badf78a5ef404f4f15b5f85dc4e61eb4b69a6758d85d72a8f6",
               "samplesFetched": 82411,
-              "sampleBatches": 110,
               "providerCalls": 194
             },
             {
@@ -4797,7 +4729,6 @@
                 "acquiredPages": 90,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 20138,
-                "forwardSelectors": 0,
                 "cursorsOpened": 20,
                 "readersOpened": 20
               },
@@ -4825,7 +4756,6 @@
               },
               "bodySha256": "5724ffb779eb581a69dd3c2415adbb55ec038ea8d93aafd6dda134b62f6b8a70",
               "samplesFetched": 82411,
-              "sampleBatches": 110,
               "providerCalls": 194
             },
             {
@@ -4845,7 +4775,6 @@
                 "acquiredPages": 90,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 20138,
-                "forwardSelectors": 0,
                 "cursorsOpened": 20,
                 "readersOpened": 20
               },
@@ -4873,7 +4802,6 @@
               },
               "bodySha256": "47ac684b63e692e4c346a9dce65c43bf652080b6ee48319082786242f35e6ca1",
               "samplesFetched": 82411,
-              "sampleBatches": 110,
               "providerCalls": 194
             }
           ]
@@ -4949,7 +4877,6 @@
                 "acquiredPages": 358,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 260630,
-                "forwardSelectors": 0,
                 "cursorsOpened": 296,
                 "readersOpened": 296
               },
@@ -4977,7 +4904,6 @@
               },
               "bodySha256": "ed7b2f0080f90a4d3263afac0a7cf161d21d417845693b7a06be3ec851b9a9ba",
               "samplesFetched": 156520,
-              "sampleBatches": 614,
               "providerCalls": 1210
             },
             {
@@ -4997,7 +4923,6 @@
                 "acquiredPages": 358,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 260630,
-                "forwardSelectors": 0,
                 "cursorsOpened": 296,
                 "readersOpened": 296
               },
@@ -5025,7 +4950,6 @@
               },
               "bodySha256": "122c905a6c9151bb647d128785d2b30d48122956c850fc37d6ca90c2de3ac971",
               "samplesFetched": 156520,
-              "sampleBatches": 614,
               "providerCalls": 1210
             },
             {
@@ -5045,7 +4969,6 @@
                 "acquiredPages": 358,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 260630,
-                "forwardSelectors": 0,
                 "cursorsOpened": 296,
                 "readersOpened": 296
               },
@@ -5073,7 +4996,6 @@
               },
               "bodySha256": "055d4a16a1513dd56ab6f7fc8b23f63a9199004bc26401a75aa1189ef09100c7",
               "samplesFetched": 156520,
-              "sampleBatches": 614,
               "providerCalls": 1210
             }
           ],
@@ -5095,7 +5017,6 @@
                 "acquiredPages": 25,
                 "pinnedReplayPoints": 38400,
                 "codecPrefixPoints": 60403,
-                "forwardSelectors": 0,
                 "cursorsOpened": 20,
                 "readersOpened": 20
               },
@@ -5123,7 +5044,6 @@
               },
               "bodySha256": "8cff8a6212b160a20cde8f0bd70c06d62e4d18aa27565511c7036373a3c02c86",
               "samplesFetched": 38400,
-              "sampleBatches": 128,
               "providerCalls": 212
             },
             {
@@ -5143,7 +5063,6 @@
                 "acquiredPages": 25,
                 "pinnedReplayPoints": 38400,
                 "codecPrefixPoints": 60403,
-                "forwardSelectors": 0,
                 "cursorsOpened": 20,
                 "readersOpened": 20
               },
@@ -5171,7 +5090,6 @@
               },
               "bodySha256": "5f103213623ae1b2edd86a18876cb6646d5121dcf595c8220054ba726dfacb12",
               "samplesFetched": 38400,
-              "sampleBatches": 128,
               "providerCalls": 212
             },
             {
@@ -5191,7 +5109,6 @@
                 "acquiredPages": 25,
                 "pinnedReplayPoints": 38400,
                 "codecPrefixPoints": 60403,
-                "forwardSelectors": 0,
                 "cursorsOpened": 20,
                 "readersOpened": 20
               },
@@ -5219,7 +5136,6 @@
               },
               "bodySha256": "3ad5f17579bc9c7662ceef230a36c4803f662dea03a35b2cd4ed8c58c8538e73",
               "samplesFetched": 38400,
-              "sampleBatches": 128,
               "providerCalls": 212
             }
           ]
@@ -5295,7 +5211,6 @@
                 "acquiredPages": 1294,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 302826,
-                "forwardSelectors": 0,
                 "cursorsOpened": 318,
                 "readersOpened": 318
               },
@@ -5323,7 +5238,6 @@
               },
               "bodySha256": "3cccf55e4d9c94f2e5e8d2bc03deb6f99e863a1f7b8d7600807a6e15da991436",
               "samplesFetched": 1164950,
-              "sampleBatches": 1572,
               "providerCalls": 2212
             },
             {
@@ -5343,7 +5257,6 @@
                 "acquiredPages": 1294,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 302826,
-                "forwardSelectors": 0,
                 "cursorsOpened": 318,
                 "readersOpened": 318
               },
@@ -5371,7 +5284,6 @@
               },
               "bodySha256": "41bb702d399fccd595d9eda7654226702a1169eb6b2dd483ac5e83faea347cf9",
               "samplesFetched": 1164950,
-              "sampleBatches": 1572,
               "providerCalls": 2212
             },
             {
@@ -5391,7 +5303,6 @@
                 "acquiredPages": 1294,
                 "pinnedReplayPoints": 0,
                 "codecPrefixPoints": 302826,
-                "forwardSelectors": 0,
                 "cursorsOpened": 318,
                 "readersOpened": 318
               },
@@ -5419,7 +5330,6 @@
               },
               "bodySha256": "b99973d054dae6801fd29e9b10da613c297ab042a3da95efb15c0472cc4c1ae1",
               "samplesFetched": 1164950,
-              "sampleBatches": 1572,
               "providerCalls": 2212
             }
           ],
@@ -5441,7 +5351,6 @@
                 "acquiredPages": 90,
                 "pinnedReplayPoints": 500400,
                 "codecPrefixPoints": 282688,
-                "forwardSelectors": 0,
                 "cursorsOpened": 20,
                 "readersOpened": 20
               },
@@ -5469,7 +5378,6 @@
               },
               "bodySha256": "597d72de9bda6e022234f1cb181b7aa64db42d8523e7fbacb13d691908ff464f",
               "samplesFetched": 500400,
-              "sampleBatches": 556,
               "providerCalls": 640
             },
             {
@@ -5489,7 +5397,6 @@
                 "acquiredPages": 90,
                 "pinnedReplayPoints": 500400,
                 "codecPrefixPoints": 282688,
-                "forwardSelectors": 0,
                 "cursorsOpened": 20,
                 "readersOpened": 20
               },
@@ -5517,7 +5424,6 @@
               },
               "bodySha256": "ec829b729a560eb9b2c7ccc50a4e0d1dcca640fbd7d2b26ec0b7f1dbc0f496dd",
               "samplesFetched": 500400,
-              "sampleBatches": 556,
               "providerCalls": 640
             },
             {
@@ -5537,7 +5443,6 @@
                 "acquiredPages": 90,
                 "pinnedReplayPoints": 500400,
                 "codecPrefixPoints": 282688,
-                "forwardSelectors": 0,
                 "cursorsOpened": 20,
                 "readersOpened": 20
               },
@@ -5565,7 +5470,6 @@
               },
               "bodySha256": "e82f17823c18ddcc0f6e3e8b1830da701cbd375b59bff354114f0031c63d51a5",
               "samplesFetched": 500400,
-              "sampleBatches": 556,
               "providerCalls": 640
             }
           ]
@@ -5603,10 +5507,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 615721,
             "counterPrefixPoints": 0,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 656,
             "readersOpened": 656
           },
@@ -5661,10 +5561,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 615721,
             "counterPrefixPoints": 0,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 656,
             "readersOpened": 656
           },
@@ -5719,10 +5615,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 615721,
             "counterPrefixPoints": 0,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 656,
             "readersOpened": 656
           },
@@ -5779,10 +5671,6 @@
             "pinnedReplayPoints": 500400,
             "codecPrefixPoints": 282688,
             "counterPrefixPoints": 0,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 20,
             "readersOpened": 20
           },
@@ -5837,10 +5725,6 @@
             "pinnedReplayPoints": 500400,
             "codecPrefixPoints": 282688,
             "counterPrefixPoints": 0,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 20,
             "readersOpened": 20
           },
@@ -5895,10 +5779,6 @@
             "pinnedReplayPoints": 500400,
             "codecPrefixPoints": 282688,
             "counterPrefixPoints": 0,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 20,
             "readersOpened": 20
           },
@@ -6063,7 +5943,6 @@
               "acquiredPages": 1,
               "pinnedReplayPoints": 3300,
               "codecPrefixPoints": 7755,
-              "forwardSelectors": 0,
               "cursorsOpened": 1,
               "readersOpened": 1
             },
@@ -6109,7 +5988,6 @@
               "acquiredPages": 1,
               "pinnedReplayPoints": 3300,
               "codecPrefixPoints": 7755,
-              "forwardSelectors": 0,
               "cursorsOpened": 1,
               "readersOpened": 1
             },
@@ -6155,7 +6033,6 @@
               "acquiredPages": 1,
               "pinnedReplayPoints": 3300,
               "codecPrefixPoints": 7755,
-              "forwardSelectors": 0,
               "cursorsOpened": 1,
               "readersOpened": 1
             },
@@ -6227,7 +6104,6 @@
               "acquiredPages": 25,
               "pinnedReplayPoints": 70800,
               "codecPrefixPoints": 111748,
-              "forwardSelectors": 0,
               "cursorsOpened": 20,
               "readersOpened": 20
             },
@@ -6273,7 +6149,6 @@
               "acquiredPages": 25,
               "pinnedReplayPoints": 70800,
               "codecPrefixPoints": 111748,
-              "forwardSelectors": 0,
               "cursorsOpened": 20,
               "readersOpened": 20
             },
@@ -6319,7 +6194,6 @@
               "acquiredPages": 25,
               "pinnedReplayPoints": 70800,
               "codecPrefixPoints": 111748,
-              "forwardSelectors": 0,
               "cursorsOpened": 20,
               "readersOpened": 20
             },
@@ -6372,7 +6246,6 @@
               "acquiredPages": 4,
               "pinnedReplayPoints": 46800,
               "codecPrefixPoints": 24804,
-              "forwardSelectors": 0,
               "cursorsOpened": 1,
               "readersOpened": 1
             },
@@ -6418,7 +6291,6 @@
               "acquiredPages": 4,
               "pinnedReplayPoints": 46800,
               "codecPrefixPoints": 24804,
-              "forwardSelectors": 0,
               "cursorsOpened": 1,
               "readersOpened": 1
             },
@@ -6464,7 +6336,6 @@
               "acquiredPages": 4,
               "pinnedReplayPoints": 46800,
               "codecPrefixPoints": 24804,
-              "forwardSelectors": 0,
               "cursorsOpened": 1,
               "readersOpened": 1
             },
@@ -6536,7 +6407,6 @@
               "acquiredPages": 90,
               "pinnedReplayPoints": 954000,
               "codecPrefixPoints": 535652,
-              "forwardSelectors": 0,
               "cursorsOpened": 20,
               "readersOpened": 20
             },
@@ -6582,7 +6452,6 @@
               "acquiredPages": 90,
               "pinnedReplayPoints": 954000,
               "codecPrefixPoints": 535652,
-              "forwardSelectors": 0,
               "cursorsOpened": 20,
               "readersOpened": 20
             },
@@ -6628,7 +6497,6 @@
               "acquiredPages": 90,
               "pinnedReplayPoints": 954000,
               "codecPrefixPoints": 535652,
-              "forwardSelectors": 0,
               "cursorsOpened": 20,
               "readersOpened": 20
             },

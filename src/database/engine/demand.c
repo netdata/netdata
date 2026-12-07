@@ -3,6 +3,24 @@
 #include "demand.h"
 #include "read-footprint.h"
 
+typedef struct {
+    PGDC decoder;
+    struct page_details *owner;
+    time_t first;
+    uint32_t file;
+    RRDENG_DEMAND_PAGE gap;
+    bool valid, gap_valid;
+} READER_SNAPSHOT;
+
+typedef struct {
+    PGDC decoder;
+    struct page_details *owner;
+    time_t first, last, floor;
+    uint32_t file;
+    RRDENG_DEMAND_PAGE gap;
+    bool active, end, gap_valid, last_gap;
+} READER_VIEW;
+
 struct rrdeng_reader {
     PDC *pdc;
     const RRDENG_READ_PROMISE *promise;
@@ -17,6 +35,10 @@ struct rrdeng_reader {
     time_t keep_from, scanned_to, front_floor;
     enum { READER_UNUSED, READER_DEMAND, READER_WINDOW } mode;
     bool window_end, owns_promise;
+    READER_SNAPSHOT from;
+    READER_VIEW replay;
+    RRDENG_DEMAND_PAGE pending_gap;
+    bool pending_gap_valid;
     RRDENG_READ_PROMISE own_promise[];
 };
 
@@ -1053,6 +1075,9 @@ static void retain_front(RRDENG_READER *reader, const RRDENG_READ_OPERATION *ope
     // Keep the existing cache reference and private collision payload. No lookup or duplication.
     pd->retained.next = NULL;
     pd->retained.first_position = reader->front_floor;
+    pd->retained.has_preceding_gap = reader->pending_gap_valid;
+    pd->retained.preceding_gap_first = reader->pending_gap.first;
+    reader->pending_gap_valid = false;
     pd->datafile.retained_file = 0;
     if(pd->status & PDC_PAGE_DATAFILE_ACQUIRED) {
         pd->datafile.retained_file = pd->datafile.ptr->fileno;
@@ -1082,9 +1107,13 @@ void rrdeng_reader_window_trim(RRDENG_READER *reader, time_t first) {
     while(reader->oldest && reader->oldest->last_time_s < reader->keep_from) {
         struct page_details *pd = reader->oldest;
         reader->oldest = pd->retained.next;
+        if(reader->from.owner == pd) reader->from.valid = false;
+        if(reader->replay.owner == pd) reader->replay = (READER_VIEW){0};
         pdc_release_page_details(pd);
     }
     if(!reader->oldest) reader->newest = NULL;
+    if(reader->pending_gap_valid && reader->pending_gap.last < reader->keep_from)
+        reader->pending_gap_valid = false;
     if(reader->mode == READER_WINDOW && reader->page.data && reader->page.last < reader->keep_from) {
         rrdeng_read_lease_release(&reader->borrowed);
         pdc_demand_release_page(reader->pdc);
@@ -1116,6 +1145,10 @@ RRDENG_DEMAND_STATUS rrdeng_reader_window_next(RRDENG_READER *reader, time_t kee
     reader->keep_from = MAX(reader->first, reader->keep_from);
     reader->front_floor = minimum;
     RRDENG_DEMAND_STATUS status = acquire_page(reader, minimum, operation, page, error);
+    if(status == RRDENG_DEMAND_GAP) {
+        reader->pending_gap = *page;
+        reader->pending_gap_valid = true;
+    }
     if(status == RRDENG_DEMAND_READY || status == RRDENG_DEMAND_GAP)
         reader->scanned_to = MIN(page->last, reader->last);
     else if(status == RRDENG_DEMAND_END) {
@@ -1130,10 +1163,7 @@ static bool read_point(RRDENG_READER *reader, const RRDENG_DEMAND_PAGE *page, PG
                         const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     *error = reader->error;
     if(error->code) return false;
-    if(!rrdeng_read_operation_poll(operation)) {
-        error->code = RRDENG_READ_CANCELLED;
-        goto failed;
-    }
+    // Demand acquisition and the root output row own cancellation cadence, not each decoded point.
     if(position >= page->entries || !rrdeng_read_promise_valid(reader->promise)) {
         error->code = RRDENG_READ_EXPIRED;
         goto failed;
@@ -1228,6 +1258,264 @@ bool rrdeng_reader_window_visit(RRDENG_READER *reader, time_t first, time_t last
     return true;
 }
 
+static PGD *retained_page_data(struct page_details *pd) {
+    return pd->private_page ? pd->private_page : (pd->page ? pgc_page_data(pd->page) : NULL);
+}
+
+static uint32_t retained_page_file(RRDENG_READER *reader, struct page_details *pd, struct page_details *front) {
+    return pd == front ? (pd->datafile.ptr ? pd->datafile.ptr->fileno : 0) : pd->datafile.retained_file;
+}
+
+static time_t retained_page_floor(RRDENG_READER *reader, struct page_details *pd, struct page_details *front) {
+    return pd == front ? reader->front_floor : pd->retained.first_position;
+}
+
+static struct page_details *retained_page_next(RRDENG_READER *reader, struct page_details *pd, struct page_details *front) {
+    if(!pd || pd == front) return NULL;
+    return pd->retained.next ? pd->retained.next : front;
+}
+
+static bool retained_page_geometry(RRDENG_READER *reader, struct page_details *pd, struct page_details *front,
+                                   RRDENG_DEMAND_PAGE *page, time_t *floor, uint32_t *file) {
+    PGD *data = retained_page_data(pd);
+    if(!data || !pd->update_every_s) return false;
+    *page = (RRDENG_DEMAND_PAGE){
+        .data = data,
+        .first = pd->first_time_s,
+        .last = pd->last_time_s,
+        .cadence = pd->update_every_s,
+        .entries = (uint32_t)((pd->last_time_s - pd->first_time_s) / pd->update_every_s + 1),
+    };
+    *floor = retained_page_floor(reader, pd, front);
+    *file = retained_page_file(reader, pd, front);
+    return true;
+}
+
+static struct page_details *retained_page_at(RRDENG_READER *reader, time_t first, struct page_details **front_out,
+                                             time_t *floor, uint32_t *file) {
+    struct page_details *front = reader->page.data ? reader->pdc->demand_page : NULL;
+    struct page_details *pd = reader->oldest ? reader->oldest : front;
+    while(pd) {
+        RRDENG_DEMAND_PAGE page;
+        if(retained_page_geometry(reader, pd, front, &page, floor, file) && page.last >= first) {
+            *front_out = front;
+            return pd;
+        }
+        pd = retained_page_next(reader, pd, front);
+    }
+    *front_out = front;
+    return NULL;
+}
+
+static RRDENG_DEMAND_PAGE retained_gap(RRDENG_READER *reader, struct page_details *pd, struct page_details *front,
+                                       bool *valid) {
+    if(pd && pd != front && pd->retained.has_preceding_gap) {
+        *valid = true;
+        return (RRDENG_DEMAND_PAGE){
+            .first = pd->retained.preceding_gap_first,
+            .last = pd->first_time_s - 1,
+            .cadence = pd->update_every_s,
+        };
+    }
+    if(reader->pending_gap_valid && (!pd || reader->pending_gap.first < pd->first_time_s)) {
+        *valid = true;
+        return reader->pending_gap;
+    }
+    *valid = false;
+    return (RRDENG_DEMAND_PAGE){0};
+}
+
+static bool initialize_from_snapshot(RRDENG_READER *reader, time_t first,
+                                     const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+    struct page_details *front;
+    time_t floor;
+    uint32_t file;
+    struct page_details *pd = retained_page_at(reader, first, &front, &floor, &file);
+    if(!pd) {
+        reader->from = (READER_SNAPSHOT){0};
+        return true;
+    }
+    RRDENG_DEMAND_PAGE page;
+    retained_page_geometry(reader, pd, front, &page, &floor, &file);
+    time_t lower = MAX(MAX(first, floor), page.first);
+    uint64_t offset = (uint64_t)(lower - page.first);
+    uint32_t position = (uint32_t)(offset / page.cadence + (offset % page.cadence != 0));
+    // Initial creation initializes the codec. Restoring an existing snapshot never calls pgdc_reset.
+    pgdc_reset(&reader->from.decoder, page.data, position);
+    reader->work.codec_prefix += reader->from.decoder.codec_prefix;
+    reader->work.counter_prefix += reader->from.decoder.counter_prefix;
+    reader->from.owner = pd;
+    reader->from.first = first;
+    reader->from.file = file;
+    reader->from.gap = retained_gap(reader, pd, front, &reader->from.gap_valid);
+    reader->from.valid = true;
+    (void)operation;
+    (void)error;
+    return true;
+}
+
+bool rrdeng_reader_window_begin(RRDENG_READER *reader, time_t first, time_t last,
+                                const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+    *error = reader->error;
+    if(error->code) return false;
+    if(!rrdeng_read_operation_poll(operation)) error->code = RRDENG_READ_CANCELLED;
+    else if(!rrdeng_read_promise_valid(reader->promise)) error->code = RRDENG_READ_EXPIRED;
+    else if(reader->mode != READER_WINDOW || first < reader->keep_from || last > reader->scanned_to || last < first)
+        error->code = RRDENG_READ_DESCRIPTOR;
+    if(error->code) {
+        reader->error = *error;
+        return false;
+    }
+    if(!reader->from.valid && !initialize_from_snapshot(reader, first, operation, error)) return false;
+    struct page_details *front;
+    time_t floor;
+    uint32_t file;
+    struct page_details *pd = retained_page_at(reader, first, &front, &floor, &file);
+    reader->replay = (READER_VIEW){
+        .owner = pd,
+        .first = first,
+        .last = last,
+        .floor = floor,
+        .file = file,
+        .active = true,
+    };
+    reader->replay.gap = retained_gap(reader, pd, front, &reader->replay.gap_valid);
+    reader->replay.end = pd == NULL && !reader->replay.gap_valid;
+    if(!pd) return true;
+    RRDENG_DEMAND_PAGE page;
+    retained_page_geometry(reader, pd, front, &page, &floor, &file);
+    time_t lower = MAX(MAX(first, floor), page.first);
+    uint64_t offset = (uint64_t)(lower - page.first);
+    uint32_t start = (uint32_t)(offset / page.cadence + (offset % page.cadence != 0));
+    if(reader->from.valid && reader->from.owner == pd) {
+        if(reader->from.decoder.pgd != page.data) {
+            error->code = RRDENG_READ_DESCRIPTOR;
+            reader->error = *error;
+            return false;
+        }
+        // Copy every live decoder field, including Gorilla and native counter state.
+        reader->replay.decoder = reader->from.decoder;
+        while(reader->replay.decoder.position < start) {
+            STORAGE_POINT suppressed = STORAGE_POINT_UNSET;
+            if(!read_point(reader, &page, &reader->replay.decoder, pd, file,
+                           reader->replay.decoder.position, &suppressed, operation, error))
+                return false;
+        }
+    } else {
+        // A real page transition is not a snapshot restore; read_point initializes this page once.
+        reader->replay.decoder = (PGDC){0};
+        reader->replay.decoder.position = start;
+    }
+    return true;
+}
+
+void rrdeng_reader_window_reset(RRDENG_READER *reader) {
+    reader->replay = (READER_VIEW){0};
+}
+
+bool rrdeng_reader_window_extend(RRDENG_READER *reader, time_t last, RRDENG_READ_ERROR *error) {
+    *error = reader->error;
+    if(error->code) return false;
+    if(!reader->replay.active || last < reader->replay.last || last > reader->scanned_to) {
+        error->code = RRDENG_READ_DESCRIPTOR;
+        reader->error = *error;
+        return false;
+    }
+    reader->replay.last = last;
+    reader->replay.end = !reader->replay.owner && !reader->replay.gap_valid;
+    return true;
+}
+
+RRDENG_DEMAND_STATUS rrdeng_reader_window_read(RRDENG_READER *reader, STORAGE_POINT *point,
+                                               const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+    *error = reader->error;
+    if(error->code) return RRDENG_DEMAND_ERROR;
+    READER_VIEW *view = &reader->replay;
+    if(!view->active) {
+        error->code = RRDENG_READ_DESCRIPTOR;
+        reader->error = *error;
+        return RRDENG_DEMAND_ERROR;
+    }
+    while(!view->end) {
+        if(view->gap_valid) {
+            time_t duration = view->gap.last - view->gap.first + 1;
+            if(view->gap.cadence && duration >= (time_t)view->gap.cadence) {
+                time_t marker = MAX(view->gap.first + duration % view->gap.cadence, view->first);
+                if(marker <= view->last) {
+                    *point = STORAGE_POINT_UNSET;
+                    point->start_time_s = marker - view->gap.cadence;
+                    point->end_time_s = marker;
+                    // The provider maps a missing interval to its ordinary stale marker.
+                    point->sum = NAN;
+                    view->gap_valid = false;
+                    reader->work.replay_points++;
+                    view->last_gap = true;
+                    return RRDENG_DEMAND_READY;
+                }
+            }
+            view->gap_valid = false;
+            continue;
+        }
+        struct page_details *front = reader->page.data ? reader->pdc->demand_page : NULL;
+        RRDENG_DEMAND_PAGE page;
+        time_t floor;
+        uint32_t file;
+        if(!retained_page_geometry(reader, view->owner, front, &page, &floor, &file)) {
+            view->end = true;
+            break;
+        }
+        if(view->decoder.position >= page.entries) {
+            view->owner = retained_page_next(reader, view->owner, front);
+            view->decoder = (PGDC){0};
+            view->gap = retained_gap(reader, view->owner, front, &view->gap_valid);
+            if(!view->owner && !view->gap_valid) {
+                view->end = true;
+                break;
+            }
+            continue;
+        }
+        time_t timestamp = page.first + (time_t)view->decoder.position * page.cadence;
+        if(timestamp > view->last) {
+            view->end = true;
+            break;
+        }
+        if(!read_point(reader, &page, &view->decoder, view->owner, file,
+                       view->decoder.position, point, operation, error))
+            return RRDENG_DEMAND_ERROR;
+        reader->work.replay_points++;
+        view->last_gap = false;
+        return RRDENG_DEMAND_READY;
+    }
+    *error = reader->error;
+    return error->code ? RRDENG_DEMAND_ERROR : RRDENG_DEMAND_END;
+}
+
+bool rrdeng_reader_window_release(RRDENG_READER *reader, time_t first,
+                                  const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+    *error = reader->error;
+    if(error->code) return false;
+    if(first < reader->keep_from || first > reader->scanned_to) {
+        error->code = RRDENG_READ_DESCRIPTOR;
+        reader->error = *error;
+        return false;
+    }
+    if(first == reader->keep_from) return true;
+    // Fold/decode the discarded prefix privately, then retain the exact next-unread state.
+    if(!rrdeng_reader_window_begin(reader, first, first, operation, error)) return false;
+    reader->from = (READER_SNAPSHOT){
+        .decoder = reader->replay.decoder,
+        .owner = reader->replay.owner,
+        .first = first,
+        .file = reader->replay.file,
+        .gap = reader->replay.gap,
+        .valid = reader->replay.owner != NULL,
+        .gap_valid = reader->replay.gap_valid,
+    };
+    reader->replay = (READER_VIEW){0};
+    rrdeng_reader_window_trim(reader, first);
+    return true;
+}
+
 bool rrdeng_reader_counter_before(RRDENG_READER *reader, uint32_t position, double *counter,
                                  const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     *error = reader->error;
@@ -1262,6 +1550,58 @@ bool rrdeng_reader_counter_before(RRDENG_READER *reader, uint32_t position, doub
 failed:
     reader->error = *error;
     return false;
+}
+
+PGD *rrdeng_reader_window_page(RRDENG_READER *reader) {
+    return reader->replay.owner ? retained_page_data(reader->replay.owner) : NULL;
+}
+
+uint32_t rrdeng_reader_window_position(RRDENG_READER *reader) {
+    return reader->replay.decoder.position ? reader->replay.decoder.position - 1 : 0;
+}
+
+bool rrdeng_reader_window_last_gap(RRDENG_READER *reader) {
+    return reader->replay.last_gap;
+}
+
+bool rrdeng_reader_window_counter_before(RRDENG_READER *reader, uint32_t position, double *counter,
+                                         const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+    *error = reader->error;
+    if(error->code) return false;
+    if(!reader->replay.active || !reader->replay.owner) {
+        error->code = RRDENG_READ_DESCRIPTOR;
+        reader->error = *error;
+        return false;
+    }
+    struct page_details *front = reader->page.data ? reader->pdc->demand_page : NULL;
+    RRDENG_DEMAND_PAGE page;
+    time_t floor;
+    uint32_t file;
+    if(!retained_page_geometry(reader, reader->replay.owner, front, &page, &floor, &file) ||
+       position > page.entries || !rrdeng_page_type_is_counter(pgd_type(page.data))) {
+        error->code = RRDENG_READ_PAYLOAD;
+        error->slot = position;
+        reader->error = *error;
+        return false;
+    }
+    double value = pgd_counter_anchor(page.data);
+    if(position) {
+        PGDC prefix = reader->from.valid && reader->from.owner == reader->replay.owner ?
+            reader->from.decoder : (PGDC){0};
+        STORAGE_POINT point = STORAGE_POINT_UNSET;
+        if(!read_point(reader, &page, &prefix, reader->replay.owner, file, position - 1,
+                       &point, operation, error))
+            return false;
+        value = prefix.counter_value;
+    }
+    if(!isfinite(value)) {
+        error->code = RRDENG_READ_PAYLOAD;
+        error->slot = position;
+        reader->error = *error;
+        return false;
+    }
+    *counter = value;
+    return true;
 }
 
 RRDENG_READER_WORK rrdeng_reader_work(const RRDENG_READER *reader) {

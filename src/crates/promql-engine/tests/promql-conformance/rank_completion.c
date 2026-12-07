@@ -13,9 +13,9 @@ int main(void) {
     const uint64_t pages[] = {1, 17, 1024};
     for (unsigned i = 0; i < 3; i++) {
         uint64_t first_samples, second_samples;
-        uint64_t first = temporary_window(engine, 2048, pages[i], &first_samples);
+        uint64_t first = temporary_window(engine, 2048, pages[i], &first_samples, 0);
         balanced(engine, &idle);
-        uint64_t second = temporary_window(engine, 4096, pages[i], &second_samples);
+        uint64_t second = temporary_window(engine, 4096, pages[i], &second_samples, 0);
         balanced(engine, &idle);
         assert(first == second && first_samples == second_samples);
     }

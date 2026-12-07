@@ -71,7 +71,6 @@ pub(crate) fn query(value: &accounting::QueryObservations) -> types::QueryObserv
         cancellation_references: references(value.cancellation_references),
         temporary_storage: temporary(value.temporary_storage),
         provider_calls: value.provider_calls,
-        pages: value.pages,
         samples_fetched: value.samples_fetched,
         work: value.work,
         output_samples: value.output_samples,

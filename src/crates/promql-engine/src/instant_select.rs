@@ -1299,6 +1299,7 @@ mod tests {
         impl Series for Tracked {
             type Owner = crate::storage::TrackResources;
             type Cursor<'a> = crate::test_storage::GeneratedCursor<'a>;
+            type Vector<'a> = crate::storage::PageVector<Self::Cursor<'a>>;
             fn label_count(&self) -> usize {
                 0
             }
@@ -1316,6 +1317,14 @@ mod tests {
                 self.bounds.borrow_mut().push(bounds);
                 self.source.cursor(bounds, control)
             }
+    fn vector_cursor(
+        &self,
+        bounds: TimeBounds,
+        control: &Control,
+    ) -> Result<Self::Vector<'_>, StorageError> {
+        crate::storage::legacy_vector_cursor(self, bounds, control)
+    }
+
         }
         for page in [1, 17, 1024] {
             for (previous, current) in [

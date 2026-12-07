@@ -421,7 +421,7 @@ impl<'a> Reduction<'a> {
 }
 
 type RawReader<'r, 'q, Q> =
-    SeriesReader<CursorSource<<crate::query_catalog::SelectedSeries<'q, Q> as Series>::Cursor<'r>>>;
+    SeriesReader<CursorSource<<crate::query_catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>>;
 
 pub(super) struct SelectorState<'r, 'q, Q>
 where

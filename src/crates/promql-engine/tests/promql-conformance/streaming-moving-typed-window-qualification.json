@@ -1,6 +1,6 @@
 {
   "pinnedPrometheusCommit": "5241a27fe3c6983549fccc32f6e65917408c63cd",
-  "scope": "Moving counts retain each window’s opening cardinality and weighted source position. A live float or histogram counts once. The sample statistics use the representation of the histogram when it first entered the evaluation grid.",
+  "scope": "Moving counts retain each window\u2019s opening cardinality and weighted source position. A live float or histogram counts once. The sample statistics use the representation of the histogram when it first entered the evaluation grid.",
   "typedCountAndPresence": {
     "source": {
       "sourceCommit": "a0858fc5c695016f5ea89fafbe9968b1ecf717ad",
@@ -1303,7 +1303,6 @@
                   "acquiredPages": 5,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 30,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -1315,7 +1314,6 @@
                   "pinnedFinal": 0
                 },
                 "samplesFetched": 3600,
-                "sampleBatches": 5,
                 "providerCalls": 13,
                 "outputSamples": 120
               },
@@ -1336,7 +1334,6 @@
                   "acquiredPages": 5,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 30,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -1348,7 +1345,6 @@
                   "pinnedFinal": 0
                 },
                 "samplesFetched": 3600,
-                "sampleBatches": 5,
                 "providerCalls": 13,
                 "outputSamples": 120
               },
@@ -1369,7 +1365,6 @@
                   "acquiredPages": 5,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 30,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -1381,7 +1376,6 @@
                   "pinnedFinal": 0
                 },
                 "samplesFetched": 3600,
-                "sampleBatches": 5,
                 "providerCalls": 13,
                 "outputSamples": 120
               }
@@ -1454,7 +1448,6 @@
                   "acquiredPages": 5,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 30,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -1466,7 +1459,6 @@
                   "pinnedFinal": 0
                 },
                 "samplesFetched": 3600,
-                "sampleBatches": 5,
                 "providerCalls": 12,
                 "outputSamples": 120
               },
@@ -1487,7 +1479,6 @@
                   "acquiredPages": 5,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 30,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -1499,7 +1490,6 @@
                   "pinnedFinal": 0
                 },
                 "samplesFetched": 3600,
-                "sampleBatches": 5,
                 "providerCalls": 12,
                 "outputSamples": 120
               },
@@ -1520,7 +1510,6 @@
                   "acquiredPages": 5,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 30,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -1532,7 +1521,6 @@
                   "pinnedFinal": 0
                 },
                 "samplesFetched": 3600,
-                "sampleBatches": 5,
                 "providerCalls": 12,
                 "outputSamples": 120
               }
@@ -1861,7 +1849,6 @@
                   "acquiredPages": 5,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 30,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -1873,7 +1860,6 @@
                   "pinnedFinal": 0
                 },
                 "samplesFetched": 3600,
-                "sampleBatches": 5,
                 "providerCalls": 13,
                 "outputSamples": 120
               },
@@ -1894,7 +1880,6 @@
                   "acquiredPages": 5,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 30,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -1906,7 +1891,6 @@
                   "pinnedFinal": 0
                 },
                 "samplesFetched": 3600,
-                "sampleBatches": 5,
                 "providerCalls": 13,
                 "outputSamples": 120
               },
@@ -1927,7 +1911,6 @@
                   "acquiredPages": 5,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 30,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -1939,7 +1922,6 @@
                   "pinnedFinal": 0
                 },
                 "samplesFetched": 3600,
-                "sampleBatches": 5,
                 "providerCalls": 13,
                 "outputSamples": 120
               }
@@ -2012,7 +1994,6 @@
                   "acquiredPages": 5,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 30,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -2024,7 +2005,6 @@
                   "pinnedFinal": 0
                 },
                 "samplesFetched": 3600,
-                "sampleBatches": 5,
                 "providerCalls": 12,
                 "outputSamples": 120
               },
@@ -2045,7 +2025,6 @@
                   "acquiredPages": 5,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 30,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -2057,7 +2036,6 @@
                   "pinnedFinal": 0
                 },
                 "samplesFetched": 3600,
-                "sampleBatches": 5,
                 "providerCalls": 12,
                 "outputSamples": 120
               },
@@ -2078,7 +2056,6 @@
                   "acquiredPages": 5,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 30,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -2090,7 +2067,6 @@
                   "pinnedFinal": 0
                 },
                 "samplesFetched": 3600,
-                "sampleBatches": 5,
                 "providerCalls": 12,
                 "outputSamples": 120
               }

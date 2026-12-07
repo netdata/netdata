@@ -1407,10 +1407,6 @@
             29,
             29
           ],
-          "sampleBatches": [
-            22,
-            22
-          ],
           "decompressionsDuringRequest": [
             22,
             22
@@ -1500,10 +1496,6 @@
             29,
             29
           ],
-          "sampleBatches": [
-            22,
-            22
-          ],
           "decompressionsDuringRequest": [
             0,
             0
@@ -1591,10 +1583,6 @@
           "providerCalls": [
             29,
             29
-          ],
-          "sampleBatches": [
-            22,
-            22
           ],
           "decompressionsDuringRequest": [
             0,
@@ -1729,10 +1717,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 876,
             "counterPrefixPoints": 876,
-            "foldUpdates": 0,
-            "maxOpenWindows": 2,
-            "maxResetEvents": 0,
-            "forwardSelectors": 1,
             "cursorsOpened": 1,
             "readersOpened": 1
           },
@@ -1780,10 +1764,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 1944153,
             "counterPrefixPoints": 1944153,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 4032,
             "readersOpened": 4032
           },
@@ -1831,10 +1811,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 682072,
             "counterPrefixPoints": 0,
-            "foldUpdates": 0,
-            "maxOpenWindows": 0,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 1344,
             "readersOpened": 1344
           },
@@ -1884,10 +1860,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 876,
             "counterPrefixPoints": 876,
-            "foldUpdates": 0,
-            "maxOpenWindows": 2,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 1,
             "readersOpened": 1
           },
@@ -1935,10 +1907,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 876,
             "counterPrefixPoints": 876,
-            "foldUpdates": 0,
-            "maxOpenWindows": 2,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 1,
             "readersOpened": 1
           },
@@ -1986,10 +1954,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 1003,
             "counterPrefixPoints": 0,
-            "foldUpdates": 0,
-            "maxOpenWindows": 2,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 1,
             "readersOpened": 1
           },

@@ -5,6 +5,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <float.h>
+#include <stdbool.h>
 #ifdef __cplusplus
 extern "C" {
 static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024, "PromQL requires binary64 double");
@@ -22,7 +23,7 @@ _Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024,
  * Shape/version checks cannot establish pointer liveness or prevent caller memory corruption.
  * Ordinary Rust unwind panics return INTERNAL_ERROR; abort/OOM/invalid-pointer faults are not recovered.
  */
-#define NETDATA_PROMQL_ABI_VERSION UINT32_C(4)
+#define NETDATA_PROMQL_ABI_VERSION UINT32_C(5)
 #define NETDATA_PROMQL_OK UINT32_C(0)
 #define NETDATA_PROMQL_INVALID_ARGUMENT UINT32_C(1)
 #define NETDATA_PROMQL_PARSE_ERROR UINT32_C(2)
@@ -34,6 +35,7 @@ _Static_assert(sizeof(double) == 8 && DBL_MANT_DIG == 53 && DBL_MAX_EXP == 1024,
 #define NETDATA_PROMQL_INTERNAL_ERROR UINT32_C(8)
 #define NETDATA_PROMQL_UNSUPPORTED UINT32_C(9)
 #define NETDATA_PROMQL_END UINT32_C(10)
+#define NETDATA_PROMQL_BEFORE_NEXT UINT32_C(11)
 #define NETDATA_PROMQL_VALUE_FLOAT UINT32_C(1)
 #define NETDATA_PROMQL_VALUE_INTEGER_HISTOGRAM UINT32_C(2)
 #define NETDATA_PROMQL_VALUE_FLOAT_HISTOGRAM UINT32_C(3)
@@ -272,13 +274,18 @@ typedef struct netdata_promql_series_open_t {
 
 typedef struct netdata_promql_cursor_open_t {
     void * handle;
-    uint64_t max_page_samples;
 } netdata_promql_cursor_open_t;
 
-typedef struct netdata_promql_page_t {
-    netdata_promql_samples_t samples;
-    netdata_promql_resources_t resources;
-} netdata_promql_page_t;
+typedef struct netdata_promql_point_t {
+    netdata_promql_sample_t sample;
+    uint32_t rollup_interval_s;
+    uint32_t reserved;
+} netdata_promql_point_t;
+
+typedef struct netdata_promql_selector_span_t {
+    int64_t first_ms;
+    int64_t widest_ms;
+} netdata_promql_selector_span_t;
 
 typedef void (*netdata_promql_close_t)(void *, void *, const netdata_promql_accounting_context_t *);
 
@@ -292,9 +299,15 @@ typedef uint32_t (*netdata_promql_selection_next_callback_t)(void *, void *, con
 
 typedef uint32_t (*netdata_promql_cursor_open_callback_t)(void *, void *, netdata_promql_bounds_t, const netdata_promql_callback_control_t *, netdata_promql_cursor_open_t *, netdata_promql_bytes_t *);
 
-typedef uint32_t (*netdata_promql_seek_callback_t)(void *, void *, int64_t, const netdata_promql_callback_control_t *, netdata_promql_bytes_t *);
+typedef uint32_t (*netdata_promql_next_callback_t)(void *, void *, int64_t, const netdata_promql_callback_control_t *, netdata_promql_point_t *, netdata_promql_bytes_t *);
 
-typedef uint32_t (*netdata_promql_next_callback_t)(void *, void *, const netdata_promql_callback_control_t *, netdata_promql_page_t *, netdata_promql_resources_t *, netdata_promql_bytes_t *);
+typedef uint32_t (*netdata_promql_release_callback_t)(void *, void *, int64_t, const netdata_promql_callback_control_t *, netdata_promql_bytes_t *);
+
+typedef uint32_t (*netdata_promql_window_callback_t)(void *, void *, int64_t, const netdata_promql_callback_control_t *, netdata_promql_bytes_t *);
+
+typedef void (*netdata_promql_tier_plan_callback_t)(void *, int64_t, int64_t, bool, bool, int64_t);
+
+typedef netdata_promql_selector_span_t (*netdata_promql_selector_span_callback_t)(void *);
 
 typedef uint32_t (*netdata_promql_temporary_create_callback_t)(void *, void *, uint64_t, const netdata_promql_callback_control_t *, void * *, netdata_promql_bytes_t *);
 
@@ -317,8 +330,12 @@ typedef struct netdata_promql_provider_t {
     netdata_promql_cursor_open_callback_t cursor_open;
     netdata_promql_close_t cursor_close;
     netdata_promql_resource_callback_t cursor_resources;
-    netdata_promql_seek_callback_t cursor_seek;
     netdata_promql_next_callback_t cursor_next;
+    netdata_promql_release_callback_t cursor_release;
+    netdata_promql_window_callback_t cursor_window;
+    netdata_promql_next_callback_t cursor_window_next;
+    netdata_promql_tier_plan_callback_t query_tier_plan;
+    netdata_promql_selector_span_callback_t series_selector_span;
     netdata_promql_temporary_create_callback_t temporary_create;
     netdata_promql_temporary_read_callback_t temporary_read;
     netdata_promql_temporary_write_callback_t temporary_write;
@@ -490,7 +507,6 @@ typedef struct netdata_promql_query_observations_t {
     netdata_promql_cancellation_references_t cancellation_references;
     netdata_promql_temporary_storage_observations_t temporary_storage;
     uint64_t provider_calls;
-    uint64_t pages;
     uint64_t samples_fetched;
     uint64_t work;
     uint64_t output_samples;
@@ -574,17 +590,26 @@ static inline double netdata_promql_double_from_bits(uint64_t bits) {
  * Successful opens (including NULL opaque tokens) receive exactly one paired close.
  * Failed opens clean their partial resources before returning; they receive no engine close.
  * Selection may conservatively prefilter; Rust remains authoritative for matching.
+ * query_tier_plan and series_selector_span are optional, synchronous and infallible. Their opaque query/series
+ * handles outlive each call. Tier plans use the query's current ceiling/last/counter/average/implicit-first values;
+ * selector spans return first/widest milliseconds. Point.rollup_interval_s carries per-point cadence.
  * Series metadata is sorted by unique raw label names and lives until series_close,
  * independently of selection_close. Successful selection_next transfers a retained series.
  * Each materialized label name/value is less than 16777216 bytes; this explicitly excludes
  * the pinned stringlabels encoder's broken equality boundary. Total labelset bytes are not capped.
  * Terminal diagnostics are returned only with END/error and live until selection_close.
- * Each cursor supports repeatable seek/read input, a positive bounded maximum page, and strictly
- * increasing samples. Neither complete histories nor raw values across all metrics may be retained.
- * Page/histogram/array views live until the same cursor's next operation or close; other cursors
- * cannot invalidate them. Scheduled selectors may advance within a retained page without a callback.
+ * Each cursor owns inclusive [from,to] anchors and strictly increasing samples. next(until_ms) returns
+ * POINT only for a stored point at or before until_ms, consuming it as the new to. BEFORE_NEXT is interior-empty:
+ * the successor is later, nothing is consumed, and C retains its forward decoder position without re-decoding.
+ * Rust records logical to as until_ms. END proves terminal exhaustion. ERROR preserves the provider failure.
+ * release(from) permanently discards positions before from; identical release is a no-op and backward release
+ * is invalid. Past current to, the next forward point is the first point at or after from and the window is empty.
+ * window(first) starts replay at first within retained [from,to]. window_next returns identical bits through to
+ * without moving either anchor. Replays never acquire storage or add non-members. No length-one page envelope exists.
+ * Point/histogram/array views live until that cursor's next/release/window/window_next or close; other cursors
+ * cannot invalidate them. Sequential next within a C page neither reacquires it nor restarts its codec prefix.
  * Errors are observed at actual physical operations; callbacks have no fixed per-query call roster.
- * next publishes resource snapshots on item, END and error.
+ * Resource snapshots are polled through cursor_resources at row/operation synchronization, not per point.
  * Resources exclude descendants, directly accounted adapter buffers, and bytes covered by allocation handles.
  * Snapshots describe residual owner memory; never subtract the query's total leased bytes from each owner.
  * Shared cache is external. BorrowedView measures exposed views separately from physical allocation storage.
@@ -612,8 +637,8 @@ static inline double netdata_promql_double_from_bits(uint64_t bits) {
  */
 
 uint32_t netdata_promql_abi_version(void);
-/* Every caller must check ABI_VERSION before using tables or observation outputs; ABI2/ABI3 callers must rebuild.
- * Observation outputs have no size prefix and require the complete ABI4 layout.
+/* Every caller must check ABI_VERSION before using tables or observation outputs; ABI2/ABI3/ABI4 callers must rebuild.
+ * Observation outputs have no size prefix and require the complete ABI5 layout.
  */
 uint32_t netdata_promql_engine_options_default(netdata_promql_engine_options_t *out);
 uint32_t netdata_promql_control_options_default(netdata_promql_control_options_t *out);

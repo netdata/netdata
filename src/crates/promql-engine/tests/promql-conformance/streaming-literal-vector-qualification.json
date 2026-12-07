@@ -55,7 +55,7 @@
   "scope": {
     "literal": "One numeric literal and one vector operand, with a true instant or a fixed source clock. Published cases include arithmetic, filtering, bool comparisons and optional-profile histogram trim.",
     "fixedRange": "Evaluation reads the source at the fixed time once and repeats the result on the request clock.",
-    "deferred": "Moving vector–scalar expressions, another binary node, a computed scalar, and vector matching retain separate admission requirements."
+    "deferred": "Moving vector\u2013scalar expressions, another binary node, a computed scalar, and vector matching retain separate admission requirements."
   },
   "literalPanels": {
     "summary": {
@@ -631,7 +631,6 @@
                   "acquiredPages": 3,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 2112,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 3,
                   "readersOpened": 3
                 },
@@ -660,7 +659,6 @@
                   "acquiredPages": 3,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 2112,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 3,
                   "readersOpened": 3
                 },
@@ -746,7 +744,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -775,7 +772,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -909,7 +905,6 @@
                   "acquiredPages": 4,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 2816,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 4,
                   "readersOpened": 4
                 },
@@ -938,7 +933,6 @@
                   "acquiredPages": 4,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 2816,
-                  "forwardSelectors": 0,
                   "cursorsOpened": 4,
                   "readersOpened": 4
                 },
@@ -1024,7 +1018,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },
@@ -1053,7 +1046,6 @@
                   "acquiredPages": 1,
                   "pinnedReplayPoints": 0,
                   "codecPrefixPoints": 704,
-                  "forwardSelectors": 1,
                   "cursorsOpened": 1,
                   "readersOpened": 1
                 },

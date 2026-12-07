@@ -4,18 +4,14 @@
 #include "c_embedding.c"
 #undef main
 
-static uint32_t predecessor_next(void *context, void *handle,
+static uint32_t predecessor_next(void *context, void *handle, int64_t until_ms,
                                   const netdata_promql_callback_control_t *control,
-                                  netdata_promql_page_t *out, netdata_promql_resources_t *resources,
-                                  netdata_promql_bytes_t *error) {
-    uint32_t status = cursor_next(context, handle, control, out, resources, error);
+                                  netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
+    uint32_t status = cursor_next(context, handle, until_ms, control, out, error);
     if (status != NETDATA_PROMQL_OK) return status;
-    cursor *c = (cursor *)handle;
-    for (uint64_t i = 0; i < out->samples.len; i++) {
-        int64_t tick = c->page[i].time_ms / 1000;
-        assert(tick >= 1 && tick <= 4);
-        c->page[i].value.payload.float_bits = netdata_promql_double_bits((double)(5 - tick));
-    }
+    int64_t tick = out->sample.time_ms / 1000;
+    assert(tick >= 1 && tick <= 4);
+    out->sample.value.payload.float_bits = netdata_promql_double_bits((double)(5 - tick));
     return status;
 }
 

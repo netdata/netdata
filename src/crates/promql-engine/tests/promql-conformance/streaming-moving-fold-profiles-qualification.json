@@ -1056,7 +1056,6 @@
           "globalPinnedPeak": 8392,
           "decompressionsDuringRequest": 5,
           "samplesFetched": 3600,
-          "sampleBatches": 5,
           "providerCalls": 13,
           "outputSamples": 120,
           "selection": {
@@ -1073,10 +1072,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 30,
             "counterPrefixPoints": 0,
-            "foldUpdates": 3600,
-            "maxOpenWindows": 1,
-            "maxResetEvents": 0,
-            "forwardSelectors": 1,
             "cursorsOpened": 1,
             "readersOpened": 1
           },
@@ -1110,7 +1105,6 @@
           "globalPinnedPeak": 8392,
           "decompressionsDuringRequest": 0,
           "samplesFetched": 3600,
-          "sampleBatches": 5,
           "providerCalls": 13,
           "outputSamples": 120,
           "selection": {
@@ -1127,10 +1121,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 30,
             "counterPrefixPoints": 0,
-            "foldUpdates": 3600,
-            "maxOpenWindows": 1,
-            "maxResetEvents": 0,
-            "forwardSelectors": 1,
             "cursorsOpened": 1,
             "readersOpened": 1
           },
@@ -1164,7 +1154,6 @@
           "globalPinnedPeak": 8392,
           "decompressionsDuringRequest": 0,
           "samplesFetched": 3600,
-          "sampleBatches": 5,
           "providerCalls": 13,
           "outputSamples": 120,
           "selection": {
@@ -1181,10 +1170,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 30,
             "counterPrefixPoints": 0,
-            "foldUpdates": 3600,
-            "maxOpenWindows": 1,
-            "maxResetEvents": 0,
-            "forwardSelectors": 1,
             "cursorsOpened": 1,
             "readersOpened": 1
           },
@@ -1220,7 +1205,6 @@
           "globalPinnedPeak": 8392,
           "decompressionsDuringRequest": 5,
           "samplesFetched": 3600,
-          "sampleBatches": 5,
           "providerCalls": 12,
           "outputSamples": 120,
           "selection": {
@@ -1237,10 +1221,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 30,
             "counterPrefixPoints": 0,
-            "foldUpdates": 3600,
-            "maxOpenWindows": 1,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 1,
             "readersOpened": 1
           },
@@ -1274,7 +1254,6 @@
           "globalPinnedPeak": 8392,
           "decompressionsDuringRequest": 0,
           "samplesFetched": 3600,
-          "sampleBatches": 5,
           "providerCalls": 12,
           "outputSamples": 120,
           "selection": {
@@ -1291,10 +1270,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 30,
             "counterPrefixPoints": 0,
-            "foldUpdates": 3600,
-            "maxOpenWindows": 1,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 1,
             "readersOpened": 1
           },
@@ -1328,7 +1303,6 @@
           "globalPinnedPeak": 8392,
           "decompressionsDuringRequest": 0,
           "samplesFetched": 3600,
-          "sampleBatches": 5,
           "providerCalls": 12,
           "outputSamples": 120,
           "selection": {
@@ -1345,10 +1319,6 @@
             "pinnedReplayPoints": 0,
             "codecPrefixPoints": 30,
             "counterPrefixPoints": 0,
-            "foldUpdates": 3600,
-            "maxOpenWindows": 1,
-            "maxResetEvents": 0,
-            "forwardSelectors": 0,
             "cursorsOpened": 1,
             "readersOpened": 1
           },

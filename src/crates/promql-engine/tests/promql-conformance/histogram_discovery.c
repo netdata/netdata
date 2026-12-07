@@ -30,16 +30,15 @@ static uint32_t discovery_selection(void *context, void *handle,
     return NETDATA_PROMQL_OK;
 }
 
-static uint32_t discovery_next(void *context, void *handle,
+static uint32_t discovery_next(void *context, void *handle, int64_t until_ms,
                               const netdata_promql_callback_control_t *control,
-                              netdata_promql_page_t *out, netdata_promql_resources_t *resources,
-                              netdata_promql_bytes_t *error) {
+                              netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
     discovery_source *f = (discovery_source *)context;
     if (f->fail_cursor && f->source.opened[3] == f->fail_cursor) {
         f->failed_cursor = f->fail_cursor;
         f->source.failure = 6;
     }
-    return cursor_next(&f->source, handle, control, out, resources, error);
+    return cursor_next(&f->source, handle, until_ms, control, out, error);
 }
 
 typedef struct {
@@ -154,7 +153,7 @@ int main(void) {
                     if (arm >= 2) assert(output.output.calls[1] == 1);
                     netdata_promql_query_observations_t observed;
                     assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
-                    assert(observed.samples_fetched == source.source.samples_returned && observed.pages == source.source.pages_returned);
+                    assert(observed.samples_fetched == source.source.samples_returned);
                     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
                     released(&source.source);
                     printf("{\"histogram_discovery\":\"pass\",\"aggregate\":\"%s\",\"function\":\"%s\",\"page\":%" PRIu64 ",\"delayed\":%u,\"arm\":%u,\"fetched\":%" PRIu64 "}\n",

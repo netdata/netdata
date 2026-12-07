@@ -51,7 +51,7 @@ int main(int argc, char **argv) {
         assert(netdata_promql_report_observations(report, &observed) == NETDATA_PROMQL_OK);
         statistics_valid(&observed.statistics);
         assert(observed.statistics.samples.total_queryable_samples == rows);
-        assert(observed.samples_fetched == f.samples_returned && observed.pages == f.pages_returned);
+        assert(observed.samples_fetched == f.samples_returned);
         assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
         assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == maximum * sizeof(netdata_promql_sample_t));
         assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
@@ -75,7 +75,7 @@ int main(int argc, char **argv) {
                ",\"fetched\":%" PRIu64 ",\"work\":%" PRIu64 ",\"output\":%" PRIu64
                ",\"statistics\":[%" PRIu64 ",%" PRIu64 ",%" PRIu64 "],\"memory\":[",
                argv[3], rows, maximum, deadline, repeat, elapsed, point.value_bits, info.annotation_count,
-               observed.provider_calls, observed.pages, observed.samples_fetched, observed.work, observed.output_samples,
+               observed.provider_calls, observed.samples_fetched, observed.work, observed.output_samples,
                observed.statistics.samples.total_queryable_samples, observed.statistics.samples.samples_read,
                observed.statistics.samples.peak_samples);
         for (unsigned kind = 0; kind < NETDATA_PROMQL_MEMORY_KINDS; kind++) {

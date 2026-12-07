@@ -996,7 +996,6 @@
           "acquiredPages": 4,
           "codecPrefixPoints": 477,
           "cursorsOpened": 1,
-          "forwardSelectors": 1,
           "readersOpened": 1
         }
       },
@@ -1197,7 +1196,6 @@
           "acquiredPages": 4,
           "codecPrefixPoints": 477,
           "cursorsOpened": 1,
-          "forwardSelectors": 1,
           "readersOpened": 1
         }
       }

@@ -4,21 +4,15 @@
 #include "c_embedding.c"
 #undef main
 
-static uint32_t adjacent_next(void *context, void *handle,
+static uint32_t adjacent_next(void *context, void *handle, int64_t until_ms,
                               const netdata_promql_callback_control_t *control,
-                              netdata_promql_page_t *out, netdata_promql_resources_t *resources,
-                              netdata_promql_bytes_t *error) {
+                              netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
     fixture *f = (fixture *)context;
     assert(f->opened[3] == f->closed[3] + 1);
-    uint32_t status = cursor_next(context, handle, control, out, resources, error);
+    uint32_t status = cursor_next(context, handle, until_ms, control, out, error);
     if (status != NETDATA_PROMQL_OK) return status;
-    cursor *c = (cursor *)handle;
-    assert(out->samples.len <= f->maximum);
-    for (uint64_t index = 0; index < out->samples.len; index++) {
-        netdata_promql_sample_t *sample = &c->page[index];
-        uint64_t ordinal = (uint64_t)(sample->time_ms / 1000 - 1);
-        sample->value.payload.float_bits = UINT64_C(0x3ff0000000000000) + ordinal % 2;
-    }
+    uint64_t ordinal = (uint64_t)(out->sample.time_ms / 1000 - 1);
+    out->sample.value.payload.float_bits = UINT64_C(0x3ff0000000000000) + ordinal % 2;
     return NETDATA_PROMQL_OK;
 }
 
@@ -61,18 +55,18 @@ static netdata_promql_query_observations_t adjacent_window(netdata_promql_engine
     statistics_valid(&observed.statistics);
     assert(observed.statistics.samples.total_queryable_samples == rows && observed.output_samples == 1);
     assert(observed.statistics.samples.samples_read <= observed.samples_fetched);
-    assert(observed.samples_fetched == f.samples_returned && observed.pages == f.pages_returned);
+    assert(observed.samples_fetched == f.samples_returned);
     assert(observed.temporary_storage.extent.peak == 0 && observed.temporary_storage.stores.peak == 0);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
-    assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == maximum * sizeof(netdata_promql_sample_t));
+    assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == sizeof(netdata_promql_sample_t));
     assert(netdata_promql_result_release(result) == NETDATA_PROMQL_OK);
     assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
     printf("{\"adjacent_points\":%" PRIu64 ",\"computed\":%u,\"page_size\":%" PRIu64
            ",\"fetched\":%" PRIu64 ",\"pages\":%" PRIu64 ",\"cursors\":%" PRIu64
            ",\"work\":%" PRIu64 ",\"logical_samples\":%" PRIu64 ",\"sample_peak\":%" PRIu64 ",\"memory\":[",
-           rows, computed, maximum, observed.samples_fetched, observed.pages, f.opened[3], observed.work,
+           rows, computed, maximum, observed.samples_fetched, f.opened[3], observed.work,
            observed.statistics.samples.total_queryable_samples, observed.statistics.samples.peak_samples);
     for (unsigned kind = 0; kind < NETDATA_PROMQL_MEMORY_KINDS; kind++) {
         netdata_promql_memory_observation_t memory = observed.memory[kind];

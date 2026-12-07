@@ -11,7 +11,7 @@
     "files": 831
   },
   "pinnedPrometheusCommit": "5241a27fe3c6983549fccc32f6e65917408c63cd",
-  "scope": "Pointwise float functions over stored selectors and prepared range results share one argument binder. Literal scalar or duration-valued numbers fill map parameters during preparation. Each map runs on its child’s completed value.",
+  "scope": "Pointwise float functions over stored selectors and prepared range results share one argument binder. Literal scalar or duration-valued numbers fill map parameters during preparation. Each map runs on its child\u2019s completed value.",
   "wholePanels": {
     "queriesPerPanel": 21442,
     "shippingReached": 21442,
@@ -984,7 +984,6 @@
               "acquiredPages": 372,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 169605,
-              "forwardSelectors": 0,
               "cursorsOpened": 360,
               "readersOpened": 360
             },
@@ -996,7 +995,6 @@
               "pinnedFinal": 0
             },
             "samplesFetched": 179457,
-            "sampleBatches": 375,
             "providerCalls": 1101,
             "outputSamples": 120
           },
@@ -1017,7 +1015,6 @@
               "acquiredPages": 372,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 169605,
-              "forwardSelectors": 0,
               "cursorsOpened": 360,
               "readersOpened": 360
             },
@@ -1029,7 +1026,6 @@
               "pinnedFinal": 0
             },
             "samplesFetched": 179457,
-            "sampleBatches": 375,
             "providerCalls": 1101,
             "outputSamples": 120
           },
@@ -1050,7 +1046,6 @@
               "acquiredPages": 372,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 169605,
-              "forwardSelectors": 0,
               "cursorsOpened": 360,
               "readersOpened": 360
             },
@@ -1062,7 +1057,6 @@
               "pinnedFinal": 0
             },
             "samplesFetched": 179457,
-            "sampleBatches": 375,
             "providerCalls": 1101,
             "outputSamples": 120
           }
@@ -1135,7 +1129,6 @@
               "acquiredPages": 5,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 30,
-              "forwardSelectors": 0,
               "cursorsOpened": 1,
               "readersOpened": 1
             },
@@ -1147,7 +1140,6 @@
               "pinnedFinal": 0
             },
             "samplesFetched": 3600,
-            "sampleBatches": 5,
             "providerCalls": 12,
             "outputSamples": 120
           },
@@ -1168,7 +1160,6 @@
               "acquiredPages": 5,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 30,
-              "forwardSelectors": 0,
               "cursorsOpened": 1,
               "readersOpened": 1
             },
@@ -1180,7 +1171,6 @@
               "pinnedFinal": 0
             },
             "samplesFetched": 3600,
-            "sampleBatches": 5,
             "providerCalls": 12,
             "outputSamples": 120
           },
@@ -1201,7 +1191,6 @@
               "acquiredPages": 5,
               "pinnedReplayPoints": 0,
               "codecPrefixPoints": 30,
-              "forwardSelectors": 0,
               "cursorsOpened": 1,
               "readersOpened": 1
             },
@@ -1213,7 +1202,6 @@
               "pinnedFinal": 0
             },
             "samplesFetched": 3600,
-            "sampleBatches": 5,
             "providerCalls": 12,
             "outputSamples": 120
           }

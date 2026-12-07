@@ -1665,7 +1665,6 @@
           "samplesRead": 300,
           "samplesFetched": 368,
           "providerCalls": 49,
-          "sampleBatches": 3,
           "pageEncounters": [
             2,
             0,
@@ -1691,7 +1690,6 @@
           "samplesRead": 300,
           "samplesFetched": 36000,
           "providerCalls": 166,
-          "sampleBatches": 120,
           "pageEncounters": [
             2,
             0,
@@ -1775,7 +1773,6 @@
           "samplesRead": 6000,
           "samplesFetched": 11379,
           "providerCalls": 129,
-          "sampleBatches": 45,
           "pageEncounters": [
             25,
             0,
@@ -1801,7 +1798,6 @@
           "samplesRead": 6000,
           "samplesFetched": 720000,
           "providerCalls": 2484,
-          "sampleBatches": 2400,
           "pageEncounters": [
             25,
             0,

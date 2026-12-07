@@ -15,29 +15,44 @@ unsafe fn observe_invalidation(
             account.snapshot().memory[MemoryKind::BorrowedView as usize].current,
         ));
 }
-unsafe extern "C" fn observed_page_next(
+unsafe extern "C" fn observed_point_next(
     context: *mut c_void,
     handle: *mut c_void,
+    until_ms: i64,
     control: *const types::CallbackControl,
-    out: *mut types::Page,
-    resources: *mut types::Resources,
+    out: *mut types::Point,
     error: *mut types::Bytes,
 ) -> u32 {
     let account = unsafe { checked::callback(control) }.unwrap().account;
     unsafe { observe_invalidation(context, checked::accounting_context(account), 1) };
-    unsafe { cursor_next(context, handle, control, out, resources, error) }
+    unsafe { cursor_next(context, handle, until_ms, control, out, error) }
 }
-unsafe extern "C" fn observed_page_seek(
+
+unsafe extern "C" fn observed_point_window_next(
     context: *mut c_void,
     handle: *mut c_void,
-    target: i64,
+    until_ms: i64,
+    control: *const types::CallbackControl,
+    out: *mut types::Point,
+    error: *mut types::Bytes,
+) -> u32 {
+    let account = unsafe { checked::callback(control) }.unwrap().account;
+    unsafe { observe_invalidation(context, checked::accounting_context(account), 2) };
+    unsafe { cursor_window_next(context, handle, until_ms, control, out, error) }
+}
+
+unsafe extern "C" fn observed_point_window(
+    context: *mut c_void,
+    handle: *mut c_void,
+    first_ms: i64,
     control: *const types::CallbackControl,
     error: *mut types::Bytes,
 ) -> u32 {
     let account = unsafe { checked::callback(control) }.unwrap().account;
     unsafe { observe_invalidation(context, checked::accounting_context(account), 2) };
-    unsafe { cursor_seek(context, handle, target, control, error) }
+    unsafe { cursor_window(context, handle, first_ms, control, error) }
 }
+
 unsafe extern "C" fn observed_page_close(
     context: *mut c_void,
     handle: *mut c_void,
@@ -56,8 +71,9 @@ fn foreign_page_borrows_end_before_mutation_end_failure_and_unwind_close() {
         let control = CoreControl::default();
         let mut fixture = Fixture::new(1);
         let mut table = fixture.table();
-        table.cursor_next = Some(observed_page_next);
-        table.cursor_seek = Some(observed_page_seek);
+        table.cursor_next = Some(observed_point_next);
+        table.cursor_window = Some(observed_point_window);
+        table.cursor_window_next = Some(observed_point_window_next);
         table.cursor_close = Some(observed_page_close);
         let provider = unsafe { provider::Provider::new(&table, &account) }.unwrap();
         let bounds = crate::storage::TimeBounds {
@@ -879,7 +895,7 @@ fn foreign_page_shapes_precede_cancellation_and_unread_tail_timestamps_stay_in_t
             };
             assert!(matches!(error, StorageError::Invalid(message) if message == expected));
             let observed = account.snapshot();
-            assert_eq!((observed.pages, observed.samples_fetched), (1, 3));
+            assert_eq!(observed.samples_fetched, 3);
             drop(series);
             drop(query);
             for (opened, closed) in fixture.opened.iter().zip(&fixture.closed) {
@@ -945,7 +961,7 @@ fn foreign_page_publication_checks_control_after_one_validation_pass() {
                 next()
             };
             match mode {
-                0 => assert_eq!(result.unwrap(), page_size),
+                0 => assert_eq!(result.unwrap(), 1),
                 1 => assert!(matches!(
                     result,
                     Err(StorageError::Interrupted(Interrupted::Cancelled))
@@ -959,11 +975,8 @@ fn foreign_page_publication_checks_control_after_one_validation_pass() {
                     Err(StorageError::Invalid("nonzero reserved value field"))
                 )),
             }
-            assert_eq!(account.snapshot().work - before, page_size as u64);
-            assert_eq!(
-                (account.snapshot().pages, account.snapshot().samples_fetched),
-                (1, page_size as u64)
-            );
+            assert_eq!(account.snapshot().work - before, 1);
+            assert_eq!(account.snapshot().samples_fetched, 1);
             drop(cursor);
             drop(series);
             drop(query);
@@ -1010,7 +1023,7 @@ fn returned_c_pages_are_counted_before_conversion_cancellation() {
             netdata_promql_report_observations(report, &mut observed),
             types::OK
         );
-        assert_eq!((observed.pages, observed.samples_fetched), (1, 5));
+        assert_eq!(observed.samples_fetched, 5);
         assert_eq!(
             observed.memory[MemoryKind::BorrowedView as usize].peak,
             (5 * size_of::<types::Sample>()) as u64
@@ -1068,7 +1081,7 @@ fn successful_opens_close_after_invalid_nested_metadata_or_zero_page_size() {
                 netdata_promql_report_observations(report, &mut observed),
                 types::OK
             );
-            assert_eq!((observed.pages, observed.samples_fetched), (0, 0));
+            assert_eq!(observed.samples_fetched, 0);
             for (opened, closed) in fixture.opened.iter().zip(&fixture.closed) {
                 assert_eq!(opened.get(), closed.get());
             }
