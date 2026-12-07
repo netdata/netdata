@@ -51,9 +51,11 @@ Coverity's `displayFile` and main-event line are hints: inspect the current func
 ## Apply Decisions
 
 Use `./review.md#verdicts` to choose a supported verdict and record the CID, source evidence and intended attributes.
-Before an authorized update, confirm the configured project and current defect/classification. For other local
-scope names (`dismissed`, `fixed`, `unclassified`, etc.), the finalize helper warns and still posts; it does not verify
-that the old classification disagrees or that the update is authorized.
+Before an authorized update, confirm the configured project and current defect/classification. Pass the same local
+scope as for the bundle: the finalize helper reads severity from that scope's table first, then fixed-name fallbacks
+(`./operations.md#update-details`). For scopes other
+than `outstanding` it warns and still posts; it does not verify that the old classification disagrees or that the update
+is authorized.
 
 Set `coverity_verdict` and `coverity_comment_file` from the verified decision. Comments MUST be ASCII: use `--` and
 straight quotes. The update helper rejects non-ASCII before posting; the historical WAF observations are in
@@ -73,7 +75,7 @@ the caller's reference; it does not check submission or whether the fix addresse
 False-positive and cosmetic verdicts keep their Ignore action. `CODE_GONE` and `NEEDS_HUMAN` print a skip message
 and exit without authentication or an update. The attribute enum, JSON value types and low-level explicit-attribute
 interface belong to `./scripts/update-triage.sh`; verdict/action and impact/severity mapping belong to
-`./scripts/finalize-defect.sh`. Follow `./operations.md#update-details` for severity inputs and response verification.
+`./scripts/finalize-defect.sh`. Verify the response under `./operations.md#update-details`.
 
 ## Maintaining This Skill
 
