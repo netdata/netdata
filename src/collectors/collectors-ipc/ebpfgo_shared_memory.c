@@ -222,9 +222,9 @@ bool netdata_ebpfgo_shared_pid_memory_refresh(
     bool locked = ebpfgo_shm_sem_wait(ctx->sem);
     bool ok = !locked || netdata_ebpfgo_shared_pid_memory_copy_snapshot(ctx);
 
-    // Keep this poll's age with the copied snapshot or with the retained
-    // snapshot when the semaphore could not be acquired.
-    usec_t now = ebpfgo_shm_now_monotonic_usec();
+    // Keep this poll's age with the copied or retained snapshot. The
+    // high-precision clock uses CLOCK_MONOTONIC, like the writer.
+    usec_t now = now_monotonic_high_precision_usec();
     if (locked)
         sem_post(ctx->sem);
 

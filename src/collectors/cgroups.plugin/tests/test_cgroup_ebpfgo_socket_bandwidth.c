@@ -14,7 +14,6 @@ int cgroup_update_every = 1;
 static char fixture_name[64];
 static int fixture_fd;
 static usec_t clock_ut;
-static usec_t clock_step_ut;
 
 static struct {
     struct ebpfgo_shm_header header;
@@ -47,17 +46,9 @@ bool __wrap_netdata_ebpfgo_shared_pid_memory_refresh(
     return __real_netdata_ebpfgo_shared_pid_memory_refresh(ctx, fixture_name, fixture_name);
 }
 
-int __real_clock_gettime(clockid_t clock, struct timespec *ts);
-
-int __wrap_clock_gettime(clockid_t clock, struct timespec *ts)
+usec_t __wrap_now_monotonic_high_precision_usec(void)
 {
-    if (clock != CLOCK_MONOTONIC)
-        return __real_clock_gettime(clock, ts);
-
-    ts->tv_sec = clock_ut / USEC_PER_SEC;
-    ts->tv_nsec = (clock_ut % USEC_PER_SEC) * NSEC_PER_USEC;
-    clock_ut += clock_step_ut;
-    return 0;
+    return clock_ut;
 }
 
 static int check_socket_interval(usec_t age, usec_t delay, bool active)
@@ -130,9 +121,7 @@ int main(void)
 
     // A semaphore timeout reuses the rows, but their age advances on the new poll.
     if (sem_trywait(sem) == 0) {
-        clock_step_ut = USEC_PER_SEC;
         failures += check_socket_interval(6 * USEC_PER_SEC, 0, false);
-        clock_step_ut = 0;
         sem_post(sem);
     }
     else {
