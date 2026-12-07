@@ -53,8 +53,17 @@ impl Function {
             index
         }
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn scalar_index(self, argument: usize) -> Option<usize> {
+        match self {
+            Self::Quantile => (argument == 0).then_some(argument),
+            Self::Fraction => (argument < 2).then_some(argument),
+            Self::Quantiles => argument.checked_sub(2),
+        }
+    }
 }
 
+#[derive(Clone, Copy)]
 pub(crate) struct Arguments<'a> {
     function: Function,
     scalar_spans: [Span; 10],
@@ -99,6 +108,54 @@ impl<'a> Arguments<'a> {
             account.work(1);
             result.scalar_spans[index] =
                 expression.arena[child(function.scalar_argument(index))?].span;
+        }
+        Ok(result)
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn validate(
+        &self,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        if matches!(self.function, Function::Quantiles)
+            && !matches!(self.destination, Some(Expr::String(_)))
+        {
+            return Err(crate::label_functions::string_literal_error(
+                control, account,
+            )?);
+        }
+        Ok(())
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn scalar_index(&self, argument: usize) -> Option<usize> {
+        self.function.scalar_index(argument)
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn scalar_nodes(
+        &self,
+        node: NodeId,
+        expression: &ParsedExpression,
+        prepared: &Prepared,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<AccountedVec<NodeId>, Interrupted> {
+        let Expr::Call { arguments, .. } = &expression.arena[node].expression else {
+            unreachable!("typed histogram call")
+        };
+        let mut result = AccountedVec::new(account, MemoryKind::Workspace);
+        for index in 0..self.scalar_count {
+            control.check()?;
+            account.work(1);
+            result.push(prepared.preprocessing.child(
+                expression,
+                node,
+                arguments[self.function.scalar_argument(index)],
+                control,
+                account,
+            )?);
         }
         Ok(result)
     }
@@ -366,6 +423,25 @@ impl Plan {
         }
         Ok(left)
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn labels_for_ordinal(
+        &self,
+        ordinal: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<&OwnedLabels, EvaluationError> {
+        let position = self.ordinal_position(ordinal, control, account)?;
+        let row = self.rows.get(position).ok_or(EvaluationError::Invalid(
+            "histogram child replay row is missing",
+        ))?;
+        if row.ordinal != ordinal {
+            return Err(EvaluationError::Invalid(
+                "histogram child replay row is missing",
+            ));
+        }
+        Ok(&row.labels)
+    }
+
     fn row(
         &self,
         sample: &EvaluatedSample<'_>,
@@ -406,6 +482,15 @@ impl Cache {
             bindings: AccountedVec::new(account, MemoryKind::Workspace),
             callbacks: crate::annotations::CallbackAnnotations::new(account),
         }
+    }
+
+    pub(crate) fn binding_labels(&self, ordinal: usize) -> Option<&OwnedLabels> {
+        self.bindings.get(ordinal).map(|binding| &binding.labels)
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn binding_count(&self) -> usize {
+        self.bindings.len()
     }
 }
 #[derive(Clone, Copy)]
@@ -493,6 +578,7 @@ pub(crate) struct Step<'a> {
     seen: AccountedVec<u64>,
     duplicate: bool,
     selected: Option<&'a [usize]>,
+    emit_labels: bool,
 }
 impl<'a> Step<'a> {
     pub(crate) fn new(
@@ -529,8 +615,21 @@ impl<'a> Step<'a> {
             seen: AccountedVec::new(account, MemoryKind::Workspace),
             duplicate: false,
             selected,
+            emit_labels: true,
         }
     }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn new_current(
+        plan: &'a Plan,
+        arguments: Arguments<'a>,
+        account: &QueryAccounting,
+    ) -> Self {
+        let mut step = Self::new(plan, arguments, true, None, account);
+        step.emit_labels = false;
+        step
+    }
+
     pub(crate) fn receive(
         &mut self,
         sample: EvaluatedSample<'_>,
@@ -1059,14 +1158,16 @@ impl<'a> Step<'a> {
                 });
                 ordinal
             };
-            (
-                ordinal,
+            let labels = if self.emit_labels {
                 cache.bindings[ordinal].labels.copy_checked(
                     account,
                     MemoryKind::Workspace,
                     control,
-                )?,
-            )
+                )?
+            } else {
+                OwnedLabels::new(account, MemoryKind::Workspace)
+            };
+            (ordinal, labels)
         } else {
             let mut found = None;
             if matches!(self.arguments.function, Function::Quantiles) {
@@ -1092,20 +1193,36 @@ impl<'a> Step<'a> {
             let ordinal = found.ok_or(EvaluationError::Invalid(
                 "frozen histogram label binding is missing",
             ))?;
-            (
-                ordinal,
+            let labels = if self.emit_labels {
                 self.plan.bindings[ordinal].labels.copy_checked(
                     account,
                     MemoryKind::Workspace,
                     control,
-                )?,
-            )
+                )?
+            } else {
+                OwnedLabels::new(account, MemoryKind::Workspace)
+            };
+            (ordinal, labels)
         };
         if preparation.is_none() && self.plan.streams_ordered() {
             // Hash-merged output certification proves distinct frozen binding hashes.
             control.check()?;
         } else {
-            let hash = label_hash::full(&labels, control, account)?;
+            let hash = if self.emit_labels {
+                label_hash::full(&labels, control, account)?
+            } else {
+                let cache = preparation
+                    .expect("current histogram preparation")
+                    .cache
+                    .borrow();
+                label_hash::full(
+                    cache
+                        .binding_labels(ordinal)
+                        .expect("current histogram binding"),
+                    control,
+                    account,
+                )?
+            };
             for previous in &*self.seen {
                 control.check()?;
                 account.work(1);

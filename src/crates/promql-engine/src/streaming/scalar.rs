@@ -25,12 +25,14 @@ enum Program<'p> {
     Numeric(NumericPlan),
 }
 
+#[derive(Clone)]
 struct NumericPlan {
     instructions: AccountedVec<Instruction>,
     values: AccountedVec<Option<f64>>,
     shortcut: bool,
 }
 
+#[derive(Clone)]
 pub(super) struct OperandPlan(NumericPlan);
 
 #[derive(Clone, Copy)]

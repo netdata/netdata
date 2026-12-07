@@ -36,6 +36,7 @@ pub(super) struct MapEffects<'a> {
     by_depth: AccountedVec<Option<MapNotes>>,
     operands: AccountedVec<(NodeId, streaming_scalar::OperandPlan)>,
     grid: Option<Grid>,
+    external_scalars: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -67,6 +68,7 @@ impl<'a> MapEffects<'a> {
             by_depth: AccountedVec::new(account, MemoryKind::Workspace),
             operands: AccountedVec::new(account, MemoryKind::Workspace),
             grid: None,
+            external_scalars: false,
         }
     }
 
@@ -97,6 +99,19 @@ impl<'a> MapEffects<'a> {
         Ok(result)
     }
 
+    pub(super) fn new_graph_request(
+        maps: &'a [Map],
+        query: &'a CompiledQuery,
+        grid: Grid,
+        control: &'a Control,
+        account: &'a QueryAccounting,
+    ) -> Self {
+        let mut result = Self::new(maps, query, control, account);
+        result.external_scalars = true;
+        result.grid = Some(grid);
+        result
+    }
+
     fn prepare_operand(
         &mut self,
         node: NodeId,
@@ -116,10 +131,21 @@ impl<'a> MapEffects<'a> {
         Ok(())
     }
 
-    fn scalar(&mut self, parameter: ScalarParameter, time_ms: i64) -> Result<f64, ExecutionError> {
+    fn scalar_resolving(
+        &mut self,
+        parameter: ScalarParameter,
+        time_ms: i64,
+        resolve: &mut dyn FnMut(NodeId, i64) -> Result<Option<f64>, ExecutionError>,
+    ) -> Result<f64, ExecutionError> {
         match parameter {
             ScalarParameter::Literal(value) => Ok(value),
             ScalarParameter::Tick(node) => {
+                if let Some(value) = resolve(node, time_ms)? {
+                    return Ok(value);
+                }
+                if self.external_scalars {
+                    return Err(ExecutionError::Internal);
+                }
                 let index = self
                     .operands
                     .iter()
@@ -179,6 +205,7 @@ impl<'a> MapEffects<'a> {
             by_depth,
             mut operands,
             grid,
+            external_scalars,
         } = self;
         if let Some(failure) = failure {
             return Err(failure.error);
@@ -206,7 +233,7 @@ impl<'a> MapEffects<'a> {
                             )?;
                         }
                     }
-                    ScalarParameter::Tick(node) => {
+                    ScalarParameter::Tick(node) if !external_scalars => {
                         let index = operands
                             .iter()
                             .position(|(candidate, _)| *candidate == node)
@@ -227,6 +254,7 @@ impl<'a> MapEffects<'a> {
                             clock.advance();
                         }
                     }
+                    ScalarParameter::Tick(_) => {}
                 }
             }
             let scalar = match children.next().flatten() {
@@ -294,6 +322,30 @@ impl<'a> MapEffects<'a> {
         } else {
             notes.add(kind, metric, span, &expression.source, control, account)?;
         }
+        Ok(())
+    }
+
+    fn graph_quantile_note(
+        &mut self,
+        depth: usize,
+        parameter: NodeId,
+        q: f64,
+    ) -> Result<(), ExecutionError> {
+        if (0.0..=1.0).contains(&q) {
+            return Ok(());
+        }
+        let (query, control, account) = (self.query, self.control, self.account);
+        let span = query.expression.arena[parameter].span;
+        let MapNotes::Histogram { notes, .. } =
+            self.notes_at(depth)?
+                .get_or_insert_with(|| MapNotes::Histogram {
+                    notes: AnnotationBuilder::new(account),
+                    metric: None,
+                })
+        else {
+            unreachable!("one map per expression depth")
+        };
+        notes.add_invalid_quantile(q, span, &query.expression.source, control, account)?;
         Ok(())
     }
 }
@@ -726,6 +778,7 @@ impl Map {
         (depth, request_time_ms, ordinal): (usize, i64, usize),
         name: &impl Fn(NodeId) -> Result<Bytes<'n>, ExecutionError>,
         effects: &mut MapEffects,
+        resolve: &mut dyn FnMut(NodeId, i64) -> Result<Option<f64>, ExecutionError>,
     ) -> Result<Option<SelectorValue<'a>>, ExecutionError> {
         let (control, account) = (effects.control, effects.account);
         match self {
@@ -735,18 +788,24 @@ impl Map {
             Self::Histogram {
                 operation,
                 parameters,
+                parameter,
                 vector,
-                ..
             } => {
-                let operation = match operation {
-                    Distribution::Quantile(_) => {
-                        Distribution::Quantile(effects.scalar(parameters[0], request_time_ms)?)
-                    }
-                    Distribution::Fraction(_, _) => Distribution::Fraction(
-                        effects.scalar(parameters[0], request_time_ms)?,
-                        effects.scalar(parameters[1], request_time_ms)?,
-                    ),
-                };
+                let operation =
+                    match operation {
+                        Distribution::Quantile(_) => Distribution::Quantile(
+                            effects.scalar_resolving(parameters[0], request_time_ms, resolve)?,
+                        ),
+                        Distribution::Fraction(_, _) => Distribution::Fraction(
+                            effects.scalar_resolving(parameters[0], request_time_ms, resolve)?,
+                            effects.scalar_resolving(parameters[1], request_time_ms, resolve)?,
+                        ),
+                    };
+                if effects.external_scalars
+                    && let Distribution::Quantile(q) = operation
+                {
+                    effects.graph_quantile_note(depth, parameter, q)?;
+                }
                 let converted;
                 let histogram = match value.as_ref() {
                     SampleValueRef::Float(_) => {
@@ -786,7 +845,7 @@ impl Map {
                 scalar_left,
                 return_bool,
             } => {
-                let scalar = effects.scalar(parameter, request_time_ms)?;
+                let scalar = effects.scalar_resolving(parameter, request_time_ms, resolve)?;
                 let pair = crate::binary_value::evaluate_scalar(
                     operator,
                     scalar,
@@ -827,7 +886,7 @@ impl Map {
                 };
                 for (slot, parameter) in values.iter_mut().zip(parameters) {
                     if let ScalarParameter::Tick(_) = parameter {
-                        *slot = effects.scalar(parameter, request_time_ms)?;
+                        *slot = effects.scalar_resolving(parameter, request_time_ms, resolve)?;
                     }
                 }
                 let argument = SampleRef {
@@ -903,6 +962,17 @@ impl MapEffects<'_> {
         ordinal: usize,
         name: impl Fn(NodeId) -> Result<Bytes<'n>, ExecutionError>,
     ) -> Result<Option<SelectorValue<'a>>, ExecutionError> {
+        self.apply_resolving(sample, time_ms, ordinal, name, &mut |_, _| Ok(None))
+    }
+
+    pub(super) fn apply_resolving<'a, 'n>(
+        &mut self,
+        sample: SelectorPoint<'a>,
+        time_ms: i64,
+        ordinal: usize,
+        name: impl Fn(NodeId) -> Result<Bytes<'n>, ExecutionError>,
+        resolve: &mut dyn FnMut(NodeId, i64) -> Result<Option<f64>, ExecutionError>,
+    ) -> Result<Option<SelectorValue<'a>>, ExecutionError> {
         let (control, account) = (self.control, self.account);
         let mut source_ms = sample.time_ms;
         let mut start_time_ms = sample.start_time_ms;
@@ -929,6 +999,7 @@ impl MapEffects<'_> {
                 (depth, time_ms, ordinal),
                 &name,
                 self,
+                resolve,
             ) {
                 Ok(Some(value)) => value,
                 Ok(None) => return Ok(None),

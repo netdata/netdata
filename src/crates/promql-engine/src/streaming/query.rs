@@ -53,7 +53,7 @@ mod window_members;
 mod tests;
 
 pub(super) enum PreparedQuery<'q> {
-    Graph(graph::Graph),
+    Graph(graph::Graph<'q>),
     Scalar(streaming_scalar::ScalarPlan<'q>),
     Selector(selection::SelectionPlan),
     Matrix(matrix::MatrixPlan),
@@ -472,51 +472,58 @@ impl Plan {
             }
         }
         let map_grid = inner_grid;
-        let mut graph_maps = AccountedVec::<(NodeId, Map)>::new(account, MemoryKind::Workspace);
+        let mut graph_maps =
+            AccountedVec::<(NodeId, graph::MapOperator)>::new(account, MemoryKind::Workspace);
         if raw_graph_candidate(query, node, control, account)? {
-            while !matches!(arena[node].expression, Expr::Aggregate { .. }) {
+            while !matches!(
+                arena[node].expression,
+                Expr::Aggregate { .. } | Expr::Selector(_)
+            ) {
                 let ast = node;
+                if let Expr::Call {
+                    function: Some(function),
+                    arguments,
+                } = &arena[node].expression
+                {
+                    let operator = match function.name {
+                        "sort" => Some(graph::MapOperator::Sort(false)),
+                        "sort_desc" => Some(graph::MapOperator::Sort(true)),
+                        "scalar" => Some(graph::MapOperator::ToScalar),
+                        "vector" => Some(graph::MapOperator::ToVector),
+                        _ => None,
+                    };
+                    if let Some(operator) = operator {
+                        graph_maps.push((ast, operator));
+                        node = arena.unparenthesized(arguments[0], control, account)?;
+                        continue;
+                    }
+                }
+                if let Expr::Call {
+                    function: Some(function),
+                    arguments,
+                } = &arena[node].expression
+                    && let Some(histogram) = crate::histogram_call::Function::parse(function.name)
+                {
+                    graph_maps.push((ast, graph::MapOperator::HistogramCall(histogram)));
+                    node = arena.unparenthesized(
+                        arguments[histogram.vector_argument()],
+                        control,
+                        account,
+                    )?;
+                    continue;
+                }
                 let mut owner = AccountedVec::new(account, MemoryKind::Workspace);
                 let Some(child) =
                     maps::map_child(query, prepared, node, &mut owner, control, account)?
                 else {
-                    unreachable!("raw graph candidate")
+                    return Err(unsupported().into());
                 };
                 if owner.is_empty() {
                     node = arena.unparenthesized(child, control, account)?;
                     continue;
                 }
                 let map = owner[0];
-                if !matches!(map, Map::Negate)
-                    && !matches!(
-                        map,
-                        Map::Scalar {
-                            operator: TokenKind::ADD
-                                | TokenKind::SUB
-                                | TokenKind::MUL
-                                | TokenKind::DIV
-                                | TokenKind::MOD
-                                | TokenKind::POW
-                                | TokenKind::EQLC
-                                | TokenKind::NEQ
-                                | TokenKind::GTE
-                                | TokenKind::GTR
-                                | TokenKind::LSS
-                                | TokenKind::LTE,
-                            parameter: maps::ScalarParameter::Literal(_),
-                            ..
-                        }
-                    )
-                    && !matches!(
-                        map,
-                        Map::Function(
-                            PointwiseFunction::HistogramCount | PointwiseFunction::HistogramSum
-                        )
-                    )
-                {
-                    return Err(unsupported().into());
-                }
-                graph_maps.push((ast, map));
+                graph_maps.push((ast, graph::MapOperator::Value(map)));
                 node = arena.unparenthesized(child, control, account)?;
             }
         }
@@ -549,23 +556,22 @@ impl Plan {
         {
             return Err(unsupported().into());
         }
-        if let Some(root) = aggregate
-            && outer.is_none()
+        if outer.is_none()
             && let Expr::Selector(selector) = &arena[node].expression
+            && (aggregate.is_some() || !graph_maps.is_empty())
         {
+            let root = aggregate.unwrap_or(node);
             let lookback_ms = prepared.lookback_ms(query.options.lookback_ms);
             let offset_ns = prepared.offset(node, selector.modifiers.original_offset);
             let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
-            let operator = match &arena[root].expression {
+            let operator = aggregate.map(|root| match &arena[root].expression {
                 Expr::Aggregate { operator, .. } => *operator,
                 _ => unreachable!("raw aggregate"),
-            };
+            });
             let outer_maps = !graph_maps.is_empty();
-            if outer_maps && !matches!(operator, TokenKind::SUM | TokenKind::AVG) {
-                return Err(unsupported().into());
-            }
             let fixed_lookup = if fixed {
-                if !outer_maps
+                if let Some(operator) = operator
+                    && !outer_maps
                     && !matches!(series_root, SeriesRoot::Absent(_))
                     && !matches!(
                         operator,
@@ -636,7 +642,7 @@ impl Plan {
                     projection: Operator::Raw.labels(),
                     maps: AccountedVec::new(account, MemoryKind::Workspace),
                     parameter_nodes: [None; 2],
-                    aggregate: Some(root),
+                    aggregate,
                     fixed,
                     outer: None,
                     map_grid,
@@ -652,9 +658,12 @@ impl Plan {
                 graph_maps,
                 map_grid,
                 query.options.delayed_name_removal,
+                query,
+                prepared,
+                control,
                 query.expression.root,
                 account,
-            )));
+            )?));
         }
         if let Some(root) = aggregate
             && !matches!(
@@ -1301,10 +1310,22 @@ fn raw_graph_candidate(
             Expr::Call {
                 function: Some(function),
                 arguments,
-            } if matches!(function.name, "histogram_count" | "histogram_sum")
-                && arguments.len() == 1 =>
-            {
-                node = arguments[0];
+            } => {
+                if matches!(function.name, "sort" | "sort_desc" | "scalar" | "vector") {
+                    node = arguments[0];
+                } else if crate::label_functions::is_label_call(&arena[node].expression) {
+                    node = arguments[0];
+                } else if let Some(histogram) =
+                    crate::histogram_call::Function::parse(function.name)
+                {
+                    node = arguments[histogram.vector_argument()];
+                } else if PointwiseFunction::parse(function.name).is_some()
+                    && function.arguments.first() == Some(&ValueType::Vector)
+                {
+                    node = arguments[0];
+                } else {
+                    return Ok(false);
+                }
             }
             Expr::Aggregate {
                 operator:
@@ -1323,6 +1344,7 @@ fn raw_graph_candidate(
                 let child = arena.unparenthesized(*child, control, account)?;
                 return Ok(matches!(arena[child].expression, Expr::Selector(_)));
             }
+            Expr::Selector(_) => return Ok(true),
             _ => return Ok(false),
         }
     }

@@ -4194,6 +4194,282 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
 }
 
 #[test]
+fn general_map_dynamic_scalar_children_and_native_parameters() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for fixed in [false, true] {
+        let modifier = if fixed { " @ 1" } else { "" };
+        let expression = format!("sum by(job)(counter_total{modifier}) + time()");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(3, 17, 2);
+        let request = if fixed {
+            range(2000, 4000, 1000)
+        } else {
+            range(1000, 3000, 1000)
+        };
+        let (answer, observations) = collect(&query, &provider, request, true);
+        let expected: [f64; 3] = if fixed {
+            [4.0, 5.0, 6.0]
+        } else {
+            [3.0, 6.0, 9.0]
+        };
+        let times = if fixed {
+            [2000, 3000, 4000]
+        } else {
+            [1000, 2000, 3000]
+        };
+        assert_eq!(
+            floats(&answer.series[0]),
+            times
+                .into_iter()
+                .zip(expected)
+                .map(|(time, value)| (time, value.to_bits()))
+                .collect::<Vec<_>>(),
+            "{expression}"
+        );
+        assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
+
+    let query = engine
+        .compile(
+            b"histogram_quantile(time() - 1.5, sum(counter_total))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(2, 1, 1);
+    provider.series[0].source.sample = native_counter;
+    let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000), true);
+    assert_eq!(answer.series.len(), 1);
+    let values = floats(&answer.series[0]);
+    assert_eq!(values.len(), 2);
+    assert_eq!(values[0], (1000, f64::NEG_INFINITY.to_bits()));
+    assert!(f64::from_bits(values[1].1).is_nan());
+    assert!(!answer.annotations.is_empty());
+    observations.assert_memory_released();
+    provider.assert_closed();
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn general_map_labels_sort_and_scalar_vector_conversions() {
+    let control = Control::default();
+    let engine = Engine::default();
+
+    let query = engine
+        .compile(
+            br#"label_replace(sum by(job)(counter_total),"__name__","$1","job","(.*)")"#,
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(1, 1, 2);
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
+    assert!(
+        answer.series[0]
+            .labels
+            .0
+            .iter()
+            .any(|label| &*label.name == b"__name__" && &*label.value == b"worker")
+    );
+    observations.assert_memory_released();
+    provider.assert_closed();
+
+    let query = engine
+        .compile(
+            br#"label_replace(counter_total,"__name__","$1","job","(.*)")"#,
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(1, 1, 1);
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
+    assert!(
+        answer.series[0]
+            .labels
+            .0
+            .iter()
+            .any(|label| &*label.name == b"__name__" && &*label.value == b"worker")
+    );
+    observations.assert_memory_released();
+    provider.assert_closed();
+
+    let query = engine
+        .compile(
+            br#"ceil({job="worker"})"#,
+            EngineOptions {
+                lookback_ms: 1000,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(1, 1, 2);
+    provider.series[1].labels = provider.series[0].labels.clone();
+    provider.series[0].source.sample = |_| Sample {
+        time_ms: 1000,
+        start_time_ms: 0,
+        value: SampleValue::Float(1.0),
+    };
+    provider.series[1].source.sample = |_| Sample {
+        time_ms: 4000,
+        start_time_ms: 0,
+        value: SampleValue::Float(1.0),
+    };
+    let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000), true);
+    let times: Vec<_> = answer
+        .series
+        .iter()
+        .flat_map(|series| series.points.iter().map(|point| point.time_ms))
+        .collect();
+    assert_eq!(times, [1000, 4000]);
+    observations.assert_memory_released();
+    provider.assert_closed();
+
+    for (function, descending) in [("sort", false), ("sort_desc", true)] {
+        let expression = format!("{function}(sum by(instance)(counter_total))");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(1, 1, 2);
+        provider.series[1].source.sample = two_counter;
+        let (answer, observations) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 1000 },
+            true,
+        );
+        let expected: &[(usize, f64)] = if descending {
+            &[(1, 2.0), (0, 1.0)]
+        } else {
+            &[(0, 1.0), (1, 2.0)]
+        };
+        let actual: Vec<_> = answer
+            .series
+            .iter()
+            .map(|series| {
+                let instance = series
+                    .labels
+                    .0
+                    .iter()
+                    .find(|label| &*label.name == b"instance")
+                    .and_then(|label| std::str::from_utf8(&label.value).ok())
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .expect("instance ordinal");
+                let OwnedValue::Float(value) = series.points[0].value else {
+                    panic!("float sort")
+                };
+                (instance, value)
+            })
+            .collect();
+        assert_eq!(actual, expected, "{expression}");
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
+
+    let query = engine
+        .compile(
+            b"sort(sum by(instance)(counter_total))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(1, 1, 2);
+    let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000), true);
+    assert!(
+        answer
+            .annotations
+            .iter()
+            .any(|annotation| annotation.kind == AnnotationKind::SortInRangeQuery)
+    );
+    observations.assert_memory_released();
+    provider.assert_closed();
+
+    for (expression, expected) in [
+        ("scalar(sum(counter_total))", 2.0_f64.to_bits()),
+        (
+            "scalar(sum by(instance)(counter_total))",
+            f64::from_bits(0x7ff8_0000_0000_0001).to_bits(),
+        ),
+        (
+            "scalar(sum(nonexistent))",
+            f64::from_bits(0x7ff8_0000_0000_0001).to_bits(),
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(1, 1, 2);
+        let (answer, observations) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 1000 },
+            true,
+        );
+        let Some((time, value)) = answer.scalar else {
+            panic!("missing scalar result")
+        };
+        assert_eq!(time, 1000, "{expression}");
+        assert_eq!(value.to_bits(), expected, "{expression}");
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
+
+    let query = engine
+        .compile(
+            b"scalar(sum(counter_total))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(1, 1, 2);
+    let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000), true);
+    assert_eq!(
+        floats(&answer.series[0]),
+        [(1000, 2f64.to_bits()), (2000, 2f64.to_bits())]
+    );
+    assert!(answer.series[0].labels.0.is_empty());
+    observations.assert_memory_released();
+    provider.assert_closed();
+
+    let query = engine
+        .compile(
+            b"vector(scalar(sum(counter_total)))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(1, 1, 2);
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
+    assert!(answer.series[0].labels.0.is_empty());
+    observations.assert_memory_released();
+    provider.assert_closed();
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn raw_outer_arithmetic_composes_selector_aggregate_and_map_nodes() {
     let control = Control::default();
     let engine = Engine::default();
@@ -4672,6 +4948,166 @@ fn raw_histogram_count_and_sum_use_composable_map_nodes() {
         observations.assert_memory_released();
         provider.assert_closed();
     }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn general_map_classic_and_plural_histogram_calls() {
+    fn one(_: usize) -> Sample {
+        Sample {
+            time_ms: 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(1.0),
+        }
+    }
+    fn three(_: usize) -> Sample {
+        Sample {
+            time_ms: 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(3.0),
+        }
+    }
+    fn four(_: usize) -> Sample {
+        Sample {
+            time_ms: 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(4.0),
+        }
+    }
+    fn classic_histogram() -> FixtureProvider {
+        let mut provider = FixtureProvider::new(1, 1, 3);
+        let samples: [fn(usize) -> Sample; 3] = [one, three, four];
+        for (index, (series, bound)) in provider
+            .series
+            .iter_mut()
+            .zip(["1", "2", "+Inf"])
+            .enumerate()
+        {
+            series.labels = series
+                .labels
+                .iter()
+                .map(|(name, value)| {
+                    (
+                        name.clone(),
+                        if name == b"instance" {
+                            b"0".to_vec()
+                        } else {
+                            value.clone()
+                        },
+                    )
+                })
+                .collect();
+            series
+                .labels
+                .push((b"le".to_vec(), bound.as_bytes().to_vec()));
+            series.labels.sort_by(|a, b| a.0.cmp(&b.0));
+            series.source.sample = samples[index];
+        }
+        provider
+    }
+
+    let control = Control::default();
+    let engine = Engine::default();
+    for (call, expected) in [
+        ("histogram_quantile(0.5, {job=\"worker\"})", 1.5_f64),
+        ("histogram_fraction(1, 3, {job=\"worker\"})", 0.5_f64),
+    ] {
+        for fixed in [false, true] {
+            let expression = if fixed {
+                call.replace("{job=\"worker\"}", "{job=\"worker\"} @ 1")
+            } else {
+                call.to_owned()
+            };
+            let query = engine
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let provider = classic_histogram();
+            let request = if fixed {
+                range(2000, 4000, 1000)
+            } else {
+                range(1000, 3000, 1000)
+            };
+            let (answer, observations) = collect(&query, &provider, request, true);
+            assert_eq!(answer.series.len(), 1, "{expression}");
+            let times = if fixed {
+                [2000, 3000, 4000]
+            } else {
+                [1000, 2000, 3000]
+            };
+            assert_eq!(
+                floats(&answer.series[0]),
+                times.map(|time| (time, expected.to_bits())),
+                "{expression}"
+            );
+            assert!(answer.annotations.is_empty(), "{expression}");
+            observations.assert_memory_released();
+            provider.assert_closed();
+        }
+    }
+
+    let query = engine
+        .compile(
+            br#"histogram_quantiles({job="worker"},"quantile",0.25,0.75)"#,
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = classic_histogram();
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    assert_eq!(answer.series.len(), 2);
+    for (quantile, expected) in [("0.25", 1.0_f64), ("0.75", 2.0_f64)] {
+        let series = answer
+            .series
+            .iter()
+            .find(|series| {
+                series.labels.0.iter().any(|label| {
+                    &*label.name == b"quantile" && &*label.value == quantile.as_bytes()
+                })
+            })
+            .expect("plural quantile label");
+        assert_eq!(floats(series), [(1000, expected.to_bits())]);
+        assert!(
+            series
+                .labels
+                .0
+                .iter()
+                .all(|label| &*label.name != b"__name__" && &*label.name != b"le")
+        );
+    }
+    observations.assert_memory_released();
+    provider.assert_closed();
+
+    let query = engine
+        .compile(
+            br#"histogram_quantile(0.5, {job="worker"})"#,
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = classic_histogram();
+    for series in &mut provider.series {
+        series
+            .labels
+            .iter_mut()
+            .find(|(name, _)| name == b"le")
+            .expect("le label")
+            .1 = b"invalid".to_vec();
+    }
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    assert!(answer.series.is_empty());
+    assert!(!answer.annotations.is_empty());
+    observations.assert_memory_released();
+    provider.assert_closed();
     engine.accounting.snapshot().assert_memory_released();
 }
 

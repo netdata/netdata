@@ -306,6 +306,19 @@ impl SelectionPlan {
                     {
                         return Ok(None);
                     }
+                    if !maps.is_empty()
+                        && root.absence().is_none()
+                        && !clock_values
+                        && !selector.smoothed
+                        && !selector.anchored
+                        && !selector.skip_histogram_buckets
+                        && prepared.offset(node, selector.modifiers.original_offset) == 0
+                        && (fixed || plain_time(&selector.modifiers, 0))
+                    {
+                        // General Map owns this direct selector chain; SelectionPlan retains
+                        // plain, smoothed, direct-clock, absence and offset-specialized inputs.
+                        return Ok(None);
+                    }
                     return Ok(Some(Self {
                         selector: node,
                         root,

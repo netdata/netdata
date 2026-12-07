@@ -424,6 +424,7 @@ where
 {
     members: AccountedVec<Member<'r, RawSelector>>,
     readers: AccountedVec<RawReader<'r, 'q, Q>>,
+    collisions: super::graph::CollisionState,
     pub(super) output: Option<super::graph::TickVector>,
 }
 
@@ -437,14 +438,46 @@ where
         roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
         members: AccountedVec<Member<'r, RawSelector>>,
-    ) -> Self {
+    ) -> Result<Self, ExecutionError> {
         let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
         let readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
-        Self {
+        let collisions = super::graph::CollisionState::new(
+            roster.len(),
+            |ordinal| {
+                let (_, labels) = projected_labels(
+                    &roster[ordinal].value,
+                    LabelProjection::All,
+                    run.control,
+                    run.account,
+                )?;
+                crate::label_hash::full_views(labels.iter().copied(), run.control, run.account)
+                    .map_err(Into::into)
+            },
+            |left, right| {
+                let left = &roster[left].value;
+                let right = &roster[right].value;
+                if left.label_count() != right.label_count() {
+                    return Ok(false);
+                }
+                for index in 0..left.label_count() {
+                    run.control.check()?;
+                    let a = left.label(index);
+                    let b = right.label(index);
+                    if a.name != b.name || a.value != b.value {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            },
+            run.control,
+            run.account,
+        )?;
+        Ok(Self {
             members,
             readers,
+            collisions,
             output: None,
-        }
+        })
     }
 
     pub(super) fn open_readers(
@@ -561,6 +594,7 @@ where
                 self.sync_resources();
                 self.readers.clear();
             }
+            self.collisions.check(&output, run.control)?;
             self.output = Some(output);
         }
         let output = self.output.as_mut().expect("evaluated selector");
@@ -605,7 +639,11 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         };
         let collisions = super::graph::CollisionState::new(
             descriptors.len(),
-            |ordinal| &descriptors[ordinal].labels,
+            |ordinal| {
+                crate::label_hash::full(&descriptors[ordinal].labels, run.control, run.account)
+                    .map_err(Into::into)
+            },
+            |left, right| Ok(descriptors[left].labels.same(&descriptors[right].labels)),
             run.control,
             run.account,
         )?;
@@ -955,6 +993,39 @@ impl Plan {
                 unreachable!("stored or numeric window is not grouped")
             }
         }
+    }
+
+    pub(super) fn prepare_selector_members<'a, 'q, Q: QueryProvider + 'q>(
+        &self,
+        roster: &'a [crate::query_catalog::OwnedSeries<'q, Q>],
+        run: &mut FoldRun<'_>,
+    ) -> Result<
+        (
+            AccountedVec<Member<'a, RawSelector>>,
+            AccountedVec<Membership<'a>>,
+        ),
+        ExecutionError,
+    > {
+        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
+        let mut members = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+        let mut membership = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+        for (ordinal, row) in roster.iter().enumerate() {
+            run.control.check()?;
+            let series = &row.value;
+            let (name, _) = projected_labels(series, self.projection, run.control, run.account)?;
+            let (input, state) = RawSelector::open((), self, series, run.account);
+            members.push(Member {
+                through: None,
+                input,
+                state,
+                logical: 0,
+            });
+            membership.push(Membership {
+                group: ordinal,
+                name,
+            });
+        }
+        Ok((members, membership))
     }
 
     pub(super) fn prepare_group_members<'a, 'q, I: MemberInput, Q: QueryProvider + 'q>(

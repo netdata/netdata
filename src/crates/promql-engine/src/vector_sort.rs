@@ -35,6 +35,15 @@ impl Function {
         })
     }
 }
+pub(crate) fn numeric_less(descending: bool, left: f64, right: f64) -> bool {
+    right.is_nan()
+        || if descending {
+            right < left
+        } else {
+            right > left
+        }
+}
+
 pub(crate) fn is_sort(expression: &Expr) -> bool {
     matches!(expression, Expr::Call { function: Some(function), .. }
         if Function::parse(function.name).is_some())
@@ -595,14 +604,7 @@ impl<'a> Step<'a> {
                         unreachable!()
                     };
                     let [left, right] = comparison.values;
-                    self.reply = Some(
-                        right.is_nan()
-                            || if descending {
-                                right < left
-                            } else {
-                                right > left
-                            },
-                    );
+                    self.reply = Some(numeric_less(descending, left, right));
                     self.comparison = None;
                 }
                 match self
