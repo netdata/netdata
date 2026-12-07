@@ -13,10 +13,11 @@ impl MovingScan {
         &self,
         reader: &mut SeriesReader<S>,
         tick: i64,
-        bounds: TimeBounds,
         decoder: &mut Option<crate::histogram_stats::StatisticsDecoder>,
         row: &mut Row,
     ) -> Result<(), ExecutionError> {
+        // Matrix priming can tighten the opening bounds; never retain the caller's stale pair.
+        let bounds = reader.bounds();
         let through = tick.min(bounds.end_ms);
         if through < bounds.start_ms {
             return Ok(());

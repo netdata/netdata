@@ -468,7 +468,6 @@ impl Plan {
         row: &mut Row,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
-        let bounds = reader.bounds();
         let scan = self.series_scan();
         while member.through.is_none_or(|t| t < time) {
             let tick = match member.through {
@@ -478,7 +477,7 @@ impl Plan {
                     .filter(|tick| *tick <= time)
                     .ok_or(StorageError::Invalid("invalid group window schedule"))?,
             };
-            scan.advance_tick(reader, tick, bounds, &mut member.input.decoder, row)?;
+            scan.advance_tick(reader, tick, &mut member.input.decoder, row)?;
             let next = tick.checked_add(self.schedule.step_ms);
             let released = next.and_then(|next| {
                 reader

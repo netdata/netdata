@@ -245,7 +245,6 @@ impl SelectionPlan {
                             scan.advance_tick(
                                 &mut member.reader,
                                 tick,
-                                data_bounds,
                                 &mut member.decoder,
                                 &mut row,
                             )?;

@@ -89,7 +89,6 @@ impl Plan {
                             scan.advance_tick(
                                 &mut member.reader,
                                 tick,
-                                bounds,
                                 &mut member.decoder,
                                 &mut vector_row,
                             )?;
