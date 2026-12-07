@@ -475,7 +475,13 @@ impl Plan {
         let mut group_without = false;
         let aggregate = match &arena[node].expression {
             Expr::Aggregate {
-                operator: TokenKind::SUM | TokenKind::AVG | TokenKind::COUNT | TokenKind::GROUP,
+                operator:
+                    TokenKind::SUM
+                    | TokenKind::AVG
+                    | TokenKind::COUNT
+                    | TokenKind::GROUP
+                    | TokenKind::MIN
+                    | TokenKind::MAX,
                 expression: Some(child),
                 parameter: None,
                 without,
@@ -505,7 +511,10 @@ impl Plan {
                 _ => unreachable!("raw aggregate"),
             };
             let fixed_lookup = if fixed {
-                if !matches!(operator, TokenKind::COUNT | TokenKind::GROUP) {
+                if !matches!(
+                    operator,
+                    TokenKind::COUNT | TokenKind::GROUP | TokenKind::MIN | TokenKind::MAX
+                ) {
                     return Err(unsupported().into());
                 }
                 let source = Grid::from(prepared.scope_header(node, prepared.evaluator_header()));

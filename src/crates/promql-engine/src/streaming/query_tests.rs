@@ -3960,6 +3960,155 @@ fn raw_count_and_group_preserve_mixed_membership_and_failure_order() {
 }
 
 #[test]
+fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
+    fn doubled(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float((index as f64 + 1.0) * 2.0),
+        }
+    }
+    fn nan_sample(_: usize) -> Sample {
+        Sample {
+            time_ms: 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(f64::NAN),
+        }
+    }
+    fn two(_: usize) -> Sample {
+        Sample {
+            time_ms: 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(2.0),
+        }
+    }
+
+    let control = Control::default();
+    let engine = Engine::default();
+    for (operator, moving_expected, fixed_expected) in
+        [("min", 4.0_f64, 2.0_f64), ("max", 8.0_f64, 4.0_f64)]
+    {
+        let expression = format!("{operator} by(job)(counter_total)");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 2);
+        provider.series[1].source.sample = doubled;
+        let (answer, observations) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 4000 },
+            true,
+        );
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(4000, moving_expected.to_bits())],
+            "{expression}"
+        );
+        observations.assert_memory_released();
+        provider.assert_closed();
+
+        for (first_nan, second_nan) in [(true, false), (false, true), (true, true)] {
+            let mut provider = FixtureProvider::new(1, 1, 2);
+            for (series, nan) in provider.series.iter_mut().zip([first_nan, second_nan]) {
+                series.source.sample = if nan { nan_sample } else { two };
+            }
+            let (answer, observations) = collect(
+                &query,
+                &provider,
+                QueryRequest::Instant { time_ms: 1000 },
+                true,
+            );
+            let expected = if first_nan && second_nan {
+                f64::NAN.to_bits()
+            } else {
+                2f64.to_bits()
+            };
+            assert_eq!(floats(&answer.series[0]), [(1000, expected)]);
+            observations.assert_memory_released();
+            provider.assert_closed();
+        }
+
+        let expression = format!("{operator} by(job)(counter_total @ 2)");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 17, 2);
+        provider.series[1].source.sample = doubled;
+        let (answer, observations) = collect(&query, &provider, range(3000, 5000, 1000), true);
+        assert_eq!(
+            floats(&answer.series[0]),
+            [3000, 4000, 5000].map(|time| (time, fixed_expected.to_bits())),
+            "{expression}"
+        );
+        assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn raw_min_and_max_ignore_histograms_and_warn_on_mixed_inputs() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for (operator, token) in [("min", TokenKind::MIN), ("max", TokenKind::MAX)] {
+        for fixed in [false, true] {
+            let modifier = if fixed { " @ 1" } else { "" };
+            let expression = format!("{operator} by(job)(counter_total{modifier})");
+            let query = engine
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let request = if fixed {
+                range(1000, 2000, 1000)
+            } else {
+                QueryRequest::Instant { time_ms: 1000 }
+            };
+
+            let mut provider = FixtureProvider::new(1, 1, 2);
+            for series in &mut provider.series {
+                series.source.sample = |_| Sample {
+                    time_ms: 1000,
+                    start_time_ms: 0,
+                    value: SampleValue::FloatHistogram(Default::default()),
+                };
+            }
+            let (answer, observations) = collect(&query, &provider, request, true);
+            assert!(answer.series.is_empty(), "{expression}");
+            assert_eq!(answer.annotations.len(), 1, "{expression}");
+            assert_eq!(
+                answer.annotations.iter().next().unwrap().kind,
+                AnnotationKind::HistogramIgnoredInAggregation(token)
+            );
+            observations.assert_memory_released();
+            provider.assert_closed();
+
+            let mut provider = FixtureProvider::new(1, 1, 2);
+            provider.series[1].source.sample = |_| Sample {
+                time_ms: 1000,
+                start_time_ms: 0,
+                value: SampleValue::FloatHistogram(Default::default()),
+            };
+            let (answer, observations) = collect(&query, &provider, request, true);
+            let expected = if fixed {
+                vec![(1000, 1f64.to_bits()), (2000, 1f64.to_bits())]
+            } else {
+                vec![(1000, 1f64.to_bits())]
+            };
+            assert_eq!(floats(&answer.series[0]), expected, "{expression}");
+            assert_eq!(answer.annotations.len(), 1, "{expression}");
+            assert_eq!(
+                answer.annotations.iter().next().unwrap().kind,
+                AnnotationKind::HistogramIgnoredInAggregation(token)
+            );
+            observations.assert_memory_released();
+            provider.assert_closed();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn raw_count_and_group_empty_and_disappearing_membership() {
     let control = Control::default();
     let engine = Engine::default();
