@@ -8,9 +8,29 @@ struct rrdeng_global_stats global_stats = { 0 };
 
 unsigned rrdeng_pages_per_extent = DEFAULT_PAGES_PER_EXTENT;
 
-#if WORKER_UTILIZATION_MAX_JOB_TYPES < (RRDENG_OPCODE_MAX + 2)
-#error Please increase WORKER_UTILIZATION_MAX_JOB_TYPES to at least (RRDENG_MAX_OPCODE + 2)
-#endif
+// worker job names of the event loop: the opcode, and the completion callback of the
+// opcodes that dispatch work to the libuv pool (after_work_standard_callback);
+// retired opcode ids have no entry
+static const struct {
+    const char *name;
+    const char *cb_name;
+} rrdeng_opcode_names[RRDENG_OPCODE_MAX] = {
+    [RRDENG_OPCODE_NOOP]                = { "noop",              NULL },
+    [RRDENG_OPCODE_QUERY]               = { "query",             "query cb" },
+    [RRDENG_OPCODE_EXTENT_WRITE]        = { "extent write",      "extent write cb" },
+    [RRDENG_OPCODE_EXTENT_READ]         = { "extent read",       "extent read cb" },
+    [RRDENG_OPCODE_DATABASE_ROTATE]     = { "db rotate",         "db rotate cb" },
+    [RRDENG_OPCODE_JOURNAL_INDEX]       = { "journal index",     "journal index cb" },
+    [RRDENG_OPCODE_FLUSH_MAIN]          = { "flush init",        "flush init cb" },
+    [RRDENG_OPCODE_CTX_SHUTDOWN]        = { "ctx shutdown",      "ctx shutdown cb" },
+    [RRDENG_OPCODE_CTX_FLUSH_DIRTY]     = { "ctx flush dirty",   "ctx flush dirty cb" },
+    [RRDENG_OPCODE_CTX_FLUSH_HOT_DIRTY] = { "ctx flush all",     "ctx flush all cb" },
+    [RRDENG_OPCODE_CTX_QUIESCE]         = { "ctx quiesce",       NULL },
+    [RRDENG_OPCODE_CTX_POPULATE_MRG]    = { "ctx populate mrg",  "ctx populate mrg cb" },
+    [RRDENG_OPCODE_SHUTDOWN_EVLOOP]     = { "dbengine shutdown", NULL },
+    [RRDENG_OPCODE_MRG_LOAD]            = { "mrg tier load",     "mrg tier load cb" },
+    [RRDENG_OPCODE_CLEANUP]             = { "cleanup",           "cleanup cb" },
+};
 
 struct rrdeng_cmd {
     struct rrdengine_instance *ctx;
@@ -43,9 +63,6 @@ struct rrdeng_main {
     bool drained;                       // the event loop exited with no pool work left
 
     size_t flushes_running;
-    size_t evict_main_running;
-    size_t evict_open_running;
-    size_t evict_extent_running;
     size_t cleanup_running;
 
     // pool threads that may wait for an EXTENT_WRITE - owned by the event loop thread
@@ -99,7 +116,6 @@ struct rrdeng_main {
         .timer = {},
         .retention_timer = {},
         .flushes_running = 0,
-        .evict_main_running = 0,
         .cleanup_running = 0,
         .extent_waiters = {
                 .running = 0,
@@ -151,7 +167,8 @@ void rrdeng_async_wakeup()
 
 static void sanity_check(void)
 {
-    BUILD_BUG_ON(WORKER_UTILIZATION_MAX_JOB_TYPES < (RRDENG_OPCODE_MAX + 2));
+    // the highest worker job id the event loop registers
+    BUILD_BUG_ON(RRDENG_RETENTION_TIMER_CB >= WORKER_UTILIZATION_MAX_JOB_TYPES);
 
     /* Magic numbers must fit in the super-blocks */
     BUILD_BUG_ON(sizeof(RRDENG_DF_MAGIC) - 1 > RRDENG_MAGIC_SZ);
@@ -308,6 +325,7 @@ static void work_dispatch(struct rrdengine_instance *ctx, void *data, struct com
     struct rrdeng_work *work_request = NULL;
 
     internal_fatal(rrdeng_main.tid != gettid_cached(), "work_dispatch() can only be run from the event loop thread");
+    internal_fatal(!rrdeng_opcode_names[opcode].cb_name, "DBENGINE: opcode %d dispatches work but its callback has no worker job name", (int)opcode);
 
     work_request = aral_mallocz(rrdeng_main.work_cmd.ar);
     memset(work_request, 0, sizeof(struct rrdeng_work));
@@ -535,6 +553,9 @@ static inline STORAGE_PRIORITY rrdeng_enq_cmd_map_opcode_to_priority(enum rrdeng
 
 ALWAYS_INLINE void rrdeng_enq_cmd(struct rrdengine_instance *ctx, enum rrdeng_opcode opcode, void *data, struct completion *completion,
                enum storage_priority priority) {
+
+    internal_fatal(opcode >= RRDENG_OPCODE_MAX || !rrdeng_opcode_names[opcode].name,
+                   "DBENGINE: opcode %d has no worker job name", (int)opcode);
 
     priority = rrdeng_enq_cmd_map_opcode_to_priority(opcode, priority);
 
@@ -2063,39 +2084,6 @@ static void *cache_flush_tp_worker(struct rrdengine_instance *ctx __maybe_unused
     return data;
 }
 
-static void *cache_evict_main_tp_worker(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t *req __maybe_unused) {
-    if (!main_cache)
-        return data;
-
-    worker_is_busy(UV_EVENT_DBENGINE_EVICT_MAIN_CACHE);
-    while (pgc_evict_pages(main_cache, 0, 0))
-        yield_the_processor();
-
-    return data;
-}
-
-static void *cache_evict_open_tp_worker(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t *req __maybe_unused) {
-    if (!open_cache)
-        return data;
-
-    worker_is_busy(UV_EVENT_DBENGINE_EVICT_OPEN_CACHE);
-    while (pgc_evict_pages(open_cache, 0, 0))
-        yield_the_processor();
-
-    return data;
-}
-
-static void *cache_evict_extent_tp_worker(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t *req __maybe_unused) {
-    if (!extent_cache)
-        return data;
-
-    worker_is_busy(UV_EVENT_DBENGINE_EVICT_EXTENT_CACHE);
-    while (pgc_evict_pages(extent_cache, 0, 0))
-        yield_the_processor();
-
-    return data;
-}
-
 static void *query_prep_tp_worker(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t *req __maybe_unused) {
     PDC *pdc = data;
     rrdeng_prep_query(pdc, true);
@@ -2379,18 +2367,6 @@ static void after_do_cache_flush(struct rrdengine_instance *ctx __maybe_unused, 
     extent_waiter_done();
 }
 
-static void after_do_main_cache_evict(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t* req __maybe_unused, int status __maybe_unused) {
-    rrdeng_main.evict_main_running--;
-}
-
-static void after_do_open_cache_evict(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t* req __maybe_unused, int status __maybe_unused) {
-    rrdeng_main.evict_open_running--;
-}
-
-static void after_do_extent_cache_evict(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t* req __maybe_unused, int status __maybe_unused) {
-    rrdeng_main.evict_extent_running--;
-}
-
 static void after_journal_v2_indexing(struct rrdengine_instance *ctx __maybe_unused, void *data __maybe_unused, struct completion *completion __maybe_unused, uv_work_t* req __maybe_unused, int status __maybe_unused) {
     __atomic_store_n(&ctx->atomic.migration_to_v2_running, false, __ATOMIC_RELEASE);
 
@@ -2564,8 +2540,9 @@ static void dbengine_shutdown_drain_gave_up(usec_t started_ut) {
     size_t len = 0;
     for(size_t op = 0; op < RRDENG_OPCODE_MAX && len < sizeof(outstanding) ; op++) {
         if(rrdeng_main.work_cmd.outstanding_by_opcode[op])
-            len += snprintfz(&outstanding[len], sizeof(outstanding) - len, " opcode %zu: %zu",
-                             op, rrdeng_main.work_cmd.outstanding_by_opcode[op]);
+            len += snprintfz(&outstanding[len], sizeof(outstanding) - len, " %s: %zu",
+                             rrdeng_opcode_names[op].name ? rrdeng_opcode_names[op].name : "unnamed opcode",
+                             rrdeng_main.work_cmd.outstanding_by_opcode[op]);
     }
 
     nd_log_daemon(NDLP_ERR,
@@ -2740,37 +2717,15 @@ void dbengine_event_loop(void* arg) {
 
     worker_register("DBENGINE");
 
-    // opcode jobs
-    worker_register_job_name(RRDENG_OPCODE_NOOP,                                     "noop");
-
-    worker_register_job_name(RRDENG_OPCODE_QUERY,                                    "query");
-    worker_register_job_name(RRDENG_OPCODE_EXTENT_WRITE,                             "extent write");
-    worker_register_job_name(RRDENG_OPCODE_EXTENT_READ,                              "extent read");
-    worker_register_job_name(RRDENG_OPCODE_DATABASE_ROTATE,                          "db rotate");
-    worker_register_job_name(RRDENG_OPCODE_JOURNAL_INDEX,                            "journal index");
-    worker_register_job_name(RRDENG_OPCODE_FLUSH_MAIN,                               "flush init");
-    worker_register_job_name(RRDENG_OPCODE_EVICT_MAIN,                               "evict init");
-    worker_register_job_name(RRDENG_OPCODE_CTX_SHUTDOWN,                             "ctx shutdown");
-    worker_register_job_name(RRDENG_OPCODE_CTX_FLUSH_DIRTY,                          "ctx flush dirty");
-    worker_register_job_name(RRDENG_OPCODE_CTX_FLUSH_HOT_DIRTY,                      "ctx flush all");
-    worker_register_job_name(RRDENG_OPCODE_CTX_QUIESCE,                              "ctx quiesce");
-    worker_register_job_name(RRDENG_OPCODE_SHUTDOWN_EVLOOP,                          "dbengine shutdown");
-    worker_register_job_name(RRDENG_OPCODE_MRG_LOAD,                                 "mrg tier load");
-
+    // opcode jobs and their callbacks
+    for(size_t op = 0; op < RRDENG_OPCODE_MAX; op++) {
+        if(rrdeng_opcode_names[op].name)
+            worker_register_job_name(op, rrdeng_opcode_names[op].name);
+        if(rrdeng_opcode_names[op].cb_name)
+            worker_register_job_name(RRDENG_OPCODE_MAX + op, rrdeng_opcode_names[op].cb_name);
+    }
 
     worker_register_job_name(RRDENG_OPCODE_MAX,                                      "get opcode");
-
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_QUERY,                "query cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_EXTENT_WRITE,         "extent write cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_EXTENT_READ,          "extent read cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_DATABASE_ROTATE,      "db rotate cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_JOURNAL_INDEX,        "journal index cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_FLUSH_MAIN,           "flush init cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_EVICT_MAIN,           "evict init cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_CTX_SHUTDOWN,         "ctx shutdown cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_CTX_FLUSH_DIRTY,      "ctx flush dirty cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_CTX_QUIESCE,          "ctx quiesce cb");
-    worker_register_job_name(RRDENG_OPCODE_MAX + RRDENG_OPCODE_MRG_LOAD,             "mrg tier load cb");
 
     // special jobs
     worker_register_job_name(RRDENG_RETENTION_TIMER_CB,                              "retention timer");
@@ -2855,30 +2810,6 @@ void dbengine_event_loop(void* arg) {
                         rrdeng_main.flushes_running++;
                         rrdeng_main.extent_waiters.running++;
                         work_dispatch(NULL, NULL, NULL, opcode, cache_flush_tp_worker, after_do_cache_flush);
-                    }
-                    break;
-                }
-
-                case RRDENG_OPCODE_EVICT_MAIN: {
-                    if(rrdeng_main.evict_main_running < pgc_max_evictors()) {
-                        rrdeng_main.evict_main_running++;
-                        work_dispatch(NULL, NULL, NULL, opcode, cache_evict_main_tp_worker, after_do_main_cache_evict);
-                    }
-                    break;
-                }
-
-                case RRDENG_OPCODE_EVICT_OPEN: {
-                    if(rrdeng_main.evict_open_running < pgc_max_evictors()) {
-                        rrdeng_main.evict_open_running++;
-                        work_dispatch(NULL, NULL, NULL, opcode, cache_evict_open_tp_worker, after_do_open_cache_evict);
-                    }
-                    break;
-                }
-
-                case RRDENG_OPCODE_EVICT_EXTENT: {
-                    if(rrdeng_main.evict_extent_running < pgc_max_evictors()) {
-                        rrdeng_main.evict_extent_running++;
-                        work_dispatch(NULL, NULL, NULL, opcode, cache_evict_extent_tp_worker, after_do_extent_cache_evict);
                     }
                     break;
                 }
