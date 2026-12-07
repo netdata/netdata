@@ -30,7 +30,7 @@ This collector provides real-time visibility into your Azure resources by collec
 - **Automatic service detection** -- discovers resources and enables matching metric profiles without manual configuration
 - **[Built-in service profiles](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/config/go.d/azure_monitor.profiles/default)** -- cover databases, compute, networking, storage, AI, analytics, and more
 - **Flexible discovery** -- use structured filters (resource groups, regions, tags) or a custom Azure Resource Graph KQL query
-- **Optional [Azure File Shares](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_file_shares.md) profile** -- see remaining quota per active file share
+- **Optional [Azure File Shares](https://github.com/netdata/netdata/blob/master/src/go/plugin/go.d/collector/azure_monitor/integrations/azure_file_shares.md) profile** -- see used bytes, quota, and free capacity per active file share
 
 
 It uses the [Azure Monitor Metrics batch API](https://learn.microsoft.com/en-us/azure/azure-monitor/essentials/migrate-to-batch-api) to collect metrics, grouping metrics by subscription, region, time grain, and aggregation. Resources are discovered via [Azure Resource Graph](https://learn.microsoft.com/en-us/azure/governance/resource-graph/overview) queries at startup and refreshed periodically. Authentication is handled through [Microsoft Entra ID](https://learn.microsoft.com/en-us/entra/identity/) (service principal, managed identity, or default credentials).
