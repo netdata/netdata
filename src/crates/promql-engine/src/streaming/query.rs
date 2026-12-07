@@ -472,6 +472,48 @@ impl Plan {
             }
         }
         let map_grid = inner_grid;
+        let mut graph_maps = AccountedVec::<(NodeId, Map)>::new(account, MemoryKind::Workspace);
+        if raw_graph_candidate(query, node, control, account)? {
+            while !matches!(arena[node].expression, Expr::Aggregate { .. }) {
+                let ast = node;
+                let mut owner = AccountedVec::new(account, MemoryKind::Workspace);
+                let Some(child) =
+                    maps::map_child(query, prepared, node, &mut owner, control, account)?
+                else {
+                    unreachable!("raw graph candidate")
+                };
+                if owner.is_empty() {
+                    node = arena.unparenthesized(child, control, account)?;
+                    continue;
+                }
+                let map = owner[0];
+                if !matches!(map, Map::Negate)
+                    && !matches!(
+                        map,
+                        Map::Scalar {
+                            operator: TokenKind::ADD
+                                | TokenKind::SUB
+                                | TokenKind::MUL
+                                | TokenKind::DIV
+                                | TokenKind::MOD
+                                | TokenKind::POW
+                                | TokenKind::EQLC
+                                | TokenKind::NEQ
+                                | TokenKind::GTE
+                                | TokenKind::GTR
+                                | TokenKind::LSS
+                                | TokenKind::LTE,
+                            parameter: maps::ScalarParameter::Literal(_),
+                            ..
+                        }
+                    )
+                {
+                    return Err(unsupported().into());
+                }
+                graph_maps.push((ast, map));
+                node = arena.unparenthesized(child, control, account)?;
+            }
+        }
         let mut group_without = false;
         let aggregate = match &arena[node].expression {
             Expr::Aggregate {
@@ -512,16 +554,22 @@ impl Plan {
                 Expr::Aggregate { operator, .. } => *operator,
                 _ => unreachable!("raw aggregate"),
             };
+            let outer_maps = !graph_maps.is_empty();
+            if outer_maps && !matches!(operator, TokenKind::SUM | TokenKind::AVG) {
+                return Err(unsupported().into());
+            }
             let fixed_lookup = if fixed {
-                if !matches!(
-                    operator,
-                    TokenKind::COUNT
-                        | TokenKind::GROUP
-                        | TokenKind::MIN
-                        | TokenKind::MAX
-                        | TokenKind::STDDEV
-                        | TokenKind::STDVAR
-                ) {
+                if !outer_maps
+                    && !matches!(
+                        operator,
+                        TokenKind::COUNT
+                            | TokenKind::GROUP
+                            | TokenKind::MIN
+                            | TokenKind::MAX
+                            | TokenKind::STDDEV
+                            | TokenKind::STDVAR
+                    )
+                {
                     return Err(unsupported().into());
                 }
                 let source = Grid::from(prepared.scope_header(node, prepared.evaluator_header()));
@@ -594,8 +642,22 @@ impl Plan {
                     first: grid.start_ms,
                     last,
                 },
+                graph_maps,
+                map_grid,
+                query.options.delayed_name_removal,
                 account,
             )));
+        }
+        if let Some(root) = aggregate
+            && !matches!(
+                arena[root].expression,
+                Expr::Aggregate {
+                    operator: TokenKind::SUM | TokenKind::AVG,
+                    ..
+                }
+            )
+        {
+            return Err(unsupported().into());
         }
         if group_without {
             return Err(unsupported().into());
@@ -1197,6 +1259,57 @@ struct MovingScan {
     ticks: TimeBounds,
     schedule: WindowSchedule,
     statistics_only: bool,
+}
+
+fn raw_graph_candidate(
+    query: &CompiledQuery,
+    input: NodeId,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<bool, ExecutionError> {
+    let arena = &query.expression.arena;
+    let mut node = input;
+    loop {
+        node = arena.unparenthesized(node, control, account)?;
+        match &arena[node].expression {
+            Expr::Unary {
+                operator: TokenKind::ADD | TokenKind::SUB,
+                expression,
+            } => node = *expression,
+            Expr::Binary {
+                left,
+                right,
+                matching: None,
+                ..
+            } => {
+                let left = arena.unparenthesized(*left, control, account)?;
+                let right = arena.unparenthesized(*right, control, account)?;
+                node = match (arena[left].value_type, arena[right].value_type) {
+                    (ValueType::Scalar, ValueType::Vector) => right,
+                    (ValueType::Vector, ValueType::Scalar) => left,
+                    _ => return Ok(false),
+                };
+            }
+            Expr::Aggregate {
+                operator:
+                    TokenKind::SUM
+                    | TokenKind::AVG
+                    | TokenKind::COUNT
+                    | TokenKind::GROUP
+                    | TokenKind::MIN
+                    | TokenKind::MAX
+                    | TokenKind::STDDEV
+                    | TokenKind::STDVAR,
+                expression: Some(child),
+                parameter: None,
+                ..
+            } => {
+                let child = arena.unparenthesized(*child, control, account)?;
+                return Ok(matches!(arena[child].expression, Expr::Selector(_)));
+            }
+            _ => return Ok(false),
+        }
+    }
 }
 
 fn plain_time(m: &crate::frontend::ast::SelectorModifiers, offset_ns: i64) -> bool {

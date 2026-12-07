@@ -1,14 +1,75 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Per-tick operator graph with owned current-tick vectors and no time-indexed storage.
+//! Composable per-tick operators with ordinal-owned labels and no time-indexed storage.
 use super::*;
-use crate::streaming::Row;
+use crate::{
+    instant_select::ResumePoint,
+    result::{OwnedLabels, OwnedValue},
+    statistics::ValueParts,
+    storage::LabelRef,
+    streaming::{
+        Row,
+        selector::{SelectorPoint, SelectorValue},
+    },
+};
 
-pub(super) struct TickVector<'a> {
-    pub(super) time_ms: i64,
-    pub(super) samples: AccountedVec<crate::evaluator::EvaluatedSample<'a>>,
+pub(super) enum TickValue {
+    Selected(Option<ResumePoint<ValueParts>>),
+    Computed(ValueParts),
 }
 
-impl<'a> TickVector<'a> {
+impl TickValue {
+    pub(super) fn owned(&self) -> &OwnedValue {
+        match self {
+            Self::Selected(point) => &point.as_ref().expect("selected tick value").parts().2.value,
+            Self::Computed(value) => &value.value,
+        }
+    }
+
+    pub(super) fn as_ref(&self) -> SampleValueRef<'_> {
+        self.owned().as_ref()
+    }
+}
+
+pub(super) struct TickSample {
+    pub(super) ordinal: usize,
+    pub(super) value: TickValue,
+    source_time_ms: i64,
+    source_start_time_ms: i64,
+    drop_name: bool,
+}
+
+impl TickSample {
+    pub(super) fn selected(ordinal: usize, point: ResumePoint<ValueParts>) -> Self {
+        let (source_time_ms, source_start_time_ms, _) = point.parts();
+        Self {
+            ordinal,
+            value: TickValue::Selected(Some(point)),
+            source_time_ms,
+            source_start_time_ms,
+            drop_name: false,
+        }
+    }
+
+    pub(super) fn computed(sample: crate::evaluator::EvaluatedSample<'_>) -> Self {
+        Self {
+            ordinal: sample.ordinal,
+            value: TickValue::Computed(ValueParts {
+                value: sample.value,
+                float_samples: sample.float_samples,
+            }),
+            source_time_ms: sample.source_time_ms,
+            source_start_time_ms: sample.source_start_time_ms,
+            drop_name: sample.drop_name,
+        }
+    }
+}
+
+pub(super) struct TickVector {
+    pub(super) time_ms: i64,
+    pub(super) samples: AccountedVec<TickSample>,
+}
+
+impl TickVector {
     pub(super) fn with_capacity(time_ms: i64, capacity: usize, account: &QueryAccounting) -> Self {
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
         Self {
@@ -16,28 +77,358 @@ impl<'a> TickVector<'a> {
             samples: AccountedVec::with_capacity_in(capacity, Some(&workspace)),
         }
     }
+
+    pub(super) fn set_request_time(&mut self, time_ms: i64) {
+        self.time_ms = time_ms;
+    }
+
+    pub(super) fn set_computed_time(&mut self, time_ms: i64) {
+        self.time_ms = time_ms;
+        for sample in &mut self.samples {
+            sample.source_time_ms = time_ms;
+        }
+    }
 }
 
 struct Node {
+    ast: NodeId,
+    input: Option<usize>,
     operation: Operation,
+    projection: LabelProjection,
 }
 
 enum Operation {
-    RawAggregate(Plan),
+    Selector(Plan),
+    Aggregate,
+    Map(Map),
 }
 
 pub(in crate::execution) struct Graph {
     nodes: AccountedVec<Node>,
     root: usize,
+    map_grid: Grid,
+    fixed: bool,
+}
+
+enum RuntimeState<'d, 'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    Selector(group::SelectorState<'r, 'q, Q>),
+    Aggregate(group::AggregateState<'d, 'r>),
+    Map(MapState),
+}
+
+impl<Q> RuntimeState<'_, '_, '_, Q>
+where
+    Q: QueryProvider,
+{
+    fn sync_resources(&mut self) {
+        if let Self::Selector(state) = self {
+            state.sync_resources();
+        }
+    }
+
+    fn take_output(&mut self) -> TickVector {
+        match self {
+            Self::Selector(state) => state.output.take().expect("produced selector vector"),
+            Self::Aggregate(state) => state.output.take().expect("produced aggregate vector"),
+            Self::Map(_) => unreachable!("maps transform their input vector"),
+        }
+    }
+
+    fn restore_output(&mut self, output: TickVector) {
+        match self {
+            Self::Selector(state) => state.output = Some(output),
+            Self::Aggregate(state) => state.output = Some(output),
+            Self::Map(_) => unreachable!("maps transform their input vector"),
+        }
+    }
+}
+
+enum MapLabels {
+    Forward,
+    Owned(AccountedVec<OwnedLabels>),
+}
+
+struct MapState {
+    fixed: bool,
+    fixed_complete: bool,
+    labels: Option<MapLabels>,
+}
+
+impl MapState {
+    fn new(fixed: bool) -> Self {
+        Self {
+            fixed,
+            fixed_complete: false,
+            labels: None,
+        }
+    }
+
+    fn evaluate(
+        &mut self,
+        projection: LabelProjection,
+        input: &mut TickVector,
+        time: i64,
+        effects: &mut MapEffects<'_>,
+    ) -> Result<(), ExecutionError> {
+        // Admission excludes dynamic operands, so fixed maps compute once and then repeat.
+        if self.fixed && self.fixed_complete {
+            input.set_computed_time(time);
+            return Ok(());
+        }
+        let mut retained = 0;
+        for index in 0..input.samples.len() {
+            let sample = &mut input.samples[index];
+            let point = SelectorPoint {
+                time_ms: sample.source_time_ms,
+                start_time_ms: sample.source_start_time_ms,
+                value: SelectorValue::Borrowed(sample.value.as_ref()),
+            };
+            let mapped =
+                effects.apply(point, time, sample.ordinal, |_| Ok(Bytes::Borrowed(&[])))?;
+            match mapped {
+                Some(SelectorValue::Owned(value)) => {
+                    sample.value = TickValue::Computed(value);
+                    sample.source_time_ms = time;
+                    sample.source_start_time_ms = 0;
+                    sample.drop_name = projection != LabelProjection::All;
+                    if retained != index {
+                        input.samples.swap(retained, index);
+                    }
+                    retained += 1;
+                }
+                Some(SelectorValue::Borrowed(_)) => {
+                    unreachable!("raw scalar maps own their results")
+                }
+                None => {}
+            }
+        }
+        input.samples.truncate(retained);
+        input.set_computed_time(time);
+        self.fixed_complete = self.fixed;
+        Ok(())
+    }
 }
 
 impl Graph {
-    pub(super) fn raw(plan: Plan, account: &QueryAccounting) -> Self {
+    pub(super) fn raw(
+        plan: Plan,
+        maps: AccountedVec<(NodeId, Map)>,
+        map_grid: Grid,
+        delayed: bool,
+        account: &QueryAccounting,
+    ) -> Self {
+        let fixed = plan.fixed.is_some();
+        let aggregate = plan.aggregate.expect("raw aggregate");
         let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
         nodes.push(Node {
-            operation: Operation::RawAggregate(plan),
+            ast: plan.selector,
+            input: None,
+            operation: Operation::Selector(plan),
+            projection: LabelProjection::All,
         });
-        Self { nodes, root: 0 }
+        nodes.push(Node {
+            ast: aggregate,
+            input: Some(0),
+            operation: Operation::Aggregate,
+            projection: LabelProjection::All,
+        });
+        let mut parent = 1;
+        for (ast, map) in maps.into_iter().rev() {
+            let projection = map.projects(nodes[parent].projection);
+            nodes.push(Node {
+                ast,
+                input: Some(parent),
+                operation: Operation::Map(map),
+                projection,
+            });
+            parent += 1;
+        }
+        if delayed && nodes[parent].projection == LabelProjection::DropName {
+            nodes[parent].projection = LabelProjection::DropReserved;
+        }
+        Self {
+            nodes,
+            root: parent,
+            map_grid,
+            fixed,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn evaluate<'s, Q>(
+        nodes: &[Node],
+        states: &'s mut [RuntimeState<'_, '_, '_, Q>],
+        membership: &[group::Membership<'_>],
+        effects: &mut [Option<MapEffects<'_>>],
+        index: usize,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut Row,
+    ) -> Result<(usize, &'s mut TickVector), ExecutionError>
+    where
+        Q: QueryProvider,
+    {
+        let (inputs, current) = states.split_at_mut(index);
+        let input = nodes[index]
+            .input
+            .map(|input| Self::evaluate(nodes, inputs, membership, effects, input, time, run, row));
+        let current = &mut current[0];
+        let input = input.transpose()?;
+        match (&nodes[index].operation, current) {
+            (Operation::Selector(plan), RuntimeState::Selector(state)) => state
+                .evaluate(plan, membership, time, run, row)
+                .map(|output| (index, output)),
+            (Operation::Aggregate, RuntimeState::Aggregate(state)) => {
+                let (_, input) = input.expect("aggregate input");
+                state
+                    .evaluate(input, time, run, row)
+                    .map(|output| (index, output))
+            }
+            (Operation::Map(_), RuntimeState::Map(state)) => {
+                let (owner, input) = input.expect("map input");
+                state.evaluate(
+                    nodes[index].projection,
+                    input,
+                    time,
+                    effects[index].as_mut().expect("prepared map effects"),
+                )?;
+                Ok((owner, input))
+            }
+            _ => unreachable!("graph operation and runtime node differ"),
+        }
+    }
+
+    fn cardinality<Q>(nodes: &[Node], states: &[RuntimeState<'_, '_, '_, Q>], index: usize) -> usize
+    where
+        Q: QueryProvider,
+    {
+        match &states[index] {
+            RuntimeState::Selector(state) => state.len(),
+            RuntimeState::Aggregate(state) => state.len(),
+            RuntimeState::Map(state) => {
+                match state.labels.as_ref().expect("initialized map labels") {
+                    MapLabels::Forward => {
+                        Self::cardinality(nodes, states, nodes[index].input.expect("map input"))
+                    }
+                    MapLabels::Owned(labels) => labels.len(),
+                }
+            }
+        }
+    }
+
+    fn labels<'a, Q>(
+        nodes: &[Node],
+        states: &'a [RuntimeState<'_, '_, '_, Q>],
+        roster: &'a [crate::query_catalog::OwnedSeries<'_, Q>],
+        index: usize,
+        ordinal: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<AccountedVec<LabelRef<'a>>, ExecutionError>
+    where
+        Q: QueryProvider,
+    {
+        match (&nodes[index].operation, &states[index]) {
+            (Operation::Selector(plan), RuntimeState::Selector(_)) => {
+                projected_labels(&roster[ordinal].value, plan.projection, control, account)
+                    .map(|(_, labels)| labels)
+                    .map_err(Into::into)
+            }
+            (Operation::Aggregate, RuntimeState::Aggregate(state)) => state.descriptors[ordinal]
+                .labels
+                .views_checked(account, control)
+                .map_err(Into::into),
+            (Operation::Map(_), RuntimeState::Map(state)) => {
+                match state.labels.as_ref().expect("initialized map labels") {
+                    MapLabels::Forward => Self::labels(
+                        nodes,
+                        states,
+                        roster,
+                        nodes[index].input.expect("map input"),
+                        ordinal,
+                        control,
+                        account,
+                    ),
+                    MapLabels::Owned(labels) => labels[ordinal]
+                        .views_checked(account, control)
+                        .map_err(Into::into),
+                }
+            }
+            _ => unreachable!("graph operation and runtime node differ"),
+        }
+    }
+
+    fn initialize_labels<Q>(
+        &self,
+        states: &mut [RuntimeState<'_, '_, '_, Q>],
+        roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError>
+    where
+        Q: QueryProvider,
+    {
+        for index in 0..self.nodes.len() {
+            if !matches!(self.nodes[index].operation, Operation::Map(_)) {
+                continue;
+            }
+            let input = self.nodes[index].input.expect("map input");
+            let (inputs, current) = states.split_at_mut(index);
+            let RuntimeState::Map(state) = &mut current[0] else {
+                unreachable!("map runtime")
+            };
+            if self.nodes[index].projection == self.nodes[input].projection {
+                state.labels = Some(MapLabels::Forward);
+                continue;
+            }
+            let count = Self::cardinality(&self.nodes, inputs, input);
+            let workspace = AllocationContext::new(account, MemoryKind::Workspace);
+            let mut labels = AccountedVec::<OwnedLabels>::with_capacity_in(count, Some(&workspace));
+            for ordinal in 0..count {
+                let child = Self::labels(
+                    &self.nodes,
+                    inputs,
+                    roster,
+                    input,
+                    ordinal,
+                    control,
+                    account,
+                )?;
+                let mut output = OwnedLabels::copy_from_checked(
+                    &child,
+                    account,
+                    MemoryKind::Workspace,
+                    control,
+                )?;
+                crate::evaluator::drop_reserved(
+                    &mut output,
+                    self.nodes[index].projection == LabelProjection::DropName,
+                    account,
+                    control,
+                )?;
+                for existing in &*labels {
+                    control.check()?;
+                    let a = existing.0.iter().filter(|label| !label.value.is_empty());
+                    let b = output.0.iter().filter(|label| !label.value.is_empty());
+                    if a.map(|label| (&*label.name, &*label.value))
+                        .eq(b.map(|label| (&*label.name, &*label.value)))
+                    {
+                        return Err(EvaluationError::Unsupported(
+                            "streaming output has overlapping label keys",
+                        )
+                        .into());
+                    }
+                }
+                labels.push(output);
+            }
+            state.labels = Some(MapLabels::Owned(labels));
+        }
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -51,8 +442,8 @@ impl Graph {
         sink: &mut S,
         annotations: &mut Annotations,
     ) -> Result<(), ExecutionError> {
-        let plan = match &self.nodes[self.root].operation {
-            Operation::RawAggregate(plan) => plan,
+        let Operation::Selector(plan) = &self.nodes[0].operation else {
+            unreachable!("graph selector leaf")
         };
         scope
             .prepared
@@ -70,7 +461,7 @@ impl Graph {
                 )
                 .into());
             }
-            let progress = PrimaryProgress::new(account, 0, plan.fixed.is_none());
+            let progress = PrimaryProgress::new(account, 0, !self.fixed);
             let mut run = FoldRun {
                 plan,
                 compiled,
@@ -93,61 +484,147 @@ impl Graph {
                 if roster.is_empty() {
                     return Ok(());
                 }
-                let (descriptors, members) = plan.prepare_group_members::<group::RawSelector, Q>(
-                    plan.aggregate.expect("raw aggregate"),
-                    roster,
-                    &mut run,
-                    (),
-                )?;
-                let mut aggregate: group::RawAggregate<'_, '_, '_, Q> = group::RawAggregate::new(
-                    plan,
-                    plan.aggregate.expect("raw aggregate"),
-                    roster,
-                    scope.data_bounds,
+                let (mut descriptors, members, membership) = plan
+                    .prepare_group_members::<group::RawSelector, Q>(
+                        plan.aggregate.expect("raw aggregate"),
+                        roster,
+                        &mut run,
+                        (),
+                    )?;
+                // Final aggregate identities discard empty values once, before any cursor opens.
+                for descriptor in &mut *descriptors {
+                    descriptor.labels.reset_checked(account, control)?;
+                }
+                let mut members = Some(members);
+                let mut states = AccountedVec::<RuntimeState<'_, '_, '_, Q>>::new(
                     account,
-                    &mut run,
-                    &descriptors,
-                    members,
-                )?;
-                while let Some(time) = aggregate.next_tick() {
+                    MemoryKind::Workspace,
+                );
+                for node in &self.nodes {
+                    let state = match &node.operation {
+                        Operation::Selector(_) => {
+                            RuntimeState::Selector(group::SelectorState::new(
+                                roster,
+                                &mut run,
+                                members.take().expect("one selector runtime"),
+                            ))
+                        }
+                        Operation::Aggregate => {
+                            RuntimeState::Aggregate(group::AggregateState::new(
+                                node.ast,
+                                self.fixed,
+                                &descriptors,
+                                &membership,
+                                &mut run,
+                            ))
+                        }
+                        Operation::Map(_) => RuntimeState::Map(MapState::new(self.fixed)),
+                    };
+                    states.push(state);
+                }
+                let mut effects = AccountedVec::new(account, MemoryKind::Workspace);
+                for node in &self.nodes {
+                    let effect = match &node.operation {
+                        Operation::Map(map) => Some(MapEffects::new_request(
+                            std::slice::from_ref(map),
+                            compiled,
+                            scope.prepared,
+                            self.map_grid,
+                            control,
+                            account,
+                        )?),
+                        _ => None,
+                    };
+                    effects.push(effect);
+                }
+                self.initialize_labels(&mut states, roster, control, account)?;
+                for state in &mut *states {
+                    if let RuntimeState::Selector(state) = state {
+                        state.open_readers(
+                            plan,
+                            roster,
+                            scope.data_bounds,
+                            account,
+                            &membership,
+                            &mut run,
+                        )?;
+                    }
+                }
+                let mut tick = Some(plan.first);
+                while let Some(time) = tick {
                     let mut row = Row::new(control, account);
                     row.begin()?;
                     let tick_result = (|| {
-                        let vector = aggregate.evaluate(plan, time, &mut run, &mut row, sink)?;
-                        if plan.fixed.is_some() {
+                        let (owner, _) = Self::evaluate(
+                            &self.nodes,
+                            &mut states,
+                            &membership,
+                            &mut effects,
+                            self.root,
+                            time,
+                            &mut run,
+                            &mut row,
+                        )?;
+                        if self.fixed {
                             let index = (time - plan.first) / plan.schedule.step_ms;
-                            scope
-                                .prepared
-                                .statistics_index(plan.fold, index, control, account)?;
-                        }
-                        for sample in &mut vector.samples {
-                            let labels = sample.labels.as_ref().views_checked(account, control)?;
-                            scheduled_output::emit_point(
-                                sink,
-                                sample.ordinal,
-                                &labels,
-                                SampleRef {
-                                    time_ms: vector.time_ms,
-                                    start_time_ms: 0,
-                                    value: sample.value.as_ref(),
-                                },
+                            scope.prepared.statistics_index(
+                                self.nodes[self.root].ast,
+                                index,
                                 control,
                                 account,
                             )?;
-                            account.output(1);
                         }
-                        Ok::<(), ExecutionError>(())
+                        let mut vector = states[owner].take_output();
+                        let publish = (|| {
+                            for sample in &mut vector.samples {
+                                let labels = Self::labels(
+                                    &self.nodes,
+                                    &states,
+                                    roster,
+                                    self.root,
+                                    sample.ordinal,
+                                    control,
+                                    account,
+                                )?;
+                                scheduled_output::emit_point(
+                                    sink,
+                                    sample.ordinal,
+                                    &labels,
+                                    SampleRef {
+                                        time_ms: vector.time_ms,
+                                        start_time_ms: 0,
+                                        value: sample.value.as_ref(),
+                                    },
+                                    control,
+                                    account,
+                                )?;
+                                account.output(1);
+                            }
+                            Ok::<(), ExecutionError>(())
+                        })();
+                        states[owner].restore_output(vector);
+                        publish
                     })();
-                    aggregate.sync_resources();
+                    for state in &mut *states {
+                        state.sync_resources();
+                    }
                     row.end();
                     tick_result?;
+                    tick = time
+                        .checked_add(plan.schedule.step_ms)
+                        .filter(|next| *next <= plan.last);
+                }
+                for effect in effects {
+                    if let Some(effect) = effect {
+                        effect.finish(run.notes)?;
+                    }
                 }
                 Ok(())
             })?;
-            if let Some(fixed) = plan.fixed {
+            if self.fixed {
                 account.queryable_samples(crate::statistics::repeated_units(
                     progress.units(),
-                    fixed.copies,
+                    plan.fixed.expect("fixed graph").copies,
                     account,
                 ));
             }

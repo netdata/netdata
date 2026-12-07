@@ -152,6 +152,14 @@ impl<T> ProjectedSeed<T> {
     pub(crate) fn selected(&self) -> Option<&ResumePoint<T>> {
         self.point.as_ref()
     }
+    /// Move the selected value into a tick vector while retaining resume metadata.
+    pub(crate) fn take_selected(&mut self) -> Option<ResumePoint<T>> {
+        self.point.take()
+    }
+    pub(crate) fn restore_selected(&mut self, point: ResumePoint<T>) {
+        debug_assert!(self.point.is_none());
+        self.point = Some(point);
+    }
 }
 
 struct ScheduledOutcome<T> {

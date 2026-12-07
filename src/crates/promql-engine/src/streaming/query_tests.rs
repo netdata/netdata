@@ -4182,6 +4182,273 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
 }
 
 #[test]
+fn raw_outer_arithmetic_composes_selector_aggregate_and_map_nodes() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let cases: [(&str, &str, &[f64]); 7] = [
+        ("sum", "{child} - 2", &[0.0, 2.0, 4.0]),
+        ("sum", "2 - {child}", &[0.0, -2.0, -4.0]),
+        ("sum", "---{child}", &[-2.0, -4.0, -6.0]),
+        (
+            "sum",
+            "-10^3 * -{child} ^ -1",
+            &[500.0, 250.0, 1000.0 / 6.0],
+        ),
+        (
+            "sum",
+            "{child} / 0",
+            &[f64::INFINITY, f64::INFINITY, f64::INFINITY],
+        ),
+        ("sum", "{child} == bool 2", &[1.0, 0.0, 0.0]),
+        ("avg", "{child} - 1", &[0.0, 1.0, 2.0]),
+    ];
+    for (aggregate, template, values) in cases {
+        for fixed in [false, true] {
+            let modifier = if fixed { " @ 1" } else { "" };
+            let child = format!("{aggregate} by(job)(counter_total{modifier})");
+            let expression = template.replace("{child}", &child);
+            let query = engine
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let provider = FixtureProvider::new(3, 17, 2);
+            let request = if fixed {
+                range(2000, 4000, 1000)
+            } else {
+                range(1000, 3000, 1000)
+            };
+            let (answer, observations) = collect(&query, &provider, request, true);
+            assert_eq!(answer.series.len(), 1, "{expression}");
+            let expected: Vec<_> = if fixed {
+                [2000, 3000, 4000]
+                    .map(|time| (time, values[0].to_bits()))
+                    .to_vec()
+            } else {
+                [1000, 2000, 3000]
+                    .into_iter()
+                    .zip(values)
+                    .map(|(time, value)| (time, value.to_bits()))
+                    .collect()
+            };
+            assert_eq!(floats(&answer.series[0]), expected, "{expression}");
+            assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
+            observations.assert_memory_released();
+            provider.assert_closed();
+        }
+    }
+
+    for fixed in [false, true] {
+        let modifier = if fixed { " @ 1" } else { "" };
+        let expression = format!("sum by(job)(counter_total{modifier}) > 3");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(3, 17, 2);
+        let request = if fixed {
+            range(2000, 4000, 1000)
+        } else {
+            range(1000, 3000, 1000)
+        };
+        let (answer, observations) = collect(&query, &provider, request, true);
+        if fixed {
+            assert!(answer.series.is_empty(), "{expression}");
+        } else {
+            assert_eq!(
+                floats(&answer.series[0]),
+                [(2000, 4f64.to_bits()), (3000, 6f64.to_bits())]
+            );
+        }
+        assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
+    let control = Control::default();
+    let engine = Engine::default();
+
+    let query = engine
+        .compile(
+            b"-sum by(__name__)(counter_total)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(1, 1, 1);
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    assert_eq!(floats(&answer.series[0]), [(1000, (-1f64).to_bits())]);
+    assert!(
+        answer.series[0]
+            .labels
+            .0
+            .iter()
+            .all(|label| &*label.name != b"__name__")
+    );
+    observations.assert_memory_released();
+    provider.assert_closed();
+
+    let query = engine
+        .compile(
+            b"sum by(__name__)(counter_total) > 0",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(1, 1, 1);
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
+    assert!(
+        answer.series[0]
+            .labels
+            .0
+            .iter()
+            .any(|label| &*label.name == b"__name__")
+    );
+    observations.assert_memory_released();
+    provider.assert_closed();
+
+    let query = engine
+        .compile(
+            b"sum by(__name__)(counter_total) + 1",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(1, 1, 1);
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
+    assert!(
+        answer.series[0]
+            .labels
+            .0
+            .iter()
+            .all(|label| &*label.name != b"__name__")
+    );
+    observations.assert_memory_released();
+    provider.assert_closed();
+
+    let query = engine
+        .compile(
+            b"-sum by(job)(counter_total)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(1, 1, 1);
+    provider.series[0].source.sample = |_| Sample {
+        time_ms: 1000,
+        start_time_ms: 0,
+        value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+            count: 2.0,
+            sum: 4.0,
+            ..Default::default()
+        }),
+    };
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
+        panic!("expected native negation")
+    };
+    let value = value.as_ref();
+    assert_eq!(value.count.to_bits(), (-2f64).to_bits());
+    assert_eq!(value.sum.to_bits(), (-4f64).to_bits());
+    observations.assert_memory_released();
+    provider.assert_closed();
+
+    let query = engine
+        .compile(
+            b"count by(job,instance)(counter_total)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(1, 1, 1);
+    provider.series[0]
+        .labels
+        .iter_mut()
+        .find(|(name, _)| name == b"instance")
+        .expect("instance label")
+        .1
+        .clear();
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
+    assert!(
+        answer.series[0]
+            .labels
+            .0
+            .iter()
+            .any(|label| &*label.name == b"job")
+    );
+    assert!(
+        answer.series[0]
+            .labels
+            .0
+            .iter()
+            .all(|label| &*label.name != b"instance")
+    );
+    observations.assert_memory_released();
+    provider.assert_closed();
+
+    let query = engine
+        .compile(
+            br#"sum by(__name__)({job="worker"}) == bool 0"#,
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(1, 1, 2);
+    provider.series[1]
+        .labels
+        .iter_mut()
+        .find(|(name, _)| name == b"__name__")
+        .expect("metric name")
+        .1 = b"other_total".to_vec();
+    let mut sink = Transaction::default();
+    let report = query.execute_streaming_reported(
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        &control,
+        &mut sink,
+    );
+    assert!(matches!(
+        &report.result,
+        Err(ExecutionError::Evaluation(EvaluationError::Unsupported(
+            "streaming output has overlapping label keys"
+        )))
+    ));
+    assert_eq!((sink.commits, sink.aborts), (0, 1));
+    provider.assert_closed();
+    report.assert_retained_callback_error_memory();
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn raw_count_and_group_empty_and_disappearing_membership() {
     let control = Control::default();
     let engine = Engine::default();

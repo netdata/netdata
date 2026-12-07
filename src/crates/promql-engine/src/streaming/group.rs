@@ -51,6 +51,7 @@ pub(super) trait MemberInput: Sized {
         plan: &Plan,
         ordinal: usize,
         member: &mut Member<'_, Self>,
+        name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
@@ -76,9 +77,13 @@ pub(super) trait MemberInput: Sized {
     ) -> Result<Contribution, StorageError>;
 }
 
-pub(super) struct Member<'a, I: MemberInput> {
+/// One roster-indexed group/name owner shared by selector advancement and aggregation.
+pub(super) struct Membership<'a> {
     group: usize,
     name: &'a [u8],
+}
+
+pub(super) struct Member<'a, I: MemberInput> {
     through: Option<i64>,
     input: I,
     state: I::State<'a>,
@@ -118,13 +123,23 @@ impl MemberInput for WindowInput {
         plan: &Plan,
         ordinal: usize,
         member: &mut Member<'_, Self>,
+        name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
         row: &mut Row,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
-        plan.advance_window_member(ordinal, member, reader, time, discard_pending, row, run)
+        plan.advance_window_member(
+            ordinal,
+            member,
+            name,
+            reader,
+            time,
+            discard_pending,
+            row,
+            run,
+        )
     }
     fn contribute(
         member: &mut Member<'_, Self>,
@@ -170,13 +185,23 @@ impl MemberInput for RawSelector {
         plan: &Plan,
         ordinal: usize,
         member: &mut Member<'_, Self>,
+        name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
         row: &mut Row,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
-        plan.advance_raw_member(ordinal, member, reader, time, discard_pending, row, run)
+        plan.advance_raw_member(
+            ordinal,
+            member,
+            name,
+            reader,
+            time,
+            discard_pending,
+            row,
+            run,
+        )
     }
     fn contribute(
         member: &mut Member<'_, Self>,
@@ -242,9 +267,39 @@ impl FloatPending {
     }
 }
 
+fn finish_groups<'a>(
+    descriptors: &'a [GroupDescriptor],
+    groups: &mut [Group<'a>],
+    operator: TokenKind,
+    root: NodeId,
+    time: i64,
+    run: &mut FoldRun<'_>,
+    mut publish: impl FnMut(
+        usize,
+        Option<crate::evaluator::EvaluatedSample<'a>>,
+    ) -> Result<(), ExecutionError>,
+) -> Result<(), ExecutionError> {
+    for (i, group) in groups.iter_mut().enumerate() {
+        if !group.seen {
+            publish(i, None)?;
+            continue;
+        }
+        let done = std::mem::replace(group, Group::new(&descriptors[i], i));
+        let (sample, annotation) = done.finish(operator, time, run.control, run.account)?;
+        if matches!(run.plan.operator, Operator::Raw)
+            && let Some(kind) = annotation
+        {
+            run.group_annotation(root, kind, b"")?;
+        }
+        publish(i, sample)?;
+    }
+    Ok(())
+}
+
 struct Reduction<'a, Source: crate::streaming::SeriesSource> {
     outer: Option<subquery::Consumer<'a, Source>>,
     descriptors: &'a [GroupDescriptor],
+    membership: &'a [Membership<'a>],
     groups: AccountedVec<Group<'a>>,
     operator: TokenKind,
     root: NodeId,
@@ -300,13 +355,13 @@ impl<'a, Source: crate::streaming::SeriesSource> Reduction<'a, Source> {
                 self.waiting += 1;
             }
             // Storage can return pages in extent order. Floating addition uses provider roster order.
-            for member in members.iter_mut() {
+            for (ordinal, member) in members.iter_mut().enumerate() {
                 let drop_name = run.plan.projection != LabelProjection::All;
                 let contribution = I::contribute(
                     member,
                     time,
                     self.operator,
-                    &mut self.groups[member.group],
+                    &mut self.groups[self.membership[ordinal].group],
                     drop_name,
                     row,
                 )?;
@@ -316,42 +371,36 @@ impl<'a, Source: crate::streaming::SeriesSource> Reduction<'a, Source> {
                 if matches!(run.plan.operator, Operator::Raw)
                     && let Some(kind) = annotation
                 {
-                    run.group_annotation(self.root, kind, member.name)?;
+                    run.group_annotation(self.root, kind, self.membership[ordinal].name)?;
                 }
             }
             if let Some(outer) = &mut self.outer {
                 outer.finish_before(time, row, sink)?;
             }
-            for (i, group) in self.groups.iter_mut().enumerate() {
-                if !group.seen {
-                    if let Some(outer) = &mut self.outer {
-                        outer.receive(i, time, None, row)?;
+            let outer = &mut self.outer;
+            finish_groups(
+                self.descriptors,
+                &mut self.groups,
+                self.operator,
+                self.root,
+                time,
+                run,
+                |i, sample| {
+                    if let Some(outer) = outer {
+                        let value = sample.map(|sample| {
+                            let OwnedValue::Float(value) = sample.value else {
+                                unreachable!("float group")
+                            };
+                            value
+                        });
+                        outer.receive(i, time, value, row)
+                    } else if let Some(sample) = sample {
+                        publish(sink, i, sample)
+                    } else {
+                        Ok(())
                     }
-                    continue;
-                }
-                let done = std::mem::replace(group, Group::new(&self.descriptors[i], i));
-                let (sample, annotation) =
-                    done.finish(self.operator, time, run.control, run.account)?;
-                if matches!(run.plan.operator, Operator::Raw)
-                    && let Some(kind) = annotation
-                {
-                    run.group_annotation(self.root, kind, b"")?;
-                }
-                let Some(sample) = sample else {
-                    if let Some(outer) = &mut self.outer {
-                        outer.receive(i, time, None, row)?;
-                    }
-                    continue;
-                };
-                if let Some(outer) = &mut self.outer {
-                    let OwnedValue::Float(value) = sample.value else {
-                        unreachable!("float group")
-                    };
-                    outer.receive(i, time, Some(value), row)?;
-                    continue;
-                }
-                publish(sink, i, sample)?;
-            }
+                },
+            )?;
             if let Some(outer) = &mut self.outer {
                 outer.finish_before(time + 1, row, sink)?;
             }
@@ -364,11 +413,10 @@ impl<'a, Source: crate::streaming::SeriesSource> Reduction<'a, Source> {
     }
 }
 
-type RawSource<'r, 'q, Q> =
-    CursorSource<<crate::query_catalog::SelectedSeries<'q, Q> as Series>::Cursor<'r>>;
-type RawReader<'r, 'q, Q> = SeriesReader<RawSource<'r, 'q, Q>>;
+type RawReader<'r, 'q, Q> =
+    SeriesReader<CursorSource<<crate::query_catalog::SelectedSeries<'q, Q> as Series>::Cursor<'r>>>;
 
-pub(super) struct RawAggregate<'d, 'r, 'q, Q>
+pub(super) struct SelectorState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
     crate::query_catalog::SelectedSeries<'q, Q>: 'r,
@@ -376,129 +424,138 @@ where
 {
     members: AccountedVec<Member<'r, RawSelector>>,
     readers: AccountedVec<RawReader<'r, 'q, Q>>,
-    descriptors: &'d [GroupDescriptor],
-    groups: AccountedVec<Group<'d>>,
-    operator: TokenKind,
-    root: NodeId,
-    next_tick: Option<i64>,
-    output: Option<super::graph::TickVector<'d>>,
+    pub(super) output: Option<super::graph::TickVector>,
 }
 
-impl<'d, 'r, 'q, Q> RawAggregate<'d, 'r, 'q, Q>
+impl<'r, 'q, Q> SelectorState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
     crate::query_catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
     pub(super) fn new(
+        roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
+        run: &mut FoldRun<'_>,
+        members: AccountedVec<Member<'r, RawSelector>>,
+    ) -> Self {
+        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
+        let readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+        Self {
+            members,
+            readers,
+            output: None,
+        }
+    }
+
+    pub(super) fn open_readers(
+        &mut self,
         plan: &Plan,
-        root: NodeId,
         roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
         bounds: TimeBounds,
         account: &'r QueryAccounting,
+        membership: &[Membership<'_>],
         run: &mut FoldRun<'_>,
-        descriptors: &'d [GroupDescriptor],
-        mut members: AccountedVec<Member<'r, RawSelector>>,
-    ) -> Result<Self, ExecutionError> {
-        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
-        let mut groups = AccountedVec::with_capacity_in(descriptors.len(), Some(&workspace));
-        for (i, descriptor) in descriptors.iter().enumerate() {
-            groups.push(Group::new(descriptor, i));
-        }
-        let mut readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+    ) -> Result<(), ExecutionError> {
         for (ordinal, row) in roster.iter().enumerate() {
             run.control.check()?;
             let bounds = RawSelector::reader_bounds(&row.value, bounds, plan.schedule.width);
             match crate::streaming::open_cursor(&row.value, bounds, run.control, account) {
-                Ok(reader) => readers.push(reader),
+                Ok(reader) => self.readers.push(reader),
                 Err(error) => {
                     return Err(plan.arbitrate_group_failure(
                         error.into(),
                         ordinal,
-                        &mut members,
-                        &mut readers,
+                        &mut self.members,
+                        &mut self.readers,
+                        membership,
                         run,
                     ));
                 }
             }
         }
-        let operator = match &run.compiled.expression.arena[root].expression {
-            Expr::Aggregate { operator, .. } => *operator,
-            _ => unreachable!("raw graph aggregate"),
-        };
-        Ok(Self {
-            members,
-            readers,
-            descriptors,
-            groups,
-            operator,
-            root,
-            next_tick: Some(plan.first),
-            output: None,
-        })
+        Ok(())
     }
 
-    pub(super) fn next_tick(&self) -> Option<i64> {
-        self.next_tick
+    pub(super) fn len(&self) -> usize {
+        self.members.len()
     }
 
-    pub(super) fn evaluate<S: OutputSink>(
+    fn restore_output(
+        output: &mut super::graph::TickVector,
+        members: &mut [Member<'_, RawSelector>],
+    ) {
+        for sample in &mut output.samples {
+            let super::graph::TickValue::Selected(point) = &mut sample.value else {
+                unreachable!("selector output")
+            };
+            if let Some(point) = point.take() {
+                members[sample.ordinal]
+                    .input
+                    .seed
+                    .as_mut()
+                    .expect("selector resume state")
+                    .restore_selected(point);
+            }
+        }
+    }
+
+    pub(super) fn evaluate(
         &mut self,
         plan: &Plan,
+        membership: &[Membership<'_>],
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut Row,
-        sink: &mut S,
-    ) -> Result<&mut super::graph::TickVector<'d>, ExecutionError> {
+    ) -> Result<&mut super::graph::TickVector, ExecutionError> {
         let fixed = plan.fixed;
         if fixed.is_none() || self.output.is_none() {
             let evaluation_time = fixed.map_or(time, |fixed| fixed.lookup_ms);
-            let mut output = self.output.take().unwrap_or_else(|| {
+            let mut output = if let Some(mut output) = self.output.take() {
+                Self::restore_output(&mut output, &mut self.members);
+                output.samples.clear();
+                output
+            } else {
                 super::graph::TickVector::with_capacity(
                     evaluation_time,
-                    self.descriptors.len(),
+                    self.members.len(),
                     run.account,
                 )
-            });
+            };
             output.time_ms = evaluation_time;
-            output.samples.clear();
             for ordinal in 0..self.members.len() {
                 if let Err(error) = plan.advance_group_member(
                     ordinal,
                     &mut self.members[ordinal],
+                    membership[ordinal].name,
                     &mut self.readers[ordinal],
                     evaluation_time,
                     false,
                     row,
                     run,
                 ) {
+                    Self::restore_output(&mut output, &mut self.members);
                     return Err(plan.arbitrate_group_failure(
                         error,
                         ordinal,
                         &mut self.members,
                         &mut self.readers,
+                        membership,
                         run,
                     ));
                 }
             }
-            let mut reduction: Reduction<'d, RawSource<'r, 'q, Q>> = Reduction {
-                outer: None,
-                descriptors: self.descriptors,
-                groups: std::mem::take(&mut self.groups),
-                operator: self.operator,
-                root: self.root,
-                next_tick: Some(evaluation_time),
-                waiting: 0,
-            };
-            let result = reduction.ready_with(&mut self.members, row, run, sink, |_, _, sample| {
-                output.samples.push(sample);
-                Ok(())
-            });
-            self.groups = std::mem::take(&mut reduction.groups);
-            if fixed.is_none() {
-                self.next_tick = reduction.next_tick;
+            for (ordinal, member) in self.members.iter_mut().enumerate() {
+                if let Some(point) = member
+                    .input
+                    .seed
+                    .as_mut()
+                    .and_then(crate::instant_select::ProjectedSeed::take_selected)
+                {
+                    output
+                        .samples
+                        .push(super::graph::TickSample::selected(ordinal, point));
+                }
             }
-            result?;
             if fixed.is_some() {
                 // A fixed lookup has no later physical work; release its readers before publication.
                 self.sync_resources();
@@ -506,16 +563,8 @@ where
             }
             self.output = Some(output);
         }
-        if fixed.is_some() {
-            self.next_tick = time
-                .checked_add(plan.schedule.step_ms)
-                .filter(|next| *next <= plan.last);
-        }
-        let output = self.output.as_mut().expect("evaluated raw aggregate");
-        output.time_ms = time;
-        for sample in &mut output.samples {
-            sample.source_time_ms = time;
-        }
+        let output = self.output.as_mut().expect("evaluated selector");
+        output.set_request_time(time);
         Ok(output)
     }
 
@@ -523,6 +572,96 @@ where
         for reader in &mut *self.readers {
             reader.sync_resources();
         }
+    }
+}
+
+pub(super) struct AggregateState<'d, 'r> {
+    pub(super) descriptors: &'d [GroupDescriptor],
+    membership: &'d [Membership<'r>],
+    groups: AccountedVec<Group<'d>>,
+    operator: TokenKind,
+    root: NodeId,
+    fixed: bool,
+    pub(super) output: Option<super::graph::TickVector>,
+}
+
+impl<'d, 'r> AggregateState<'d, 'r> {
+    pub(super) fn new(
+        root: NodeId,
+        fixed: bool,
+        descriptors: &'d [GroupDescriptor],
+        membership: &'d [Membership<'r>],
+        run: &mut FoldRun<'_>,
+    ) -> Self {
+        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
+        let mut groups = AccountedVec::with_capacity_in(descriptors.len(), Some(&workspace));
+        for (i, descriptor) in descriptors.iter().enumerate() {
+            groups.push(Group::new(descriptor, i));
+        }
+        let operator = match &run.compiled.expression.arena[root].expression {
+            Expr::Aggregate { operator, .. } => *operator,
+            _ => unreachable!("graph aggregate"),
+        };
+        Self {
+            descriptors,
+            membership,
+            groups,
+            operator,
+            root,
+            fixed,
+            output: None,
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.descriptors.len()
+    }
+
+    pub(super) fn evaluate(
+        &mut self,
+        input: &super::graph::TickVector,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut Row,
+    ) -> Result<&mut super::graph::TickVector, ExecutionError> {
+        if !self.fixed || self.output.is_none() {
+            let mut output = self.output.take().unwrap_or_else(|| {
+                super::graph::TickVector::with_capacity(time, self.groups.len(), run.account)
+            });
+            output.samples.clear();
+            for sample in &input.samples {
+                let member = &self.membership[sample.ordinal];
+                let annotation = self.groups[member.group].add_with(
+                    self.operator,
+                    sample.value.owned(),
+                    run.plan.projection != LabelProjection::All,
+                    crate::histogram_work::HistogramWork::streaming(row),
+                )?;
+                if let Some(kind) = annotation {
+                    run.group_annotation(self.root, kind, member.name)?;
+                }
+            }
+            finish_groups(
+                self.descriptors,
+                &mut self.groups,
+                self.operator,
+                self.root,
+                time,
+                run,
+                |_, sample| {
+                    if let Some(sample) = sample {
+                        output
+                            .samples
+                            .push(super::graph::TickSample::computed(sample));
+                    }
+                    Ok(())
+                },
+            )?;
+            self.output = Some(output);
+        }
+        let output = self.output.as_mut().expect("evaluated aggregate");
+        output.set_computed_time(time);
+        Ok(output)
     }
 }
 
@@ -541,6 +680,7 @@ impl Plan {
         &self,
         ordinal: usize,
         member: &mut Member<'_, RawSelector>,
+        name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
@@ -599,13 +739,13 @@ impl Plan {
                     tick,
                     Some(value.as_ref()),
                     point.units(),
-                    member.name,
+                    name,
                     None,
-                    |_| Ok(Bytes::Borrowed(member.name)),
+                    |_| Ok(Bytes::Borrowed(name)),
                 )?;
             } else {
-                run.value(ordinal, tick, None, 0, member.name, None, |_| {
-                    Ok(Bytes::Borrowed(member.name))
+                run.value(ordinal, tick, None, 0, name, None, |_| {
+                    Ok(Bytes::Borrowed(name))
                 })?;
             }
             crate::statistics::add_units(
@@ -629,6 +769,7 @@ impl Plan {
         &self,
         ordinal: usize,
         member: &mut Member<'_, I>,
+        name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
@@ -639,6 +780,7 @@ impl Plan {
             self,
             ordinal,
             member,
+            name,
             reader,
             time,
             discard_pending,
@@ -651,6 +793,7 @@ impl Plan {
         &self,
         ordinal: usize,
         member: &mut Member<'_, WindowInput>,
+        name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
         discard_pending: bool,
@@ -683,16 +826,16 @@ impl Plan {
                 run.account,
                 &mut run.work,
             )?;
-            run.window_notes(&result.annotations, member.name)?;
+            run.window_notes(&result.annotations, name)?;
             let before = run.progress.units();
             let produced = run.value(
                 ordinal,
                 tick,
                 result.value.as_ref().map(OwnedValue::as_ref),
                 units,
-                member.name,
+                name,
                 member.state.first_label,
-                |_| Ok(Bytes::Borrowed(member.name)),
+                |_| Ok(Bytes::Borrowed(name)),
             );
             crate::statistics::add_units(
                 &mut member.logical,
@@ -723,6 +866,7 @@ impl Plan {
         ordinal: usize,
         members: &mut [Member<'_, I>],
         readers: &mut [SeriesReader<S>],
+        membership: &[Membership<'_>],
         run: &mut FoldRun<'_>,
     ) -> ExecutionError {
         if group_error_bypasses_arbiter(&error) {
@@ -751,6 +895,7 @@ impl Plan {
                     self.advance_group_member(
                         earlier,
                         &mut members[earlier],
+                        membership[earlier].name,
                         &mut readers[earlier],
                         tick,
                         true,
@@ -809,7 +954,14 @@ impl Plan {
         roster: &'a [crate::query_catalog::OwnedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
         config: I::Config,
-    ) -> Result<(AccountedVec<GroupDescriptor>, AccountedVec<Member<'a, I>>), ExecutionError> {
+    ) -> Result<
+        (
+            AccountedVec<GroupDescriptor>,
+            AccountedVec<Member<'a, I>>,
+            AccountedVec<Membership<'a>>,
+        ),
+        ExecutionError,
+    > {
         let (control, account) = (run.control, run.account);
         let Expr::Aggregate {
             grouping, without, ..
@@ -819,6 +971,7 @@ impl Plan {
         };
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
         let mut members = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+        let mut membership = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
         let mut descriptors = AccountedVec::<GroupDescriptor>::new(account, MemoryKind::Workspace);
         let mut projected = AccountedVec::<LabelRef<'_>>::new(account, MemoryKind::Workspace);
         for row in roster {
@@ -896,15 +1049,14 @@ impl Plan {
             };
             let (input, state) = I::open(config, self, series, account);
             members.push(Member {
-                group,
-                name,
                 through: None,
                 input,
                 state,
                 logical: 0,
             });
+            membership.push(Membership { group, name });
         }
-        Ok((descriptors, members))
+        Ok((descriptors, members, membership))
     }
 
     fn run_group_with<I: MemberInput, Q: QueryProvider, S: OutputSink>(
@@ -926,7 +1078,7 @@ impl Plan {
                 return Ok(());
             }
             let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-            let (descriptors, mut members) =
+            let (descriptors, mut members, membership) =
                 self.prepare_group_members::<I, Q>(root, roster, run, config)?;
             let mut groups = AccountedVec::with_capacity_in(descriptors.len(), Some(&workspace));
             for (i, d) in descriptors.iter().enumerate() {
@@ -952,6 +1104,7 @@ impl Plan {
             let mut reduction = Reduction {
                 outer,
                 descriptors: &descriptors,
+                membership: &membership,
                 groups,
                 operator: *operator,
                 root,
@@ -972,6 +1125,7 @@ impl Plan {
                                 ordinal,
                                 &mut members,
                                 &mut readers,
+                                &membership,
                                 run,
                             ));
                         }
@@ -985,6 +1139,7 @@ impl Plan {
                             if let Err(error) = self.advance_group_member(
                                 ordinal,
                                 &mut members[ordinal],
+                                membership[ordinal].name,
                                 &mut readers[ordinal],
                                 time,
                                 false,
@@ -996,6 +1151,7 @@ impl Plan {
                                     ordinal,
                                     &mut members,
                                     &mut readers,
+                                    &membership,
                                     run,
                                 ));
                             }
