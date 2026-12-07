@@ -182,11 +182,9 @@ struct ebpf_pid_stat {
 #include <stdbool.h>
 #include <time.h>
 
-/* Returns the current CLOCK_MONOTONIC timestamp in microseconds.
- * All SHM writers and readers MUST use this so that last_publish_ut
- * comparisons stay on the same clock.  Do NOT use now_monotonic_usec()
- * here: libnetdata resolves that to CLOCK_MONOTONIC_RAW, which drifts
- * relative to CLOCK_MONOTONIC on NTP-disciplined hosts. */
+/* Writers and readers MUST use CLOCK_MONOTONIC microseconds for last_publish_ut.
+ * CLOCK_MONOTONIC_RAW can drift relative to the publication clock on
+ * NTP-disciplined hosts. */
 static inline uint64_t ebpfgo_shm_now_monotonic_usec(void)
 {
     struct timespec ts;
