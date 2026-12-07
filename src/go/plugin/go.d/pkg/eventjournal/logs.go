@@ -19,6 +19,9 @@ import (
 
 // LogsConfig configures the logs Function of one namespace.
 type LogsConfig struct {
+	// ObservedTimePaging selects events by source time and pages by unique journal
+	// realtime. The directory must contain a single SDK Log chain.
+	ObservedTimePaging bool
 	// Dir is the namespace directory, normally NamespaceDir(namespace). Each subdirectory is one log source.
 	Dir string
 	// Method is the method ID the handler answers.
@@ -61,7 +64,11 @@ func (c LogsConfig) JournalFunction() sdkjournal.NetdataJournalFunction {
 	cfg.DefaultFacets = c.DefaultFacets
 	cfg.DefaultViewKeys = c.DefaultViewKeys
 	cfg.DefaultHistogram = c.DefaultHistogram
-	return sdkjournal.NewNetdataJournalFunction(cfg, sdkjournal.SystemdJournalProfile{})
+	logs := sdkjournal.NewNetdataJournalFunction(cfg, sdkjournal.SystemdJournalProfile{})
+	if c.ObservedTimePaging {
+		logs = logs.WithObservedTimePaging()
+	}
+	return logs
 }
 
 // LogsHandler answers raw logs Function requests over one namespace directory.

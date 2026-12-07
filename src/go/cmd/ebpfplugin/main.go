@@ -15,6 +15,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/buildinfo"
 	"github.com/netdata/netdata/go/plugins/pkg/cli"
 	"github.com/netdata/netdata/go/plugins/pkg/executable"
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/hostinfo"
 	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
 	"github.com/netdata/netdata/go/plugins/pkg/terminal"
@@ -81,7 +82,8 @@ func main() {
 	cachestat.Register(registry, publisher)
 	dcstat.Register(registry, publisher)
 	disk.Register(registry)
-	dns.Register(registry)
+	history := dns.NewHistory()
+	dns.Register(registry, history)
 	fd.Register(registry, publisher)
 	filesystem.Register(registry)
 	irq.Register(registry)
@@ -98,7 +100,8 @@ func main() {
 	a := agent.New(agent.Config{
 		Name:                      executable.Name,
 		ModuleRegistry:            registry,
-		Services:                  []composition.ProcessService{publisher},
+		Services:                  []composition.ProcessService{publisher, history},
+		ProcessFunctions:          []funcapi.ProcessFunctionProvider{dns.HistoryProvider(history)},
 		PluginConfigDir:           pluginconfig.ConfigDir(),
 		CollectorsConfigDir:       pluginconfig.CollectorsDir(),
 		CollectorsConfigWatchPath: pluginconfig.CollectorsConfigWatchPaths(),

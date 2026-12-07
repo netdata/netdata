@@ -11,6 +11,48 @@
         "minimum": 1,
         "maximum": 20,
         "default": 10
+      },
+      "query_history": {
+        "title": "DNS query history",
+        "description": "Retain observed DNS names and endpoints on this node for authorized historical queries.",
+        "type": [
+          "object",
+          "null"
+        ],
+        "properties": {
+          "enabled": {
+            "title": "Record query history",
+            "type": "boolean",
+            "default": false
+          },
+          "retention": {
+            "title": "History retention",
+            "type": [
+              "object",
+              "null"
+            ],
+            "properties": {
+              "max_size": {
+                "title": "Maximum journal size",
+                "description": "Total disk budget for DNS history. Minimum 8MB for the active journal.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": "256MB"
+              },
+              "max_duration": {
+                "title": "Maximum retention time",
+                "description": "Discard old journal files after this duration. The size budget can shorten retention.",
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "default": "24h"
+              }
+            }
+          }
+        }
       }
     }
   },

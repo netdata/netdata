@@ -1,0 +1,230 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dnshistory
+
+import "slices"
+
+const (
+	StateVerified = "verified"
+	StateDisabled = "disabled"
+	StateExpired  = "expired"
+	StatePartial  = "partial"
+	StateUnknown  = "unknown"
+
+	ReasonVerified        = "capture_checkpoint_synced"
+	ReasonDisabled        = "recording_off"
+	ReasonExpired         = "retention_evicted"
+	ReasonKnownLoss       = "known_loss"
+	ReasonIncomplete      = "mixed_coverage"
+	ReasonNoCheckpoint    = "no_durable_checkpoint"
+	ReasonStorage         = "storage_unavailable"
+	ReasonRecorderBusy    = "recorder_unresponsive"
+	ReasonClockOverlap    = "capture_clock_overlap"
+	ReasonUncertainWrites = "journal_durability_uncertain"
+)
+
+type Coverage struct {
+	State        string     `json:"state"`
+	Reason       string     `json:"reason"`
+	Recording    bool       `json:"recording"`
+	StreamAbsent bool       `json:"stream_absent,omitempty"`
+	Intervals    []Interval `json:"intervals,omitempty"`
+	Retained     *Retained  `json:"retained,omitempty"`
+}
+
+// Interval represents a half-open evidence window. Reported loss counters
+// describe that whole checkpoint interval, even when it overlaps only part of
+// the query. They are never apportioned to a filter or a time subrange.
+type Interval struct {
+	AfterUsec      int64  `json:"after_usec"`
+	BeforeUsec     int64  `json:"before_usec"`
+	State          string `json:"state"`
+	Reason         string `json:"reason"`
+	Losses         Losses `json:"losses,omitzero"`
+	LossAfterUsec  int64  `json:"loss_after_usec,omitempty"`
+	LossBeforeUsec int64  `json:"loss_before_usec,omitempty"`
+	SyncedRows     uint64 `json:"synced_rows,omitempty"`
+}
+
+type Losses struct {
+	SocketDrops        uint64 `json:"socket_drops,omitempty"`
+	PendingSkips       uint64 `json:"pending_skips,omitempty"`
+	ReassemblyDiscards uint64 `json:"reassembly_discards,omitempty"`
+	QueueRejected      uint64 `json:"queue_rejected,omitempty"`
+	RecorderRejected   uint64 `json:"recorder_rejected,omitempty"`
+	UncertainWrites    uint64 `json:"uncertain_writes,omitempty"`
+}
+
+// Retained is the actual stream inventory, before applying query filters.
+// Journal timestamps are the physical commit ordering. Observed bounds are
+// supplied separately when every retained file's source ordering is known.
+type Retained struct {
+	Rows              uint64 `json:"rows"`
+	Bytes             uint64 `json:"bytes"`
+	FirstJournalUsec  int64  `json:"first_journal_usec,omitempty"`
+	LastJournalUsec   int64  `json:"last_journal_usec,omitempty"`
+	FirstObservedUsec int64  `json:"first_observed_usec,omitempty"`
+	LastObservedUsec  int64  `json:"last_observed_usec,omitempty"`
+}
+
+func (w *worker) coverage(q coverageQuery) Coverage {
+	now := w.store.now().UnixMicro()
+	if w.writer != nil {
+		w.refresh()
+		w.readObservedEdges()
+	}
+	r := Coverage{
+		State:        StateUnknown,
+		Reason:       ReasonNoCheckpoint,
+		Recording:    w.store.current.Load() != nil,
+		StreamAbsent: w.absent && w.run == nil && !w.storageFailed,
+		Retained:     w.retained,
+	}
+	if q.before <= q.after {
+		return r
+	}
+	if r.StreamAbsent && w.generation == 0 && !r.Recording {
+		r.State, r.Reason = StateDisabled, ReasonDisabled
+		r.Intervals = []Interval{{AfterUsec: q.after, BeforeUsec: q.before, State: r.State, Reason: r.Reason}}
+		return r
+	}
+
+	preceding := q.after
+	covered := func(after, before int64, state, reason string) {
+		r.Intervals = append(r.Intervals, Interval{AfterUsec: after, BeforeUsec: before, State: state, Reason: reason})
+	}
+	uncertain := func(after, before int64) {
+		if after >= before {
+			return
+		}
+		switch {
+		case w.storageFailed:
+			covered(after, before, StateUnknown, ReasonStorage)
+		case w.run == nil && !r.Recording && w.offSince != 0 && min(now, before) > w.offSince:
+			if after < w.offSince {
+				covered(after, w.offSince, StateUnknown, ReasonNoCheckpoint)
+			}
+			covered(max(after, w.offSince), min(now, before), StateDisabled, ReasonDisabled)
+			if before > now {
+				covered(max(after, now), before, StateUnknown, ReasonNoCheckpoint)
+			}
+		default:
+			covered(after, before, StateUnknown, ReasonNoCheckpoint)
+		}
+	}
+
+	if until := min(q.before, w.state.ExpiredBefore); until > preceding {
+		// A physical deletion proves a coverage loss up to its physical
+		// boundary. Only a verified observed edge (or an empty retained
+		// stream) proves that none of the queried event times survive.
+		expired := preceding
+		if r.Retained != nil {
+			switch {
+			case r.Retained.Rows == 0:
+				expired = until
+			case r.Retained.FirstObservedUsec > 0:
+				expired = min(until, r.Retained.FirstObservedUsec)
+			}
+		}
+		if expired > preceding {
+			covered(preceding, expired, StateExpired, ReasonExpired)
+			preceding = expired
+		}
+		if until > preceding {
+			covered(preceding, until, StatePartial, ReasonExpired)
+			preceding = until
+		}
+	}
+	for _, evidence := range w.state.Intervals {
+		if preceding >= q.before {
+			break
+		}
+		if evidence.BeforeUsec <= preceding || evidence.AfterUsec >= q.before {
+			continue
+		}
+		if evidence.AfterUsec > preceding {
+			uncertain(preceding, evidence.AfterUsec)
+		}
+		if evidence.State == StateVerified {
+			switch {
+			case w.storageFailed || w.state.InventoryIncomplete:
+				evidence.State, evidence.Reason = StateUnknown, ReasonStorage
+			case evidence.AfterUsec < w.state.ClockBefore && evidence.BeforeUsec > w.state.ClockAfter:
+				evidence.State, evidence.Reason = StateUnknown, ReasonClockOverlap
+			}
+		}
+		if evidence.Losses != (Losses{}) || evidence.SyncedRows != 0 {
+			evidence.LossAfterUsec, evidence.LossBeforeUsec = evidence.AfterUsec, evidence.BeforeUsec
+		}
+		evidence.AfterUsec = max(evidence.AfterUsec, preceding)
+		evidence.BeforeUsec = min(evidence.BeforeUsec, q.before)
+		preceding = evidence.BeforeUsec
+		if evidence.State == StateVerified && evidence.BeforeUsec > q.proof {
+			if evidence.AfterUsec < q.proof {
+				prefix := evidence
+				prefix.BeforeUsec = q.proof
+				r.Intervals = append(r.Intervals, prefix)
+			}
+			covered(max(evidence.AfterUsec, q.proof), evidence.BeforeUsec, StateUnknown, ReasonNoCheckpoint)
+		} else {
+			r.Intervals = append(r.Intervals, evidence)
+		}
+	}
+	uncertain(preceding, q.before)
+	if len(r.Intervals) == 0 {
+		return r
+	}
+	r.State, r.Reason = r.Intervals[0].State, r.Intervals[0].Reason
+	for _, evidence := range r.Intervals[1:] {
+		if evidence.State != r.State {
+			r.State, r.Reason = StatePartial, ReasonIncomplete
+			break
+		}
+		if evidence.Reason != r.Reason {
+			r.Reason = ReasonIncomplete
+		}
+	}
+	return r
+}
+
+func (s *ledger) add(i Interval) {
+	n := len(s.Intervals)
+	if n > 0 {
+		last := &s.Intervals[n-1]
+		i.AfterUsec = max(i.AfterUsec, last.BeforeUsec)
+		if i.BeforeUsec <= i.AfterUsec {
+			return
+		}
+		if i.AfterUsec == last.BeforeUsec && i.State == last.State && i.Reason == last.Reason &&
+			i.Losses == (Losses{}) && last.Losses == (Losses{}) {
+			last.BeforeUsec = i.BeforeUsec
+			last.SyncedRows += i.SyncedRows
+			return
+		}
+	}
+	if i.AfterUsec < i.BeforeUsec {
+		s.Intervals = append(s.Intervals, i)
+	}
+	if len(s.Intervals) > maxIntervals {
+		copy(s.Intervals, s.Intervals[len(s.Intervals)-maxIntervals:])
+		s.Intervals = s.Intervals[:maxIntervals]
+	}
+}
+
+func (s *ledger) prune(before int64) {
+	drop := 0
+	for drop < len(s.Intervals) && s.Intervals[drop].BeforeUsec <= before {
+		drop++
+	}
+	s.Intervals = slices.Delete(s.Intervals, 0, drop)
+}
+
+func (s *ledger) clockOverlap(after, before int64) {
+	if after >= before {
+		return
+	}
+	if s.ClockAfter == 0 || after < s.ClockAfter {
+		s.ClockAfter = after
+	}
+	s.ClockBefore = max(s.ClockBefore, before)
+}

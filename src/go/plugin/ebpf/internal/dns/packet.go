@@ -22,6 +22,7 @@ const (
 	dnsRRFieldsSize       = 10 // TYPE, CLASS, TTL and RDLENGTH
 	dnsResponseBit        = 0x8000
 	dnsOpcodeMask         = 0x7800
+	dnsTruncatedBit       = 0x0200
 	dnsRCodeMask          = 0x000f
 
 	// Ethernet, two inline VLAN tags, and the maximum non-jumbo IPv6 packet.
@@ -134,6 +135,9 @@ func parseTransport(frame []byte) (transport, []byte, bool) {
 }
 
 func (t *tracker) observeFrame(frame []byte, now uint64) {
+	if t.history != nil && len(frame) != 0 {
+		t.history.wallUsec = t.history.clock()
+	}
 	t.expire(now)
 	packet, payload, ok := parseTransport(frame)
 	if !ok {
@@ -214,17 +218,17 @@ func responseCode(message []byte, offset int, headerCode uint16) uint16 {
 	for i := range beforeAdditional + additional {
 		ownerEnd, ok := skipDNSOwner(message, offset)
 		if !ok || len(message)-ownerEnd < dnsRRFieldsSize {
-			return unknownResponseCode
+			return UnknownResponseCode
 		}
 		length := int(binary.BigEndian.Uint16(message[ownerEnd+8:]))
 		next := ownerEnd + dnsRRFieldsSize + length
 		if next > len(message) {
-			return unknownResponseCode
+			return UnknownResponseCode
 		}
 		if i >= beforeAdditional && binary.BigEndian.Uint16(message[ownerEnd:]) == dnswire.TypeOPT {
 			// OPT requires the root owner and may only appear once.
 			if seenOPT || message[offset] != 0 {
-				return unknownResponseCode
+				return UnknownResponseCode
 			}
 			seenOPT = true
 			// The high byte of OPT's TTL supplies the upper eight bits (RFC 6891).

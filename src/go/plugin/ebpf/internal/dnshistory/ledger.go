@@ -1,0 +1,117 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dnshistory
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/netdata/netdata/go/plugins/pkg/safefile"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
+)
+
+const (
+	stateName    = "coverage.json"
+	stateVersion = 1
+	maxStateSize = 512 << 10
+	maxIntervals = 512
+	maxFileMarks = 512
+)
+
+var errInvalidLedger = errors.New("invalid DNS history coverage")
+
+type ledger struct {
+	Version             int                 `json:"version"`
+	Policy              eventjournal.Policy `json:"policy"`
+	Intervals           []Interval          `json:"intervals,omitempty"`
+	Files               map[string]fileMark `json:"files,omitempty"`
+	ExpiredBefore       int64               `json:"expired_before_usec,omitempty"`
+	ClockAfter          int64               `json:"clock_after_usec,omitempty"`
+	UnverifiedOrdering  bool                `json:"unverified_ordering,omitempty"`
+	InventoryIncomplete bool                `json:"inventory_incomplete,omitempty"`
+	ClockBefore         int64               `json:"clock_before_usec,omitempty"`
+}
+
+type fileMark struct {
+	TailUsec int64  `json:"tail_usec"`
+	Rows     uint64 `json:"rows"`
+}
+
+func readLedger(dir string) (ledger, error) {
+	file, err := safefile.ReadNoFollow(filepath.Join(dir, stateName), maxStateSize)
+	if err != nil {
+		return ledger{}, err
+	}
+	var s ledger
+	if err := json.Unmarshal(file, &s); err != nil {
+		return ledger{}, fmt.Errorf("%w: unreadable", errInvalidLedger)
+	}
+	if s.Version != stateVersion || !finitePolicy(s.Policy) ||
+		len(s.Files) > maxFileMarks || len(s.Intervals) > maxIntervals {
+		return ledger{}, fmt.Errorf("%w: unsupported format", errInvalidLedger)
+	}
+	var before int64
+	for _, i := range s.Intervals {
+		if i.AfterUsec < before || i.BeforeUsec <= i.AfterUsec {
+			return ledger{}, fmt.Errorf("%w: invalid intervals", errInvalidLedger)
+		}
+		switch i.State {
+		case StateVerified, StateDisabled, StateUnknown, StatePartial:
+		default:
+			return ledger{}, fmt.Errorf("%w: unsupported interval state", errInvalidLedger)
+		}
+		before = i.BeforeUsec
+	}
+	return s, nil
+}
+
+func (s *ledger) save(dir string) error {
+	file, err := json.Marshal(s)
+	if err != nil {
+		return err
+	}
+	if len(file) > maxStateSize {
+		return errors.New("DNS history coverage exceeded its size bound")
+	}
+	mode := safefile.Mode{Perm: 0o600}
+	if err := safefile.Replace(filepath.Join(dir, stateName), file, mode); err != nil {
+		return err
+	}
+	return safefile.SyncDir(dir)
+}
+
+// A crash during atomic replacement can leave one package-owned temporary
+// file. Remove such files under the process owner's exclusive lease.
+func pruneLedgerTemps(dir string) error {
+	files, err := os.ReadDir(dir)
+	if err != nil {
+		return err
+	}
+	for _, entry := range files {
+		name := entry.Name()
+		if !strings.HasPrefix(name, stateName+".") || !strings.HasSuffix(name, ".tmp") ||
+			!entry.Type().IsRegular() {
+			continue
+		}
+		if err := os.Remove(filepath.Join(dir, name)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
+}
+
+func finitePolicy(policy eventjournal.Policy) bool {
+	return policy.MaxSize > 0 && policy.MaxDuration > 0 && policy.RotationSize > 0
+}
+
+func defaultPolicy() eventjournal.Policy {
+	age := DefaultMaxDuration.String()
+	policy, _ := (eventjournal.RetentionConfig{MaxDuration: &age}).Policy(DefaultMaxSize)
+	policy.RotationDuration = DefaultRotationDuration
+	return policy
+}

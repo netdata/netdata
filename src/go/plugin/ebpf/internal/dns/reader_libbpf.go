@@ -14,6 +14,7 @@ import (
 	"math/bits"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -29,8 +30,9 @@ type Reader struct {
 	fd    int
 	frame []byte
 
-	mu    sync.Mutex
-	flows tracker
+	mu                sync.Mutex
+	flows             tracker
+	historyCheckpoint func(timestampUsec int64, stats Stats)
 }
 
 // Open creates one capture socket. The socket receives no traffic until the
@@ -114,6 +116,16 @@ func (r *Reader) advance(frame []byte) error {
 	return nil
 }
 
+// SetHistorySink installs the optional history callbacks for future questions.
+// Checkpoints follow all events due at the sampled Snapshot time. Callbacks run
+// with the reader lock held and must return without blocking or calling Reader.
+func (r *Reader) SetHistorySink(record func(Event), checkpoint func(timestampUsec int64, stats Stats)) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.flows.setHistorySink(record, wallUsec)
+	r.historyCheckpoint = checkpoint
+}
+
 // Snapshot advances pending deadlines even when the capture socket is idle.
 func (r *Reader) Snapshot() (Snapshot, error) {
 	if r.frame == nil {
@@ -125,6 +137,10 @@ func (r *Reader) Snapshot() (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, err
 	}
+	var timestamp int64
+	if r.historyCheckpoint != nil {
+		timestamp = wallUsec()
+	}
 	// Reading PACKET_STATISTICS resets the socket counters.
 	packetStats, err := unix.GetsockoptTpacketStats(r.fd, unix.SOL_PACKET, unix.PACKET_STATISTICS)
 	if err != nil {
@@ -132,6 +148,9 @@ func (r *Reader) Snapshot() (Snapshot, error) {
 	}
 	r.flows.stats.SocketDrops += uint64(packetStats.Drops)
 	rows := r.flows.snapshot(now)
+	if r.historyCheckpoint != nil {
+		r.historyCheckpoint(timestamp, r.flows.stats)
+	}
 	return Snapshot{Flows: rows, Stats: r.flows.stats}, nil
 }
 
@@ -149,4 +168,8 @@ func monotonicUsec() (uint64, error) {
 		return 0, fmt.Errorf("read DNS monotonic clock: %w", err)
 	}
 	return uint64(ts.Sec)*1_000_000 + uint64(ts.Nsec)/1_000, nil
+}
+
+func wallUsec() int64 {
+	return time.Now().UnixMicro()
 }

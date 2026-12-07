@@ -26,4 +26,6 @@ func (*Reader) Snapshot() (Snapshot, error) {
 	return Snapshot{}, errors.New("DNS reader is unavailable")
 }
 
+func (*Reader) SetHistorySink(func(Event), func(int64, Stats)) {}
+
 func (*Reader) Close() {}

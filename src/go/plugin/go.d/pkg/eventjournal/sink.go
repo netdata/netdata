@@ -115,6 +115,10 @@ func openSDKSink(
 	return sink, nil
 }
 
+func (s *sdkSink) inspectRetention() (sdkjournal.RootRetentionInventory, error) {
+	return s.log.InspectRootRetention()
+}
+
 // The SDK runs implicit owner retention after these transitions. Polling its
 // result on every append would copy the previous inventory, even between sweeps.
 func (s *sdkSink) observeLifecycle(event sdkjournal.LogLifecycleEvent) {

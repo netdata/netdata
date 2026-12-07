@@ -1,0 +1,288 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+// Package dnshistory owns the development eBPF plugin's local DNS history.
+package dnshistory
+
+import (
+	"context"
+	"math"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
+)
+
+const (
+	Namespace = "ebpf-dns"
+	Owner     = "node"
+	Source    = "dns"
+
+	DefaultMaxSize          = 256 << 20
+	DefaultMaxDuration      = 24 * time.Hour
+	DefaultRotationDuration = 15 * time.Minute
+
+	// Bound the capture handoff independently of the journal driver's queue.
+	// At sustained overload, rejection preserves tracker and viewer progress.
+	queueCapacity = 4096
+	queryBudget   = 500 * time.Millisecond
+)
+
+type streamWriter interface {
+	Write(dns.Event) error
+	Flush() error
+	RetentionInventory() (sdkjournal.RootRetentionInventory, error)
+	Close() error
+}
+
+type Store struct {
+	dir string
+	now func() time.Time
+
+	open func(context.Context, eventjournal.Policy) (streamWriter, error)
+
+	// The gate linearizes lifecycle transitions with the small, nonblocking
+	// channel send. No I/O or recorder work runs under the gate.
+	gate            sync.RWMutex
+	current         atomic.Pointer[Run]
+	generation      uint64
+	closed          bool
+	queue           chan message
+	changed         chan struct{}
+	stop            chan struct{}
+	done            chan struct{}
+	queries         chan coverageQuery
+	verifiedThrough atomic.Int64
+}
+
+type Run struct {
+	store           *Store
+	generation      uint64
+	start           int64
+	policy          eventjournal.Policy
+	dropped         atomic.Uint64
+	droppedEarliest atomic.Int64
+	end             atomic.Int64
+}
+
+type message struct {
+	run        *Run
+	event      dns.Event
+	checkpoint *checkpoint
+}
+
+type checkpoint struct {
+	at              int64
+	stats           dns.Stats
+	dropped         uint64
+	droppedEarliest int64
+}
+
+type coverageQuery struct {
+	after, before int64
+	proof         int64
+	reply         chan Coverage
+}
+
+// New constructs a process service without touching the filesystem.
+func New() *Store {
+	return newStore(eventjournal.StreamDir(Namespace, Owner), time.Now, queueCapacity)
+}
+
+func newStore(dir string, now func() time.Time, capacity int) *Store {
+	s := &Store{
+		dir:     dir,
+		now:     now,
+		queue:   make(chan message, capacity),
+		changed: make(chan struct{}, 1),
+		stop:    make(chan struct{}),
+		done:    make(chan struct{}),
+		queries: make(chan coverageQuery),
+	}
+	host := eventjournal.NewHostIdentity(eventjournal.DefaultHostConfig)
+	s.open = func(ctx context.Context, policy eventjournal.Policy) (streamWriter, error) {
+		identity, err := host.Fresh()
+		if err != nil {
+			return nil, err
+		}
+		writer, err := eventjournal.OpenWriter(ctx, eventjournal.WriterConfig[dns.Event]{
+			Dir:           dir,
+			Source:        Source,
+			Policy:        policy,
+			Host:          identity,
+			Encoder:       encoder{},
+			QueueCapacity: 1024,
+			Name:          "DNS history",
+		})
+		if err != nil {
+			return nil, err
+		}
+		_ = writer.Start()
+		return writer, nil
+	}
+	return s
+}
+
+func (s *Store) Dir() string { return s.dir }
+
+// Run is owned by the process composition and called once. Cancellation closes
+// admission before the worker drains. Finalize waits for the drain separately.
+func (s *Store) Run(ctx context.Context) {
+	startedAt := s.now().UnixMicro()
+	go s.work(startedAt)
+	<-ctx.Done()
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	s.closed = true
+	if active := s.current.Swap(nil); active != nil {
+		active.end.Store(s.now().UnixMicro())
+	}
+	close(s.stop)
+}
+
+// Finalize waits for queued work and the final durable checkpoint. A stalled
+// filesystem cannot extend the process's shutdown budget.
+func (s *Store) Finalize(ctx context.Context) error {
+	select {
+	case <-s.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// Begin starts one capture generation. Job ownership must stop the previous
+// reader before attaching the new run. Storage ownership changes on the worker
+// only after draining preceding messages.
+func (s *Store) Begin(policy eventjournal.Policy) *Run {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.closed {
+		return &Run{store: s}
+	}
+	now := s.now().UnixMicro()
+	s.generation++
+	r := &Run{
+		store:      s,
+		generation: s.generation,
+		start:      now,
+		policy:     policy,
+	}
+	if old := s.current.Swap(r); old != nil {
+		old.end.Store(now)
+	}
+	s.notify()
+	return r
+}
+
+// Record runs synchronously under the capture lock. The transaction contains
+// only value fields and an immutable parsed DNS name.
+func (r *Run) Record(e dns.Event) {
+	s := r.store
+	s.gate.RLock()
+	defer s.gate.RUnlock()
+	if s.current.Load() != r {
+		return
+	}
+	select {
+	case s.queue <- message{run: r, event: e}:
+	default:
+		r.dropped.Add(1)
+		old := r.droppedEarliest.Load()
+		if e.TimestampUsec > 0 && (old == 0 || e.TimestampUsec < old) {
+			r.droppedEarliest.Store(e.TimestampUsec)
+		}
+	}
+}
+
+// Checkpoint runs in capture order after expirations and socket loss sampling.
+// If busy, the next checkpoint still carries all cumulative loss counters.
+func (r *Run) Checkpoint(usec int64, stats dns.Stats) {
+	if r.offer(message{
+		run: r,
+		checkpoint: &checkpoint{
+			at:              usec,
+			stats:           stats,
+			dropped:         r.dropped.Load(),
+			droppedEarliest: r.droppedEarliest.Load(),
+		},
+	}) {
+		r.droppedEarliest.Store(0)
+	}
+}
+
+func (r *Run) offer(m message) bool {
+	s := r.store
+	s.gate.RLock()
+	defer s.gate.RUnlock()
+	if s.current.Load() != r {
+		return false
+	}
+	select {
+	case s.queue <- m:
+		return true
+	default:
+		return false
+	}
+}
+
+// End closes this generation's admission without waiting for storage.
+func (r *Run) End() {
+	s := r.store
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.current.CompareAndSwap(r, nil) {
+		r.end.Store(s.now().UnixMicro())
+		s.notify()
+	}
+}
+
+func (s *Store) notify() {
+	select {
+	case s.changed <- struct{}{}:
+	default:
+	}
+}
+
+// Coverage returns evidence from the owner, with a bounded wait even if
+// storage is stalled. The input window is half-open Unix microseconds.
+func (s *Store) Coverage(ctx context.Context, afterUsec, beforeUsec int64) Coverage {
+	return s.CoverageAt(ctx, afterUsec, beforeUsec, math.MaxInt64)
+}
+
+// VerifiedThrough returns the exclusive upper bound of a durable checkpoint.
+// Read it before opening the journal files to keep proof of coverage aligned
+// with the rows that the query could see.
+func (s *Store) VerifiedThrough() int64 { return s.verifiedThrough.Load() }
+
+// CoverageAt only certifies checkpoints already durable at the beginning of
+// the query. A checkpoint that catches up while the query is running can
+// certify future queries, and may contain rows the current query never saw.
+func (s *Store) CoverageAt(ctx context.Context, afterUsec, beforeUsec, proofUsec int64) Coverage {
+	query := coverageQuery{
+		after:  afterUsec,
+		before: beforeUsec,
+		proof:  proofUsec,
+		reply:  make(chan Coverage, 1),
+	}
+	ctx, cancel := context.WithTimeout(ctx, queryBudget)
+	defer cancel()
+	select {
+	case s.queries <- query:
+		select {
+		case result := <-query.reply:
+			return result
+		case <-ctx.Done():
+		}
+	case <-s.done:
+	case <-ctx.Done():
+	}
+	return Coverage{
+		State:     StateUnknown,
+		Reason:    ReasonRecorderBusy,
+		Recording: s.current.Load() != nil,
+	}
+}

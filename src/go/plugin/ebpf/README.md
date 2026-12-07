@@ -619,6 +619,39 @@ plus five seconds. A new native writer can reclaim a verified dead generation.
 If the shared memory is locked at startup, the job tries again automatically.
 The default `autodetection_retry` interval is five seconds for retryable startup failures.
 
+### DNS Query History
+
+To look up past DNS names and endpoints, enable recording in the development DNS job configuration:
+
+```yaml
+query_history:
+  enabled: true
+  retention:
+    max_size: 256MB
+    max_duration: 24h
+```
+
+Recording defaults off. The DNS job continues to produce its node charts and live table when recording is off.
+Enabling recording writes sensitive DNS names, client addresses and ports, and resolver addresses under
+`$NETDATA_LOG_DIR/ebpf-dns/node`. The time and size settings above are the defaults. The minimum size is 8 MiB
+for an active journal. Retention removes whole files. Busy nodes can exhaust the size budget before reaching
+the configured age. The process continues enforcing retention after the DNS job stops.
+
+In **Logs → DNS Query History**, choose the node and the same absolute window as the DNS chart. Group by
+resolver and compare reply latency bands, then filter by query name or client. A client-first investigation
+can start with the client address and incident time alone. Each matched reply shows its latency, response
+code, answer count and truncation flag. An unanswered row records the five-second deadline and omits the
+reply fields. A truncated UDP reply and a TCP retry are separate observed transactions. A local forwarding
+resolver can appear as either endpoint on different legs. The Function requires a signed-in member of
+the node's Space with sensitive-data access.
+
+Results include recording coverage for the requested interval. A verified empty result means the recorder
+covered the interval and no retained rows matched. Other results identify disabled recording, expiration,
+known loss or a gap that the recorder cannot verify. Queries can still return retained rows from a partial
+interval. The recording worker reports queue and storage losses separately from packet drops, pending
+limit skips and TCP reassembly discards. Capture and the node charts continue when the recording worker
+falls behind or storage fails.
+
 ## Arena drop charts
 
 The shipped `ebpf-go.plugin` defaults to `buffer` for cachestat, dcstat, fd and socket.

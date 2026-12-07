@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"sync"
 	"time"
+
+	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 )
 
 const (
@@ -64,7 +66,13 @@ type journalSink interface {
 	sync() error
 	sweepRetention() error
 	close() error
+	inspectRetention() (sdkjournal.RootRetentionInventory, error)
 	binaryFieldCount() uint64
+}
+
+type flushRequest struct {
+	reply     chan error
+	inventory *sdkjournal.RootRetentionInventory
 }
 
 // Writer appends one stream's entries from a background worker. Write, Flush and Close are safe for concurrent use.
@@ -75,7 +83,7 @@ type Writer[T any] struct {
 	name    string
 
 	queue   chan T
-	flushCh chan chan error
+	flushCh chan flushRequest
 	doneCh  chan struct{}
 	// closeDone is closed when the first Close has closed the journal.
 	closeDone chan struct{}
@@ -125,7 +133,7 @@ func newWriter[T any](sink journalSink, cfg WriterConfig[T]) *Writer[T] {
 		queue:   make(chan T, capacity),
 		// Keep unbuffered: Flush must handshake with a live worker, not queue a
 		// request that Close can strand after the worker exits.
-		flushCh:                make(chan chan error),
+		flushCh:                make(chan flushRequest),
 		doneCh:                 make(chan struct{}),
 		closeDone:              make(chan struct{}),
 		flushInterval:          defaultFlushInterval,
@@ -201,7 +209,7 @@ func (w *Writer[T]) worker() {
 				return
 			}
 
-		case replyCh := <-w.flushCh:
+		case request := <-w.flushCh:
 			err := w.drainForFlush(len(w.queue), &flushPending)
 			if err == nil && flushPending {
 				err = w.sink.sync()
@@ -211,10 +219,14 @@ func (w *Writer[T]) worker() {
 				w.setFailure(err)
 				w.drainAndDiscard()
 			}
-			replyCh <- err
 			if err != nil {
+				request.reply <- err
 				return
 			}
+			if request.inventory != nil {
+				*request.inventory, err = w.sink.inspectRetention()
+			}
+			request.reply <- err
 		}
 	}
 }
@@ -322,7 +334,17 @@ func (w *Writer[T]) BinaryEncodedFields() uint64 {
 // Flush writes and syncs to disk every entry whose Write returned before the call. Entries written meanwhile may wait
 // for the next sync, so steady writes cannot delay Flush indefinitely. When Close runs concurrently, Close writes and
 // syncs the entries, and Flush returns nil, ErrClosed or the stream's failure.
-func (w *Writer[T]) Flush() error {
+func (w *Writer[T]) Flush() error { return w.flush(nil) }
+
+// RetentionInventory flushes accepted entries and inspects a stream configured
+// with OwnerRetention on the writer goroutine, between appends and rotations.
+func (w *Writer[T]) RetentionInventory() (sdkjournal.RootRetentionInventory, error) {
+	var inventory sdkjournal.RootRetentionInventory
+	err := w.flush(&inventory)
+	return inventory, err
+}
+
+func (w *Writer[T]) flush(inventory *sdkjournal.RootRetentionInventory) error {
 	w.queueMu.Lock()
 	closed, started := w.closed, w.started
 	w.queueMu.Unlock()
@@ -339,7 +361,7 @@ func (w *Writer[T]) Flush() error {
 	// The handshake runs without queueMu, so Write never waits for the worker.
 	replyCh := make(chan error, 1)
 	select {
-	case w.flushCh <- replyCh:
+	case w.flushCh <- flushRequest{reply: replyCh, inventory: inventory}:
 	case <-w.doneCh:
 		return w.stoppedErr()
 	}

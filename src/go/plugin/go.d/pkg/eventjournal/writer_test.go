@@ -8,6 +8,8 @@ import (
 	"testing"
 	"time"
 
+	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
+
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -53,7 +55,10 @@ func (discardSink) writeRaw([][]byte, int, int64, int64) error { return nil }
 func (discardSink) sync() error                                { return nil }
 func (discardSink) sweepRetention() error                      { return nil }
 func (discardSink) close() error                               { return nil }
-func (discardSink) binaryFieldCount() uint64                   { return 0 }
+func (discardSink) inspectRetention() (sdkjournal.RootRetentionInventory, error) {
+	return sdkjournal.RootRetentionInventory{}, nil
+}
+func (discardSink) binaryFieldCount() uint64 { return 0 }
 
 type recordedEntry struct {
 	payloads     []string
@@ -104,6 +109,9 @@ func (s *recordingSink) close() error {
 	return nil
 }
 
+func (*recordingSink) inspectRetention() (sdkjournal.RootRetentionInventory, error) {
+	return sdkjournal.RootRetentionInventory{}, nil
+}
 func (s *recordingSink) binaryFieldCount() uint64 { return 0 }
 
 func (s *recordingSink) snapshot() (entries []recordedEntry, syncs, sweeps, closes int) {

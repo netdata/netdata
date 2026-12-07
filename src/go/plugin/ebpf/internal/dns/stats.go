@@ -20,8 +20,8 @@ const (
 	rcodeCount
 )
 
-// An undecodable response code is outside the 12-bit DNS wire range.
-const unknownResponseCode = 0xffff
+// UnknownResponseCode marks an undecodable response code outside the wire range.
+const UnknownResponseCode = 0xffff
 
 // Stats contains cumulative observations for one capture run.
 type Stats struct {
@@ -35,7 +35,7 @@ type Stats struct {
 	LatencySumNanoseconds uint64
 }
 
-func (s *Stats) recordReply(rcode uint16, elapsedUsec uint64) {
+func (s *Stats) recordReply(rcode uint16, elapsedUsec uint64) int {
 	switch rcode {
 	case uint16(dnsmessage.RCodeSuccess):
 		s.Replies[RCodeSuccess]++
@@ -45,14 +45,15 @@ func (s *Stats) recordReply(rcode uint16, elapsedUsec uint64) {
 		s.Replies[RCodeServerFailure]++
 	case uint16(dnsmessage.RCodeRefused):
 		s.Replies[RCodeRefused]++
-	case unknownResponseCode:
+	case UnknownResponseCode:
 		s.Replies[RCodeUnknown]++
 	default:
 		s.Replies[RCodeOther]++
 	}
 
 	// Match the inclusive kernel bounds (2, 4, 8, ... microseconds).
-	bucket := bits.Len64((max(elapsedUsec, 1) - 1) >> 1)
-	s.LatencyBuckets[min(bucket, latency.BucketCount-1)]++
+	bucket := min(bits.Len64((max(elapsedUsec, 1)-1)>>1), latency.BucketCount-1)
+	s.LatencyBuckets[bucket]++
 	s.LatencySumNanoseconds += elapsedUsec * 1_000
+	return bucket
 }
