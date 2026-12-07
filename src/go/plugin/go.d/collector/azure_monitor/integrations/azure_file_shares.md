@@ -408,7 +408,12 @@ jobs:
 
 ## Alerts
 
-There are no alerts configured by default for this integration.
+
+The following alerts are available:
+
+| Alert name  | On metric | Description |
+|:------------|:----------|:------------|
+| [ azure_file_share_quota_usage ](https://github.com/netdata/netdata/blob/master/src/health/health.d/azure_monitor_storage_file_shares.conf) | azure_monitor.storage_file_shares.capacity | Percentage of the Azure file share quota in use |
 
 
 
@@ -420,18 +425,7 @@ The scope defines the instance that the metric belongs to. An instance is unique
 
 The capacity chart shows reported usage (`used`), remaining space (`free`), and the configured share size (`quota`), all in bytes. Free space is quota minus reported usage, with a minimum of zero. For a free-space alert, select the `free` dimension. Azure's usage estimate can lag behind recent file changes. See [Azure file share statistics](https://learn.microsoft.com/en-us/rest/api/storagerp/file-shares/get?view=rest-storagerp-2025-08-01).
 
-To alert at 93% and 97% used, add the following template to a [custom health configuration](https://github.com/netdata/netdata/blob/master/src/health/REFERENCE.md). It calculates utilization from the latest usage and quota for each share. A quota change takes effect on the next successful statistics refresh.
-
-```text
-template: azure_file_share_quota_usage
-      on: azure_monitor.storage_file_shares.capacity
-   every: 1m
-    calc: $used * 100 / $quota
-   units: %
-    warn: ($this == nan) ? (nan) : ($this >= 93)
-    crit: ($this == nan) ? (nan) : ($this >= 97)
- summary: Quota usage on Azure file share ${label:file_share}
-```
+The stock `azure_file_share_quota_usage` alert warns above 90% used and becomes critical above 98% used when less than 5 GiB is free. A quota change takes effect on the next successful statistics refresh.
 
 
 
