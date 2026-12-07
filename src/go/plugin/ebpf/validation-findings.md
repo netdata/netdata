@@ -908,6 +908,44 @@ The original prototype retained every key until detach. With reclamation, a norm
 
 The earlier grouped sync chart also exposed a shared chart-lifecycle issue. After a live replacement removed one dimension, the Agent still listed it alongside a surviving dimension that received 115 fresh samples. The removed dimension had 115 nulls. Explicit retirement in a control removed it from live metadata and allowed re-enabling the same ID. The development sync collector now gives each syscall a labelled chart with a stable `calls` dimension. Step 21 adopted that chart design for changing entities and dropped the general dimension-retirement check. [Mount and sync tests](https://github.com/netdata/netdata/pull/25180)
 
+### Per-node DNS charts on Debian amd64
+
+The December 7 test used Debian 13 on Linux 6.12.111, an installed Agent and
+network viewer, and one development DNS producer in an isolated loopback
+namespace. The live-only baseline was `9ad91ac71c`. Revision `67e7fb1015`
+added the charts. Controlled clients and resolvers recorded transactions, and a
+separate packet socket traced the traffic on the same network leg.
+
+| Check | Independent observation | Agent or reader result |
+|---|---|---|
+| Idle | No DNS traffic on the isolated node | Seven chart contexts, all 35 dimensions zero, and an empty live Function result. |
+| Mixed UDP and TCP | 11 observed requests, including a repeated request. Nine matched replies, one unanswered tracked query. The large TCP reply occupied three segments. | Nine latency samples matched the trace. The reply chart counted three NOERROR, three NXDOMAIN, one SERVFAIL, one REFUSED and one other (EDNS code 16). One expiration and zero observation losses. The live table returned ten terminal rows. |
+| Delayed collection and live cap | Complete 1,200 transactions between publications, stop the isolated producer for 22 seconds, then resume it. In a separate run complete another 1,200 in 199 ms. | The delayed run added 1,200 questions, 1,200 matched replies and 1,200 latency samples. The next idle poll added zero. The aged live table was empty. In the separate run the next live snapshot held exactly 1,000 rows. |
+| Pending table full | The fixture and trace observed 600 distinct unanswered queries inside five seconds. | 600 questions, 512 expirations, 88 capacity skips and zero socket drops. A subsequent exchange completed normally. |
+| TCP shared buffer limit | Keep 33 simultaneous partial TCP frames open, each declaring 65,535 bytes. | One reassembly discard at the 2 MiB limit. A following request and reply were observed. |
+| Capture unavailable and restart | Remove the capture capability in an isolated run, then start a clean Agent with capture available. | The unavailable run had no DNS charts and the viewer returned HTTP 503. On restart all capture totals began at zero, and one fresh exchange counted once. |
+| Kernel socket drops | The responder received all 256 UDP datagrams while the capture reader was paused. | The reader decoded 222 questions and the kernel reported 34 capture-socket drops. A second statistics read preserved the total. |
+| Late expiry | Admit an unanswered query, then pause the reader and collection for 26 seconds. | The native snapshot counted the expiration once after the query had aged out of the live table. |
+| Live-view contention | At `28c7f5abb6`, hold the existing live semaphore across one collection. Separately fill the private shared-memory volume to prevent the next snapshot from growing. | With the semaphore held, the chart counted one request while the live timestamp stayed fixed. With the volume full the chart counted 101. Releasing the lock or freeing space refreshed the live rows on the same inode, without restarting capture. |
+
+The CPU trial compared the live-only baseline and the chart build with the same
+two-second collection interval. Each cell below is the median CPU time over
+three eight-second runs. The fixture process includes both the client and the
+resolver threads. Plugin CPU came from process ticks with 10 ms resolution.
+
+| UDP exchanges/s | Exchanges per run | Fixture CPU, live only | Fixture CPU, with charts | Plugin CPU, live only | Plugin CPU, with charts |
+|---:|---:|---:|---:|---:|---:|
+| 100 | 800 | 0.353 s | 0.302 s | 0.16 s | 0.20 s |
+| 1,600 | 12,800 | 1.701 s | 1.684 s | 0.73 s | 0.77 s |
+
+The chart build counted all 40,800 exchanges across its six CPU runs, and the
+socket recorded zero drops in both builds. The median plugin difference at
+both rates was 40 ms per eight seconds, or 0.5 percentage points of one core.
+These runs measure the complete plugin on this guest. During the deliberate
+22-second collection gap, the Agent stored missing samples and resumed with
+an elapsed-time rate. The exact reconciliation above uses the Agent's
+as-collected cumulative values.
+
 ### DNS-over-TCP replay with reordering and incomplete handshakes
 
 We replayed the saved Debian capture through the DNS packet decoder from `49d2640da4` in #25234. The original 150 packets covered ten distinct TCP connections. The client and server had confirmed 26 replies, including six segmented replies and six small follow-ups on the same connection. All ten opening handshakes were present, and payloads arrived contiguously in each direction.
