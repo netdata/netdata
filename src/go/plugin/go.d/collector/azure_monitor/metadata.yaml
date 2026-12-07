@@ -2416,13 +2416,6 @@ modules:
         The capacity chart shows reported usage (`used`), remaining space (`free`), and the configured share size (`quota`), all in bytes. Free space is quota minus reported usage, with a minimum of zero. For a free-space alert, select the `free` dimension. Azure's usage estimate can lag behind recent file changes. See [Azure file share statistics](https://learn.microsoft.com/en-us/rest/api/storagerp/file-shares/get?view=rest-storagerp-2025-08-01).
 
         The stock `azure_file_share_quota_usage` alert warns above 90% used and becomes critical above 98% used when less than 5 GiB is free. A quota change takes effect on the next successful statistics refresh.
-
-        To warn at 93% and become critical at 97% regardless of free space, [copy the stock alert to your health configuration](/src/health/overriding-stock-alerts.md) and replace its `warn` and `crit` lines with the following.
-
-        ```text
-        warn: ($this == nan) ? (nan) : ($this >= 93)
-        crit: ($this == nan) ? (nan) : ($this >= 97)
-        ```
       availability: []
       scopes:
         - name: file share
