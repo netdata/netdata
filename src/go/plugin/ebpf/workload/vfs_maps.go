@@ -45,7 +45,6 @@ type vfsScopes struct {
 	appScanEnd       uint64
 	cgroupBaselines  map[uint64]vfsCgroupBaseline
 	rebaseApps       bool
-	hasAppScan       bool
 	rebaseCgroups    bool
 	skipNewCgroups   bool
 	reportedFailures vfs.ScopeFailures
@@ -135,7 +134,6 @@ func (v *vfsScopes) baselineApps() error {
 		v.appBaselines[appImage{row.Process, row.ImageID}] = vfsBaseline{totals: row.Counts, skip: !row.CountsValid}
 	}
 	v.rebaseApps = false
-	v.hasAppScan = false
 	return nil
 }
 
@@ -191,15 +189,12 @@ func (v *vfsScopes) setApps(c *scopedCounts, rows []appRow, end uint64) error {
 		previous := c.apps[image]
 		if previous == nil {
 			previous = g
-			if v.hasAppScan && !v.appBaselines[image].skip {
-				// With no assignment in the preceding scan we cannot backfill
-				// a long-unclassified image. Its opening witness supplies a
-				// safe lower bound while both reads prove the same image.
-				if a.first.CountsValid {
-					v.appDelta(image, a.first.Counts)
-				} else {
-					v.skipAppDelta(image)
-				}
+			// Start accounting at the first witness that proves this
+			// assignment. Work before it has no verified owner.
+			if a.first.CountsValid {
+				v.appDelta(image, a.first.Counts)
+			} else {
+				v.skipAppDelta(image)
 			}
 		}
 		if a.closing.CountsValid {
@@ -214,7 +209,6 @@ func (v *vfsScopes) setApps(c *scopedCounts, rows []appRow, end uint64) error {
 	}
 	err := v.finishOmittedApps(c.apps, next, end)
 	c.apps = next
-	v.hasAppScan = true
 	v.appScanEnd = max(v.appScanEnd, end)
 	for pid, ws := range v.witnesses {
 		keep := ws[:0]

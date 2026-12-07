@@ -234,8 +234,9 @@ exec generation. The ring carries identity observations from the classifier's
 proc reads. Each observation includes a counter snapshot, so a change of app
 can close the previous app's interval. A previously classified process that
 exits between polls can contribute its final counters if the reader can verify
-the end of its activity. A process that never receives a verified app
-assignment can contribute to the host and cgroup alone.
+the end of its activity. App accounting starts at the opening verified proc
+read for each process image. Earlier I/O can still appear in host and cgroup
+totals.
 
 The VFS reader queues up to four complete app classifications and applies
 them in order. If a fifth arrives before the reader takes the queue, the
@@ -247,8 +248,11 @@ totals.
 The collector releases a process image's counter slot after exec replaces
 the image or the kernel frees the thread group's last signal reference.
 A thread that continues after its leader exits can still contribute I/O.
-For cgroups, the collector waits until Linux frees the deleted cgroup after
-an RCU grace period, so a concurrent migration can finish accounting.
+When the running kernel's BTF supports the cgroup lifetime callback, the
+collector waits until Linux frees the deleted cgroup after an RCU grace period.
+This lets a concurrent migration finish accounting. Without that callback,
+cgroup counts remain available and their counter slots stay occupied until
+the collector detaches.
 
 The reader settles the final counters before reusing a slot. An enrolled
 app reader waits for a complete classification scan covering the end of the

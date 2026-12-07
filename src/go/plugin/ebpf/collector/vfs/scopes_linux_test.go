@@ -124,10 +124,10 @@ func testManagedVFSScopes(t *testing.T, fsyncErr error) {
 		Errors:    [native.OperationCount]uint64{1, 0, 0, 1, 1, 1},
 		ReadBytes: 3, WriteBytes: 8195,
 	}
-	for _, at := range []uint64{20, 21} {
-		witness.TimeNS = at
-		r.witnesses = append(r.witnesses, native.Witness{Event: witness, Counts: appTotals, CountsValid: true})
-	}
+	witness.TimeNS = 20
+	r.witnesses = append(r.witnesses, native.Witness{Event: witness, CountsValid: true})
+	witness.TimeNS = 21
+	r.witnesses = append(r.witnesses, native.Witness{Event: witness, Counts: appTotals, CountsValid: true})
 	r.cgroups = []native.CgroupCounter{
 		{ID: 17, CountsValid: true, Counts: native.Snapshot{
 			Calls:     [native.OperationCount]uint64{2, 0, 1, 0, 1, 0},

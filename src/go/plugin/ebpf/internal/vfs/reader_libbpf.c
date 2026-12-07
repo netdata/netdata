@@ -103,6 +103,59 @@ static int target_return_slot(const struct btf *btf, const struct nd_vfs_target 
     return (int)count;
 }
 
+static const struct btf_type *cgroup_member_type(const struct btf *btf, const struct btf_type *owner,
+                                                 const char *name)
+{
+    if (!owner || !(btf_is_struct(owner) || btf_is_union(owner)))
+        return NULL;
+
+    const struct btf_member *member = btf_members(owner);
+    for (unsigned int i = 0; i < btf_vlen(owner); i++, member++) {
+        const struct btf_type *type = nd_vfs_resolved_type(btf, member->type);
+        if (!member->name_off) {
+            type = cgroup_member_type(btf, type, name);
+            if (type)
+                return type;
+        } else if (strcmp(btf__name_by_offset(btf, member->name_off), name) == 0) {
+            return btf_member_bitfield_size(owner, i) == 0 ? type : NULL;
+        }
+    }
+    return NULL;
+}
+
+static const struct btf_type *cgroup_pointee(const struct btf *btf, const struct btf_type *owner,
+                                             const char *name)
+{
+    const struct btf_type *type = cgroup_member_type(btf, owner, name);
+    return type && btf_is_ptr(type) ? nd_vfs_resolved_type(btf, type->type) : NULL;
+}
+
+static bool cgroup_lifetime_supported(const struct btf *btf)
+{
+    if (!nd_vfs_lifetime_matches(btf, "css_free_rwork_fn", "work_struct", 1, false))
+        return false;
+
+    // Check each relocation in bpf/vfs_cgroup_lifetime.h before enabling
+    // this optional program. Other scoped programs still work without it.
+    int id = btf__find_by_name_kind(btf, "cgroup_subsys_state", BTF_KIND_STRUCT);
+    if (id < 0)
+        return false;
+
+    const struct btf_type *css = btf__type_by_id(btf, id);
+    const struct btf_type *rcu = cgroup_member_type(btf, css, "destroy_rwork");
+    const struct btf_type *work = cgroup_member_type(btf, rcu, "work");
+    const struct btf_type *ss = cgroup_member_type(btf, css, "ss");
+    const struct btf_type *cgroup = cgroup_pointee(btf, css, "cgroup");
+    const struct btf_type *root = cgroup_pointee(btf, cgroup, "root");
+    const struct btf_type *kn = cgroup_pointee(btf, cgroup, "kn");
+    const struct btf_type *hierarchy = cgroup_member_type(btf, root, "hierarchy_id");
+    const struct btf_type *kernfs_id = cgroup_member_type(btf, kn, "id");
+
+    return work && btf_is_struct(work) && ss && btf_is_ptr(ss) &&
+           hierarchy && btf_is_int(hierarchy) && hierarchy->size == sizeof(int) &&
+           kernfs_id && btf_is_int(kernfs_id) && kernfs_id->size == sizeof(uint64_t);
+}
+
 static int resolve_targets(const char *names[ND_VFS_TARGET_COUNT], bool scoped, bool fsync,
                            struct nd_vfs_image_lifetime *lifetime, bool *cgroup_lifetime,
                            const char **operation, const char **target_name)
@@ -139,12 +192,7 @@ static int resolve_targets(const char *names[ND_VFS_TARGET_COUNT], bool scoped, 
     if (!status && scoped) {
         *operation = "resolve scoped VFS lifetime targets";
         status = nd_vfs_resolve_image_lifetime(btf, lifetime, target_name);
-        *cgroup_lifetime = btf__find_by_name_kind(btf, "cgroup", BTF_KIND_STRUCT) > 0;
-        if (!status && *cgroup_lifetime &&
-            !nd_vfs_lifetime_matches(btf, "css_free_rwork_fn", "work_struct", 1, false)) {
-            *target_name = "css_free_rwork_fn";
-            status = -EOPNOTSUPP;
-        }
+        *cgroup_lifetime = !status && cgroup_lifetime_supported(btf);
     }
     if (!status)
         *target_name = NULL;
