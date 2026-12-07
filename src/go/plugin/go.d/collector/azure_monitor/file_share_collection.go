@@ -32,13 +32,8 @@ type fileShareBinding struct {
 	account     *fileShareAccount
 	parentMeter metrix.SnapshotMeter
 	meter       metrix.SnapshotMeter
-	profile     string
-	gauges      map[string]fileShareGauges
-}
-
-type fileShareGauges struct {
-	free     metrix.SnapshotMeasureSetGauge
-	capacity metrix.SnapshotMeasureSetGauge
+	instrument  string
+	gauges      map[string]metrix.SnapshotMeasureSetGauge
 }
 
 type fileShareAccount struct {
@@ -117,8 +112,8 @@ func (s *fileShareCollection) reconcile(c *Collector) {
 					account:     account,
 					parentMeter: parent.meter,
 					meter:       resourceMeter(c.observations.meter, info.HostScope, labels),
-					profile:     profile,
-					gauges:      make(map[string]fileShareGauges),
+					instrument:  azureprofiles.FileShareCapacityInstrument(profile),
+					gauges:      make(map[string]metrix.SnapshotMeasureSetGauge),
 				}
 			}
 			bindings[id] = binding
@@ -189,10 +184,9 @@ func (c *Collector) collectFileShares(ctx context.Context, pollDeadline time.Tim
 			inventoryUnavailable = true
 		}
 	}
-	free := metrix.MeasureSetPoint{Values: make([]float64, 1)}
-	capacity := metrix.MeasureSetPoint{Values: make([]float64, 2)}
+	capacity := metrix.MeasureSetPoint{Values: make([]float64, 3)}
 	for _, binding := range s.bindings {
-		available, unavailable := binding.publish(now, free, capacity)
+		available, unavailable := binding.publish(now, capacity)
 		result.useful = result.useful || available
 		capacityUnavailable = capacityUnavailable || unavailable
 	}
@@ -207,39 +201,37 @@ func (c *Collector) collectFileShares(ctx context.Context, pollDeadline time.Tim
 	return result
 }
 
-func (b *fileShareBinding) publish(now time.Time, free, capacity metrix.MeasureSetPoint) (available, unavailable bool) {
+func (b *fileShareBinding) publish(now time.Time, capacity metrix.MeasureSetPoint) (available, unavailable bool) {
 	for name := range b.gauges {
 		if b.account.shares[name] == nil {
 			delete(b.gauges, name)
 		}
 	}
 	for name, sample := range b.account.shares {
-		gauges, ok := b.gauges[name]
-		if !ok {
+		gauge := b.gauges[name]
+		if gauge == nil {
 			meter := b.meter.WithLabels(metrix.Label{Key: "file_share", Value: name})
-			gauges.free = meter.MeasureSetGauge(azureprofiles.FileShareCapacityInstrument(b.profile),
-				metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{Name: "bytes"}))
-			gauges.capacity = meter.MeasureSetGauge(azureprofiles.FileShareUsageInstrument(b.profile),
-				metrix.WithMeasureSetFields(
-					// ARM int64 usage can round above MaxInt64 in the metric store.
-					metrix.MeasureFieldSpec{Name: "used_bytes", Float: true},
-					metrix.MeasureFieldSpec{Name: "quota_bytes"},
-				))
-			b.gauges[name] = gauges
+			gauge = meter.MeasureSetGauge(b.instrument, metrix.WithMeasureSetFields(
+				// ARM int64 usage can round above MaxInt64 in the metric store.
+				metrix.MeasureFieldSpec{Name: "used_bytes", Float: true},
+				metrix.MeasureFieldSpec{Name: "free_bytes"},
+				metrix.MeasureFieldSpec{Name: "quota_bytes"},
+			))
+			b.gauges[name] = gauge
 		}
 		// Inventory owns chart lifetime. Expired values produce a gap.
 		if now.Before(sample.validUntil) {
-			free.Values[0] = float64(sample.capacity.freeBytes())
 			capacity.Values[0] = float64(sample.capacity.usedBytes)
-			capacity.Values[1] = float64(sample.capacity.quotaBytes)
+			capacity.Values[1] = float64(sample.capacity.freeBytes())
+			capacity.Values[2] = float64(sample.capacity.quotaBytes)
 			available = true
 		} else {
-			free.Values[0] = math.NaN()
-			capacity.Values[0], capacity.Values[1] = math.NaN(), math.NaN()
+			for i := range capacity.Values {
+				capacity.Values[i] = math.NaN()
+			}
 			unavailable = unavailable || sample.attempted
 		}
-		gauges.free.ObservePoint(free)
-		gauges.capacity.ObservePoint(capacity)
+		gauge.ObservePoint(capacity)
 	}
 	return available, unavailable
 }

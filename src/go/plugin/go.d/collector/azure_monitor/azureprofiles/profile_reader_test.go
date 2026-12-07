@@ -22,13 +22,6 @@ template:
   family: Account Shares
   context_namespace: custom_shares
   charts:
-    - id: custom_share_capacity
-      title: Free Capacity
-      context: free_capacity
-      units: bytes
-      dimensions:
-        - selector: free_capacity_bytes{region="eastus"}
-          name: free
     - id: custom_capacity
       title: Share Capacity
       context: capacity
@@ -36,6 +29,8 @@ template:
       dimensions:
         - selector: file_share.capacity_used_bytes
           name: used
+        - selector: file_share.capacity_free_bytes{region="eastus"}
+          name: free
         - selector: file_share.capacity_quota_bytes
           name: quota
 `
@@ -69,13 +64,11 @@ resource_labels:
 		assert.Equal(t, "azure_file_shares", p.Config.Reader)
 		assert.Equal(t, "explicit", p.Config.Selection)
 		assert.Empty(t, p.Config.Metrics)
-		capacity := p.Config.Template.Charts[1].Dimensions
+		capacity := p.Config.Template.Charts[0].Dimensions
 		assert.Equal(t, p.Name+".file_share.capacity_used_bytes", capacity[0].Selector)
-		assert.Equal(t, p.Name+".file_share.capacity_quota_bytes", capacity[1].Selector)
-		assert.Equal(t, p.Name+`.free_capacity_bytes{region="eastus"}`, p.Config.Template.Charts[0].Dimensions[0].Selector)
+		assert.Equal(t, p.Name+`.file_share.capacity_free_bytes{region="eastus"}`, capacity[1].Selector)
+		assert.Equal(t, p.Name+".file_share.capacity_quota_bytes", capacity[2].Selector)
 	}
-	assert.Equal(t, "custom_shares.free_capacity", FileShareCapacityInstrument("custom_shares"))
-	assert.Equal(t, "custom_shares.free_capacity_bytes", FileShareCapacityMetric("custom_shares"))
 	assert.Empty(t, DiscoveryScopeFor(resolved[:1]).Properties)
 	scope := DiscoveryScopeFor(resolved)
 	assert.Equal(t, []string{"Microsoft.Storage/storageAccounts"}, scope.ResourceTypes)
@@ -95,7 +88,7 @@ func TestProfile_FileShareReaderValidation(t *testing.T) {
 		{"missing explicit selection", "selection: explicit", "", "requires 'selection: explicit'"},
 		{"request auto selection", "selection: explicit", "selection: auto", "requires 'selection: explicit'"},
 		{"no reader or metrics", "reader: azure_file_shares", "", "'metrics' must contain at least one metric"},
-		{"unknown selector", "free_capacity_bytes{", "free_capacity{", `metric "free_capacity" is not visible`},
+		{"unknown selector", "file_share.capacity_free_bytes{", "unknown_bytes{", `metric "unknown_bytes" is not visible`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			data := strings.Replace(fileShareProfileYAML, tc.from, tc.to, 1)
@@ -105,20 +98,6 @@ func TestProfile_FileShareReaderValidation(t *testing.T) {
 			err := p.Validate("custom_shares", "custom_shares")
 			require.ErrorContains(t, err, tc.wantErr)
 			assert.NotContains(t, err.Error(), "synthetic_unknown_reader")
-		})
-	}
-
-	for _, id := range []string{"free_capacity", "free_capacity_bytes"} {
-		t.Run("with resource state "+id, func(t *testing.T) {
-			var p Profile
-			require.NoError(t, yaml.Unmarshal([]byte(fileShareProfileYAML), &p))
-			p.ResourceStates = []ResourceState{{
-				ID:       id,
-				Property: "properties.statusOfPrimary",
-				States:   []StateOption{{Name: "available", Value: "available"}},
-			}}
-			require.NoError(t, p.Normalize("custom_shares"))
-			require.ErrorContains(t, p.Validate("custom_shares", "custom_shares"), "collides with a metric series")
 		})
 	}
 }
@@ -144,8 +123,8 @@ resource_states:
 	assert.Equal(t, []string{
 		"custom_shares.availability_average",
 		"custom_shares.capacity",
+		"custom_shares.file_share.capacity_free_bytes",
 		"custom_shares.file_share.capacity_quota_bytes",
 		"custom_shares.file_share.capacity_used_bytes",
-		"custom_shares.free_capacity_bytes",
 	}, p.VisibleMetrics("custom_shares"))
 }

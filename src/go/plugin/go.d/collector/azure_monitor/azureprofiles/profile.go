@@ -180,17 +180,8 @@ func (p Profile) Validate(prefix, baseName string) error {
 		}
 	}
 
-	seriesNames := metricSeriesNames(p.Metrics)
-	if reader == ReaderAzureFileShares {
-		for _, reserved := range []string{FileShareCapacityInstrument(""), FileShareCapacityMetric("")} {
-			if _, ok := seriesNames[reserved]; ok {
-				errs = append(errs, fmt.Errorf("%s: metric series %q is reserved by reader %q", prefix, baseName+reserved, reader))
-			}
-			seriesNames[reserved] = struct{}{}
-		}
-	}
 	errs = append(errs, validateResourceLabels(prefix, p.ResourceLabels))
-	errs = append(errs, validateResourceStates(prefix, p.ResourceStates, seriesNames))
+	errs = append(errs, validateResourceStates(prefix, p.ResourceStates, metricSeriesNames(p.Metrics)))
 
 	if errors.Join(errs...) == nil {
 		if err := validateTemplate(prefix, baseName, p); err != nil {
@@ -342,19 +333,9 @@ func ExportedStateName(profileName, stateID string) string {
 	return strings.TrimSpace(profileName) + "." + strings.TrimSpace(stateID)
 }
 
-// FileShareCapacityInstrument is the native measure set for one share's free capacity.
+// FileShareCapacityInstrument groups the share's byte gauges in a namespace
+// distinct from user-defined metric and state IDs.
 func FileShareCapacityInstrument(profileName string) string {
-	return strings.TrimSpace(profileName) + ".free_capacity"
-}
-
-// FileShareCapacityMetric is the flattened bytes series selected by chart templates.
-func FileShareCapacityMetric(profileName string) string {
-	return FileShareCapacityInstrument(profileName) + "_bytes"
-}
-
-// FileShareUsageInstrument groups used and quota bytes. The namespace keeps
-// both series distinct from user-defined metric and state IDs.
-func FileShareUsageInstrument(profileName string) string {
 	return strings.TrimSpace(profileName) + ".file_share.capacity"
 }
 
@@ -470,8 +451,8 @@ func (p Profile) visibleMetricNames(baseName string) map[string]struct{} {
 		visible[ExportedStateName(baseName, state.ID)] = struct{}{}
 	}
 	if normalizeKey(p.Reader) == ReaderAzureFileShares {
-		visible[FileShareCapacityMetric(baseName)] = struct{}{}
-		capacity := FileShareUsageInstrument(baseName)
+		capacity := FileShareCapacityInstrument(baseName)
+		visible[capacity+"_free_bytes"] = struct{}{}
 		visible[capacity+"_used_bytes"] = struct{}{}
 		visible[capacity+"_quota_bytes"] = struct{}{}
 	}
