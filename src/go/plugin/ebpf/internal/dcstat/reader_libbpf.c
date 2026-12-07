@@ -21,6 +21,7 @@ struct nd_dcstat_reader {
     struct bpf_link *fast_link;
     struct bpf_link *slow_link;
     struct nd_percpu_u64_array global_scratch;
+    uint32_t global_keys;
 };
 
 void nd_dcstat_close(struct nd_dcstat_reader *reader)
@@ -136,6 +137,8 @@ int nd_dcstat_open(struct nd_dcstat_reader **out, const char *lookup_fast, bool 
         goto fail;
     reader->slow_link = link;
 
+    // The ring loss key follows the host lookup counters.
+    reader->global_keys = mode == ND_PID_RING ? ND_DCSTAT_COUNTERS : ND_DCSTAT_RING_DROPS;
     *out = reader;
     return 0;
 
@@ -146,9 +149,9 @@ fail:
 
 int nd_dcstat_read(struct nd_dcstat_reader *reader, struct nd_dcstat_snapshot *out, uint32_t *failed_key)
 {
-    struct nd_dcstat_snapshot snapshot;
+    struct nd_dcstat_snapshot snapshot = {0};
     int status = nd_percpu_u64_array_read(&reader->global_scratch, reader->global,
-                                        snapshot.counters, ND_DCSTAT_COUNTERS, failed_key);
+                                          snapshot.counters, reader->global_keys, failed_key);
     if (status)
         return status;
 

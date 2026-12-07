@@ -1,18 +1,38 @@
 # Measure dcstat PID ring loss
 
-Use this check on a quiet amd64 or arm64 development VM with `collect_pids: true`
-and an active dcstat ring in `ebpf-dev.plugin`. It reports how many PID records
-the kernel failed to reserve since the job attached. The result covers the whole job.
+With `collect_pids: true` and an active dcstat ring, `ebpf-dev.plugin` reports
+failed reservations on the `ebpf.dcstat_pid_ring_drops` chart. Its `dropped`
+dimension shows events/s across all processes. The underlying cumulative counter
+sums failures on every possible CPU since this attachment. A fresh chart sample
+requires the collector to run.
+
+Use the following independent check on a quiet amd64 or arm64 development VM.
+It derives the cumulative loss from attempted lookups and accepted ring records.
+Compare the change in `lost` across two drained boundaries with the change in
+the raw collected `dropped` counter from the same attachment. Use the Agent's
+`/api/v1/allmetrics?format=prometheus&source=as-collected&timestamps=yes`
+export and read `netdata_ebpf_dcstat_pid_ring_drops_total` with `dimension="dropped"`
+when using the default Prometheus prefix.
+
+A poll that reports no stable sample gives no loss estimate. Keep the last
+successful baseline and retry on the same maps. See the
+[continuous-load experiment](validation-findings.md#detecting-dcstat-loss-during-continuous-load)
+for measurements during collector throttling and recovery.
 
 1. Run `sudo bpftool prog show` and `sudo bpftool map show`. Find the
    `dcstat_global` per-CPU array and `dc_events` ring buffer in the map IDs
    of the same probe owned by the `ebpf-dev.plugin` process. Set `global_id` and
    `ring_id` in your shell to those numeric IDs. A job using the PID map backend
    has no ring to check.
-2. Run the snippet below, then run your workload and let the ring drain.
-   Run the snippet again with the same IDs and subtract the two `lost` values.
-   If the job restarts, take a fresh baseline with the new maps. The snippet
-   requires Python 3 and the libbpf shared library (`libbpf.so.1`).
+2. Before starting the workload, run the snippet below and record `lost`.
+   Wait for a raw Agent sample with a collection timestamp after that reading,
+   record `dropped`, then run the snippet again. Use this pair of counter values
+   only if both drained readings report the same `lost`. If loss advances or a
+   reading is unstable, repeat this step. The snippet requires Python 3 and the
+   libbpf shared library (`libbpf.so.1`).
+3. Run the workload, let the ring drain and repeat step 2 with the same map IDs.
+   Compare the increase in `lost` with the increase in `dropped` between the
+   two boundaries. If the job restarts, start over with the new maps.
 
 ```sh
 sudo python3 - "$global_id" "$ring_id" <<'PY'

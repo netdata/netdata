@@ -50,8 +50,9 @@ depends on the filesystem and kernel, so the check requires activity from each.
 For fd, both opens and closes must include at least 256 successes and 128 errors.
 The reader samples call and error totals separately. The test takes two matching
 host snapshots at each boundary before subtracting the errors from the totals.
-Ring tests stop reading once they have observed enough events. Use the separate
-[ring loss check](../../dcstat-ring-loss.md) to measure delivery loss.
+Ring tests stop reading once they have observed enough events. The dcstat PID
+ring exports failed reservations in `ebpf.dcstat_pid_ring_drops`. To verify its
+cumulative count after drain, use the [independent ring loss check](../../dcstat-ring-loss.md).
 
 ## Process lifecycle
 

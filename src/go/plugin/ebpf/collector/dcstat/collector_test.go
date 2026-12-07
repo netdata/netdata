@@ -75,9 +75,10 @@ func TestManagedDCStat(t *testing.T) {
 
 	// The shipped Go dcstat producer calculates its first count deltas from
 	// zero, truncates the lifetime ratio, and independently clamps resets.
-	initial := native.Snapshot{Reference: 90, Slow: 20, Miss: 8}
+	initial := native.Snapshot{LookupCounters: native.LookupCounters{Reference: 90, Slow: 20, Miss: 8}}
 	wire := job.Collect(reader, readResult{Snapshot: initial})
 	ratioID, referenceID := assertChartDefinitions(t, wire)
+	assert.NotContains(t, wire, "dcstat_pid_ring_drops", "host-only mode has no ring")
 	assertChartSamples(t, wire, ratioID, referenceID, 91, 90, 20, 8)
 	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
 
@@ -85,7 +86,7 @@ func TestManagedDCStat(t *testing.T) {
 	assertChartSamples(t, wire, ratioID, referenceID, 91, 0, 0, 0)
 
 	wire = job.Collect(reader, readResult{
-		Snapshot: native.Snapshot{Reference: 96, Slow: 21, Miss: 9},
+		Snapshot: native.Snapshot{LookupCounters: native.LookupCounters{Reference: 96, Slow: 21, Miss: 9}},
 		Err:      errors.New("incomplete directory cache snapshot"),
 	})
 	assert.NotContains(t, wire, fmt.Sprintf("BEGIN '%s'", ratioID))
@@ -93,19 +94,19 @@ func TestManagedDCStat(t *testing.T) {
 	assert.Contains(t, wire, "SET 'failed' = 1")
 	assert.Zero(t, reader.CloseCount())
 
-	wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{Reference: 100, Slow: 22, Miss: 10}})
+	wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{LookupCounters: native.LookupCounters{Reference: 100, Slow: 22, Miss: 10}}})
 	assertChartSamples(t, wire, ratioID, referenceID, 90, 10, 2, 2)
 
-	wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{Reference: 8, Slow: 29, Miss: 11}})
+	wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{LookupCounters: native.LookupCounters{Reference: 8, Slow: 29, Miss: 11}}})
 	assertChartSamples(t, wire, ratioID, referenceID, 0, 0, 7, 1)
 
-	wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{Reference: 16, Slow: 30, Miss: 12}})
+	wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{LookupCounters: native.LookupCounters{Reference: 16, Slow: 30, Miss: 12}}})
 	assertChartSamples(t, wire, ratioID, referenceID, 25, 8, 1, 1)
 
 	wire = job.Collect(reader, readResult{})
 	assertChartSamples(t, wire, ratioID, referenceID, 0, 0, 0, 0)
 
-	wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{Reference: 100, Slow: 71, Miss: 71}})
+	wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{LookupCounters: native.LookupCounters{Reference: 100, Slow: 71, Miss: 71}}})
 	assertChartSamples(t, wire, ratioID, referenceID, 29, 100, 71, 71)
 
 	job.BeginCollection(reader)
@@ -121,6 +122,30 @@ func TestManagedDCStat(t *testing.T) {
 	job.Cleanup()
 	c.Cleanup(t.Context())
 	assert.EqualValues(t, 1, reader.CloseCount())
+}
+
+func TestManagedDCStatRingDrops(t *testing.T) {
+	output := &testPIDOutput{publish: func([]pidshm.DCStatRow) error { return nil }}
+	job, reader := newPIDJob(t, output, func(ctx context.Context, _ func([]native.PIDEvent)) error {
+		<-ctx.Done()
+		return ctx.Err()
+	})
+
+	wire := job.Collect(reader, readResult{})
+	chart := regexp.MustCompile(`(?m)^CHART '([^']+)' [^\n]*'events/s' 'directory_cache' 'ebpf\.dcstat_pid_ring_drops' [^\n]*$`).FindStringSubmatch(wire)
+	require.Len(t, chart, 2, wire)
+	assert.Contains(t, wire, "DIMENSION 'dropped' 'dropped' 'incremental' '1' '1'")
+	sample := fmt.Sprintf("BEGIN '%s'\nSET 'dropped' = ", chart[1])
+	assert.Contains(t, wire, sample+"0\n")
+
+	wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{RingDrops: 17}})
+	assert.Contains(t, wire, sample+"17\n")
+	wire = job.Collect(reader, readResult{Err: errors.New("incomplete map read")})
+	assert.NotContains(t, wire, sample)
+	for _, total := range []int{29, 29} {
+		wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{RingDrops: uint64(total)}})
+		assert.Contains(t, wire, fmt.Sprintf("%s%d\n", sample, total))
+	}
 }
 
 func TestManagedDCStatStartupFailure(t *testing.T) {
@@ -182,7 +207,7 @@ func TestManagedDCStatCollectsHostWithBusyPIDReader(t *testing.T) {
 		return ctx.Err()
 	})
 	ebpftest.Receive(t, busy)
-	wire := job.Collect(reader, readResult{Snapshot: native.Snapshot{Reference: 20, Slow: 4, Miss: 2}})
+	wire := job.Collect(reader, readResult{Snapshot: native.Snapshot{LookupCounters: native.LookupCounters{Reference: 20, Slow: 4, Miss: 2}}})
 	ratioID, referenceID := assertChartDefinitions(t, wire)
 	assertChartSamples(t, wire, ratioID, referenceID, 90, 20, 4, 2)
 	assert.EqualValues(t, 1, publishes.Load())
@@ -223,13 +248,13 @@ func TestManagedDCStatWithdrawsFailedPIDGenerationAndKeepsHost(t *testing.T) {
 			return ctx.Err()
 		}
 	})
-	wire := job.Collect(reader, readResult{Snapshot: native.Snapshot{Reference: 20, Miss: 2}})
+	wire := job.Collect(reader, readResult{Snapshot: native.Snapshot{LookupCounters: native.LookupCounters{Reference: 20, Miss: 2}}})
 	ratioID, referenceID := assertChartDefinitions(t, wire)
 	assert.EqualValues(t, 1, publishes.Load())
 
 	close(breakRing)
 	ebpftest.Receive(t, closed)
-	wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{Reference: 25, Miss: 2}})
+	wire = job.Collect(reader, readResult{Snapshot: native.Snapshot{LookupCounters: native.LookupCounters{Reference: 25, Miss: 2}}})
 	assertChartSamples(t, wire, ratioID, referenceID, 92, 5, 0, 0)
 	assert.EqualValues(t, 1, publishes.Load())
 	assert.Zero(t, reader.CloseCount())
@@ -246,7 +271,7 @@ func TestManagedDCStatWithdrawsFailedPIDGenerationAndKeepsHost(t *testing.T) {
 		<-ctx.Done()
 		return ctx.Err()
 	})
-	wire = next.Collect(nextReader, readResult{Snapshot: native.Snapshot{Reference: 25, Miss: 2}})
+	wire = next.Collect(nextReader, readResult{Snapshot: native.Snapshot{LookupCounters: native.LookupCounters{Reference: 25, Miss: 2}}})
 	ratioID, referenceID = assertChartDefinitions(t, wire)
 	assertChartSamples(t, wire, ratioID, referenceID, 92, 25, 0, 2)
 	assert.EqualValues(t, 2, publishes.Load(), "the new job acquired a fresh PID publication generation")
