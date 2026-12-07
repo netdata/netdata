@@ -510,16 +510,24 @@ static void netdata_ad_search_scope(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYP
     netdata_ad_search_scope_one_level(pDataBlock, pObjectType, update_every);
 }
 
-static void netdata_ad_cache_lookups(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, int update_every)
+// "DS Name Cache hit rate" is a fraction counter: perflib stores the hits (numerator)
+// in .Data and the lookups (base) in .Time.
+static void netdata_ad_name_cache(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, int update_every)
 {
-    static COUNTER_DATA nameCacheLookupsTotal = {.key = "DS Name Cache hit rate"};
+    static COUNTER_DATA nameCacheHitRate = {.key = "DS Name Cache hit rate"};
 
     static RRDSET *st_name_cache_lookups_total = NULL;
     static RRDDIM *rd_name_cache_lookups_total = NULL;
+    static RRDSET *st_name_cache_hits_total = NULL;
+    static RRDDIM *rd_name_cache_hits_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &nameCacheLookupsTotal)) {
+    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &nameCacheHitRate))
         return;
-    }
+
+    if (nameCacheHitRate.current.CounterType != PERF_RAW_FRACTION &&
+        nameCacheHitRate.current.CounterType != PERF_LARGE_RAW_FRACTION &&
+        nameCacheHitRate.current.CounterType != PERF_SAMPLE_FRACTION)
+        return;
 
     if (unlikely(!st_name_cache_lookups_total)) {
         st_name_cache_lookups_total = rrdset_create_localhost(
@@ -541,20 +549,8 @@ static void netdata_ad_cache_lookups(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TY
     }
 
     rrddim_set_by_pointer(
-        st_name_cache_lookups_total, rd_name_cache_lookups_total, (collected_number)nameCacheLookupsTotal.current.Data);
+        st_name_cache_lookups_total, rd_name_cache_lookups_total, (collected_number)nameCacheHitRate.current.Time);
     rrdset_done(st_name_cache_lookups_total);
-}
-
-static void netdata_ad_cache_hits(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, int update_every)
-{
-    static COUNTER_DATA nameCacheHitsTotal = {.key = "DS Name Cache hit rate,secondvalue"};
-
-    static RRDSET *st_name_cache_hits_total = NULL;
-    static RRDDIM *rd_name_cache_hits_total = NULL;
-
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &nameCacheHitsTotal)) {
-        return;
-    }
 
     if (unlikely(!st_name_cache_hits_total)) {
         st_name_cache_hits_total = rrdset_create_localhost(
@@ -575,7 +571,7 @@ static void netdata_ad_cache_hits(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE 
     }
 
     rrddim_set_by_pointer(
-        st_name_cache_hits_total, rd_name_cache_hits_total, (collected_number)nameCacheHitsTotal.current.Data);
+        st_name_cache_hits_total, rd_name_cache_hits_total, (collected_number)nameCacheHitRate.current.Data);
     rrdset_done(st_name_cache_hits_total);
 }
 
@@ -3812,7 +3808,7 @@ static bool do_AD(PERF_DATA_BLOCK *pDataBlock, int update_every)
         netdata_ad_approximate_highest_dnt,
         netdata_ad_directory,
         netdata_ad_search_scope,
-        netdata_ad_cache_lookups,
+        netdata_ad_name_cache,
         netdata_ad_properties,
         netdata_ad_compressed_traffic,
         netdata_ad_replication_highest_usn,
@@ -3820,7 +3816,6 @@ static bool do_AD(PERF_DATA_BLOCK *pDataBlock, int update_every)
         netdata_ad_sync,
         netdata_ad_replication_pending_operations,
         netdata_ad_sync_result,
-        netdata_ad_cache_hits,
         netdata_ad_name_translations,
         netdata_ad_change_monitors,
         netdata_ad_directory_search_suboperations,
