@@ -1622,6 +1622,37 @@ fn computed_absence_uses_productive_values_and_keeps_child_memberships() {
 }
 
 #[test]
+fn instant_absence_publishes_without_a_tick_major_range() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for expression in [
+        "absent(rate(nonexistent[2s]))",
+        "absent_over_time(nonexistent[1s])",
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(1, 1, 1);
+        let (answer, observations) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 5000 },
+            true,
+        );
+        assert_eq!(answer.series.len(), 1, "{expression}");
+        assert!(answer.series[0].labels.0.is_empty(), "{expression}");
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(5000, 1.0_f64.to_bits())],
+            "{expression}"
+        );
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn absence_finishes_every_series_before_publishing_a_gap() {
     let control = Control::default();
     let engine = Engine::default();

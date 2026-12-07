@@ -88,10 +88,14 @@ impl Plan {
             .rate_window(window.source_end_ms, compiled.options.start_timestamps);
         let mut tick =
             ProductiveTick::new(None, false, compiled.options.delayed_name_removal, account);
-        let mut missing = self
-            .root
-            .absence()
-            .map(|arg| Absence::new(arg, window.output, window.invariant, account));
+        let mut missing = self.root.absence().map(|arg| {
+            Absence::new(
+                arg,
+                window.output,
+                window.invariant || window.output.start_ms == window.output.end_ms,
+                account,
+            )
+        });
         let progress = PrimaryProgress::new(account, 0, !window.invariant);
         let mut range_operands = self.range_operands(compiled, scope.prepared, control, account)?;
         let (request_maps, child_maps) = self.maps.split_at(window.request_maps);

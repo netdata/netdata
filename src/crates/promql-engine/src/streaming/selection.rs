@@ -683,7 +683,7 @@ impl SelectionPlan {
             Some(argument) => SelectionTarget::Missing(Absence::new(
                 argument,
                 Grid::from(prepared.evaluator_header()),
-                fixed,
+                fixed || prepared.header.step_ms == 0,
                 account,
             )),
             None => SelectionTarget::Direct,
