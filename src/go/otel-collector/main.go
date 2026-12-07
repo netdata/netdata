@@ -16,7 +16,7 @@ import (
 )
 
 // Keep this version in sync with the Collector and Contrib modules in go.mod.
-const collectorVersion = "0.157.0"
+const collectorVersion = "0.166.0"
 
 func main() {
 	settings := otelcol.CollectorSettings{

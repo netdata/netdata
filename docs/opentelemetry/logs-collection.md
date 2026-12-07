@@ -2,13 +2,13 @@
 
 Use these recipes to send systemd journal entries, application log files, Windows event channels, Kubernetes container logs, and the macOS unified log through an OpenTelemetry Collector to Netdata. For network-device syslog, use the dedicated [OpenTelemetry Collector syslog setup](/docs/npm/syslog/otel-collector.md). For when to centralize a source at all, see [Centralizing Logs with OpenTelemetry](/docs/logs/centralizing-logs-with-opentelemetry.md).
 
-Before you begin, complete [Ingest OpenTelemetry Metrics, Logs, and Traces](/docs/opentelemetry/otlp-ingestion.md). The examples use OpenTelemetry Collector Contrib `0.157.0` and the local, plaintext loopback endpoint from that guide. Use TLS when the Collector and Netdata Agent are on different hosts.
+Before you begin, complete [Ingest OpenTelemetry Metrics, Logs, and Traces](/docs/opentelemetry/otlp-ingestion.md). The standalone examples were validated with OpenTelemetry Collector Contrib `0.157.0` and use the local, plaintext loopback endpoint from that guide. Use TLS when the Collector and Netdata Agent are on different hosts.
 
 ## Run a Collector as a Netdata job
 
 On Linux, Netdata builds that include the Go plugin ship `otel-orchestrator.plugin` and a pinned `netdata-otelcol` worker. The native package is `netdata-plugin-go`. Each enabled job runs one worker with the complete native Collector configuration you supply. That file can define several pipelines.
 
-The bundled Collector uses upstream components at `0.157.0`. It includes the `file_log` receiver with its container parser, the `syslog` receiver, the `k8s_attributes` and `transform` processors, the `file_storage` extension, and the `otlp_grpc` exporter. These support the Kubernetes container-log and network-device syslog workflows. Run `netdata-otelcol components` in the Agent's plugins directory to inspect the installed binary.
+The bundled Collector uses components from the upstream `0.166.0` release. It includes the `file_log` receiver with its container parser, the `syslog` receiver, the `k8s_attributes` and `transform` processors, the `file_storage` extension, and the `otlp_grpc` exporter. These support the Kubernetes container-log and network-device syslog workflows. Run `netdata-otelcol components` in the Agent's plugins directory to inspect the installed binary.
 
 To run the [network-device syslog configuration](/docs/npm/syslog/otel-collector.md#a-working-configuration) as a job:
 
