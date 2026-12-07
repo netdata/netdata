@@ -453,6 +453,50 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
             if(index == physical->span_count) return NETDATA_PROMQL_END;
             RRDENG_READ_TIER_SPAN span = physical->spans[index];
             time_t read_at = MAX(projection->next, span.first);
+            // A valued coarse boundary belongs to the previous span, exactly as the forward path reads it.
+            time_t boundary_at = 0;
+            if(index && index != projection->checked_boundary && physical->spans[index - 1].counter_boundary_s &&
+               projection->next <= (boundary_at = physical->spans[index - 1].last + physical->spans[index - 1].counter_boundary_s) &&
+               boundary_at <= projection->last && boundary_at <= promql_floor_seconds(until_ms)) {
+                uint32_t boundary_span = index - 1;
+                RRDENG_READ_TIER_SPAN coarse = physical->spans[boundary_span];
+                if(!projection_reader(cursor, projection, boundary_span, boundary_at, &frame, &operation, error))
+                    return cursor->error_status;
+                RRDENG_DEMAND_PAGE boundary_page;
+                RRDENG_READ_ERROR boundary_failure = {0};
+                RRDENG_DEMAND_STATUS boundary_status;
+                do {
+                    boundary_status = rrdeng_reader_window_next(projection->reader, projection_keep_from(cursor),
+                                                                &operation, &boundary_page, &boundary_failure);
+                } while(boundary_status != RRDENG_DEMAND_ERROR && boundary_status != RRDENG_DEMAND_END &&
+                        boundary_page.last < boundary_at);
+                if(boundary_status == RRDENG_DEMAND_ERROR) return reader_error(cursor, &frame, boundary_failure, error);
+                bool valued = boundary_status == RRDENG_DEMAND_READY;
+                uint32_t boundary_position = boundary_page.first && boundary_at > boundary_page.first ?
+                    (uint32_t)(((uint64_t)(boundary_at - boundary_page.first) + boundary_page.cadence - 1) / boundary_page.cadence) : 0;
+                valued = valued && boundary_position < boundary_page.entries &&
+                    boundary_page.cadence == physical->promises[coarse.tier].cadence &&
+                    boundary_page.first + (time_t)boundary_position * boundary_page.cadence == boundary_at;
+                if(valued) {
+                    STORAGE_POINT boundary_point = STORAGE_POINT_UNSET;
+                    if(!rrdeng_reader_point(projection->reader, boundary_position, &boundary_point, &operation, &boundary_failure))
+                        return reader_error(cursor, &frame, boundary_failure, error);
+                    uint64_t boundary_bits;
+                    if(!projection_sample(cursor, projection, &boundary_page, boundary_position, &boundary_point, true,
+                                          &frame, &operation, error, &boundary_bits))
+                        return cursor->error_status;
+                    projection->checked_boundary = index;
+                    cursor_advance(projection, boundary_at, 1);
+                    flush_span_work(cursor, &cursor->spans[boundary_span]);
+                    // The boundary read replaced the forward page, so every replay window re-arms.
+                    for(uint32_t i = 0; i < physical->span_count; i++) cursor->spans[i].replay_open = false;
+                    *out = point_result(boundary_at, boundary_bits,
+                                        point_interval(cursor, boundary_span, boundary_page.cadence));
+                    return NETDATA_PROMQL_OK;
+                }
+                // An invalid coarse boundary never wins over the fine input at this position.
+                projection->checked_boundary = index;
+            }
             if(read_at > projection->last || read_at > promql_floor_seconds(until_ms)) return NETDATA_PROMQL_END;
             if(!projection_reader(cursor, projection, index, read_at, &frame, &operation, error))
                 return cursor->error_status;
