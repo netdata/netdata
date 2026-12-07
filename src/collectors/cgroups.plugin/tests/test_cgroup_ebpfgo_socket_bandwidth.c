@@ -32,6 +32,7 @@ static struct {
             .bytes_received = 8192,
             .retransmit = 3,
             .call_close = 2,
+            .call_tcp_v4_connection = 60,
             .socket_update_every_s = 6,
         }
     }
@@ -77,6 +78,7 @@ static int check_socket_interval(usec_t age, usec_t delay, bool active)
         { "bytes received", group.net.bytes_received, s->bytes_received },
         { "retransmit", group.net.retransmit, s->retransmit },
         { "TCP close", group.net.call_close, s->call_close },
+        { "IPv4 connects", group.net.call_tcp_v4_connection, s->call_tcp_v4_connection },
     };
 
     int failures = 0;
