@@ -40,18 +40,18 @@ func TestFuncQueryPlan_Info(t *testing.T) {
 	assert.Zero(t, pt.db.Stats().InUse, "an info request returns the pool connection")
 
 	// The data change, the statement of a dropped database and the utility statement can never show a plan.
-	joinLabel := "20% of time · 1.00 ms mean · shop · app · SELECT c.region, count(*), sum(o.total) FROM orders o " +
-		"JOIN customers c ON c.id = o.customer_id WHERE o.status = $1 AND o.customer_id > $2 GROUP BY c.region O..."
+	joinLabel := "SELECT c.region, count(*), sum(o.total) FROM orders o JOIN customers c ON c.id = o.customer_id " +
+		"WHERE o.status = $1 AND o.customer_id > $2 GROUP BY c.region O... · 20% of time · 1.00 ms mean · shop · app"
 	assert.Equal(t, []funcapi.ParamOption{
 		{
 			ID:       statementOptionID(hidden.rowID),
-			Name:     "40% of time · 100 ms mean · shop · other · text hidden (grant the monitoring user pg_read_all_stats)",
+			Name:     "text hidden · 40% of time · 100 ms mean · shop · other (grant the monitoring user pg_read_all_stats)",
 			Disabled: true,
 		},
 		{ID: statementOptionID(join.rowID), Name: joinLabel},
 		{
 			ID: statementOptionID(denied.rowID),
-			Name: "5% of time · 0.001 ms mean · shop · report · SELECT * FROM orders WHERE id = $1 " +
+			Name: "SELECT * FROM orders WHERE id = $1 · 5% of time · 0.001 ms mean · shop · report " +
 				"(not explained: needs plan_all_statements)",
 			Disabled: true,
 		},
@@ -119,12 +119,6 @@ func TestFuncQueryPlan_SelectStatement(t *testing.T) {
 		"option ID as an argument": {
 			req: funcapi.RawMethodRequest{
 				Args: []string{"statement:" + joinID},
-			},
-			wantStatus: 200,
-		},
-		"top-queries Row ID in the payload": {
-			req: funcapi.RawMethodRequest{
-				Payload: []byte(`{"selections":{"statement":["[16384, 10, \"-42\", true]"]}}`),
 			},
 			wantStatus: 200,
 		},
@@ -220,16 +214,16 @@ func TestFuncQueryPlan_RefreshDisplayedStatement(t *testing.T) {
 
 	rank(a, b)
 	pt.mock.ExpectRollback()
-	resp := selectID(rawID)
+	resp := selectID(statementOptionID(rawID))
 	require.Equal(t, 200, resp.Status, resp.Message)
-	displayed := funcapi.ParamOption{ID: statementOptionID(rawID), Name: "shop · app · " + subject, Default: true}
-	customers := funcapi.ParamOption{ID: statementOptionID("[2]"), Name: "shop · app · SELECT * FROM customers"}
+	displayed := funcapi.ParamOption{ID: statementOptionID(rawID), Name: subject + " · shop · app", Default: true}
+	customers := funcapi.ParamOption{ID: statementOptionID("[2]"), Name: "SELECT * FROM customers · shop · app"}
 	options := selectorOptions(t, resp)
 	require.Equal(t, []funcapi.ParamOption{displayed, customers}, options)
 	activeID := options[0].ID
 
 	// The dashboard sends its current option ID on each refresh, even as the ranking changes.
-	suppliers := funcapi.ParamOption{ID: statementOptionID("[3]"), Name: "shop · app · SELECT * FROM suppliers"}
+	suppliers := funcapi.ParamOption{ID: statementOptionID("[3]"), Name: "SELECT * FROM suppliers · shop · app"}
 	for range 2 {
 		rank(b, c)
 		pt.expectFullRead(rawID).WillReturnRows(statementRows(a))
@@ -274,7 +268,9 @@ func TestFuncQueryPlan_InvalidSelectionBeforeListing(t *testing.T) {
 		},
 		"equals argument containing colon": {Args: []string{"__job:primary", "statement=bad:id"}},
 		"invalid base64":                   {Args: []string{"statement:not*base64"}},
-		"invalid JSON":                     {Args: []string{"statement:[broken"}},
+		"decoded ID is not valid JSON":     {Args: []string{"statement:" + statementOptionID("[broken")}},
+		"raw Row ID argument":              {Args: []string{"statement:[1]"}},
+		"raw Row ID payload":               {Payload: []byte(`{"selections":{"statement":["[16384, 10, \"-42\", true]"]}}`)},
 		"decoded ID is not an array":       {Args: []string{"statement:" + statementOptionID("not an array")}},
 	}
 	for name, req := range tests {
@@ -343,7 +339,7 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 			case tc.info:
 				opt := selectorOptions(t, resp)[0]
 				// A preview shows its text, here only the command, not the Row ID.
-				assert.Equal(t, funcapi.ParamOption{ID: statementOptionID(id), Name: "shop · app · SELECT"}, opt)
+				assert.Equal(t, funcapi.ParamOption{ID: statementOptionID(id), Name: "SELECT · shop · app"}, opt)
 				assert.Empty(t, pt.databases)
 			case tc.wantStatus != 200:
 				assert.Empty(t, pt.databases)
@@ -361,7 +357,7 @@ func TestFuncQueryPlan_LongStatementPreview(t *testing.T) {
 					assert.Equal(t, true, options[0]["defaultSelected"])
 				} else {
 					assert.Equal(t, funcapi.ParamOption{
-						ID: statementOptionID(id), Name: "shop · app · SELECT ...", Default: true,
+						ID: statementOptionID(id), Name: "SELECT ... · shop · app", Default: true,
 					}, selectorOptions(t, resp)[0])
 				}
 				assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + expectedText})
@@ -424,7 +420,9 @@ func TestFuncQueryPlan_SelectorSharesFromListing(t *testing.T) {
 			for _, opt := range selectorOptions(t, resp) {
 				before, _, found := strings.Cut(opt.Name, " · shop · ")
 				require.True(t, found, opt.Name)
-				counters = append(counters, before)
+				_, counter, found := strings.Cut(before, " · ")
+				require.True(t, found, opt.Name)
+				counters = append(counters, counter)
 			}
 			assert.Equal(t, tc.want, counters)
 		})
@@ -493,7 +491,7 @@ func TestFuncQueryPlan_AutomaticSelectionRoundTrips(t *testing.T) {
 	require.Equal(t, 200, resp.Status, resp.Message)
 	// The candidates that lock rows can never show a plan.
 	assert.Equal(t, []funcapi.ParamOption{
-		{ID: statementOptionID(winner.rowID), Name: "shop · app · SELECT id FROM orders", Default: true},
+		{ID: statementOptionID(winner.rowID), Name: "SELECT id FROM orders · shop · app", Default: true},
 	}, selectorOptions(t, resp))
 	assert.Contains(t, pt.conn.calls, planCall{kind: "parse", sql: "PREPARE netdata_query_plan AS " + *winner.text})
 }
@@ -549,7 +547,7 @@ func TestFuncQueryPlan_AutomaticSelectionRankOrder(t *testing.T) {
 			}
 			assert.Equal(t, wantIDs, ids)
 			assert.Equal(t, []string{statementOptionID(winner.rowID)}, defaults)
-			assert.Equal(t, "shop · app · SELECT", names[len(names)-1])
+			assert.Equal(t, "SELECT · shop · app", names[len(names)-1])
 		})
 	}
 }

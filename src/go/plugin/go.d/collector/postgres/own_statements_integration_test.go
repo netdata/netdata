@@ -153,7 +153,8 @@ WHERE userid = (SELECT oid FROM pg_roles WHERE rolname = $1) AND query = 'SELECT
 			displayed = option.Name
 		}
 	}
-	assert.Contains(t, displayed, " · "+o.login+" · SELECT pg_sleep($1)", "Query Plan's automatic choice")
+	assert.True(t, strings.HasPrefix(displayed, "SELECT pg_sleep($1) · "), "Query Plan's automatic choice: %s", displayed)
+	assert.Contains(t, displayed, " · "+o.login, "Query Plan's automatic choice")
 }
 
 // When the statement texts cannot be read, the ranking still gives statements their own charts. pg_stat_statements

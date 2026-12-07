@@ -10,11 +10,11 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc/internal/explain"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
 const (
 	queryPlanMethodID = "query-plan"
+	queryPlanFunction = "postgres:" + queryPlanMethodID
 	paramStatement    = "statement"
 )
 
@@ -197,7 +197,7 @@ func (f *funcQueryPlan) genericPlanResponse(
 	return planTableResponse(generic.help(stmt), generic.plan.Rows())
 }
 
-// help describes the plan: what it is, the statement, and what it was planned with.
+// help describes the plan: the statement, what the plan is, and what it was planned with.
 func (g *genericPlan) help(stmt *viewStatement) string {
 	version := g.startup.version
 	route := "EXPLAIN (GENERIC_PLAN)"
@@ -205,6 +205,7 @@ func (g *genericPlan) help(stmt *viewStatement) string {
 		route = "PREPARE with plan_cache_mode = force_generic_plan"
 	}
 	var b strings.Builder
+	b.WriteString(statementHelp(stmt))
 	fmt.Fprintf(&b, "%s Plan History events name this plan by its fingerprint, %s.\n", genericPlanHelp,
 		explain.Fingerprint(g.plan.Rows()))
 	fmt.Fprintf(&b, "For placeholders such as $1, PostgreSQL infers the type from the recorded SQL. "+
@@ -233,6 +234,5 @@ func (g *genericPlan) help(stmt *viewStatement) string {
 		b.WriteString("pg_stat_statements merged a list of constants into one placeholder, so this is the plan " +
 			"for a one-element list.\n")
 	}
-	fmt.Fprintf(&b, "\nStatement: %s", strmutil.TruncateText(stmt.text, maxQueryTextLength))
-	return b.String()
+	return strings.TrimSuffix(b.String(), "\n")
 }

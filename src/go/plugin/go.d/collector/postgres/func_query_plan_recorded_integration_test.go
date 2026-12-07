@@ -72,7 +72,7 @@ func TestQueryPlanRecordedShapesPgStatMonitor(t *testing.T) {
 	require.Equal(t, 200, info.Status, info.Message)
 	var statement string
 	for _, option := range queryPlanStatementOptions(t, info) {
-		if strings.Contains(option.Name, " · "+name+" · "+name+" · SELECT value, pg_sleep(") {
+		if strings.HasPrefix(option.Name, "SELECT value, pg_sleep(") && strings.Contains(option.Name, " · "+name+" · "+name) {
 			statement = option.ID
 		}
 	}
@@ -100,13 +100,17 @@ func TestQueryPlanRecordedShapesPgStatMonitor(t *testing.T) {
 	require.Len(t, labels, 2, "one choice per shape")
 	var shares int
 	for _, label := range labels {
+		// A label reads "tables and indexes · share of time · mean · calls", then the plan IDs it groups.
+		parts := strings.Split(label, " · ")
+		require.Greater(t, len(parts), 1, label)
 		var share int
-		_, err := fmt.Sscanf(label, "%d%% of time", &share)
+		_, err := fmt.Sscanf(parts[1], "%d%% of time", &share)
 		require.NoError(t, err, label)
 		shares += share
 	}
 	assert.InDelta(t, 100, shares, 1, "the shapes hold all the statement's recorded time: %q", labels)
-	assert.True(t, strings.HasSuffix(labels[0], fmt.Sprintf(" · Index Scan using readings_pkey on readings · %d plan IDs",
-		limit+1)), labels[0])
-	assert.True(t, strings.HasSuffix(labels[1], " · 1 call · Seq Scan on readings"), labels[1])
+	assert.True(t, strings.HasPrefix(labels[0], "Index Scan using readings_pkey on readings · "), labels[0])
+	assert.True(t, strings.HasSuffix(labels[0], fmt.Sprintf(" · %d plan IDs", limit+1)), labels[0])
+	assert.True(t, strings.HasPrefix(labels[1], "Seq Scan on readings · "), labels[1])
+	assert.True(t, strings.HasSuffix(labels[1], " · 1 call"), labels[1])
 }

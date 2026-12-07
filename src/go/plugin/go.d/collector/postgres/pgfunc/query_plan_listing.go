@@ -223,6 +223,7 @@ func (s *statsViewReader) detectView(ctx context.Context, grouping statementGrou
 	}
 	recorded.keys, recorded.topLevelOnly = group.keys, group.topLevelOnly
 	s.recorded = recorded
+	cols = append(cols, queryPlanRowIDColumn(group.keys, identityKeys(viewCols), cols))
 
 	var filters []string
 	if text.filter != "" {
@@ -237,6 +238,20 @@ func (s *statsViewReader) detectView(ctx context.Context, grouping statementGrou
 	}
 	s.statementsQuery = statementsSQL(src, viewCols, cols, group.keys, fromSuffix)
 	return nil
+}
+
+// queryPlanRowIDColumn is the private column with the Row ID that Query Plan lists a statement by: its own Row ID when
+// the statements group by Row ID. A chart groups the rows of one database, role and query ID, which on PostgreSQL 14
+// and later are top-level only; pg_stat_monitor also keeps them apart by application and client, so a chart names
+// the Row ID of its application and client with the most time.
+func queryPlanRowIDColumn(groupKeys, identity []string, cols []statementColumn) statementColumn {
+	col := statementColumn{ColumnMeta: funcapi.ColumnMeta{Name: "queryPlanRowId"}, agg: aggRowID}
+	if slices.Equal(groupKeys, identity) {
+		return col
+	}
+	total := cols[slices.IndexFunc(cols, func(c statementColumn) bool { return c.Name == "totalTime" })]
+	col.agg, col.keys, col.totalSrc = aggTopRowID, identity, total.src
+	return col
 }
 
 // planStatementColumns returns the statement columns a plan request reads, followed by the private identities that

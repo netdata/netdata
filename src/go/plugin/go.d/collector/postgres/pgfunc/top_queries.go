@@ -17,29 +17,37 @@ import (
 
 const topQueriesMethodID = "top-queries"
 
-// statsViewCache holds the statistics view and its columns that Top Queries detected. A detection lasts until a request
-// finds the view unreadable or gone. The lock is never held across a query, so a request waiting for the pool keeps
-// honoring its own deadline; concurrent first calls may probe twice.
+// statsViewCache holds the statistics view and its columns that the last Top Queries request detected, so that
+// MethodParams can list the sort options without querying. Every data request detects both again, as Query Plan does,
+// so a Row ID carries the statement identity Query Plan reads from the same view after a grant, an extension update or
+// the installation of the other extension. The lock is never held across a query.
 type statsViewCache struct {
 	mu      sync.RWMutex
-	view    statsView                          // positive results only
-	columns map[statsExtension]map[string]bool // view columns per detected extension
+	view    statsView
+	columns map[string]bool
 }
 
-func newStatsViewCache() *statsViewCache {
-	return &statsViewCache{columns: make(map[statsExtension]map[string]bool)}
-}
-
-// detectView detects the best installed query statistics extension in the DSN database, preferring
-// pg_stat_monitor. A detected view is cached; a missing one is checked again on the next call.
-func (c *statsViewCache) detectView(ctx context.Context, db queryer) (statsView, error) {
+// detected returns the view and its columns that the last request detected, without querying.
+func (c *statsViewCache) detected() (statsView, map[string]bool) {
 	c.mu.RLock()
-	cached := c.view
-	c.mu.RUnlock()
-	if cached.found() {
-		return cached, nil
-	}
+	defer c.mu.RUnlock()
+	return c.view, c.columns
+}
 
+func (c *statsViewCache) store(view statsView, columns map[string]bool) {
+	c.mu.Lock()
+	c.view, c.columns = view, columns
+	c.mu.Unlock()
+}
+
+// forget drops the detected statistics view and its columns, so that MethodParams detects them again.
+func (c *statsViewCache) forget() {
+	c.store(statsView{}, nil)
+}
+
+// detectStatsView detects the best installed query statistics extension in the DSN database, preferring
+// pg_stat_monitor. It returns a zero statsView when neither is installed.
+func detectStatsView(ctx context.Context, db queryer) (statsView, error) {
 	var found statsView
 	err := db.QueryRowContext(ctx, `SELECT extname, nspname FROM (`+preferredStatsProviderSQL+`) provider`).
 		Scan(&found.name, &found.schema)
@@ -49,10 +57,6 @@ func (c *statsViewCache) detectView(ctx context.Context, db queryer) (statsView,
 	if err != nil {
 		return statsView{}, fmt.Errorf("querying installed extensions: %w", err)
 	}
-
-	c.mu.Lock()
-	c.view = found
-	c.mu.Unlock()
 	return found, nil
 }
 
@@ -63,41 +67,15 @@ func statsViewGone(err error) bool {
 	return errors.As(err, &pgErr) && (pgErr.Code == sqlStateUndefinedTable || pgErr.Code == sqlStateUndefinedColumn)
 }
 
-// detected returns the view and its columns that an earlier request detected, without querying.
-func (c *statsViewCache) detected() (statsView, map[string]bool) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-	return c.view, c.columns[c.view.name]
-}
-
-// viewColumns returns the column names of the statistics view, querying them on first use.
-func (c *statsViewCache) viewColumns(ctx context.Context, db queryer, src statsView) (map[string]bool, error) {
-	c.mu.RLock()
-	viewCols := c.columns[src.name]
-	c.mu.RUnlock()
-	if viewCols != nil {
-		return viewCols, nil
-	}
-
+// readViewColumns returns the column names of the statistics view that information_schema lists for the role.
+func readViewColumns(ctx context.Context, db queryer, src statsView) (map[string]bool, error) {
 	const visibleColumns = `SELECT column_name FROM information_schema.columns
 WHERE table_schema OPERATOR(pg_catalog.=) $1::pg_catalog.name AND table_name OPERATOR(pg_catalog.=) $2::pg_catalog.name`
 	viewCols, err := readColumnNames(ctx, db, visibleColumns, src.schema, string(src.name))
 	if err != nil {
 		return nil, fmt.Errorf("querying %s columns: %w", src.name, err)
 	}
-
-	c.mu.Lock()
-	c.columns[src.name] = viewCols
-	c.mu.Unlock()
 	return viewCols, nil
-}
-
-// forget drops the detected statistics view and its columns, so the next call detects them again.
-func (c *statsViewCache) forget() {
-	c.mu.Lock()
-	c.view = statsView{}
-	clear(c.columns)
-	c.mu.Unlock()
 }
 
 func topQueriesFunctionConfig() funcapi.FunctionConfig {
@@ -127,17 +105,17 @@ var _ funcapi.MethodHandler = (*funcTopQueries)(nil)
 // funcTopQueries handles the "top-queries" function for PostgreSQL.
 type funcTopQueries struct {
 	router *Router
-	views  *statsViewCache
+	views  statsViewCache
 }
 
 func newFuncTopQueries(r *Router) *funcTopQueries {
-	return &funcTopQueries{router: r, views: newStatsViewCache()}
+	return &funcTopQueries{router: r}
 }
 
-// MethodParams returns the sort options of the installed statistics view, detecting the view on first use within
-// the request's deadline (router.MethodTimeout). When detection fails it returns nil, so the declared options apply
-// and Handle detects again and reports why. When the deadline has passed, it returns the timeout description, which
-// the controller reports as 504.
+// MethodParams returns the sort options of the statistics view the last request detected, detecting the view within
+// the request's deadline (router.MethodTimeout) when no request has. When detection fails it returns nil, so the
+// declared options apply and Handle detects again and reports why. When the deadline has passed, it returns the
+// timeout description, which the controller reports as 504.
 func (f *funcTopQueries) MethodParams(ctx context.Context, _ string) ([]funcapi.ParamConfig, error) {
 	if f.router.cfg.Functions.TopQueries.Disabled {
 		return nil, fmt.Errorf("top-queries function disabled in configuration")
@@ -171,31 +149,31 @@ func (f *funcTopQueries) detectColumns(ctx context.Context) ([]statementColumn, 
 }
 
 // resolveColumns detects the statistics view and returns it with its visible columns and its Top Queries columns,
-// caching what it detects. When the view cannot be used it returns the response that reports why.
+// keeping what it detects for MethodParams. When the view cannot be used it returns the response that reports why.
 func (f *funcTopQueries) resolveColumns(
 	ctx context.Context,
 	db queryer,
 	timeout functionTimeout,
 ) (statsView, map[string]bool, []statementColumn, *funcapi.FunctionResponse) {
-	src, err := f.views.detectView(ctx, db)
+	src, err := detectStatsView(ctx, db)
 	if err != nil {
 		return statsView{}, nil, nil, timeout.queryError(ctx, err, "failed to detect query stats source")
 	}
 	if !src.found() {
+		f.views.forget()
 		return statsView{}, nil, nil, noQueryStatsResponse()
 	}
 
-	viewCols, err := f.views.viewColumns(ctx, db, src)
+	viewCols, err := readViewColumns(ctx, db, src)
 	if err != nil {
 		return statsView{}, nil, nil, timeout.queryError(ctx, err, "failed to detect available columns")
 	}
 	cols, err := availableColumns(src, viewCols)
 	if err != nil {
-		// The view is unreadable or gone. Detect it again on the next request, so that granting SELECT on it, or
-		// installing the other extension, takes effect without restarting the job.
 		f.views.forget()
 		return statsView{}, nil, nil, funcapi.InternalErrorResponse("%v", err)
 	}
+	f.views.store(src, viewCols)
 	return src, viewCols, cols, nil
 }
 
@@ -257,8 +235,26 @@ func (f *funcTopQueries) collectTopQueries(ctx context.Context, db queryer, time
 		Data:              data,
 		DefaultSortColumn: resolveSortColumn("", cols).Name,
 		RequiredParams:    []funcapi.ParamConfig{funcapi.BuildSortParam(cols)},
+		RowLinks:          f.rowLinks(),
 		ChartingConfig:    cs.BuildCharting(),
 	}
+}
+
+// rowLinks offers the row's statement in Query Plan, whose statement choices are the Row IDs, while the job's Query
+// Plan is enabled.
+func (f *funcTopQueries) rowLinks() []funcapi.RowLink {
+	if f.router.cfg.Functions.QueryPlan.Disabled {
+		return nil
+	}
+	return []funcapi.RowLink{{
+		Name:     "Query Plan",
+		Help:     "Show the plan of this statement",
+		Function: queryPlanFunction,
+		Selections: []funcapi.RowLinkSelection{
+			{Param: funcapi.JobParamID, Selection: funcapi.JobParamID},
+			{Param: paramStatement, Column: "rowId"},
+		},
+	}}
 }
 
 // scanTopQueriesRows scans rows into the data array based on column types.
@@ -281,10 +277,17 @@ func topQueriesScanSpec(col statementColumn) sqlquery.ScanColumnSpec {
 	switch col.Type {
 	case funcapi.FieldTypeString:
 		spec.Type = sqlquery.ScanValueString
-		if col.Name == "query" {
+		switch col.Name {
+		case "query":
 			spec.Transform = func(v any) any {
 				s, _ := v.(string)
 				return strmutil.TruncateText(s, maxQueryTextLength)
+			}
+		case "rowId":
+			// The response carries the Query Plan statement choice; SQL keeps matching the raw Row ID.
+			spec.Transform = func(v any) any {
+				s, _ := v.(string)
+				return statementOptionID(s)
 			}
 		}
 	case funcapi.FieldTypeInteger, funcapi.FieldTypeTimestamp:

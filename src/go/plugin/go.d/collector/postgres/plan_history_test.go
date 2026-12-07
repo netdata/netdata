@@ -82,6 +82,7 @@ func TestPlanHistory_WriteAndQuery(t *testing.T) {
 		Fingerprint: "0123456789abcdef",
 		Plan:        "Limit  (cost=1.00..2.00 rows=1 width=8)\n  ->  Seq Scan on orders o  (cost=0.00..1.00 rows=1 width=8)",
 		Statement:   "SELECT * FROM orders o WHERE o.id = $1 LIMIT 1",
+		StatementID: "WzE2Mzg0LCAxMCwgLTQyLCB0cnVlXQ",
 		Message:     "Estimated generic plan observed: SELECT * FROM orders o WHERE o.id = $1 LIMIT 1 (shop · app): Limit → Seq Scan on orders (estimated cost 2.00)",
 	}))
 	h.now = func() time.Time { return at.Add(time.Minute) }
@@ -139,8 +140,121 @@ func TestPlanHistory_WriteAndQuery(t *testing.T) {
 			"PGPLAN_PLAN_TRUNCATED": "false",
 			"PGPLAN_PLAN":           "Limit  (cost=1.00..2.00 rows=1 width=8)\n  ->  Seq Scan on orders o  (cost=0.00..1.00 rows=1 width=8)",
 			"PGPLAN_STATEMENT":      "SELECT * FROM orders o WHERE o.id = $1 LIMIT 1",
+			"PGPLAN_STATEMENT_ID":   "WzE2Mzg0LCAxMCwgLTQyLCB0cnVlXQ",
 		},
 	}, queryPlanHistory(t, h.root, `{"last": 10, "direction": "backward"}`))
+}
+
+func TestPlanHistory_DeclaresPlanComparison(t *testing.T) {
+	h := newTestPlanHistory(t)
+	at := time.Now().Truncate(time.Second).Add(-10 * time.Minute)
+	h.now = func() time.Time { return at }
+	ctx := context.Background()
+	require.NoError(t, h.Write(ctx, "local", pgfunc.PlanEvent{
+		QueryID:      7,
+		Event:        pgfunc.PlanEventChanged,
+		Source:       pgfunc.PlanSourceGeneric,
+		Fingerprint:  "fedcba9876543210",
+		Plan:         "Aggregate\n  ->  Index Only Scan using p3_orders_customer on p3_orders",
+		PreviousPlan: "Aggregate\n  ->  Seq Scan on p3_orders",
+		Message:      "Estimated generic plan changed",
+	}))
+	require.NoError(t, h.Finalize(ctx))
+
+	resp := pgfunc.NewPlanHistoryHandler(h.root).HandleRaw(ctx, funcapi.RawMethodRequest{
+		Method:  pgfunc.PlanHistoryMethodID,
+		Payload: []byte(`{"last": 10, "direction": "backward"}`),
+		Timeout: 5 * time.Second,
+	})
+	require.NotNil(t, resp.RawResponse, resp.Message)
+	columns, ok := resp.RawResponse["columns"].(map[string]any)
+	require.True(t, ok)
+
+	compare := make(map[string]any)
+	for name, col := range columns {
+		if value, ok := col.(map[string]any)["compare_with"]; ok {
+			compare[name] = value
+		}
+	}
+	assert.Equal(t, map[string]any{"PGPLAN_PLAN": "PGPLAN_PREVIOUS_PLAN"}, compare)
+}
+
+func TestPlanHistory_NamesFields(t *testing.T) {
+	h := newTestPlanHistory(t)
+	h.now = func() time.Time { return time.Now().Add(-10 * time.Minute) }
+	ctx := context.Background()
+	require.NoError(t, h.Write(ctx, "local", pgfunc.PlanEvent{
+		QueryID:     7,
+		Event:       pgfunc.PlanEventObserved,
+		Source:      pgfunc.PlanSourceGeneric,
+		Fingerprint: "fedcba9876543210",
+		Message:     "Estimated generic plan observed",
+	}))
+	require.NoError(t, h.Finalize(ctx))
+
+	resp := pgfunc.NewPlanHistoryHandler(h.root).HandleRaw(ctx, funcapi.RawMethodRequest{
+		Method:  pgfunc.PlanHistoryMethodID,
+		Payload: []byte(`{"last": 10, "direction": "backward"}`),
+		Timeout: 5 * time.Second,
+	})
+	require.NotNil(t, resp.RawResponse, resp.Message)
+	assert.Equal(t, false, resp.RawResponse["show_ids"], "the dashboard shows the names")
+
+	columns, ok := resp.RawResponse["columns"].(map[string]any)
+	require.True(t, ok)
+	names := make(map[string]string)
+	for key, col := range columns {
+		if strings.HasPrefix(key, "PGPLAN_") || key == "MESSAGE" {
+			name, _ := col.(map[string]any)["name"].(string)
+			assert.NotContains(t, []string{"", key}, name, "column %s shows a name", key)
+			names[key] = name
+		}
+	}
+
+	facets, ok := resp.RawResponse["facets"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, facets)
+	for _, facet := range facets {
+		entry := facet.(map[string]any)
+		id, _ := entry["id"].(string)
+		assert.Equal(t, names[id], entry["name"], "facet %s keeps its field ID and shows its column's name", id)
+	}
+}
+
+func TestPlanHistory_LinksQueryPlan(t *testing.T) {
+	h := newTestPlanHistory(t)
+	h.now = func() time.Time { return time.Now().Add(-10 * time.Minute) }
+	ctx := context.Background()
+	// Events written before events carried the statement ID have none.
+	require.NoError(t, h.Write(ctx, "local", pgfunc.PlanEvent{
+		QueryID:     7,
+		Event:       pgfunc.PlanEventObserved,
+		Source:      pgfunc.PlanSourceGeneric,
+		Fingerprint: "fedcba9876543210",
+		Message:     "Estimated generic plan observed",
+	}))
+	require.NoError(t, h.Finalize(ctx))
+
+	resp := pgfunc.NewPlanHistoryHandler(h.root).HandleRaw(ctx, funcapi.RawMethodRequest{
+		Method:  pgfunc.PlanHistoryMethodID,
+		Payload: []byte(`{"last": 10, "direction": "backward"}`),
+		Timeout: 5 * time.Second,
+	})
+	require.NotNil(t, resp.RawResponse, resp.Message)
+	require.Equal(t, 200, resp.RawResponse["status"])
+	assert.Equal(t, []funcapi.RowLink{{
+		Name:     "Query Plan",
+		Help:     "Show the current plans of this statement",
+		Function: "postgres:query-plan",
+		Selections: []funcapi.RowLinkSelection{
+			{Param: funcapi.JobParamID, Column: "PGPLAN_JOB"},
+			{Param: "statement", Column: "PGPLAN_STATEMENT_ID"},
+		},
+	}}, resp.RawResponse["row_links"])
+
+	rows := queryPlanHistory(t, h.root, `{"last": 10, "direction": "backward"}`)
+	require.Len(t, rows, 1)
+	assert.NotContains(t, rows[0], "PGPLAN_STATEMENT_ID")
 }
 
 func TestPlanHistory_RecoversWhileErrorLoggingIsBlocked(t *testing.T) {

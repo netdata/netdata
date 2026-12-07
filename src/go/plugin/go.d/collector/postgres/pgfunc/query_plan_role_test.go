@@ -132,7 +132,7 @@ func TestFuncQueryPlan_RolePrivilege(t *testing.T) {
 						assert.Contains(t, resp.Help, `search_path: "`+tc.targetRow[1]+`", public.`)
 						assert.Equal(t, []funcapi.ParamOption{{
 							ID:      statementOptionID(rowID),
-							Name:    "shop · " + tc.targetRow[1] + " · " + subject,
+							Name:    subject + " · shop · " + tc.targetRow[1],
 							Default: true,
 						}}, selectorOptions(t, resp))
 					} else {

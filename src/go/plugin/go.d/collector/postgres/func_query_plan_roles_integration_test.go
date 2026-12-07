@@ -5,7 +5,6 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"errors"
 	"strings"
 	"testing"
@@ -70,8 +69,7 @@ func TestQueryPlanTargetRolesPostgreSQL(t *testing.T) {
 			break
 		}
 	}
-	require.NotEmpty(t, id, "the test statement has a real Top Queries Row ID")
-	id = base64.RawURLEncoding.EncodeToString([]byte(id))
+	require.NotEmpty(t, id, "the test statement has a real Top Queries Row ID, which is its Query Plan choice")
 
 	grant := "GRANT " + loginIdent + " TO " + appIdent
 	revoke := "REVOKE " + loginIdent + " FROM " + appIdent

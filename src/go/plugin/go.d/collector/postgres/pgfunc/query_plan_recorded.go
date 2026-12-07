@@ -18,8 +18,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
-// Plan selector choices besides engine plan IDs. Both stay valid for every statement: the dashboard keeps the
-// selected ID when the statement changes, and stops requesting data when a response does not offer it.
+// Plan selector choices besides recorded plan fingerprints. Both are choices for every statement, so a client that
+// keeps the plan choice when the statement changes gets the plan or, for generic and a statement Netdata does not
+// explain, a refusal that says why.
 const (
 	paramPlan         = "plan"
 	planChoiceAuto    = "auto"    // the recorded plan with the most total time, else the estimated generic plan
@@ -117,9 +118,12 @@ func planParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 			"differ only in their literal values are one shape, and so are pg_stat_monitor plans alike in their first "+
 			"%d bytes without values. Each choice sums all the plan IDs of its shape. The choice ID is the plan's "+
 			"fingerprint, the one Plan History events carry.", explain.PgsmFingerprintBudget),
-		Selection:  funcapi.ParamSelect,
-		Options:    options,
-		UniqueView: true,
+		Selection:       funcapi.ParamSelect,
+		Options:         options,
+		UniqueView:      true,
+		DependsOn:       []string{paramStatement},
+		UnsetOnNotFound: true,
+		AcceptsUnlisted: true,
 	}
 }
 
@@ -218,16 +222,16 @@ func groupRecordedPlans(recorder planRecorder, plans []recordedPlan) []recordedP
 	return shapes
 }
 
-// label leads with what ranks the plan, then names the tables and indexes it reads.
+// label leads with the tables and indexes the plan reads, which tell plans apart, then what ranks it.
 func (p recordedPlanSummary) label() string {
-	var parts []string
+	parts := []string{textPlanSummary(p.text, p.textCut)}
 	if p.allTime > 0 {
 		parts = append(parts, formatShare(p.totalTime/p.allTime)+" of time")
 	}
 	if p.calls > 0 {
 		parts = append(parts, formatMillis(p.totalTime/float64(p.calls))+" mean")
 	}
-	parts = append(parts, countCalls(p.calls), textPlanSummary(p.text, p.textCut))
+	parts = append(parts, countCalls(p.calls))
 	if p.planIDs > 1 {
 		parts = append(parts, fmt.Sprintf("%d plan IDs", p.planIDs))
 	}
@@ -281,11 +285,12 @@ func recordedPlanResponse(request *queryPlanRequest) *funcapi.FunctionResponse {
 	return planTableResponse(recordedPlanHelp(request, rows, truncated), rows)
 }
 
-// recordedPlanHelp leads with what the recorded plan is and its statistics, then its source's limits and the
-// statement.
+// recordedPlanHelp leads with the statement, then what the recorded plan is and its statistics, and its source's
+// limits.
 func recordedPlanHelp(request *queryPlanRequest, rows []explain.Row, truncated bool) string {
 	plan, stmt, recorder := request.recorded, request.statement, request.recorder
 	var b strings.Builder
+	b.WriteString(statementHelp(stmt))
 	fmt.Fprintf(&b, "Recorded plan %s: a plan executions of this statement used, as %s recorded it, not an estimate "+
 		"made now. %s, %s total", plan.id, recorder.name(), countCalls(plan.calls), formatMillis(plan.totalTime))
 	if plan.calls > 0 {
@@ -318,9 +323,13 @@ func recordedPlanHelp(request *queryPlanRequest, rows []explain.Row, truncated b
 		fmt.Fprintf(&b, "pg_stat_monitor keeps at most %d bytes of plan text. This plan reached that limit, so its last "+
 			"lines are missing and the last node line may be cut.\n", explain.PgsmPlanTextLimit)
 	}
-	fmt.Fprintf(&b, "Database: %s. Recorded role: %s.\n", orUnknown(stmt.database), orUnknown(stmt.roleName))
-	fmt.Fprintf(&b, "\nStatement: %s", strmutil.TruncateText(stmt.text, maxQueryTextLength))
+	fmt.Fprintf(&b, "Database: %s. Recorded role: %s.", orUnknown(stmt.database), orUnknown(stmt.roleName))
 	return b.String()
+}
+
+// statementHelp starts the help of a plan with the statement it belongs to, as the statistics view recorded it.
+func statementHelp(stmt *viewStatement) string {
+	return "Statement: " + strmutil.TruncateText(stmt.text, maxQueryTextLength) + "\n\n"
 }
 
 // auroraCaptureContent says what the captured plan text holds: aurora_stat_plans.with_costs and with_analyze

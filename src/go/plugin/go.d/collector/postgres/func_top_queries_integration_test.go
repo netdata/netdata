@@ -227,15 +227,12 @@ WHERE name = 'pg_stat_statements' AND version IN ('1.10', '1.11')`).Scan(&availa
 	require.NoError(t, collectCycle(t, c))
 	assert.NotEmpty(t, functionRows(t, callTopQueries(t, c, "totalTime")))
 
-	// 1.11 renames blk_read_time and blk_write_time to shared_blk_read_time and shared_blk_write_time.
+	// 1.11 renames blk_read_time and blk_write_time to shared_blk_read_time and shared_blk_write_time. The next
+	// request reads the view's columns again and uses the new names.
 	_, err = db.ExecContext(ctx, `ALTER EXTENSION pg_stat_statements UPDATE TO '1.11'`)
 	require.NoError(t, err)
 
 	resp := callTopQueries(t, c, "totalTime")
-	assert.Equal(t, 500, resp.Status, "the first call after the update uses the detected columns")
-	assert.Contains(t, resp.Message, "does not exist")
-
-	resp = callTopQueries(t, c, "totalTime")
 	rows := functionRows(t, resp)
 	assert.NotEmpty(t, rows)
 	assert.Contains(t, resp.Columns, "blkReadTime")

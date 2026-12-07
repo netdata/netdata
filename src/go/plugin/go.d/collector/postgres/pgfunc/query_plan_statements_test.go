@@ -27,7 +27,7 @@ func TestFuncQueryPlan_RefusesUnsupportedRecordedEncoding(t *testing.T) {
 			statement.previewOnly = nil
 			pt.expectRankedRead(500).WillReturnRows(statementRows(statement))
 			pt.mock.ExpectRollback()
-			resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:[1]"}})
+			resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:" + statementOptionID("[1]")}})
 			require.Equal(t, 400, resp.Status, resp.Message)
 			assert.Contains(t, resp.Message, encoding)
 			assert.Empty(t, pt.databases)
@@ -177,7 +177,7 @@ func TestFuncQueryPlan_PgStatMonitorProvenance(t *testing.T) {
 	pt.expectStatementRead(classifiedRows+`.*`+planStatementIDsFilter, []string{id}).WillReturnRows(emptyStatementRows(true))
 	pt.mock.ExpectRollback()
 
-	resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:" + id}})
+	resp := pt.handle(funcapi.RawMethodRequest{Args: []string{"statement:" + statementOptionID(id)}})
 	require.Equal(t, 404, resp.Status, resp.Message)
 	assert.Empty(t, pt.databases)
 }
@@ -228,7 +228,7 @@ func TestFuncQueryPlan_PgStatMonitorTruncatedUtility(t *testing.T) {
 	require.Equal(t, 200, resp.Status, resp.Message)
 	assert.Equal(t, []funcapi.ParamOption{{
 		ID:       statementOptionID("[2]"),
-		Name:     "shop · app · SELECT " + strings.Repeat("x", 33) + " (" + selectorReason(reasonTruncated) + ")",
+		Name:     "SELECT " + strings.Repeat("x", 33) + " · shop · app (" + selectorReason(reasonTruncated) + ")",
 		Disabled: true,
 	}}, selectorOptions(t, resp))
 }

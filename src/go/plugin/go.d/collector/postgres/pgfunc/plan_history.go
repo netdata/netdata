@@ -44,12 +44,48 @@ const (
 	fieldPlanTruncated       = "PGPLAN_PLAN_TRUNCATED"
 	fieldPlan                = "PGPLAN_PLAN"
 	fieldStatement           = "PGPLAN_STATEMENT"
+	fieldStatementID         = "PGPLAN_STATEMENT_ID"
 	fieldPreviousPlan        = "PGPLAN_PREVIOUS_PLAN"
 	fieldCalls               = "PGPLAN_CALLS"
 	fieldCallsPercent        = "PGPLAN_CALLS_PERCENT"
 	fieldTotalTime           = "PGPLAN_TOTAL_TIME_MS"
 	fieldMeanTime            = "PGPLAN_MEAN_TIME_MS"
 )
+
+// planHistoryFieldNames are the names the dashboard shows for the journal fields of an event.
+var planHistoryFieldNames = map[string]string{
+	"MESSAGE":                "Message",
+	fieldJob:                 "Job",
+	fieldDatabase:            "Database",
+	fieldUser:                "User",
+	fieldQueryID:             "Query ID",
+	fieldEvent:               "Event",
+	fieldSource:              "Plan Source",
+	fieldFingerprint:         "Plan Fingerprint",
+	fieldPreviousFingerprint: "Previous Plan Fingerprint",
+	fieldEnginePlanID:        "Server Plan ID",
+	fieldPlanTruncated:       "Plan Truncated",
+	fieldPlan:                "Plan",
+	fieldStatement:           "Statement",
+	fieldStatementID:         "Statement ID",
+	fieldPreviousPlan:        "Previous Plan",
+	fieldCalls:               "Calls",
+	fieldCallsPercent:        "Share of Calls (%)",
+	fieldTotalTime:           "Total Time (ms)",
+	fieldMeanTime:            "Mean Time (ms)",
+}
+
+// planHistoryRowLinks open the statement of an event in Query Plan, on the job that captured it. An event written
+// before events carried the statement ID has none.
+var planHistoryRowLinks = []funcapi.RowLink{{
+	Name:     "Query Plan",
+	Help:     "Show the current plans of this statement",
+	Function: queryPlanFunction,
+	Selections: []funcapi.RowLinkSelection{
+		{Param: funcapi.JobParamID, Column: fieldJob},
+		{Param: paramStatement, Column: fieldStatementID},
+	},
+}}
 
 // Journal priorities: notice for a changed plan, info otherwise.
 const (
@@ -110,10 +146,15 @@ func NewPlanHistoryHandler(root string) *eventjournal.LogsHandler {
 			fieldStatement,
 			fieldPlan,
 			fieldPreviousPlan,
+			fieldStatementID,
 		},
 		DefaultHistogram: fieldEvent,
 		VisibleColumns:   []string{fieldEvent},
-		Subject:          "PostgreSQL plan history",
+		// A changed event carries both plans; the dashboard offers to compare them in the expanded row.
+		CompareColumns: map[string]string{fieldPlan: fieldPreviousPlan},
+		FieldNames:     planHistoryFieldNames,
+		RowLinks:       planHistoryRowLinks,
+		Subject:        "PostgreSQL plan history",
 	})
 }
 
@@ -154,6 +195,7 @@ func (PlanEventEncoder) Encode(ev *PlanEvent, fields *eventjournal.Fields) error
 		}
 	}
 	addOptional(fields, fieldStatement, ev.Statement)
+	addOptional(fields, fieldStatementID, ev.StatementID)
 	addOptional(fields, fieldPlan, ev.Plan)
 	addOptional(fields, fieldPreviousPlan, ev.PreviousPlan)
 	return nil
@@ -199,6 +241,8 @@ type PlanEvent struct {
 	// PreviousPlan is the text of the plan a changed event's plan replaced, cut like Plan.
 	PreviousPlan string
 	Statement    string
+	// StatementID is the statement's option ID in Query Plan's statement selector.
+	StatementID string
 	// Recorded plans carry the provider's statistics for the plans with this fingerprint: pg_stat_monitor's in its
 	// retained buckets, Aurora's since its last statistics reset.
 	HasStats  bool

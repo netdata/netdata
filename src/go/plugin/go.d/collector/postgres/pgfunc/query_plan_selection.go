@@ -23,15 +23,19 @@ func statementParam(options []funcapi.ParamOption) funcapi.ParamConfig {
 		ID:   paramStatement,
 		Name: "Statement",
 		Help: "The statements of the query statistics view with the most execution time, up to " +
-			"functions.top_queries.limit, each labelled with its share of their time, its mean time, database, user " +
-			"and text; a displayed statement outside them has no share. Statements that can never show a plan, such " +
+			"functions.top_queries.limit, each labelled with its text, then its share of their time, its mean time, " +
+			"database and user; a displayed statement outside them has no share. Statements that can never show a plan, such " +
 			"as utility commands and data changes without a recorded plan, are left out. A statement Netdata does " +
 			"not explain says why: for example, statements of roles that cannot assume the monitoring role need " +
 			"functions.query_plan.plan_all_statements. Without a choice, the first statement with a plan to show is " +
-			"displayed, skipping Netdata's own statements when another has one.",
-		Selection:  funcapi.ParamSelect,
-		Options:    options,
-		UniqueView: true,
+			"displayed, skipping Netdata's own statements when another has one. A statement opened from a Top " +
+			"Queries row is accepted even when it is not among these choices.",
+		Selection:       funcapi.ParamSelect,
+		Options:         options,
+		UniqueView:      true,
+		DependsOn:       []string{funcapi.JobParamID},
+		UnsetOnNotFound: true,
+		AcceptsUnlisted: true,
 	}
 }
 
@@ -89,23 +93,21 @@ func (s viewStatement) option(reason string, listedTime float64) funcapi.ParamOp
 	}
 }
 
-// statementOptionID encodes a top-queries Row ID as a selector option ID. Row IDs hold spaces, and the Agent splits
-// the arguments of a function call on spaces.
+// statementOptionID encodes a statement's identity, the raw top-queries Row ID, as the selector option ID that Top
+// Queries also returns as its Row ID. The raw form holds spaces and commas: the Agent splits the arguments of a
+// function call on spaces, and the dashboard joins selections with commas in its URL.
 func statementOptionID(rowID string) string {
 	return base64.RawURLEncoding.EncodeToString([]byte(rowID))
 }
 
-// requestedRowID returns the Row ID a request names: an option ID, or a top-queries Row ID as is.
+// requestedRowID decodes the statement option ID a request names into the raw Row ID.
 func requestedRowID(requested string) (string, bool) {
-	rowID := requested
-	if !strings.HasPrefix(rowID, "[") {
-		decoded, err := base64.RawURLEncoding.DecodeString(requested)
-		if err != nil {
-			return "", false
-		}
-		rowID = string(decoded)
+	decoded, err := base64.RawURLEncoding.DecodeString(requested)
+	if err != nil {
+		return "", false
 	}
-	return rowID, strings.HasPrefix(rowID, "[") && json.Valid([]byte(rowID))
+	rowID := string(decoded)
+	return rowID, strings.HasPrefix(rowID, "[") && json.Valid(decoded)
 }
 
 func (s viewStatement) refusalReason() string {
@@ -115,17 +117,18 @@ func (s viewStatement) refusalReason() string {
 	return s.rolePreview.reason()
 }
 
-// label reads "share of time · mean · database · user · text", with the text on one line and shortened. A statement
-// whose text may hold literals Netdata cannot recognize, such as a utility command, shows its command keyword instead.
+// label reads "text · share of time · mean · database · user", with the text on one line and shortened. It leads with
+// the text because a selector shows the start of a long label. A statement whose text may hold literals Netdata cannot
+// recognize, such as a utility command, shows its command keyword instead.
 func (s viewStatement) label(listedTime float64) string {
-	var parts []string
+	parts := []string{s.labelText()}
 	if listedTime > 0 && s.totalTime > 0 {
 		parts = append(parts, formatShare(s.totalTime/listedTime)+" of time")
 	}
 	if s.calls > 0 {
 		parts = append(parts, formatMillis(s.totalTime/float64(s.calls))+" mean")
 	}
-	parts = append(parts, orUnknown(s.database), orUnknown(s.roleName), s.labelText())
+	parts = append(parts, orUnknown(s.database), orUnknown(s.roleName))
 	return strings.Join(parts, " · ")
 }
 

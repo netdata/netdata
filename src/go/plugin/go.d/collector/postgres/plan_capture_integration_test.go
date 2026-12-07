@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"database/sql"
+	"encoding/base64"
 	"fmt"
 	"strings"
 	"testing"
@@ -14,6 +15,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/collector/postgres/pgfunc"
 )
 
@@ -185,6 +187,22 @@ WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
 	assert.Equal(t, name, first["PGPLAN_USER"])
 	assert.Contains(t, first["PGPLAN_PLAN"], "readings_value")
 	require.NotEmpty(t, first["PGPLAN_FINGERPRINT"])
+
+	// The event names the statement as Query Plan lists it: Plan History's row link opens Query Plan on it.
+	statementID, _ := first["PGPLAN_STATEMENT_ID"].(string)
+	require.NotEmpty(t, statementID)
+	router, ok := c.funcRouter.(funcapi.RawMethodHandler)
+	require.True(t, ok)
+	opened := router.HandleRaw(ctx, funcapi.RawMethodRequest{Method: "query-plan", Args: []string{"statement:" + statementID}})
+	require.Equal(t, 200, opened.Status, opened.Message)
+	var displayed funcapi.ParamOption
+	for _, option := range queryPlanStatementOptions(t, opened) {
+		if option.Default {
+			displayed = option
+		}
+	}
+	assert.Equal(t, statementID, displayed.ID, "Query Plan shows the event's statement")
+	assert.True(t, strings.HasPrefix(displayed.Name, "SELECT count(*) FROM sample.readings WHERE value = "), displayed.Name)
 
 	t.Run("history off", func(t *testing.T) {
 		off := New()
@@ -365,4 +383,86 @@ FROM pg_stat_monitor WHERE dbid = $1 AND userid = $2 AND queryid = $3`, id.Datab
 			assert.EqualValues(t, 1, events[0].Calls)
 		})
 	}
+}
+
+// pg_stat_monitor keeps a statement apart by application and client, and splits their time over buckets. An event
+// names the application and client with the most time in all, not the one with the largest single row.
+func TestPlanCaptureStatementIDPicksBusiestApplication(t *testing.T) {
+	cluster := openQueryPlanTestCluster(t, "NETDATA_POSTGRES_PGSM_TEST_DSN")
+	if cluster.version < 140000 {
+		t.Skip("pg_stat_statements does not distinguish nesting before PostgreSQL 14")
+	}
+	ctx := t.Context()
+	name, password := "qp_busiest_"+strings.ToLower(rand.Text()), rand.Text()
+	role := cluster.createLogin(t, name, password)
+	database := cluster.createDatabase(t, name)
+	db := openTestDB(t, cluster.dsn, name)
+	conn, err := db.Conn(ctx)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = conn.Close() })
+	exec := func(stmt string) {
+		t.Helper()
+		_, err := conn.ExecContext(ctx, stmt)
+		require.NoError(t, err, stmt)
+	}
+	exec("CREATE EXTENSION pg_stat_statements")
+	exec("CREATE EXTENSION pg_stat_monitor")
+	// Earlier tests share this cluster; start both views without their statements.
+	exec("SELECT pg_stat_statements_reset()")
+	exec("SELECT pg_stat_monitor_reset()")
+	// With recording on in the reader, pg_stat_monitor hides SELECT rows with no plan ID.
+	exec("ALTER DATABASE " + database + " SET pg_stat_monitor.pgsm_enable_query_plan = off")
+	exec("GRANT pg_monitor TO " + role)
+
+	c := New()
+	c.DSN = testRoleDSN(t, cluster.dsn, name, name, password)
+	c.Functions.QueryPlan.History = true
+	c.planHistory = newTestPlanHistory(t)
+	require.NoError(t, c.Init(ctx))
+	t.Cleanup(func() { c.Cleanup(context.Background()) })
+	require.NoError(t, c.Check(ctx))
+
+	// The server keeps one-second buckets: "spread" runs in two buckets with less time in each than "burst" has in
+	// its one, but with more time in all.
+	exec("SET pg_stat_monitor.pgsm_enable_query_plan = off")
+	exec("SET ROLE " + role)
+	exec("SET application_name = 'spread'")
+	exec("SELECT pg_catalog.pg_sleep(0.3)")
+	time.Sleep(1100 * time.Millisecond)
+	exec("SELECT pg_catalog.pg_sleep(0.3)")
+	exec("SET application_name = 'burst'")
+	exec("SELECT pg_catalog.pg_sleep(0.45)")
+	exec("RESET ROLE")
+
+	var id pgfunc.CaptureStatement
+	err = conn.QueryRowContext(ctx, `SELECT dbid, userid, queryid FROM pg_stat_statements
+WHERE dbid = (SELECT oid FROM pg_database WHERE datname = current_database())
+  AND userid = (SELECT oid FROM pg_roles WHERE rolname = $1) AND toplevel
+  AND query LIKE 'SELECT pg_catalog.pg_sleep(%'`, name).
+		Scan(&id.DatabaseOID, &id.RoleOID, &id.QueryID)
+	require.NoError(t, err)
+	var spreadRows int
+	var spreadMax, spreadTotal, burstTotal float64
+	err = conn.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE application_name = 'spread'),
+  max(total_exec_time) FILTER (WHERE application_name = 'spread'),
+  sum(total_exec_time) FILTER (WHERE application_name = 'spread'),
+  sum(total_exec_time) FILTER (WHERE application_name = 'burst')
+FROM pg_stat_monitor WHERE dbid = $1 AND userid = $2 AND queryid = $3 AND toplevel`, id.DatabaseOID, id.RoleOID, id.QueryID).
+		Scan(&spreadRows, &spreadMax, &spreadTotal, &burstTotal)
+	require.NoError(t, err)
+	require.Equal(t, 2, spreadRows)
+	require.Less(t, spreadMax, burstTotal)
+	require.Greater(t, spreadTotal, burstTotal)
+
+	var events []pgfunc.PlanEvent
+	round, err := c.capture.plans.Round(ctx, time.Now(), []pgfunc.CaptureStatement{id}, func(ev pgfunc.PlanEvent) error {
+		events = append(events, ev)
+		return nil
+	})
+	require.NoError(t, err)
+	require.Empty(t, round.Failed)
+	require.Len(t, events, 1)
+	rowID, err := base64.RawURLEncoding.DecodeString(events[0].StatementID)
+	require.NoError(t, err)
+	assert.Contains(t, string(rowID), `"spread"`)
 }

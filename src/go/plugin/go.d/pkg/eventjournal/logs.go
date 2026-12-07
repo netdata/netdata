@@ -36,6 +36,16 @@ type LogsConfig struct {
 	DefaultHistogram string
 	// VisibleColumns are columns forced visible in data responses.
 	VisibleColumns []string
+	// CompareColumns maps a column to the column that holds an earlier version of its value. Data responses
+	// declare each pair whose columns are both present, so the dashboard can offer a comparison.
+	CompareColumns map[string]string
+	// FieldNames maps journal fields to the names the dashboard shows for their columns, facets and histograms.
+	// Responses then ask the dashboard to show names instead of field keys; requests and selections keep using the
+	// keys. A field without a name shows its key.
+	FieldNames map[string]string
+	// RowLinks are offered on the rows of data responses that have every column they read. Their sources are row
+	// columns: a logs Function has no job selector to copy.
+	RowLinks []funcapi.RowLink
 	// Subject starts error messages, such as "<Subject> logs query failed".
 	Subject string
 	// Help, when set, replaces the journal SDK's generic help in responses.
@@ -97,6 +107,15 @@ func (h *LogsHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReques
 	for _, key := range h.cfg.VisibleColumns {
 		setColumnVisible(resp, key)
 	}
+	for key, earlier := range h.cfg.CompareColumns {
+		setColumnCompare(resp, key, earlier)
+	}
+	if len(h.cfg.FieldNames) > 0 {
+		setFieldNames(resp, h.cfg.FieldNames)
+	}
+	if !req.Info {
+		setRowLinks(resp, h.cfg.RowLinks)
+	}
 	if h.cfg.Help != "" {
 		resp["help"] = h.cfg.Help
 	}
@@ -145,15 +164,76 @@ func (h *LogsHandler) withDefaultFacets(payload []byte) []byte {
 }
 
 func setColumnVisible(resp map[string]any, key string) {
+	if column, ok := responseColumn(resp, key); ok {
+		column["visible"] = true
+	}
+}
+
+func setColumnCompare(resp map[string]any, key, earlier string) {
+	column, ok := responseColumn(resp, key)
+	if !ok {
+		return
+	}
+	if _, ok := responseColumn(resp, earlier); ok {
+		column["compare_with"] = earlier
+	}
+}
+
+// setFieldNames gives the response's fields their display names: the columns, the facets and the histograms of a
+// full or a delta response. The journal SDK names each after its field key and asks the dashboard to show keys.
+func setFieldNames(resp map[string]any, names map[string]string) {
+	resp["show_ids"] = false
+	if columns, ok := resp["columns"].(map[string]any); ok {
+		for key, column := range columns {
+			setEntryName(column, key, names)
+		}
+	}
+	for _, key := range []string{"facets", "facets_delta", "available_histograms"} {
+		entries, _ := resp[key].([]any)
+		for _, entry := range entries {
+			setEntryName(entry, "", names)
+		}
+	}
+	for _, key := range []string{"histogram", "histogram_delta"} {
+		setEntryName(resp[key], "", names)
+	}
+}
+
+// setEntryName names a column, keyed by its map key, or a facet or histogram, keyed by its "id".
+func setEntryName(raw any, key string, names map[string]string) {
+	entry, ok := raw.(map[string]any)
+	if !ok {
+		return
+	}
+	if key == "" {
+		key, _ = entry["id"].(string)
+	}
+	if name, ok := names[key]; ok {
+		entry["name"] = name
+	}
+}
+
+// setRowLinks declares the links whose columns the response has.
+func setRowLinks(resp map[string]any, links []funcapi.RowLink) {
+	columns, _ := resp["columns"].(map[string]any)
+	var offered []funcapi.RowLink
+	for _, link := range links {
+		if funcapi.ValidateRowLinks([]funcapi.RowLink{link}, columns, nil) == nil {
+			offered = append(offered, link)
+		}
+	}
+	if len(offered) > 0 {
+		resp["row_links"] = offered
+	}
+}
+
+func responseColumn(resp map[string]any, key string) (map[string]any, bool) {
 	columns, ok := resp["columns"].(map[string]any)
 	if !ok {
-		return
+		return nil, false
 	}
 	column, ok := columns[key].(map[string]any)
-	if !ok {
-		return
-	}
-	column["visible"] = true
+	return column, ok
 }
 
 func runOptions(ctx context.Context, timeout time.Duration, root string) sdkjournal.NetdataFunctionRunOptions {

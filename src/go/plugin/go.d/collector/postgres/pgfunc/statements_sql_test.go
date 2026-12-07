@@ -90,3 +90,63 @@ func TestBuildTopQueriesSQL(t *testing.T) {
 		})
 	}
 }
+
+func TestQueryPlanRowIDColumn(t *testing.T) {
+	chart := []string{"dbid", "userid", "queryid"}
+	tests := map[string]struct {
+		src   statsView
+		view  map[string]bool
+		group []string
+		want  string
+		// wantTotals is the source that totals each identity's time, read when the chart has several identities.
+		wantTotals string
+	}{
+		"Query Plan lists a statement by its Row ID": {
+			src:   pgssSource,
+			view:  pgssColumns111,
+			group: identityKeys(pgssColumns111),
+			want:  `pg_catalog.json_build_array(q.k_dbid, q.k_userid, q.k_queryid, q.k_toplevel)::pg_catalog.text AS "queryPlanRowId"`,
+		},
+		"a chart on PostgreSQL 12 and 13 is one Row ID": {
+			src:   pgssSource,
+			view:  pgssColumns18,
+			group: chart,
+			want:  `pg_catalog.json_build_array(q.k_dbid, q.k_userid, q.k_queryid)::pg_catalog.text AS "queryPlanRowId"`,
+		},
+		"a top-level chart names its Row ID": {
+			src:   pgssSource,
+			view:  pgssColumns111,
+			group: chart,
+			want: `(pg_catalog.array_agg(pg_catalog.json_build_array(s.dbid, s.userid, s.queryid, s.toplevel)::pg_catalog.text ` +
+				`ORDER BY s."identityTotal" DESC NULLS LAST, pg_catalog.json_build_array(s.dbid, s.userid, s.queryid, ` +
+				`s.toplevel)::pg_catalog.text))[1] AS "queryPlanRowId"`,
+			wantTotals: `(SELECT s.*, pg_catalog.sum(s.total_exec_time) OVER (PARTITION BY s.dbid, s.userid, s.queryid, ` +
+				`s.toplevel) AS "identityTotal"`,
+		},
+		"a pg_stat_monitor chart names its application and client with the most time": {
+			src:   pgsmSource,
+			view:  pgsmColumns24,
+			group: chart,
+			want: `(pg_catalog.array_agg(pg_catalog.json_build_array(s.dbid, s.userid, s.queryid, s.toplevel, ` +
+				`s.application_name, s.client_ip)::pg_catalog.text ORDER BY s."identityTotal" DESC NULLS LAST, ` +
+				`pg_catalog.json_build_array(s.dbid, s.userid, s.queryid, s.toplevel, s.application_name, ` +
+				`s.client_ip)::pg_catalog.text))[1] AS "queryPlanRowId"`,
+			wantTotals: `(SELECT s.*, pg_catalog.sum(s.total_exec_time) OVER (PARTITION BY s.dbid, s.userid, s.queryid, ` +
+				`s.toplevel, s.application_name, s.client_ip) AS "identityTotal"`,
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			cols, err := availableColumns(tc.src, tc.view)
+			require.NoError(t, err)
+			cols = append(cols, queryPlanRowIDColumn(tc.group, identityKeys(tc.view), cols))
+			query := statementsSQL(tc.src, tc.view, cols, tc.group, "")
+			assert.Contains(t, query, tc.want)
+			if tc.wantTotals == "" {
+				assert.NotContains(t, query, identityTotalColumn)
+			} else {
+				assert.Contains(t, query, tc.wantTotals)
+			}
+		})
+	}
+}

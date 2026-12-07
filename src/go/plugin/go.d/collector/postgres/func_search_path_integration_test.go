@@ -5,7 +5,6 @@ package postgres
 import (
 	"context"
 	"crypto/rand"
-	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -89,7 +88,7 @@ func TestQueryPlanSearchPathPostgreSQL(t *testing.T) {
 		}
 		id, _ := row["rowId"].(string)
 		require.NotEmpty(t, id)
-		ids[query] = base64.RawURLEncoding.EncodeToString([]byte(id))
+		ids[query] = id // the Top Queries Row ID is the Query Plan statement choice
 	}
 	require.Contains(t, ids, statement)
 	require.Contains(t, ids, qualified)

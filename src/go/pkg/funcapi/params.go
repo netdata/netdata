@@ -69,7 +69,20 @@ type ParamConfig struct {
 	ValueSeparator string
 	// Focus declares aggregate-first graph controls; absence retains ordinary source-side semantics.
 	Focus *FocusConfig
+	// DependsOn lists other selectors whose current values this selector's choices belong to; JobParamID may be
+	// listed. When one of them changes, the dashboard unsets this selector and the producer applies its default.
+	DependsOn []string
+	// UnsetOnNotFound declares that the producer answers 404 when a value it received for this selector no longer
+	// exists, and returns its current selectors in successful data responses. The dashboard then unsets the value.
+	// RawRequest methods only: structured requests are validated against Options before Handle runs.
+	UnsetOnNotFound bool
+	// AcceptsUnlisted declares that the producer also accepts values the options do not list. RawRequest methods
+	// only: structured requests are validated against Options before Handle runs.
+	AcceptsUnlisted bool
 }
+
+// JobParamID is the ID of the job selector the framework adds to shared Functions of per-job modules.
+const JobParamID = "__job"
 
 // RequiredParam converts ParamConfig to the wire format used by required_params.
 func (p ParamConfig) RequiredParam() map[string]any {
@@ -90,6 +103,15 @@ func (p ParamConfig) RequiredParam() map[string]any {
 	}
 	if p.Focus != nil {
 		out["focus"] = p.Focus.clone()
+	}
+	if len(p.DependsOn) > 0 {
+		out["depends_on"] = slices.Clone(p.DependsOn)
+	}
+	if p.UnsetOnNotFound {
+		out["unset_on_not_found"] = true
+	}
+	if p.AcceptsUnlisted {
+		out["accepts_unlisted"] = true
 	}
 	return out
 }

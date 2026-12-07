@@ -16,7 +16,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
-const functionJobParameter = "__job"
+const functionJobParameter = funcapi.JobParamID
 
 type methodGenerationKind uint8
 
@@ -384,6 +384,14 @@ func (mg *methodGeneration) responseResult(
 	if err := funcapi.ValidateFocusParams(params); err != nil {
 		return functionErrorResult(500, "module returned invalid focus metadata: %v", err)
 	}
+	if err := funcapi.ValidateParamDependencies(params); err != nil {
+		return functionErrorResult(500, "module returned invalid selector dependencies: %v", err)
+	}
+	if !method.RawRequest {
+		if err := rejectRawOnlySelectorFlags(params); err != nil {
+			return functionErrorResult(500, "module returned invalid selector flags: %v", err)
+		}
+	}
 	help := response.Help
 	if info && help == "" {
 		help = method.Help
@@ -421,6 +429,12 @@ func (mg *methodGeneration) responseResult(
 	}
 	if len(response.GroupBy) != 0 {
 		payload["group_by"] = response.GroupBy
+	}
+	if len(response.RowLinks) != 0 {
+		if err := funcapi.ValidateRowLinks(response.RowLinks, response.Columns, params); err != nil {
+			return functionErrorResult(500, "module returned invalid row links: %v", err)
+		}
+		payload["row_links"] = response.RowLinks
 	}
 	return functionJSONResult(status, payload)
 }
@@ -534,6 +548,21 @@ func methodValueStrings(value any) []string {
 		return slices.DeleteFunc(slices.Clone(typed), func(value string) bool {
 			return value == ""
 		})
+	}
+	return nil
+}
+
+// rejectRawOnlySelectorFlags rejects the selector flags only raw request handlers can honor. A structured request is
+// validated against the selector options before Handle runs: an unlisted or no longer listed value is answered with
+// 400, never reaching Handle to be accepted or answered with 404.
+func rejectRawOnlySelectorFlags(params []funcapi.ParamConfig) error {
+	for _, param := range params {
+		switch {
+		case param.UnsetOnNotFound:
+			return fmt.Errorf("selector %q UnsetOnNotFound requires RawRequest", param.ID)
+		case param.AcceptsUnlisted:
+			return fmt.Errorf("selector %q AcceptsUnlisted requires RawRequest", param.ID)
+		}
 	}
 	return nil
 }
