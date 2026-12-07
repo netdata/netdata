@@ -4,6 +4,7 @@ package pgfunc
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
@@ -27,7 +28,7 @@ const (
 	aggLatestError                           // value from the most recent row that recorded an error
 	aggOldestBucket                          // start of the oldest retained bucket
 	aggDistinctCount                         // number of distinct non-NULL values
-	aggTopRowID                              // the Row ID, over keys, of the row with the most total time
+	aggTopRowID                              // the Row ID, over keys, of the identity with the most total time
 )
 
 // statementKeys are the view columns that identify a statement within its database, in rowId order.
@@ -125,6 +126,11 @@ func statementsSQL(src statsView, viewCols map[string]bool, cols []statementColu
 		dbCatalogColumn = "datname"
 	}
 
+	from := src.qualifiedView()
+	if top := slices.IndexFunc(cols, func(col statementColumn) bool { return col.agg == aggTopRowID }); top >= 0 {
+		from, fromSuffix = identityTotalsSQL(cols[top], from, fromSuffix), ""
+	}
+
 	var inner, outer, groupBy []string
 	for _, key := range keys {
 		inner = append(inner, fmt.Sprintf("s.%s AS k_%s", key, key))
@@ -157,11 +163,27 @@ LEFT JOIN pg_catalog.pg_roles r ON r.oid OPERATOR(pg_catalog.=) q.k_userid
 `,
 		strings.Join(outer, ", "),
 		strings.Join(inner, ", "),
-		src.qualifiedView(),
+		from,
 		fromSuffix,
 		strings.Join(groupBy, ", "),
 		dbCatalogColumn, dbKey,
 	)
+}
+
+// identityTotalColumn is the total time of a view row's statement identity, which ranks the identities of an
+// aggTopRowID column.
+const identityTotalColumn = "identityTotal"
+
+// identityTotalsSQL reads the view rows with the identityTotalColumn of the aggTopRowID column col. The join and filter
+// of fromSuffix apply first, so each total counts the rows that group.
+func identityTotalsSQL(col statementColumn, view, fromSuffix string) string {
+	partition := make([]string, len(col.keys))
+	for i, key := range col.keys {
+		partition[i] = "s." + key
+	}
+	return fmt.Sprintf(`(SELECT s.*, pg_catalog.sum(s.%s) OVER (PARTITION BY %s) AS "%s"
+    FROM %s s
+    %s)`, col.totalSrc, strings.Join(partition, ", "), identityTotalColumn, view, fromSuffix)
 }
 
 // rowIDSQL builds the Row ID of a statement from its identity keys, each read as prefix+key.
@@ -222,7 +244,7 @@ func aggregateExpr(col statementColumn, viewCols map[string]bool) string {
 		return fmt.Sprintf("pg_catalog.count(DISTINCT %s)", value)
 	case aggTopRowID:
 		rowID := rowIDSQL(col.keys, "s.")
-		return fmt.Sprintf("(pg_catalog.array_agg(%[1]s ORDER BY s.%[2]s DESC NULLS LAST, %[1]s))[1]", rowID, col.totalSrc)
+		return fmt.Sprintf(`(pg_catalog.array_agg(%[1]s ORDER BY s."%[2]s" DESC NULLS LAST, %[1]s))[1]`, rowID, identityTotalColumn)
 	default:
 		panic(fmt.Sprintf("column %s: aggregate %d has no view expression", col.Name, col.agg))
 	}

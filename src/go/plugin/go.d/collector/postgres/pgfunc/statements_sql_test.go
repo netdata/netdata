@@ -98,6 +98,8 @@ func TestQueryPlanRowIDColumn(t *testing.T) {
 		view  map[string]bool
 		group []string
 		want  string
+		// wantTotals is the source that totals each identity's time, read when the chart has several identities.
+		wantTotals string
 	}{
 		"Query Plan lists a statement by its Row ID": {
 			src:   pgssSource,
@@ -116,17 +118,21 @@ func TestQueryPlanRowIDColumn(t *testing.T) {
 			view:  pgssColumns111,
 			group: chart,
 			want: `(pg_catalog.array_agg(pg_catalog.json_build_array(s.dbid, s.userid, s.queryid, s.toplevel)::pg_catalog.text ` +
-				`ORDER BY s.total_exec_time DESC NULLS LAST, pg_catalog.json_build_array(s.dbid, s.userid, s.queryid, ` +
+				`ORDER BY s."identityTotal" DESC NULLS LAST, pg_catalog.json_build_array(s.dbid, s.userid, s.queryid, ` +
 				`s.toplevel)::pg_catalog.text))[1] AS "queryPlanRowId"`,
+			wantTotals: `(SELECT s.*, pg_catalog.sum(s.total_exec_time) OVER (PARTITION BY s.dbid, s.userid, s.queryid, ` +
+				`s.toplevel) AS "identityTotal"`,
 		},
 		"a pg_stat_monitor chart names its application and client with the most time": {
 			src:   pgsmSource,
 			view:  pgsmColumns24,
 			group: chart,
 			want: `(pg_catalog.array_agg(pg_catalog.json_build_array(s.dbid, s.userid, s.queryid, s.toplevel, ` +
-				`s.application_name, s.client_ip)::pg_catalog.text ORDER BY s.total_exec_time DESC NULLS LAST, ` +
+				`s.application_name, s.client_ip)::pg_catalog.text ORDER BY s."identityTotal" DESC NULLS LAST, ` +
 				`pg_catalog.json_build_array(s.dbid, s.userid, s.queryid, s.toplevel, s.application_name, ` +
 				`s.client_ip)::pg_catalog.text))[1] AS "queryPlanRowId"`,
+			wantTotals: `(SELECT s.*, pg_catalog.sum(s.total_exec_time) OVER (PARTITION BY s.dbid, s.userid, s.queryid, ` +
+				`s.toplevel, s.application_name, s.client_ip) AS "identityTotal"`,
 		},
 	}
 	for name, tc := range tests {
@@ -134,7 +140,13 @@ func TestQueryPlanRowIDColumn(t *testing.T) {
 			cols, err := availableColumns(tc.src, tc.view)
 			require.NoError(t, err)
 			cols = append(cols, queryPlanRowIDColumn(tc.group, identityKeys(tc.view), cols))
-			assert.Contains(t, statementsSQL(tc.src, tc.view, cols, tc.group, ""), tc.want)
+			query := statementsSQL(tc.src, tc.view, cols, tc.group, "")
+			assert.Contains(t, query, tc.want)
+			if tc.wantTotals == "" {
+				assert.NotContains(t, query, identityTotalColumn)
+			} else {
+				assert.Contains(t, query, tc.wantTotals)
+			}
 		})
 	}
 }

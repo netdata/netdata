@@ -853,7 +853,7 @@ func TestPlanCapture_AuroraFirstRead(t *testing.T) {
 	})
 	// The count that selects the source and the subsequent detail lookup cover the same executions.
 	pt.expectStatementRead(`aurora_plans AS MATERIALIZED \( SELECT pg_catalog\.json_build_array\(a\.dbid, a\.userid, a\.queryid\).*FROM pg_catalog\.aurora_stat_plans\(false\) a .* AND a\.toplevel GROUP BY 1 \).* `+captureByIdentityPattern+
-		`.* WHERE s\.toplevel GROUP BY s\.dbid, s\.userid, s\.queryid`, []string{"16384"}, []string{"10"}, []string{"-42"}).
+		`.* WHERE s\.toplevel\) s GROUP BY s\.dbid, s\.userid, s\.queryid`, []string{"16384"}, []string{"10"}, []string{"-42"}).
 		WillReturnRows(statementRows(stmt)).RowsWillBeClosed()
 	pt.expectCapturePlans(auroraRecorder, captureJoinID, []string{},
 		capturePlan{
