@@ -336,6 +336,350 @@ All sixteen raw chart totals matched the PID counts exactly. The sums of the sto
 
 The grouped regression uses distinct counts for the four fields and checks the exact expiry boundary, a fresh publication with equal counts, late cgroup membership and interval fallback. It failed on the parent reader and passed with the fix. The replay used the socket collector as the sole publisher. Shared memory v6 timestamps the merged publication, so another module can refresh the timestamp of a cached socket row. [Cgroup socket regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c)
 
+## Process lifecycle and System V shared memory between app scans
+
+On Debian 13 amd64 (Linux 6.12.111, eight vCPUs), the Go process and SHM collectors on master `b6cb46929f` attributed every measured event to its cgroup. The app charts counted every event from children that apps.plugin classified. Children that lived entirely between two scans added zero to the app charts, even when their parent belonged to the monitored app.
+
+Each case forked 32 single-threaded children in one cgroup. Each child created a private segment with `shmget`, attached with `shmat`, wrote one byte, detached with `shmdt` and removed it with `shmctl(IPC_RMID)`. A separate kernel trace verified all four successful returns and one process start, exit and deferred release per PID. For classified cohorts, the parent held the children until apps.plugin read each PID twice with the same birth time and finished publishing that scan. For the other cohorts, all 32 were born and reaped after one scan finished and before the next began.
+
+Each chart total below is **per event**. For example, 32 means 32 starts, 32 exits, 32 releases and 32 calls to *each* of the four SHM syscalls. The SHM window spans the first `shmget` entry through the last `shmctl` return. In two fresh guests, the paced workload let one child run its SHM sequence about every 5 ms. Opening a common gate in the synchronized workload produced four overlapping SHM sequences across four vCPUs.
+
+| Burst | Child seen by apps.plugin | SHM window, run 1 / run 2 | Host | App | Cgroup |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Paced | Yes | 161.26 / 160.39 ms | 32 | 32 | 32 |
+| Paced | No | 161.26 / 161.01 ms | 32 | 0 | 32 |
+| Synchronized | Yes | 1.17 / 1.61 ms | 32 | 32 | 32 |
+| Synchronized | No | 1.22 / 1.47 ms | 32 | 0 | 32 |
+
+The chart deltas came from raw cumulative samples. The kernel trace and the collectors’ per-CPU host counters agreed in all eight cases. Thread starts stayed at zero. The last deferred release followed the last exit by 26–207 ms. Both 1 MiB rings drained before the final chart readings. All per-CPU activity and classification-witness loss counters stayed at zero, as did the process release-loss counter.
+
+Account for warm-up before measuring idle. In a preliminary run, the app published the warm-up child’s four calls, exit and release during the first idle interval. Both final runs waited for two fresh scoped samples containing the full warm-up counts. The following idle interval added zero at every scope. [Process attribution](README.md#process-activity-by-workload) · [SHM attribution](README.md#system-v-shared-memory-calls)
+
+### CPU and loss during sustained process and SHM churn
+
+Two fresh Debian 13 amd64 guests per mode used the same Agent, apps.plugin and development eBPF builds from master `2662e4f14e`. The tracing-off mode disabled the eBPF plugin. Host-only enabled `process` and `shm` with `collect_pids: false`. Scoped enabled both jobs with `collect_pids: true`. The second pass reversed the mode order. All guests ran Linux 6.12.111 with eight vCPUs and a one-second collection interval.
+
+Each driver lane forked one child, waited for it, then started the next. Each successful child created a private SysV segment, attached, wrote one byte, detached and removed it. All 32 lane threads existed before measurement. Between 4 and 32 lanes were active on the same four vCPUs. The Agent and plugins used three other vCPUs and the observer used the eighth. Each eight-second window reports actual reaped children per second.
+
+Worker CPU is the workload cgroup’s CPU time, including the driver and its children. Plugin CPU is the whole Go eBPF process, including both jobs and all its threads. The table gives CPU milliseconds per 1,000 successful children, measured during churn through the last reap. Each range covers the two runs.
+
+| Workload | Mode | Children/s | Worker CPU (ms/1,000) | Plugin CPU (ms/1,000) |
+| --- | --- | ---: | ---: | ---: |
+| 200/s, 4 lanes | Tracing off | 199–200 | 868–906 | 0 |
+| 200/s, 4 lanes | Host-only | 200 | 831–833 | 10.8–14.3 |
+| 200/s, 4 lanes | Scoped | 200 | 854–900 | 240.2–256.9 |
+| 1,000/s, 4 lanes | Tracing off | 987–995 | 750–835 | 0 |
+| 1,000/s, 4 lanes | Host-only | 956–999 | 733–883 | 2.3–11.7 |
+| 1,000/s, 4 lanes | Scoped | 983–994 | 767–775 | 49.7–79.4 |
+| Unpaced, 4 lanes | Tracing off | 1,864–2,198 | 930–1,086 | 0 |
+| Unpaced, 4 lanes | Host-only | 2,199–2,268 | 907–934 | 1.0–1.5 |
+| Unpaced, 4 lanes | Scoped | 2,174–2,210 | 934–952 | 26.1–51.0 |
+| Unpaced, 16 lanes | Tracing off | 1,702–1,979 | 842–979 | 0 |
+| Unpaced, 16 lanes | Host-only | 1,758–1,935 | 864–952 | 1.3–1.7 |
+| Unpaced, 16 lanes | Scoped | 1,891–1,942 | 865–885 | 29.5–34.5 |
+| Unpaced, 32 lanes | Tracing off | 1,901–1,937 | 842–851 | 0 |
+| Unpaced, 32 lanes | Host-only | 1,563–1,899 | 847–1,021 | 1.3–2.0 |
+| Unpaced, 32 lanes | Scoped | 1,852–1,879 | 849–864 | 27.5–39.9 |
+
+Across the ten scoped windows the workers completed 114,913 children. The host and cgroup charts each counted 114,913 starts, exits and deferred releases, plus 114,913 calls to each of the four SHM syscalls. The app charts recorded 47 of each event. This is consistent with children exiting between classification scans. The preceding experiment traced scan membership per child. The timed churn runs measured aggregate chart deltas. The 111,913 children in the host-only runs also matched the kernel host counters and host charts exactly.
+
+With the normal CPU allotment neither scoped job reported loss. The highest rate tested in that configuration was 2,210 children/s. In both scoped runs on the same four worker vCPUs, 16 and 32 lanes each delivered fewer children/s than four lanes. Samples taken about every 100 ms saw at most 17,136 bytes pending in the process ring and 21,888 bytes in the SHM ring, each with a capacity of 1 MiB. Both rings drained after each level.
+
+The scoped plugin used more CPU at every tested level. Its per-child cost was highest at the lowest rate, where recurring work was spread over fewer children. Worker CPU varied across the two runs, with overlapping ranges at the 1,000/s target. The worker’s own CPU accounting, including reaped children, agreed with its cgroup within 0.02% across all 30 windows. The table excludes the subsequent wait for drain and fresh chart samples. At the 1,000/s target the scoped plugin used a further 17.5–19.9 ms per 1,000 children during that wait.
+
+#### First loss and recovery with a CPU-limited reader
+
+In four additional guests, only the running Go plugin entered a cgroup with a CPU quota. Each guest ran three ten-second windows with four lanes, first at targets of 200 and 1,000 children/s and then unpaced. The two budgets were 2 ms per 100 ms (2% of one CPU) and 1 ms per 200 ms (0.5%). After each window, the worker reaped its final child, the plugin regained its normal CPU allotment, and both rings drained before chart readback. The Agent, apps.plugin and worker kept their original CPU allotments throughout.
+
+All four low-rate windows and both 2% windows at the 1,000/s target had zero loss. The table shows the remaining windows. Missed process events sum the cgroup shortfalls in starts, exits and deferred releases. Missed SHM calls sum the shortfalls across the four syscalls. Times are seconds from the start of the window to the first nonzero loss sample for that job. A dash means no loss was observed.
+
+| Writer budget | Run | Children/s | Process events missed | SHM calls missed | First process / SHM loss (s) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 2% | 1 | 2,181 | 0 | 8,345 | — / 3.11 |
+| 2% | 2 | 2,251 | 0 | 0 | — / — |
+| 0.5% | 1 | 996 | 10,061 | 5,747 | 5.83 / 4.72 |
+| 0.5% | 1 | 2,223 | 26,477 | 50,938 | 2.81 / 2.61 |
+| 0.5% | 2 | 1,000 | 3,008 | 7,331 | 8.84 / 8.24 |
+| 0.5% | 2 | 2,305 | 24,176 | 40,992 | 2.71 / 1.70 |
+
+In every pressure window, the host charts and per-CPU host counters matched the worker. After drain, the missing cgroup process events equalled the kernel’s activity and release losses combined. The missing cgroup SHM calls equalled the SHM activity losses. Classification-witness drops were counted separately. At the 2% budget, the second unpaced run reached 2,251 children/s with zero missed SHM calls. The first reached 2,181 children/s and missed 8,345 SHM calls. Neither 2% run missed a process event. The harness flagged the second run because it expected to induce loss. All three raw counter windows and both recovery checks were verified and are included here.
+
+With the normal CPU allotment restored and both rings empty, each pressure guest ran a fresh 32-child cohort on the existing app and cgroup charts and a second cohort on new charts. A separate trace verified that apps.plugin read each child twice in a completed scan and that the child completed its SHM calls, exited and reached deferred release. Every app and cgroup control counted 32 starts, 32 exits, 32 releases and 32 of each SHM syscall, with zero new loss. The earlier cgroup deficits remained visible at drain. [Process attribution and loss handling](README.md#process-activity-by-workload) · [SHM attribution](README.md#system-v-shared-memory-calls)
+
+#### What the Agent reports during process and SHM loss
+
+Two fresh Debian 13 amd64 guests on Linux 6.12.111 ran master `37ec6ca9f3` with the same four-lane churn workload and 0.5% plugin CPU budget. Each guest ran three ten-second windows, restoring the plugin's CPU allotment and draining both rings between windows. An independent reader sampled the per-CPU kernel loss counters and tailed the Agent log about every 100 ms. A second reader queried the Agent's chart inventory and raw metric values once per second.
+
+Both 200 children/s windows had zero kernel loss and zero scope-loss warnings. The table shows the four higher-rate windows. Warning delay runs from the first observed kernel activity loss to the first observed log warning for that job. “During” means the worker was still running. “After” means the worker had finished and the plugin's normal CPU allotment had been restored.
+
+| Run | Children/s | Process events lost | First process warning | SHM calls lost | First SHM warning |
+| --- | ---: | ---: | --- | ---: | --- |
+| 1, paced | 1,000 | 10,859 | 0.8 s, during | 13,968 | 5.7 s, after |
+| 1, unpaced | 2,144 | 23,671 | 2.5 s, during | 53,176 | 7.7 s, after |
+| 2, paced | 930 | 10,503 | 4.2 s, after | 11,637 | 2.8 s, during |
+| 2, unpaced | 2,166 | 48,979 | 7.6 s, after | 66,313 | 7.7 s, after |
+
+Neither job exposed a scoped loss metric or a loss-reporting Function. Both DynCfg jobs reported `running` at every check. In four of the eight cases with loss, the Agent received a new `success=1, failed=0` collection status after the kernel reader had confirmed loss and before CPU was restored. The raw sample timestamp records when the Agent received the dimension update. In three of the four unpaced cases the Agent served a success from before throttling throughout the burst. Generic collection-skip messages also appeared in both loss-free windows.
+
+The ordinary charts show how much work the collector counted. In run 1's unpaced burst, all ten scrapes returned the same host and cgroup `shmget` values and timestamps. By the last scrape the kernel had already recorded 46,840 lost SHM calls across the four syscalls. After drain the host chart showed all 21,442 calls to each syscall. The cgroup chart showed 8,148 per syscall, a combined shortfall of 53,176.
+
+For every window, adding the per-job warning increments through drain reproduced the kernel totals for both activity and app identity failures. Process activity includes lost deferred releases. Identity failures are separate and do not add to the missing cgroup events. Host charts counted all generated events, and each cgroup shortfall equalled that job's kernel activity loss. Short-lived children could exit before app classification even in the loss-free control. After drain, each guest ran 32 classified children in the existing scopes and 32 in fresh scopes. Host, app and cgroup charts counted all 32 starts, exits, deferred releases and calls to each SHM syscall in each cohort. No new loss appeared in either recovery cohort or the final four idle seconds. [Scoped warning implementation](workload/scoped_runtime.go) · [Process loss counters](internal/process/scope_reader.h)
+
+## Swap ownership and OOM victim accounting under cgroup memory pressure
+
+Seven fresh Debian 13 amd64 guests on Linux 6.12.111 ran the Agent and plugins from master `2662e4f14e`. Each guest had eight vCPUs and a private 256 MiB swap device with zswap disabled. The Agent and apps plugin ran in all three modes. Tracing off disabled the Go eBPF plugin. Host-only enabled `swap` and `oomkill` together. Scoped also enabled `collect_pids` on both jobs. The jobs used one-second updates for this check. Both default to ten seconds.
+
+### Swap after a cgroup move
+
+In each of four cycles, a classified worker populated 24 MiB of anonymous memory in cgroup A. A separately classified process in a third cgroup requested 12 MiB of reclaim from A. The worker then moved to B and verified the marker byte on every page. An independent trace recorded the outer swap read and write calls and their issuers. The worker's pagemap identified the pages that were swapped out, and `/proc/kpagecgroup` identified their memory cgroup after refault.
+
+All 92,547 page observations across the 28 cycles still identified A as the owner after the worker refaulted in B. In both scoped runs, the host and A's charts matched the traced calls. App reads followed the migrated worker and app writes followed the reclaimer. B and the reclaimer's cgroup recorded zero in both directions. The host-only charts also matched the trace across both runs, with 24,948 reads and 26,444 writes combined.
+
+| Scoped run | Traced reads | Worker app reads | A reads | Traced writes | Reclaimer app writes | A writes |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | 12,536 | 12,536 | 12,536 | 12,872 | 12,872 | 12,872 |
+| 2 | 12,424 | 12,424 | 12,424 | 13,855 | 13,855 | 13,855 |
+
+### OOM marks with the victim and allocator in different cgroups
+
+Each guest then ran six OOM cycles in a separate, swap-disabled 32 MiB subtree. A 16 MiB victim and a 24 MiB allocator had distinct app names and sibling cgroups. The harness kept each victim alive for three seconds so apps.plugin could classify it before the allocator triggered pressure. The kernel trace recorded both the allocating PID and the victim PID at each `oom:mark_victim` event. All 42 marks across the seven guests identified the intended victim. The victim cgroup's local kill counter corroborated all six selections per guest. The allocator's stayed at zero.
+
+The host chart counted all 24 marks in the four tracing-enabled runs. In each scoped run, the raw cumulative host, victim app and victim cgroup series each advanced six times by exactly one. Each of the first five increments was visible before the following mark. The sampler saw the sixth on all three charts within one second after the workload ended. The allocator app and cgroup stayed at zero. No chart added another mark during idle. After the victims exited, the victim app series stopped appearing in the as-collected export. Its chart remained in the Agent inventory. Both scoped rings drained and their loss counters stayed at zero in both pressure phases. [Swap ownership](README.md#swap-requests) · [OOM victim accounting](README.md#oom-victims)
+
+### Worker and plugin CPU under memory pressure
+
+The table gives the range across fresh guests. Worker CPU comes from the workload subtree's `cpu.stat`. It includes the memory worker and reclaimer during swap, and the victims and allocator during OOM. Plugin CPU is the entire Go eBPF process while the workload ran. All modes ran the same independent kernel trace. The CPU window excludes decoding that trace and waiting for idle chart samples.
+
+| Mode | Guests | Swap worker ms / 1,000 calls | Swap plugin ms / 1,000 calls | OOM worker ms / mark | OOM plugin ms / mark |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Tracing off | 3 | 22.1–31.2 | 0 | 77.7–149.8 | 0 |
+| Host-only | 2 | 16.5–28.0 | 0.6–0.9 | 101.2–106.2 | 10.3–13.3 |
+| Scoped | 2 | 16.9–17.6 | 15.9–16.3 | 116.2–164.2 | 220.9–243.4 |
+
+Swap CPU is divided by traced reads plus writes. In tracing-enabled runs, the CPU figure per OOM mark includes roughly three seconds of recurring collection by both jobs. At this pace the scoped plugin averaged 7.1–7.9% of one CPU during the OOM phase. Scoped collection used more plugin CPU in both workloads. Worker CPU varied across repeats, including with tracing off.
+
+## Hardware and software interrupt time under disk and UDP load
+
+Both charts tracked the expected handlers. During active workloads they consistently reported more elapsed time than the independent kernel trace. The native counters showed the difference before the Agent stored the chart samples.
+
+Eight fresh Debian 13 amd64 guests on Linux 6.12.111 ran the Agent built from master `37ec6ca9f3`. One pass ran both IRQ jobs, hardirq only, softirq only and tracing off. A second pass reversed the order. The disk worker issued aligned 4 KiB direct reads from a verified file on a private virtio-blk device. The UDP worker sent and received 64-byte datagrams over IPv4 loopback and verified their contents. The workers used separate vCPUs. Low load targeted 100 reads/s and 500 datagrams/s. At high load, reads ran unpaced and UDP targeted 20,000 datagrams/s.
+
+### Chart time and independently traced handler time
+
+Each workload ran alone and with the other worker. Each traced burst lasted 0.68 s at low load or 0.50 s at high load. An independent ftrace instance paired handler entry and exit on each vCPU for the scratch disk’s eight request IRQs and the `NET_RX` software interrupt vector. Both charts sum elapsed handler time across CPUs. We integrated the installed Agent’s one-second `milliseconds/s` samples and summed the trace durations for the same bins. The bins cover the burst and parts of the surrounding idle and drain periods. The observer made its loopback HTTP requests outside the bursts. Those requests also contribute to the chart bins for `NET_RX`. [Interrupt handler time](README.md#interrupt-handler-time) · [Kernel coverage](tests/kernelcoverage/README.md#interrupt-handler-timing)
+
+Each side of a pair below sums four bursts in which that chart was enabled, two with the job alone and two with both jobs. The disk column follows the active scratch-device IRQ (`35`, `virtio1-req.1`).
+
+| Workload | Load | Disk IRQ chart / trace (ms) | NET_RX chart / trace (ms) |
+| --- | --- | ---: | ---: |
+| Disk | Low | 3.95 / 3.54 | 17.01 / 16.76 |
+| Disk | High | 69.43 / 62.00 | 15.87 / 15.60 |
+| UDP | Low | 0 / 0 | 20.52 / 19.39 |
+| UDP | High | 0 / 0 | 89.46 / 83.79 |
+| Disk + UDP | Low | 3.26 / 2.89 | 20.54 / 19.43 |
+| Disk + UDP | High | 66.98 / 60.37 | 98.26 / 92.40 |
+
+During the 48 bursts, the trace paired 37,605 disk handlers for 37,605 verified reads and 164,743 `NET_RX` handlers for 164,743 verified datagrams. The device statistics recorded eight 512-byte sectors per read. All scratch completions used IRQ 35. All workload-window `NET_RX` events ran on the UDP worker’s vCPU, with zero during disk-only bursts. The trace buffers lost zero events and the attached BPF programs recorded zero recursion misses.
+
+When hardirq was enabled, the disk chart exceeded ftrace by 9.00–14.44% in the 16 bursts with disk activity and returned zero in all eight UDP-only controls. The native BPF counter showed the same excess. With UDP traffic, the `NET_RX` chart exceeded ftrace by 5.02–7.25% per chart window. Across both charts, every exported counter delta lay within the native-map bounds at its publication timestamps. All 145 one-second bins were present. Per comparison, the stored total differed from independently interpolating the exported counter by at most 4 ns for disk and 1.65 µs for `NET_RX`. The timing difference is already visible at the probes. BPF and ftrace read the clock in separate entry and exit callbacks on the same events.
+
+### Worker CPU, plugin CPU and throughput
+
+The same six workloads used a 3.6 s target with ftrace detached and per-program runtime accounting off. Each range covers two fresh guests. Worker CPU is the thread’s CPU time per verified read or datagram. The Go plugin column gives process CPU as a percentage of one vCPU, including recurring collection. The Agent ran in all modes and launched the plugin in the three enabled modes.
+
+| Workload | Load | IRQ jobs | Reads/s | Datagrams/s | Disk worker µs/read | UDP worker µs/datagram | Go plugin % of one CPU |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| Disk | Low | Off | 100 | — | 101.6–107.1 | — | 0.00 |
+| Disk | Low | Hard | 100 | — | 113.8–137.1 | — | 0.20–0.26 |
+| Disk | Low | Soft | 100 | — | 114.3–114.7 | — | 0.16–0.17 |
+| Disk | Low | Both | 99–100 | — | 126.2–156.6 | — | 0.35–0.83 |
+| Disk | High | Off | 4,602–5,186 | — | 40.9–43.4 | — | 0.00 |
+| Disk | High | Hard | 4,392–4,480 | — | 45.1–46.1 | — | 0.23–0.31 |
+| Disk | High | Soft | 4,893–4,945 | — | 41.1–42.3 | — | 0.38–0.53 |
+| Disk | High | Both | 4,328–4,745 | — | 44.4–46.1 | — | 0.49–0.79 |
+| UDP | Low | Off | — | 500 | — | 52.48–59.45 | 0.00 |
+| UDP | Low | Hard | — | 499–500 | — | 60.47–63.77 | 0.33–0.39 |
+| UDP | Low | Soft | — | 494–500 | — | 55.34–73.03 | 0.12–0.20 |
+| UDP | Low | Both | — | 444–500 | — | 60.16–64.91 | 0.24–0.96 |
+| UDP | High | Off | — | 19,933–19,988 | — | 10.94–11.04 | 0.00 |
+| UDP | High | Hard | — | 19,852–19,872 | — | 10.75–11.06 | 0.19–0.20 |
+| UDP | High | Soft | — | 19,810–19,974 | — | 10.82–11.99 | 0.17 |
+| UDP | High | Both | — | 19,758–19,996 | — | 10.52–10.93 | 0.28–0.34 |
+| Disk + UDP | Low | Off | 100 | 500 | 118.9–119.8 | 55.88–59.84 | 0.00 |
+| Disk + UDP | Low | Hard | 100 | 499–500 | 129.6–137.8 | 62.73–80.75 | 0.41–0.46 |
+| Disk + UDP | Low | Soft | 100 | 499–500 | 101.2–113.8 | 54.75–56.56 | 0.18–0.22 |
+| Disk + UDP | Low | Both | 99–100 | 495–500 | 115.8–174.3 | 54.65–60.54 | 0.33–1.43 |
+| Disk + UDP | High | Off | 4,650–5,214 | 19,821–19,982 | 42.7–43.8 | 11.18–11.35 | 0.00 |
+| Disk + UDP | High | Hard | 4,362–4,776 | 19,935–19,970 | 41.1–46.3 | 11.63–11.78 | 0.20–0.50 |
+| Disk + UDP | High | Soft | 5,032–5,500 | 19,869–19,966 | 39.3–40.6 | 12.32–12.54 | 0.17–0.18 |
+| Disk + UDP | High | Both | 4,654–5,226 | 19,380–19,957 | 40.9–43.9 | 10.93–12.41 | 0.17–0.48 |
+
+The 48 timed windows completed 282,922 reads and 1,173,625 datagrams. In the high-rate disk-only workload, reads/s was 8.5% lower in the first pass and 6.0% lower in the second with both jobs enabled than with tracing off. With UDP running alongside disk at high load, both jobs sustained 4,654–5,226 reads/s, within 0.3% of the paired controls. UDP throughput in that mixed workload was 0.7% higher in one pass and 3.0% lower in the other. The off-mode disk rate itself varied by about 11% between guests. Two passes show the size of that variation and give limited precision for smaller throughput differences.
+
+The UDP pacer skipped missed send slots. The lowest UDP-only result with both jobs enabled was 444 datagrams/s against the low-load target of 500. The worker sent and verified all 1,599 datagrams it attempted in that run.
+
+### CPU spent executing IRQ probes
+
+A ninth guest ran both jobs with kernel BPF runtime accounting enabled and ftrace detached. It repeated each workload in forward and reverse order with a 3.6 s target and included two idle windows. Percentages use actual elapsed time. One low-rate disk window lasted 3.78 s. The table gives summed kernel execution time for all 26 attached entry and exit programs as a percentage of one vCPU. It includes all device IRQs, softirq vectors and 11 x86 vector pairs.
+
+| Workload | Low load | High load |
+| --- | ---: | ---: |
+| Disk | 0.19–0.20% | 0.62–0.64% |
+| UDP | 0.21–0.24% | 0.93–1.04% |
+| Disk + UDP | 0.286–0.291% | 1.51–1.60% |
+
+At idle, the attached programs used 0.033–0.041% of one vCPU. Under combined high load, the device IRQ programs accounted for 0.45–0.47%, the softirq programs for 0.71–0.82%, and the x86 vector programs for 0.32–0.33%. The kernel and process measurements came from separate runs. Probe execution can overlap time charged to a worker, so the two measurements cannot be added to estimate total CPU. The figures cover execution inside this amd64 guest. Coverage of physical arm64 pseudo-NMI handlers remains open.
+
+### Hardirq map memory and poll time with eight CPUs online
+
+The hardirq job uses a preallocated hash with up to 4,096 numbered IRQs and one 16-byte timing value per possible CPU for each IRQ. On Debian 13 amd64, Linux 6.12.111, we ran the same master build (`37ec6ca9f3`) with CPUs 0–7 online and present in every guest. The possible mask was either 0–7 or 0–63. Both memory readings below come from the loaded maps. The kernel reported the bytes in the map file descriptors’ `memlock` field. The payload column is the capacity for timing values alone.
+
+| Possible CPUs | Online CPUs | Device map payload | Device map kernel bytes | Vector map kernel bytes | Both maps, kernel bytes |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 8 | 8 | 512 KiB | 853,120 | 1,896 | 855,016 |
+| 64 | 8 | 4 MiB | 4,524,928 | 12,648 | 4,537,576 |
+
+The extra 56 possible CPUs added 3.51 MiB across the two maps even though those CPUs stayed offline. All sampled timing values for offline CPUs were zero. Map sizes reflect reserved capacity and kernel bookkeeping. [IRQ map layout](internal/irq/layout.h) · [IRQ programs](bpf/irq.bpf.c)
+
+Two guests per topology each ran a 31-second idle window and a 31-second window targeting 100 direct 4 KiB reads/s on the private virtio disk. The repeats reversed both topology order and workload order. The plugin and Agent shared vCPUs 5–7. Plugin CPU is the entire Go process clock as a percentage of one vCPU. Worker CPU is the reading thread’s clock per completed read.
+
+Two uprobes in the stock binary bracketed the hardirq job’s collection and chart preparation, before final publication. No other job ran in that plugin. The timings include the observer traps. Each p95 uses the nearest rank among complete polls in that window. The ranges give the results of the two runs at each topology.
+
+| Possible CPUs | Workload | Complete polls | Plugin CPU (% of one vCPU) | Worker CPU (µs/read) | Per-run p95 (ms) | Per-run maximum (ms) |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 8 | Idle | 62 | 0.36–0.39 | — | 2.07–2.35 | 4.33–6.30 |
+| 8 | Direct reads | 62 | 0.29–0.48 | 120.7–130.4 | 1.11–3.24 | 1.57–4.49 |
+| 64 | Idle | 62 | 0.33–0.40 | — | 1.38–2.40 | 2.28–6.77 |
+| 64 | Direct reads | 62 | 0.29–0.61 | 116.1–140.2 | 1.37–5.78 | 1.50–7.39 |
+
+All 248 polls completed. The four loaded windows delivered 3,072–3,100 verified reads each (99.1–100.0/s), all accounted for by the scratch device’s block statistics. The idle windows had zero scratch reads. The trace lost no poll events and the hardirq job recorded no device-map drops. The largest loaded poll at 64 possible CPUs took 7.395 ms in one run and 1.498 ms in the other. The memory increase reproduced exactly. The two repeats did not establish a consistent increase in plugin CPU or poll latency. All workloads used eight online CPUs and one active scratch-device request IRQ.
+
+Two additional guests measured CPU spent in the 24 attached hardirq BPF programs, including the x86 vectors. Each ran two eight-second windows per condition with the poll-timing probes detached and the observer asleep during reads. At eight possible CPUs, kernel-accounted probe execution used 0.028–0.031% of one vCPU at idle and 0.056–0.061% under direct reads. At 64 possible CPUs it used 0.031–0.037% at idle and 0.072–0.075% under reads. Two earlier control guests checked for worker completion every millisecond and measured 0.154–0.176% under reads. The local-timer entry and exit programs alone ran 27,302–28,420 times per window with frequent checks and 6,898–8,118 times with the observer asleep. These programs measure timer activity across the guest, including wakes of the observer.
+
+### Reusing a hardware IRQ number between devices
+
+Five fresh Debian 13 amd64 guests on master `37ec6ca9f3` used two single-queue virtio block devices. Each device had a distinct serial and kernel action. The hardirq job polled once a second. Each run published a burst from the old device, unbound its driver, then bound the replacement. Both used IRQ 43. The same chart ID retained its `irq=43` label and changed its `handlers` label from `virtio2-req.0` to `virtio3-req.0`.
+
+| Replacement schedule | IRQ map key | Native counter at first replacement sample (ms) | First replacement chart counter (ms) | Next 256 reads, chart and map (ms) | Same burst, ftrace (ms) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Absent for one poll, run 1 | Pruned and recreated | 0.113 | 0 | 0.727 | 0.644 |
+| Absent for one poll, run 2 | Pruned and recreated | 0.113 | 0 | 0.839 | 0.731 |
+| Between adjacent publications, run 1 | Retained | 0.891 | 0 | 0.686 | 0.611 |
+| Between adjacent publications, run 2 | Retained | 1.097 | 0 | 0.706 | 0.606 |
+| Between traced polls | Retained | 1.133 | 0 | 0.513 | 0.393 |
+
+When a poll saw the device absent, the raw export still served the old sample with its original timestamp. When replacement took place between polls, the kernel map retained the old device’s accumulated time. In all five runs the first sample with the new label established a zero baseline. It also absorbed the time for the replacement’s first 32 reads, which finished before that sample. The next 256 reads advanced the chart by exactly the native map delta. Ftrace paired 256 replacement handlers and zero old handlers in each follow-up burst. Across the five bursts, the chart measured 12.3–30.4% more elapsed time than ftrace, an average difference of 0.29–0.47 µs per handler. There were no lost trace events or spikes in the stored chart at reset.
+
+The fifth guest traced the start and return of the collection call directly. Removal began 3.2 ms after the previous poll returned. Rebinding and the initial 32 reads finished 935.1 ms and 921.9 ms, respectively, before the next poll began. The replacement’s first chart sample was zero even though the retained counter had accumulated 1.133 ms across both owners.
+
+These replacements changed the kernel descriptor and action. Reappearance with the same descriptor entirely between polls remains indistinguishable from continuous ownership. The between-poll trials also leave open the narrower race where Linux reassigns the number during a single inventory and pruning pass. [Interrupt handler time](README.md#interrupt-handler-time)
+
+## Filesystem and disk heatmaps for warm and direct reads
+
+The ext4 heatmap counted every warm and direct read. The disk heatmap stayed flat for warm reads and counted one request per direct read on this device. At 16 lanes, enabling both jobs reduced throughput by 26–29% on warm reads and 9–13% on direct reads compared with tracing off in the same pass.
+
+### What reached each heatmap
+
+Eight fresh Debian 13 amd64 guests on Linux 6.12.111 used the Agent and Go eBPF plugin built from master `2662e4f14e`. The Agent ran in all four modes. The plugin ran in the three tracing-enabled modes. One pass ran both jobs, filesystem only, disk only and tracing off. A second pass reversed that order. Each guest had eight vCPUs. One or 16 synchronous worker threads shared four vCPUs, the Agent and plugin shared three, and the observer used the eighth. Both jobs polled once a second when enabled.
+
+Workers issued aligned 4 KiB reads across a verified 256 MiB file on a private ext4 virtio-blk disk. Warm reads began with every file page resident. Direct reads used `O_DIRECT`. For each of the four workloads, an independent trace paired ext4 read-method entries and returns by thread and matched the scratch device’s block requests from issue to final completion. Separate four-second throughput runs detached the reference probes. [Filesystem method latency](README.md#filesystem-method-latency) · [Block request latency](README.md#block-request-latency)
+
+Each of the 32 traced bursts returned 512 full reads with the expected data. The independent kernel traces recorded 16,384 worker ext4 returns, zero scratch-device requests for the warm half, and 8,192 completed 4 KiB requests for the direct half. The device statistics agreed. The traces had zero lost events or missed returns, and the disk collector recorded zero dropped completions.
+
+Across the four guests with each job enabled, the filesystem map counted all 8,192 method returns and the disk map counted all 4,096 direct requests. All 24 exported buckets matched the map deltas in 31 of the 32 heatmap comparisons. In one filesystem-only direct burst, the Agent chart advanced by 513 while the trace and map counted 512. Its baseline sample was 0.85 s old and lacked one previous observation in the 64 µs bucket. The final chart matched the map in every bucket. One combined guest also recorded 170 background ext4 reads after the warm burst. They were visible in the trace and map after the last chart poll. The filesystem chart covers both ext4 mounts in the guest.
+
+### Comparing the latency buckets
+
+Each range below covers four traced bursts for the indicated heatmap. The difference column gives the minimum number of the 512 observations that would have to move between buckets to make the two distributions agree. The p95 columns give inclusive bucket upper bounds. The kernel trace and the collector take separate timestamps.
+
+| Heatmap | Read path | Lanes | Minimum observations in different buckets | Trace p95 (µs) | Collector p95 (µs) |
+| --- | --- | ---: | ---: | ---: | ---: |
+| ext4 read | Warm | 1 | 31–53 | 4 | 2 |
+| ext4 read | Warm | 16 | 63–185 | 4–16 | 2–8 |
+| ext4 read | Direct | 1 | 1–4 | 256–512 | 256–512 |
+| ext4 read | Direct | 16 | 3–11 | 512–1,024 | 512–1,024 |
+| Disk request | Direct | 1 | 1–4 | 512 | 512 |
+| Disk request | Direct | 16 | 1–10 | 512 | 512 |
+
+Both heatmaps agreed with the independent p95 bucket in every direct burst. For warm ext4 reads, the tracefs entry and return probes placed p95 one power-of-two bucket above the collector in all eight comparisons.
+
+Two additional guests repeated 512 warm reads twice at each concurrency with both jobs running. An independent fentry/fexit probe recorded raw durations by worker thread on the same ext4 method. We attached it before the collector in one guest and after it in the other, bucketed its durations offline, and compared them with the collector map on the worker CPUs. Both counted all 4,096 calls. One observation per single-lane burst and 4–16 per 16-lane burst would have to move to reconcile the distributions. The p95 buckets agreed in seven of eight bursts. In the eighth, the reference counted 493 of 512 reads within 4 µs and the collector counted 483. The p95 rank was 487, giving bounds of 4 and 8 µs. The independent callbacks read the clock at different instants even on the same hook. This limits how precisely the warm distribution can be verified near a boundary.
+
+### Read cost and throughput
+
+Ranges cover two fresh guests per mode. Worker CPU sums the reading threads’ CPU clocks. Plugin CPU is the entire Go process during the read window, divided by successful reads. It includes recurring collection. The application p95 times each synchronous `pread` and uses the upper edge of its latency bin, with at most 1.6% bin width. Throughput is completed 4 KiB reads per second. These process CPU measurements exclude the hypervisor and storage backend.
+
+| Read path | Lanes | Tracing | Thousand reads/s | Read p95 (µs) | Worker CPU (µs/read) | Go plugin CPU (ns/read) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: |
+| Warm | 1 | Off | 483.3–509.1 | 1.85–2.03 | 1.96–2.07 | 0 |
+| Warm | 1 | Filesystem | 359.5–365.0 | 2.81–2.94 | 2.74–2.78 | 8.6–8.8 |
+| Warm | 1 | Disk | 468.8–474.5 | 1.87–1.97 | 2.11–2.13 | 4.3–6.5 |
+| Warm | 1 | Both | 368.4–387.0 | 2.53–2.72 | 2.58–2.71 | 13.4–14.4 |
+| Warm | 16 | Off | 1,506.9–1,606.2 | 2.46–2.75 | 2.49–2.65 | 0 |
+| Warm | 16 | Filesystem | 1,114.0–1,211.5 | 3.55–3.90 | 3.30–3.59 | 2.3–2.9 |
+| Warm | 16 | Disk | 1,346.8–1,622.9 | 2.53–3.04 | 2.46–2.97 | 1.4–2.5 |
+| Warm | 16 | Both | 1,109.9–1,142.4 | 3.71–3.81 | 3.50–3.60 | 4.0–4.9 |
+| Direct | 1 | Off | 4.8–5.4 | 242–315 | 39.51–42.41 | 0 |
+| Direct | 1 | Filesystem | 5.2–5.3 | 256–287 | 41.63–42.63 | 589.4–700.9 |
+| Direct | 1 | Disk | 4.4–4.5 | 319–328 | 48.75–51.66 | 381.3–547.5 |
+| Direct | 1 | Both | 4.7–4.8 | 295–303 | 44.50–45.39 | 820.8–966.2 |
+| Direct | 16 | Off | 51.2–51.5 | 496–508 | 30.16–32.23 | 0 |
+| Direct | 16 | Filesystem | 46.9–47.5 | 541–573 | 34.51–35.18 | 54.2–71.0 |
+| Direct | 16 | Disk | 46.0–47.9 | 541–557 | 34.45–36.16 | 48.9–77.9 |
+| Direct | 16 | Both | 44.7–47.1 | 541–590 | 35.53–38.49 | 121.4–129.8 |
+
+Across all 32 timed windows the workers verified 57,995,360 reads. Device statistics counted all 1,688,081 direct reads and zero warm reads. In the enabled windows the Agent’s 24 bucket deltas matched the corresponding map deltas, covering 25,057,241 ext4 methods and 816,908 disk requests.
+
+The largest repeatable throughput cost was on warm reads with filesystem tracing. At 16 lanes, worker CPU rose from 2.49–2.65 µs per read with tracing off to 3.50–3.60 µs with both jobs enabled. The Go plugin used 0.40–0.61% of one vCPU across the combined timed windows. Single-lane direct p95 varied from 242 to 315 µs even with tracing off. These two repeats on virtual storage leave the cost on physical NVMe and at higher device queue depths open.
+
+## RAID1 writes, MD preflushes and member-disk latency
+
+Plain writes produced zero MD preflushes. With 16 workers, 32 `fdatasync` calls reached the array as 32 preflushes, while each virtual member dispatched 16–22 flush requests. The MD chart counted the arrivals at the array. Each disk heatmap counted the flushes its member dispatched alongside the 512 data writes.
+
+Eight fresh Debian 13 amd64 guests on Linux 6.12.111 used binaries built from master `37ec6ca9f3`. Each guest had a healthy 512 MiB RAID1 with two write-back virtio-blk members and four queues per member. The array used no persistent MD metadata, and resync stayed idle. The workload used the raw array, with the guest root and evidence on separate devices. Workers issued synchronous, aligned 4 KiB `O_DIRECT` writes to preallocated, disjoint regions. One or 16 threads shared four vCPUs. The Agent and plugin shared three, and the observer used the eighth. The Agent ran throughout, and the Go plugin ran in the three tracing-enabled modes. The four modes were tracing off, `mdflush` only, `disk` only and both jobs. The second pass reversed the mode order. Enabled jobs polled every second.
+
+### What the array and the members counted
+
+Each of the 32 correctness bursts wrote 512 blocks. After the final chart sample and the end of tracing, a separate readback verified all 512 blocks. Periodic sync meant one `fdatasync` per 16 successful writes on each thread, giving 32 calls at either concurrency. With the worker's descriptor held open through drain, a private tracefs instance counted preflush bios at `md_submit_bio` and independently at the array's block bio queue. On each member it paired first issue with final completion by kernel request pointer, checked standard block tracepoint counts and bucketed the elapsed nanoseconds. Both members and the array also had matching checksums over the 65 MiB prefix containing all worker regions at the end of each guest. [MD array flush requests](README.md#md-array-flush-requests) · [Block request latency](README.md#block-request-latency)
+
+The table shows counts for one correctness burst. MD preflushes are counted at the array. Each member received 2 MiB of data per burst. Member request counts are per disk, and the ranges span the observed members and runs.
+
+| Write workload | Workers | MD preflushes | Member data requests | Member flushes dispatched | Dispatched requests per member |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Plain | 1 | 0 | 512 | 0 | 512 |
+| Plain | 16 | 0 | 512 | 0 | 512 |
+| Periodic sync | 1 | 32 | 512 | 32 | 544 |
+| Periodic sync | 16 | 32 | 512 | 16–22 | 528–534 |
+
+The 16 exported MD counter deltas matched both MD traces. In the disk-enabled guests, the 32 member heatmap deltas counted all 16,791 traced requests. Every exported bucket matched its native map. The trace recorded zero lost events or missed MD probes, and the disk collector recorded zero dropped completions. All three charts stayed flat in the idle controls. Summing the Agent’s one-second stored rates through drain reproduced each raw chart total to within 0.01 request.
+
+The block layer can batch pending flushes. In each periodic burst, every member received 32 zero-byte parent requests. Their completion did not add observations to the heatmap because the member never dispatched those parent requests. The dispatched flush counts matched each member’s Linux disk statistics. The trace and collector clocked the request at different instants. Across the 32 member heatmaps, 1–9 observations per heatmap would have to move between buckets to reconcile the distributions. The p95 bucket agreed in all 32 comparisons.
+
+### Workload and collector cost
+
+Each row spans two runs with the independent traces detached. Workers submitted writes for four seconds and waited for their final operation to finish. IOPS counts successful application writes per elapsed second, including time spent waiting for scheduled syncs. Write and sync p95 use the nearest rank across all workers’ timings for each system call. Worker CPU sums the writing threads' CPU clocks. Go CPU covers the whole plugin process. The BPF column uses a separate repeat with kernel program runtime accounting enabled. Each CPU column is in microseconds per successful application write, numerically equal to CPU-seconds per million writes. Kernel program time can overlap worker CPU.
+
+| Write workload | Workers | Tracing | Thousand writes/s | Write p95 (µs) | Sync p95 (ms) | Worker CPU (µs/write) | Go CPU (µs/write) | BPF CPU (µs/write) |
+| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Plain | 1 | Off | 3.40–3.45 | 395–396 | — | 69.1–70.7 | 0 | 0 |
+| Plain | 1 | MD | 3.71–3.93 | 340–358 | — | 62.3–63.3 | 0.53–0.65 | 0.33–0.37 |
+| Plain | 1 | Disk | 3.61–3.63 | 367–382 | — | 68.4–69.2 | 0.84–1.07 | 6.35–6.79 |
+| Plain | 1 | Both | 3.72–3.75 | 363–371 | — | 66.6–66.7 | 1.03–1.09 | 6.73–6.95 |
+| Plain | 16 | Off | 23.57–23.62 | 927–946 | — | 32.6–33.4 | 0 | 0 |
+| Plain | 16 | MD | 24.19–24.51 | 926–936 | — | 32.8–34.5 | 0.07–0.08 | 0.29–0.30 |
+| Plain | 16 | Disk | 23.33–24.27 | 922–980 | — | 38.0–38.1 | 0.15–0.16 | 5.01–5.51 |
+| Plain | 16 | Both | 23.13–24.83 | 920–984 | — | 36.0–38.2 | 0.14–0.15 | 4.95–5.31 |
+| Periodic sync | 1 | Off | 0.22–0.94 | 438–487 | 29.5–131.3 | 78.9–99.3 | 0 | 0 |
+| Periodic sync | 1 | MD | 0.36–1.53 | 429–513 | 16.1–81.7 | 76.9–84.4 | 0.89–6.10 | 0.47–0.53 |
+| Periodic sync | 1 | Disk | 0.20–0.24 | 515–527 | 128.0–157.0 | 84.1–88.1 | 11.52–12.28 | 8.17–8.49 |
+| Periodic sync | 1 | Both | 0.56–0.60 | 471–473 | 60.0–64.7 | 82.8–84.8 | 5.98–10.81 | 7.82–10.69 |
+| Periodic sync | 16 | Off | 3.13–7.16 | 905–916 | 52.8–262.7 | 41.1–45.6 | 0 | 0 |
+| Periodic sync | 16 | MD | 5.75–7.98 | 919–935 | 46.1–87.2 | 42.4–44.0 | 0.26–0.57 | 0.40–0.41 |
+| Periodic sync | 16 | Disk | 2.57–5.04 | 916–1,010 | 92.4–220.8 | 46.4–51.5 | 1.05–1.16 | 5.97–6.67 |
+| Periodic sync | 16 | Both | 4.02–8.44 | 964–992 | 40.9–164.1 | 48.6–51.0 | 0.59–1.00 | 5.88–5.90 |
+
+MD alone used 0.29–0.53 µs of BPF runtime per write across these workloads. Disk alone used 5.01–8.49 µs across its issue and completion probes. At 16 workers doing plain writes, both jobs sustained 23.13–24.83 thousand writes/s versus 23.57–23.62 thousand with tracing off. Worker CPU increased from 32.6–33.4 to 36.0–38.2 µs/write. With tracing off, sync p95 varied from 29.5 to 131.3 ms with one worker and from 52.8 to 262.7 ms with 16. Even the baseline varied enough that these two passes cannot isolate the effect of tracing on periodic-sync throughput on this virtual storage backend.
+
 ## VFS read and write accounting under load
 
 At 4,000 completed reads and writes per second, the host, app and cgroup accounted for all 32,000 worker calls, 12,000 errors and 248,000 transferred bytes. Issuing the same operations in a single burst kept the host totals exact. The cgroup reported 29,657 calls, and the app chart had no positive sample for the burst.
