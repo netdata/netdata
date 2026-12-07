@@ -18,6 +18,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dnshistory"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
 )
 
 func TestHistoryFunctionPagesAcrossMachineIDChanges(t *testing.T) {
@@ -129,10 +130,28 @@ func TestHistoryFunctionDeclinesAmbiguousLegacyPaging(t *testing.T) {
 		require.NoError(t, log.Close())
 	}
 
+	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d,"last":2}`, observed, observed))}
+
+	t.Run("owner unavailable before first inventory", func(t *testing.T) {
+		lease := filelock.New(NewHistory().Dir())
+		locked, err := lease.Lock("dns-history")
+		require.NoError(t, err)
+		require.True(t, locked)
+		t.Cleanup(func() { require.NoError(t, lease.Unlock("dns-history")) })
+		store, stop := startHistoryStore(t)
+		defer stop()
+		result := newHistoryHandler(store).HandleRaw(t.Context(), req).RawResponse
+		require.Equal(t, 503, result["status"])
+		require.NotContains(t, result, "pagination")
+	})
 	store, stop := startHistoryStore(t)
 	defer stop()
 	handler := newHistoryHandler(store)
-	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d,"last":2}`, observed, observed))}
+	info := req
+	info.Info = true
+	metadata := handler.HandleRaw(t.Context(), info).RawResponse
+	require.Equal(t, 200, metadata["status"])
+	require.Contains(t, metadata, "accepted_params")
 	raw := handler.HandleRaw(t.Context(), req).RawResponse
 	require.Equal(t, 503, raw["status"], raw["errorMessage"])
 	coverage := raw["dns_coverage"].(dnshistory.Coverage)

@@ -101,12 +101,22 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 	end := min(before, uint64(math.MaxInt64-1)) + 1
 	coverage := h.store.CoverageAt(ctx, int64(after), int64(end), proof)
 	refreshedView := h.store.QueryView()
-	if view.PagingAmbiguous(after) || refreshedView.PagingAmbiguous(after) {
-		return funcapi.RawResponse(map[string]any{
-			"status":       503,
-			"errorMessage": "DNS query history cannot be paged safely. The retained files may have overlapping journal times.",
-			"dns_coverage": dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: reasonAmbiguousPaging, Recording: coverage.Recording},
-		})
+	if echo["info"] != true {
+		if refreshedView == nil && coverage.Retained == nil {
+			// With neither a file view nor an inventory, the recorder has never
+			// established that these readable files have unique page cursors.
+			return funcapi.RawResponse(map[string]any{
+				"status": 503, "errorMessage": "DNS history could not verify the retained journal files. Retry the query.",
+				"dns_coverage": coverage,
+			})
+		}
+		if view.PagingAmbiguous(after) || refreshedView.PagingAmbiguous(after) {
+			return funcapi.RawResponse(map[string]any{
+				"status":       503,
+				"errorMessage": "DNS query history cannot be paged safely. The retained files may have overlapping journal times.",
+				"dns_coverage": dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: reasonAmbiguousPaging, Recording: coverage.Recording},
+			})
+		}
 	}
 	files, _ := raw["_journal_files"].(map[string]any)
 	skipped, _ := files["skipped"].(uint64)

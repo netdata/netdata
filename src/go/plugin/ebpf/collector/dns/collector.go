@@ -17,6 +17,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dnsshm"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
@@ -119,9 +120,14 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if c.QueryHistory != nil && c.QueryHistory.Enabled {
 		startup = c.history.BeginStartup(c.historyPolicy)
 		defer func() {
-			if startup != nil && errors.Is(context.Cause(ctx), context.Canceled) {
-				startup.End()
+			if startup == nil || ctx.Err() == nil {
+				return
 			}
+			// A retryable startup timeout also cancels the runtime context.
+			if failure, ok := errors.AsType[*jobruntime.RunFailure](context.Cause(ctx)); ok && failure.Retryable() {
+				return
+			}
+			startup.End()
 		}()
 	} else if c.history != nil {
 		c.history.EndStartup()

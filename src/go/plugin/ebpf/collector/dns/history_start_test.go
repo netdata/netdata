@@ -4,6 +4,7 @@ package dns
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"syscall"
@@ -129,6 +130,72 @@ func TestRequestedHistoryAcrossCaptureStartupAndRetry(t *testing.T) {
 		AfterUsec: future, BeforeUsec: future + 11,
 		State: dnshistory.StateUnknown, Reason: dnshistory.ReasonNoCheckpoint,
 	}}, result.Intervals)
+}
+
+func TestHistoryStartupStopAndTimeoutCoverage(t *testing.T) {
+	requestedStop := errors.New("retire pending job")
+	for _, test := range []struct {
+		name      string
+		interrupt func(*jobruntime.ManagedRun)
+		after     string
+		reason    string
+	}{
+		{
+			name:      "requested stop",
+			interrupt: func(run *jobruntime.ManagedRun) { run.Stop(requestedStop) },
+			after:     dnshistory.StateDisabled,
+			reason:    dnshistory.ReasonDisabled,
+		},
+		{
+			name:      "retryable timeout",
+			interrupt: (*jobruntime.ManagedRun).Timeout,
+			after:     dnshistory.StateUnknown,
+			reason:    dnshistory.ReasonNoCheckpoint,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			historyTestEnvironment(t)
+			store, stop := startHistoryStore(t)
+			t.Cleanup(stop)
+
+			collector := New(store)
+			collector.QueryHistory = &HistoryConfig{Enabled: true}
+			run := jobruntime.NewManagedRun(t.Context(), nil)
+			entered := make(chan int64, 1)
+			collector.openReader = func() (packetReader, error) {
+				entered <- time.Now().UnixMicro()
+				<-run.Context().Done()
+				return nil, run.Context().Err()
+			}
+			job := startHistoryJob(t, collector, run)
+			attempt := ebpftest.Receive(t, entered)
+			during := time.Now().UnixMicro()
+			pending := store.Coverage(t.Context(), attempt, during)
+			require.Equal(t, dnshistory.StateUnknown, pending.State)
+			require.False(t, pending.Recording)
+
+			test.interrupt(run)
+			ebpftest.Receive(t, run.StartupDone())
+			if test.after == dnshistory.StateDisabled {
+				require.ErrorIs(t, run.StartupErr(), requestedStop)
+				require.Nil(t, run.Failure())
+			} else {
+				require.Error(t, run.StartupErr())
+				require.True(t, run.Failure().Retryable())
+			}
+			job.Stop()
+
+			after := time.Now().UnixMicro()
+			past := store.Coverage(t.Context(), attempt, during)
+			require.Equal(t, dnshistory.StateUnknown, past.State)
+			require.False(t, past.Recording)
+
+			following := store.Coverage(t.Context(), after, time.Now().UnixMicro())
+			require.Equal(t, test.after, following.State)
+			require.Equal(t, test.reason, following.Reason)
+			require.False(t, following.Recording)
+		})
+	}
 }
 
 func startupHistory(t *testing.T, store *dnshistory.Store, after, before int64) (dnshistory.Coverage, any) {
