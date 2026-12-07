@@ -20,7 +20,8 @@ import (
 // parameters and columns the code declares. Top Queries and Running Queries return the columns that the server
 // version and statistics view offer, and the page documents all of them, so the page is compared with the full column
 // definitions instead of one server's response. Query Plan columns are documented by their keys, which the table shows
-// as headers; Top Queries and Running Queries columns by their name fields.
+// as headers; Top Queries and Running Queries columns by their name fields; Plan History columns by the names the
+// dashboard shows for the journal fields.
 func TestMetadataDocumentsFunctions(t *testing.T) {
 	data, err := os.ReadFile("../metadata.yaml")
 	require.NoError(t, err)
@@ -75,11 +76,16 @@ func TestMetadataDocumentsFunctions(t *testing.T) {
 		[]collecttest.ImplementedFunction{historyFunction}, false))
 
 	if assert.Len(t, documentedHistory, 1) {
-		var documentedFields []string
+		var documented, shown []string
 		for _, column := range documentedHistory[0].Columns {
-			documentedFields = append(documentedFields, column.Name)
+			documented = append(documented, column.Name)
 		}
-		assert.ElementsMatch(t, planEventFields(t), documentedFields, "Plan History journal fields")
+		for _, field := range planEventFields(t) {
+			name, ok := planHistoryFieldNames[field]
+			assert.True(t, ok, "journal field %s has no display name", field)
+			shown = append(shown, name)
+		}
+		assert.ElementsMatch(t, shown, documented, "Plan History columns")
 	}
 }
 

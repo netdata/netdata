@@ -177,6 +177,48 @@ func TestPlanHistory_DeclaresPlanComparison(t *testing.T) {
 	assert.Equal(t, map[string]any{"PGPLAN_PLAN": "PGPLAN_PREVIOUS_PLAN"}, compare)
 }
 
+func TestPlanHistory_NamesFields(t *testing.T) {
+	h := newTestPlanHistory(t)
+	h.now = func() time.Time { return time.Now().Add(-10 * time.Minute) }
+	ctx := context.Background()
+	require.NoError(t, h.Write(ctx, "local", pgfunc.PlanEvent{
+		QueryID:     7,
+		Event:       pgfunc.PlanEventObserved,
+		Source:      pgfunc.PlanSourceGeneric,
+		Fingerprint: "fedcba9876543210",
+		Message:     "Estimated generic plan observed",
+	}))
+	require.NoError(t, h.Finalize(ctx))
+
+	resp := pgfunc.NewPlanHistoryHandler(h.root).HandleRaw(ctx, funcapi.RawMethodRequest{
+		Method:  pgfunc.PlanHistoryMethodID,
+		Payload: []byte(`{"last": 10, "direction": "backward"}`),
+		Timeout: 5 * time.Second,
+	})
+	require.NotNil(t, resp.RawResponse, resp.Message)
+	assert.Equal(t, false, resp.RawResponse["show_ids"], "the dashboard shows the names")
+
+	columns, ok := resp.RawResponse["columns"].(map[string]any)
+	require.True(t, ok)
+	names := make(map[string]string)
+	for key, col := range columns {
+		if strings.HasPrefix(key, "PGPLAN_") || key == "MESSAGE" {
+			name, _ := col.(map[string]any)["name"].(string)
+			assert.NotContains(t, []string{"", key}, name, "column %s shows a name", key)
+			names[key] = name
+		}
+	}
+
+	facets, ok := resp.RawResponse["facets"].([]any)
+	require.True(t, ok)
+	require.NotEmpty(t, facets)
+	for _, facet := range facets {
+		entry := facet.(map[string]any)
+		id, _ := entry["id"].(string)
+		assert.Equal(t, names[id], entry["name"], "facet %s keeps its field ID and shows its column's name", id)
+	}
+}
+
 func TestPlanHistory_RecoversWhileErrorLoggingIsBlocked(t *testing.T) {
 	h := newTestPlanHistory(t)
 	log := &blockedHistoryLog{entered: make(chan struct{}), release: make(chan struct{})}

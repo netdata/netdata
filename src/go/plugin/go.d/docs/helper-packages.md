@@ -539,7 +539,8 @@ it through a logs Function, such as received SNMP traps.
   preserve existing filename and eviction behavior.
 - Reading: `NewLogsHandler` answers one raw logs method over the namespace directory, with one source per owner.
   `LogsConfig.CompareColumns` declares column pairs that hold an earlier and a later version of one value, so the
-  dashboard can offer a comparison (`compare_with`).
+  dashboard can offer a comparison (`compare_with`). `LogsConfig.FieldNames` gives fields display names for their
+  columns, facets and histograms; responses then set `show_ids` to false, and requests keep using the field keys.
 - Host identity: open each stream with the host from `HostIdentity.Fresh` and stamp that stream's entries with the
   same host's monotonic clock. Use `HostIdentity.CachedFallback` only when no stream host exists, such as when the
   journal is disabled or a `SharedWriter` owns the stream.

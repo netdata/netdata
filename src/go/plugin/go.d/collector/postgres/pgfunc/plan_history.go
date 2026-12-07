@@ -51,6 +51,28 @@ const (
 	fieldMeanTime            = "PGPLAN_MEAN_TIME_MS"
 )
 
+// planHistoryFieldNames are the names the dashboard shows for the journal fields of an event.
+var planHistoryFieldNames = map[string]string{
+	"MESSAGE":                "Message",
+	fieldJob:                 "Job",
+	fieldDatabase:            "Database",
+	fieldUser:                "User",
+	fieldQueryID:             "Query ID",
+	fieldEvent:               "Event",
+	fieldSource:              "Plan Source",
+	fieldFingerprint:         "Plan Fingerprint",
+	fieldPreviousFingerprint: "Previous Plan Fingerprint",
+	fieldEnginePlanID:        "Server Plan ID",
+	fieldPlanTruncated:       "Plan Truncated",
+	fieldPlan:                "Plan",
+	fieldStatement:           "Statement",
+	fieldPreviousPlan:        "Previous Plan",
+	fieldCalls:               "Calls",
+	fieldCallsPercent:        "Share of Calls (%)",
+	fieldTotalTime:           "Total Time (ms)",
+	fieldMeanTime:            "Mean Time (ms)",
+}
+
 // Journal priorities: notice for a changed plan, info otherwise.
 const (
 	priorityNotice = "5"
@@ -115,6 +137,7 @@ func NewPlanHistoryHandler(root string) *eventjournal.LogsHandler {
 		VisibleColumns:   []string{fieldEvent},
 		// A changed event carries both plans; the dashboard offers to compare them in the expanded row.
 		CompareColumns: map[string]string{fieldPlan: fieldPreviousPlan},
+		FieldNames:     planHistoryFieldNames,
 		Subject:        "PostgreSQL plan history",
 	})
 }

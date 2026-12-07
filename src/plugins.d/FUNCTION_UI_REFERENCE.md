@@ -407,6 +407,7 @@ value. Both apply to Log Explorer data responses too: the go.d event-journal log
   "status": 200,
   "type": "table",
   "has_history": true,  // REQUIRED: Enables log explorer UI
+  "show_ids": false,    // false: columns show their "name"; true (default): their "id" or key
   "help": "System log explorer",
   "update_every": 1,
   

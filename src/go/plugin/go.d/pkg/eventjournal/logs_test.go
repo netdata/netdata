@@ -149,6 +149,99 @@ func TestLogsHandlerCompareColumns(t *testing.T) {
 	assert.Equal(t, map[string]any{"MESSAGE": "EVENT_KIND"}, compare, "only pairs whose columns are both present")
 }
 
+func TestLogsHandlerFieldNames(t *testing.T) {
+	dir := t.TempDir()
+	writeTestStream(t, dir, "local", "local entry", "security")
+	ctx := context.Background()
+	query := `{"last": 10, "direction": "backward", "histogram": "EVENT_KIND"}`
+	delta := `{"last": 10, "direction": "backward", "histogram": "EVENT_KIND", "data_only": true, "delta": true}`
+
+	unnamed := NewLogsHandler(testLogsConfig(dir)).HandleRaw(ctx, rawRequest("logs", false, query))
+	require.NotNil(t, unnamed.RawResponse)
+	assert.Equal(t, true, unnamed.RawResponse["show_ids"], "without names the dashboard shows field keys")
+	assert.Equal(t, "EVENT_KIND", fieldNames(t, unnamed.RawResponse)["columns"]["EVENT_KIND"])
+
+	cfg := testLogsConfig(dir)
+	cfg.FieldNames = map[string]string{"EVENT_KIND": "Event Kind", "MESSAGE": "Message", "ABSENT": "Absent"}
+	handler := NewLogsHandler(cfg)
+
+	tests := map[string]struct {
+		payload string
+		want    map[string]map[string]string
+	}{
+		"full": {
+			payload: query,
+			want: map[string]map[string]string{
+				"columns":              {"EVENT_KIND": "Event Kind", "MESSAGE": "Message", "timestamp": "Timestamp"},
+				"facets":               {"EVENT_KIND": "Event Kind"},
+				"histogram":            {"EVENT_KIND": "Event Kind"},
+				"available_histograms": {"EVENT_KIND": "Event Kind"},
+			},
+		},
+		"delta": {
+			payload: delta,
+			want: map[string]map[string]string{
+				"columns":              {"EVENT_KIND": "Event Kind", "MESSAGE": "Message", "timestamp": "Timestamp"},
+				"facets_delta":         {"EVENT_KIND": "Event Kind"},
+				"histogram_delta":      {"EVENT_KIND": "Event Kind"},
+				"available_histograms": {"EVENT_KIND": "Event Kind"},
+			},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			resp := handler.HandleRaw(ctx, rawRequest("logs", false, tc.payload))
+			require.NotNil(t, resp.RawResponse)
+			assert.Equal(t, false, resp.RawResponse["show_ids"])
+			got := fieldNames(t, resp.RawResponse)
+			for section, names := range tc.want {
+				for key, name := range names {
+					assert.Equal(t, name, got[section][key], "%s %s", section, key)
+				}
+			}
+			for _, column := range []string{"EVENT_KIND", "MESSAGE"} {
+				assert.Contains(t, got["columns"], column, "columns stay keyed by field")
+			}
+		})
+	}
+}
+
+// fieldNames returns the display names of a response's fields by section: the columns by their keys, the facets and
+// histograms by their IDs.
+func fieldNames(t *testing.T, resp map[string]any) map[string]map[string]string {
+	t.Helper()
+	out := make(map[string]map[string]string)
+	add := func(section, key string, raw any) {
+		entry, ok := raw.(map[string]any)
+		require.True(t, ok, "%s %s type = %T", section, key, raw)
+		if key == "" {
+			key, _ = entry["id"].(string)
+		}
+		name, _ := entry["name"].(string)
+		if out[section] == nil {
+			out[section] = make(map[string]string)
+		}
+		out[section][key] = name
+	}
+	if columns, ok := resp["columns"].(map[string]any); ok {
+		for key, column := range columns {
+			add("columns", key, column)
+		}
+	}
+	for _, section := range []string{"facets", "facets_delta", "available_histograms"} {
+		entries, _ := resp[section].([]any)
+		for _, entry := range entries {
+			add(section, "", entry)
+		}
+	}
+	for _, section := range []string{"histogram", "histogram_delta"} {
+		if resp[section] != nil {
+			add(section, "", resp[section])
+		}
+	}
+	return out
+}
+
 func TestLogsHandlerErrors(t *testing.T) {
 	existing := t.TempDir()
 	file := filepath.Join(t.TempDir(), "file")

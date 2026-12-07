@@ -1522,80 +1522,80 @@ modules:
           parameters: []
           returns:
             description: |
-              One row per event, newest first. Filter by job, database, user, query ID, event, source and fingerprint; the histogram counts events by kind.
+              One row per event, newest first. Filter by job, database, user, query ID, event, source and fingerprint; the histogram counts events by kind. Each column's description names its journal field.
             columns:
-              - name: MESSAGE
+              - name: Message
                 type: string
                 unit: ""
-                description: "The event in one line: its kind, the start of the statement, the database and user, and the tables and indexes the plan reads with its estimated cost or share of calls; a `changed` event names the previous plan first. For example `Estimated generic plan changed: SELECT o.id FROM orders o WHERE o.customer_id = $1 (shop · app): Index Scan using orders_customer_id_idx on app.orders (estimated cost 234.00) → Parallel Seq Scan on app.orders (estimated cost 5827.00)`."
-              - name: PGPLAN_EVENT
+                description: "Field `MESSAGE`: the event in one line, with its kind, the start of the statement, the database and user, and the tables and indexes the plan reads with its estimated cost or share of calls; a `changed` event names the previous plan first. For example `Estimated generic plan changed: SELECT o.id FROM orders o WHERE o.customer_id = $1 (shop · app): Index Scan using orders_customer_id_idx on app.orders (estimated cost 234.00) → Parallel Seq Scan on app.orders (estimated cost 5827.00)`."
+              - name: Event
                 type: string
                 unit: ""
-                description: "`changed` when the statement's plan differs from its plan in the last capture from the same source that found one: the estimated generic plan, or the recorded plan with the most calls. Other events, including daily confirmations, are `observed`."
-              - name: PGPLAN_JOB
+                description: "Field `PGPLAN_EVENT`: `changed` when the statement's plan differs from its plan in the last capture from the same source that found one: the estimated generic plan, or the recorded plan with the most calls. Other events, including daily confirmations, are `observed`."
+              - name: Job
                 type: string
                 unit: ""
-                description: "The postgres job that captured the plan."
-              - name: PGPLAN_DATABASE
+                description: "Field `PGPLAN_JOB`: the postgres job that captured the plan."
+              - name: Database
                 type: string
                 unit: ""
-                description: "The statement's database."
-              - name: PGPLAN_USER
+                description: "Field `PGPLAN_DATABASE`: the statement's database."
+              - name: User
                 type: string
                 unit: ""
-                description: "The role the statistics record for the statement."
-              - name: PGPLAN_QUERYID
+                description: "Field `PGPLAN_USER`: the role the statistics record for the statement."
+              - name: Query ID
                 type: integer
                 unit: ""
-                description: "The statement's query ID, as in `pg_stat_statements` and the statement charts."
-              - name: PGPLAN_SOURCE
+                description: "Field `PGPLAN_QUERYID`: the statement's query ID, as in `pg_stat_statements` and the statement charts."
+              - name: Plan Source
                 type: string
                 unit: ""
-                description: "`generic` for the estimated generic plan, `pg_stat_monitor` or `aurora` for a plan the server recorded."
-              - name: PGPLAN_FINGERPRINT
+                description: "Field `PGPLAN_SOURCE`: `generic` for the estimated generic plan, `pg_stat_monitor` or `aurora` for a plan the server recorded."
+              - name: Plan Fingerprint
                 type: string
                 unit: ""
-                description: "The plan's fingerprint, 16 hexadecimal digits."
-              - name: PGPLAN_PREVIOUS_FINGERPRINT
+                description: "Field `PGPLAN_FINGERPRINT`: the plan's fingerprint, 16 hexadecimal digits."
+              - name: Previous Plan Fingerprint
                 type: string
                 unit: ""
-                description: "For a `changed` event, the fingerprint of the plan in use before."
-              - name: PGPLAN_ENGINE_PLAN_ID
+                description: "Field `PGPLAN_PREVIOUS_FINGERPRINT`: for a `changed` event, the fingerprint of the plan in use before."
+              - name: Server Plan ID
                 type: string
                 unit: ""
-                description: "For a recorded plan, the server's plan ID of the plan in `PGPLAN_PLAN`, one of the plans with this fingerprint."
-              - name: PGPLAN_CALLS
+                description: "Field `PGPLAN_ENGINE_PLAN_ID`: for a recorded plan, the server's plan ID of the plan in the Plan column, one of the plans with this fingerprint."
+              - name: Calls
                 type: integer
                 unit: "calls"
-                description: "For a recorded plan, the executions the server still counts for the plans with this fingerprint."
-              - name: PGPLAN_CALLS_PERCENT
+                description: "Field `PGPLAN_CALLS`: for a recorded plan, the executions the server still counts for the plans with this fingerprint."
+              - name: Share of Calls (%)
                 type: float
                 unit: "%"
-                description: "For a recorded plan, its share of the statement's calls among the plans in use: in `pg_stat_monitor`'s retained buckets, or on Aurora PostgreSQL since the previous capture."
-              - name: PGPLAN_TOTAL_TIME_MS
+                description: "Field `PGPLAN_CALLS_PERCENT`: for a recorded plan, its share of the statement's calls among the plans in use: in `pg_stat_monitor`'s retained buckets, or on Aurora PostgreSQL since the previous capture."
+              - name: Total Time (ms)
                 type: float
                 unit: "milliseconds"
-                description: "For a recorded plan, the execution time the server still counts for the plans with this fingerprint."
-              - name: PGPLAN_MEAN_TIME_MS
+                description: "Field `PGPLAN_TOTAL_TIME_MS`: for a recorded plan, the execution time the server still counts for the plans with this fingerprint."
+              - name: Mean Time (ms)
                 type: float
                 unit: "milliseconds"
-                description: "For a recorded plan that has calls, `PGPLAN_TOTAL_TIME_MS` divided by `PGPLAN_CALLS`."
-              - name: PGPLAN_PLAN_TRUNCATED
+                description: "Field `PGPLAN_MEAN_TIME_MS`: for a recorded plan that has calls, Total Time divided by Calls."
+              - name: Plan Truncated
                 type: string
                 unit: ""
-                description: "`true` when the plan text misses its end: `pg_stat_monitor` keeps at most 1023 bytes of a plan, and an event keeps at most 64 KiB."
-              - name: PGPLAN_PLAN
+                description: "Field `PGPLAN_PLAN_TRUNCATED`: `true` when the plan text misses its end, because `pg_stat_monitor` keeps at most 1023 bytes of a plan, and an event keeps at most 64 KiB."
+              - name: Plan
                 type: string
                 unit: ""
-                description: "The plan as text: a generic plan with each node's estimates, conditions and details, as psql prints it without the output lists; a recorded plan as the server recorded it."
-              - name: PGPLAN_STATEMENT
+                description: "Field `PGPLAN_PLAN`: the plan as text, a generic plan with each node's estimates, conditions and details, as psql prints it without the output lists; a recorded plan as the server recorded it."
+              - name: Statement
                 type: string
                 unit: ""
-                description: "The statement text, up to 16 KiB."
-              - name: PGPLAN_PREVIOUS_PLAN
+                description: "Field `PGPLAN_STATEMENT`: the statement text, up to 16 KiB."
+              - name: Previous Plan
                 type: string
                 unit: ""
-                description: "For a `changed` event, the text of the plan in use before, cut like `PGPLAN_PLAN`."
+                description: "Field `PGPLAN_PREVIOUS_PLAN`: for a `changed` event, the text of the plan in use before, cut like the Plan column."
           performance: |
             Every five minutes: one read of the statistics view, one more query for each statement with recorded plans, and up to `max_statements` estimated plans, each on its own connection to the statement's database. Capture never uses the metrics connection and skips the round when no connection is free.
           security: |
