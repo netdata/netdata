@@ -28,7 +28,11 @@ type Config struct {
 
 func Register(reg collectorapi.Registry) {
 	reg.Register("dns", collectorapi.Creator{
-		Defaults:        collectorapi.Defaults{UpdateEvery: defaultUpdateEvery, Disabled: true},
+		Defaults: collectorapi.Defaults{
+			UpdateEvery:        defaultUpdateEvery,
+			AutoDetectionRetry: 5,
+			Disabled:           true,
+		},
 		InstancePolicy:  collectorapi.InstancePolicySingle,
 		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },

@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"syscall"
 	"testing"
 	"testing/synctest"
 
@@ -38,6 +39,29 @@ func TestConfiguration(t *testing.T) {
 		c.UpdateEvery = seconds
 		require.ErrorContains(t, c.Init(t.Context()), "between 1 and 20")
 	}
+}
+
+func TestStockDNSWriterContentionIsRetryable(t *testing.T) {
+	reg := collectorapi.Registry{}
+	Register(reg)
+	creator, ok := reg.Lookup("dns")
+	require.True(t, ok)
+	c := creator.CreateV2().(*Collector)
+	c.openReader = func() (packetReader, error) { return &testReader{}, nil }
+	c.openWriter = func(int) (publisher, error) { return nil, syscall.EWOULDBLOCK }
+	job := jobruntime.NewJobV2(jobruntime.JobV2Config{
+		PluginName: "ebpf-dev", Name: "dns", ModuleName: "dns", FullName: "dns",
+		Module: c, Out: io.Discard, IsStock: true,
+		UpdateEvery: creator.UpdateEvery, AutoDetectEvery: creator.AutoDetectionRetry,
+	})
+	t.Cleanup(job.Cleanup)
+	require.NoError(t, job.AutoDetectionManaged(t.Context()))
+	run := jobruntime.NewManagedRun(t.Context(), nil)
+	job.StartManaged(run)
+
+	require.ErrorIs(t, run.StartupErr(), syscall.EWOULDBLOCK)
+	require.True(t, run.Failure().Retryable())
+	require.Equal(t, 5, job.AutoDetectionEvery())
 }
 
 func TestManagedDNSPublication(t *testing.T) {
