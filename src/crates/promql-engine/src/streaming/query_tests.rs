@@ -4438,8 +4438,8 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     );
     assert!(matches!(
         &report.result,
-        Err(ExecutionError::Evaluation(EvaluationError::Unsupported(
-            "streaming output has overlapping label keys"
+        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+            "vector cannot contain metrics with the same labelset"
         )))
     ));
     assert_eq!((sink.commits, sink.aborts), (0, 1));
@@ -4502,7 +4502,7 @@ fn raw_count_and_group_empty_and_disappearing_membership() {
 }
 
 #[test]
-fn raw_count_and_group_reject_normalized_duplicate_groups() {
+fn raw_count_and_group_report_only_coincident_duplicate_groups() {
     let control = Control::default();
     let engine = Engine::default();
     for operator in ["count", "group"] {
@@ -4530,14 +4530,147 @@ fn raw_count_and_group_reject_normalized_duplicate_groups() {
         );
         assert!(matches!(
             &report.result,
-            Err(ExecutionError::Evaluation(EvaluationError::Unsupported(
-                "streaming groups have overlapping output labels"
+            Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                "vector cannot contain metrics with the same labelset"
             )))
         ));
         assert_eq!((sink.commits, sink.aborts), (0, 1));
         provider.assert_closed();
         report.assert_retained_callback_error_memory();
     }
+
+    let query = engine
+        .compile(
+            b"count by(job,instance)(counter_total)",
+            EngineOptions {
+                lookback_ms: 1000,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(1, 1, 2);
+    provider.series[0]
+        .labels
+        .retain(|(name, _)| name != b"instance");
+    provider.series[0].source.sample = |_| Sample {
+        time_ms: 1000,
+        start_time_ms: 0,
+        value: SampleValue::Float(1.0),
+    };
+    provider.series[1]
+        .labels
+        .iter_mut()
+        .find(|(name, _)| name == b"instance")
+        .expect("instance label")
+        .1
+        .clear();
+    provider.series[1].source.sample = |_| Sample {
+        time_ms: 4000,
+        start_time_ms: 0,
+        value: SampleValue::Float(1.0),
+    };
+    let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000), true);
+    let times: Vec<_> = answer
+        .series
+        .iter()
+        .flat_map(|series| series.points.iter().map(|point| point.time_ms))
+        .collect();
+    assert_eq!(times, [1000, 4000]);
+    assert_eq!(observations.statistics.samples.total_queryable_samples, 2);
+    observations.assert_memory_released();
+    provider.assert_closed();
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for aggregate in ["sum", "max"] {
+        for fixed in [false, true] {
+            let modifier = if fixed { " @ 1" } else { "" };
+            let expression = format!(
+                "absent({aggregate}(nonexistent{{job=\"testjob\",instance=\"testinstance\"}}{modifier}))"
+            );
+            let query = engine
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let provider = FixtureProvider::new(1, 1, 0);
+            let request = if fixed {
+                range(2000, 4000, 1000)
+            } else {
+                range(1000, 3000, 1000)
+            };
+            let (answer, observations) = collect(&query, &provider, request, true);
+            assert_eq!(answer.series.len(), 1, "{expression}");
+            assert!(answer.series[0].labels.0.is_empty(), "{expression}");
+            let expected = if fixed {
+                [2000, 3000, 4000]
+            } else {
+                [1000, 2000, 3000]
+            };
+            assert_eq!(
+                floats(&answer.series[0]),
+                expected.map(|time| (time, 1f64.to_bits())),
+                "{expression}"
+            );
+            assert_eq!(observations.statistics.samples.total_queryable_samples, 0);
+            assert_eq!(observations.statistics.samples.samples_read, 0);
+            observations.assert_memory_released();
+            provider.assert_closed();
+        }
+    }
+
+    for fixed in [false, true] {
+        let modifier = if fixed { " @ 1" } else { "" };
+        let expression = format!("absent(sum(counter_total{modifier}))");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(3, 17, 2);
+        let request = if fixed {
+            range(2000, 4000, 1000)
+        } else {
+            range(1000, 3000, 1000)
+        };
+        let (answer, observations) = collect(&query, &provider, request, true);
+        assert!(answer.series.is_empty(), "{expression}");
+        assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
+
+    let query = engine
+        .compile(
+            b"absent(sum by(instance)(counter_total))",
+            EngineOptions {
+                lookback_ms: 1000,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(1, 1, 2);
+    provider.series[0].source.sample = |_| Sample {
+        time_ms: 1000,
+        start_time_ms: 0,
+        value: SampleValue::Float(1.0),
+    };
+    provider.series[1].source.sample = |_| Sample {
+        time_ms: 4000,
+        start_time_ms: 0,
+        value: SampleValue::Float(1.0),
+    };
+    let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000), true);
+    assert_eq!(answer.series.len(), 1);
+    assert_eq!(
+        floats(&answer.series[0]),
+        [(2000, 1f64.to_bits()), (3000, 1f64.to_bits())]
+    );
+    assert_eq!(observations.statistics.samples.total_queryable_samples, 2);
+    observations.assert_memory_released();
+    provider.assert_closed();
     engine.accounting.snapshot().assert_memory_released();
 }
 

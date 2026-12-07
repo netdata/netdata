@@ -50,6 +50,19 @@ impl TickSample {
         }
     }
 
+    pub(super) fn synthetic_float(ordinal: usize, value: f64, time_ms: i64) -> Self {
+        Self {
+            ordinal,
+            value: TickValue::Computed(ValueParts {
+                value: OwnedValue::Float(value),
+                float_samples: None,
+            }),
+            source_time_ms: time_ms,
+            source_start_time_ms: 0,
+            drop_name: false,
+        }
+    }
+
     pub(super) fn computed(sample: crate::evaluator::EvaluatedSample<'_>) -> Self {
         Self {
             ordinal: sample.ordinal,
@@ -101,6 +114,7 @@ enum Operation {
     Selector(Plan),
     Aggregate,
     Map(Map),
+    Absence,
 }
 
 pub(in crate::execution) struct Graph {
@@ -119,6 +133,7 @@ where
     Selector(group::SelectorState<'r, 'q, Q>),
     Aggregate(group::AggregateState<'d, 'r>),
     Map(MapState),
+    Absence(AbsenceState),
 }
 
 impl<Q> RuntimeState<'_, '_, '_, Q>
@@ -136,6 +151,7 @@ where
             Self::Selector(state) => state.output.take().expect("produced selector vector"),
             Self::Aggregate(state) => state.output.take().expect("produced aggregate vector"),
             Self::Map(_) => unreachable!("maps transform their input vector"),
+            Self::Absence(state) => state.output.take().expect("produced absence vector"),
         }
     }
 
@@ -144,13 +160,109 @@ where
             Self::Selector(state) => state.output = Some(output),
             Self::Aggregate(state) => state.output = Some(output),
             Self::Map(_) => unreachable!("maps transform their input vector"),
+            Self::Absence(state) => state.output = Some(output),
         }
+    }
+}
+
+pub(super) struct CollisionState {
+    by_ordinal: AccountedVec<usize>,
+    seen: AccountedVec<(usize, usize)>,
+    classes: usize,
+}
+
+impl CollisionState {
+    pub(super) fn new<'a>(
+        count: usize,
+        mut labels: impl FnMut(usize) -> &'a OwnedLabels,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        let workspace = AllocationContext::new(account, MemoryKind::Workspace);
+        let mut hashes = AccountedVec::with_capacity_in(count, Some(&workspace));
+        for ordinal in 0..count {
+            hashes.push(crate::label_hash::full(labels(ordinal), control, account)?);
+        }
+        let mut by_ordinal = AccountedVec::with_capacity_in(count, Some(&workspace));
+        for _ in 0..count {
+            by_ordinal.push(usize::MAX);
+        }
+        let mut positions = crate::position_index::PositionIndex::new(account);
+        let mut classes: usize = 0;
+        for ordinal in 0..count {
+            let hash = hashes[ordinal];
+            if let Some(prior) = positions.find(
+                hash,
+                |prior| Ok(labels(ordinal).same(labels(prior))),
+                control,
+                account,
+            )? {
+                let class = if by_ordinal[prior] == usize::MAX {
+                    let class = classes;
+                    classes = classes.checked_add(1).expect("collision class overflow");
+                    by_ordinal[prior] = class;
+                    class
+                } else {
+                    by_ordinal[prior]
+                };
+                by_ordinal[ordinal] = class;
+            } else {
+                positions.insert_new(
+                    hash,
+                    ordinal,
+                    |position| Ok(hashes[position]),
+                    control,
+                    account,
+                )?;
+            }
+        }
+        Ok(Self {
+            by_ordinal,
+            seen: AccountedVec::new(account, MemoryKind::Workspace),
+            classes,
+        })
+    }
+
+    pub(super) fn check<'a>(
+        &mut self,
+        vector: &TickVector,
+        labels: impl Fn(usize) -> &'a OwnedLabels,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        if self.classes == 0 {
+            return Ok(());
+        }
+        self.seen.clear();
+        for sample in &vector.samples {
+            let class = self.by_ordinal[sample.ordinal];
+            if class == usize::MAX {
+                continue;
+            }
+            for &(prior_class, prior) in &self.seen {
+                control.check()?;
+                account.work(1);
+                if class == prior_class && labels(sample.ordinal).same(labels(prior)) {
+                    // Match the evaluator's completed-comparison cancellation boundary.
+                    control.check()?;
+                    return Err(EvaluationError::Invalid(
+                        "vector cannot contain metrics with the same labelset",
+                    )
+                    .into());
+                }
+            }
+            self.seen.push((class, sample.ordinal));
+        }
+        Ok(())
     }
 }
 
 enum MapLabels {
     Forward,
-    Owned(AccountedVec<OwnedLabels>),
+    Owned {
+        labels: AccountedVec<OwnedLabels>,
+        collisions: CollisionState,
+    },
 }
 
 struct MapState {
@@ -174,6 +286,8 @@ impl MapState {
         input: &mut TickVector,
         time: i64,
         effects: &mut MapEffects<'_>,
+        control: &Control,
+        account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         // Admission excludes dynamic operands, so fixed maps compute once and then repeat.
         if self.fixed && self.fixed_complete {
@@ -209,8 +323,45 @@ impl MapState {
         }
         input.samples.truncate(retained);
         input.set_computed_time(time);
+        if let Some(MapLabels::Owned { labels, collisions }) = &mut self.labels {
+            collisions.check(input, |ordinal| &labels[ordinal], control, account)?;
+        }
         self.fixed_complete = self.fixed;
         Ok(())
+    }
+}
+
+struct AbsenceState {
+    labels: OwnedLabels,
+    output: Option<TickVector>,
+    _sample: crate::statistics::OwnedSamples,
+}
+
+impl AbsenceState {
+    fn new(
+        argument: NodeId,
+        compiled: &CompiledQuery,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        let labels = crate::absence::labels(&compiled.expression, argument, account, control)?;
+        Ok(Self {
+            labels,
+            output: Some(TickVector::with_capacity(0, 1, account)),
+            _sample: crate::statistics::OwnedSamples::new(account, 1),
+        })
+    }
+
+    fn evaluate(&mut self, input: &TickVector, time: i64) -> &mut TickVector {
+        let output = self.output.as_mut().expect("absence vector");
+        output.samples.clear();
+        if input.samples.is_empty() {
+            output
+                .samples
+                .push(TickSample::synthetic_float(0, 1.0, time));
+        }
+        output.set_computed_time(time);
+        output
     }
 }
 
@@ -220,9 +371,14 @@ impl Graph {
         maps: AccountedVec<(NodeId, Map)>,
         map_grid: Grid,
         delayed: bool,
+        root_ast: NodeId,
         account: &QueryAccounting,
     ) -> Self {
         let fixed = plan.fixed.is_some();
+        let absence = match plan.root {
+            SeriesRoot::Absent(argument) => Some(argument),
+            _ => None,
+        };
         let aggregate = plan.aggregate.expect("raw aggregate");
         let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
         nodes.push(Node {
@@ -245,6 +401,15 @@ impl Graph {
                 input: Some(parent),
                 operation: Operation::Map(map),
                 projection,
+            });
+            parent += 1;
+        }
+        if absence.is_some() {
+            nodes.push(Node {
+                ast: root_ast,
+                input: Some(parent),
+                operation: Operation::Absence,
+                projection: LabelProjection::All,
             });
             parent += 1;
         }
@@ -296,8 +461,14 @@ impl Graph {
                     input,
                     time,
                     effects[index].as_mut().expect("prepared map effects"),
+                    run.control,
+                    run.account,
                 )?;
                 Ok((owner, input))
+            }
+            (Operation::Absence, RuntimeState::Absence(state)) => {
+                let (_, input) = input.expect("absence input");
+                Ok((index, state.evaluate(input, time)))
             }
             _ => unreachable!("graph operation and runtime node differ"),
         }
@@ -310,12 +481,13 @@ impl Graph {
         match &states[index] {
             RuntimeState::Selector(state) => state.len(),
             RuntimeState::Aggregate(state) => state.len(),
+            RuntimeState::Absence(_) => 1,
             RuntimeState::Map(state) => {
                 match state.labels.as_ref().expect("initialized map labels") {
                     MapLabels::Forward => {
                         Self::cardinality(nodes, states, nodes[index].input.expect("map input"))
                     }
-                    MapLabels::Owned(labels) => labels.len(),
+                    MapLabels::Owned { labels, .. } => labels.len(),
                 }
             }
         }
@@ -354,11 +526,15 @@ impl Graph {
                         control,
                         account,
                     ),
-                    MapLabels::Owned(labels) => labels[ordinal]
+                    MapLabels::Owned { labels, .. } => labels[ordinal]
                         .views_checked(account, control)
                         .map_err(Into::into),
                 }
             }
+            (Operation::Absence, RuntimeState::Absence(state)) => state
+                .labels
+                .views_checked(account, control)
+                .map_err(Into::into),
             _ => unreachable!("graph operation and runtime node differ"),
         }
     }
@@ -411,22 +587,11 @@ impl Graph {
                     account,
                     control,
                 )?;
-                for existing in &*labels {
-                    control.check()?;
-                    let a = existing.0.iter().filter(|label| !label.value.is_empty());
-                    let b = output.0.iter().filter(|label| !label.value.is_empty());
-                    if a.map(|label| (&*label.name, &*label.value))
-                        .eq(b.map(|label| (&*label.name, &*label.value)))
-                    {
-                        return Err(EvaluationError::Unsupported(
-                            "streaming output has overlapping label keys",
-                        )
-                        .into());
-                    }
-                }
                 labels.push(output);
             }
-            state.labels = Some(MapLabels::Owned(labels));
+            let collisions =
+                CollisionState::new(labels.len(), |ordinal| &labels[ordinal], control, account)?;
+            state.labels = Some(MapLabels::Owned { labels, collisions });
         }
         Ok(())
     }
@@ -455,12 +620,6 @@ impl Graph {
                 failure.error
             })?;
         let result = (|| {
-            if plan.keys_collide(false, catalog, control, account)? {
-                return Err(EvaluationError::Unsupported(
-                    "streaming output has overlapping label keys",
-                )
-                .into());
-            }
             let progress = PrimaryProgress::new(account, 0, !self.fixed);
             let mut run = FoldRun {
                 plan,
@@ -481,7 +640,7 @@ impl Graph {
                 work: WindowWork::default(),
             };
             catalog.with_roster(plan.selector, |roster| -> Result<(), ExecutionError> {
-                if roster.is_empty() {
+                if roster.is_empty() && plan.root.absence().is_none() {
                     return Ok(());
                 }
                 let (mut descriptors, members, membership) = plan
@@ -516,9 +675,15 @@ impl Graph {
                                 &descriptors,
                                 &membership,
                                 &mut run,
-                            ))
+                            )?)
                         }
                         Operation::Map(_) => RuntimeState::Map(MapState::new(self.fixed)),
+                        Operation::Absence => RuntimeState::Absence(AbsenceState::new(
+                            plan.root.absence().expect("absence argument"),
+                            compiled,
+                            control,
+                            account,
+                        )?),
                     };
                     states.push(state);
                 }

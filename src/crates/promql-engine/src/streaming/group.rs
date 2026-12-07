@@ -582,6 +582,7 @@ pub(super) struct AggregateState<'d, 'r> {
     operator: TokenKind,
     root: NodeId,
     fixed: bool,
+    collisions: super::graph::CollisionState,
     pub(super) output: Option<super::graph::TickVector>,
 }
 
@@ -592,7 +593,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         descriptors: &'d [GroupDescriptor],
         membership: &'d [Membership<'r>],
         run: &mut FoldRun<'_>,
-    ) -> Self {
+    ) -> Result<Self, ExecutionError> {
         let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
         let mut groups = AccountedVec::with_capacity_in(descriptors.len(), Some(&workspace));
         for (i, descriptor) in descriptors.iter().enumerate() {
@@ -602,15 +603,22 @@ impl<'d, 'r> AggregateState<'d, 'r> {
             Expr::Aggregate { operator, .. } => *operator,
             _ => unreachable!("graph aggregate"),
         };
-        Self {
+        let collisions = super::graph::CollisionState::new(
+            descriptors.len(),
+            |ordinal| &descriptors[ordinal].labels,
+            run.control,
+            run.account,
+        )?;
+        Ok(Self {
             descriptors,
             membership,
             groups,
             operator,
             root,
             fixed,
+            collisions,
             output: None,
-        }
+        })
     }
 
     pub(super) fn len(&self) -> usize {
@@ -656,6 +664,12 @@ impl<'d, 'r> AggregateState<'d, 'r> {
                     }
                     Ok(())
                 },
+            )?;
+            self.collisions.check(
+                &output,
+                |ordinal| &self.descriptors[ordinal].labels,
+                run.control,
+                run.account,
             )?;
             self.output = Some(output);
         }
@@ -991,24 +1005,40 @@ impl Plan {
                     projected.push(*label);
                 }
             }
-            let index = crate::evaluator_roster::group_position(
-                &descriptors,
-                hash,
-                |g| g.hash,
-                control,
-                account,
-            )?;
+            let same_labels = |group: &GroupDescriptor| {
+                group.labels.0.len() == projected.len()
+                    && group
+                        .labels
+                        .0
+                        .iter()
+                        .zip(projected.iter())
+                        .all(|(a, b)| &*a.name == b.name && &*a.value == b.value)
+            };
+            let index = if matches!(self.operator, Operator::Raw) {
+                // A hash collision is not a grouping collision; find the exact raw key.
+                let mut found = None;
+                for (i, group) in descriptors.iter().enumerate() {
+                    control.check()?;
+                    account.work(1);
+                    if group.hash == hash && same_labels(group) {
+                        found = Some(i);
+                        break;
+                    }
+                }
+                control.check()?;
+                found
+            } else {
+                crate::evaluator_roster::group_position(
+                    &descriptors,
+                    hash,
+                    |g| g.hash,
+                    control,
+                    account,
+                )?
+            };
             let group = match index {
                 Some(i) => {
-                    let group = &descriptors[i];
-                    if group.labels.0.len() != projected.len()
-                        || !group
-                            .labels
-                            .0
-                            .iter()
-                            .zip(projected.iter())
-                            .all(|(a, b)| &*a.name == b.name && &*a.value == b.value)
-                    {
+                    if !matches!(self.operator, Operator::Raw) && !same_labels(&descriptors[i]) {
                         return Err(EvaluationError::Unsupported(
                             "streaming group has colliding raw label keys",
                         )
@@ -1017,8 +1047,8 @@ impl Plan {
                     i
                 }
                 None => {
-                    // Direct aggregation publishes normalized labels. An outer function checks its own projection.
-                    if self.outer.is_none() {
+                    // Legacy windows retain their merger rejection until their graph migration.
+                    if self.outer.is_none() && !matches!(self.operator, Operator::Raw) {
                         for existing in descriptors.iter() {
                             control.check()?;
                             let a = existing.labels.0.iter().filter(|l| !l.value.is_empty());

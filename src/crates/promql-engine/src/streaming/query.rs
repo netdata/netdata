@@ -539,7 +539,7 @@ impl Plan {
             _ => None,
         };
         if (outer.is_some() && aggregate.is_none())
-            || (series_root.absence().is_some() && aggregate.is_some())
+            || (matches!(series_root, SeriesRoot::AbsentOverTime(_)) && aggregate.is_some())
         {
             return Err(unsupported().into());
         }
@@ -560,6 +560,7 @@ impl Plan {
             }
             let fixed_lookup = if fixed {
                 if !outer_maps
+                    && !matches!(series_root, SeriesRoot::Absent(_))
                     && !matches!(
                         operator,
                         TokenKind::COUNT
@@ -645,6 +646,7 @@ impl Plan {
                 graph_maps,
                 map_grid,
                 query.options.delayed_name_removal,
+                query.expression.root,
                 account,
             )));
         }
