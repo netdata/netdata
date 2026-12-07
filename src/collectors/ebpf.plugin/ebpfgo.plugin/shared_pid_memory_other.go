@@ -11,9 +11,9 @@ func NewSharedPidMemoryPublisher(_, _ string, total uint32, _ uint32) (*SharedPi
 	return nil, libbpfloader.ErrDisabled
 }
 
-func (p *SharedPidMemoryPublisher) Publish(entries []ebpfPidStat, _ uint32) error {
+func (p *SharedPidMemoryPublisher) Publish(entries []ebpfPidStat, _ uint32) (int, error) {
 	_ = entries
-	return libbpfloader.ErrDisabled
+	return 0, libbpfloader.ErrDisabled
 }
 
 func (p *SharedPidMemoryPublisher) Close() {

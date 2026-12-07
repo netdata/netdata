@@ -135,7 +135,7 @@ struct ebpf_socket_publish_apps {
     uint64_t call_close;
     uint64_t call_tcp_v4_connection;
     uint64_t call_tcp_v6_connection;
-    uint32_t socket_update_every_s; /* socket collection interval for these deltas */
+    uint32_t socket_update_every_s; /* rate divisor and validity interval for these deltas */
 };
 
 struct ebpf_publish_vfs {

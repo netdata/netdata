@@ -141,9 +141,7 @@ func main() {
 	// contribute rows to the shared store.  Ownership order is cachestat, then
 	// dcstat, then fd, then socket, so a module's cgroup/apps charts keep working
 	// whichever subset of modules the operator enabled.
-	var cachestatWillPublish bool
-	var dcstatWillPublish bool
-	var fdWillPublish bool
+	var publisherUpdateEvery int
 
 	// ---- cachestat ----
 	if cachestatCfg.Enabled {
@@ -159,7 +157,7 @@ func main() {
 			var cachestatStore *ebpfSharedMemoryStore
 			if handle.AppsEnabled || handle.CgroupsEnabled {
 				cachestatStore = store
-				cachestatWillPublish = true
+				publisherUpdateEvery = ue
 			}
 			anyStarted = true
 			wg.Go(func() {
@@ -181,15 +179,18 @@ func main() {
 			// Only propagate store to dcstat when it has apps/cgroups consumers;
 			// that is what triggers per-PID collection and SHM publishing.
 			var dcstatStore *ebpfSharedMemoryStore
+			shouldPublish := false
 			if handle.AppsEnabled || handle.CgroupsEnabled {
 				dcstatStore = store
-				dcstatWillPublish = !cachestatWillPublish
+				if publisherUpdateEvery == 0 {
+					publisherUpdateEvery = ue
+					shouldPublish = true
+				}
 			} else {
 				// dcstat is opt-in, so reaching here means an operator enabled it
 				// and will otherwise wonder why only the global charts appeared.
 				warnIntegrationDisabled("dcstat")
 			}
-			shouldPublish := dcstatWillPublish
 			anyStarted = true
 			wg.Go(func() {
 				runDCStatGlobalCollector(api, handle, stop, dcstatStore, ue, shouldPublish)
@@ -213,15 +214,18 @@ func main() {
 			// Only propagate store to fd when it has apps/cgroups consumers;
 			// that is what triggers per-PID collection and SHM publishing.
 			var fdStore *ebpfSharedMemoryStore
+			shouldPublish := false
 			if handle.AppsEnabled || handle.CgroupsEnabled {
 				fdStore = store
-				fdWillPublish = !cachestatWillPublish && !dcstatWillPublish
+				if publisherUpdateEvery == 0 {
+					publisherUpdateEvery = ue
+					shouldPublish = true
+				}
 			} else {
 				// fd is opt-in, so reaching here means an operator enabled it and
 				// will otherwise wonder why only the global charts appeared.
 				warnIntegrationDisabled("fd")
 			}
-			shouldPublish := fdWillPublish
 			anyStarted = true
 			wg.Go(func() {
 				runFDGlobalCollector(api, handle, stop, fdStore, ue, shouldPublish)
@@ -261,7 +265,10 @@ func main() {
 			// Socket owns the SHM publisher only when no earlier module is
 			// publishing; this lets socket cgroup charts work independently of the
 			// other modules.
-			socketShouldPublish := store != nil && !cachestatWillPublish && !dcstatWillPublish && !fdWillPublish
+			socketShouldPublish := store != nil && publisherUpdateEvery == 0
+			if store != nil {
+				store.configureSocketPublication(uint32(ue), uint32(publisherUpdateEvery))
+			}
 
 			wg.Go(func() {
 				runSocketGlobalCollector(api, handle, stop, ue, store, fnStore, socketShouldPublish)

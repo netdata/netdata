@@ -41,8 +41,8 @@ func TestSharedPidMemoryPublisher_PrevCountInvariant(t *testing.T) {
 	defer pub.Close()
 
 	// 0 → 0: prev_count(0) > count(0) is false; no memset, no OOB write.
-	if err := pub.Publish(nil, 0); err != nil {
-		t.Fatalf("Publish(0 entries): %v", err)
+	if count, err := pub.Publish(nil, 0); err != nil || count != 0 {
+		t.Fatalf("Publish(0 entries) = (%d, %v), want (0, nil)", count, err)
 	}
 
 	// 0 → 4: advance prev_count; only memcpy, no memset.
@@ -50,17 +50,26 @@ func TestSharedPidMemoryPublisher_PrevCountInvariant(t *testing.T) {
 	for i := range entries {
 		entries[i].pid = uint32(i + 1)
 	}
-	if err := pub.Publish(entries, 1); err != nil {
-		t.Fatalf("Publish(4 entries): %v", err)
+	if count, err := pub.Publish(entries, 1); err != nil || count != 4 {
+		t.Fatalf("Publish(4 entries) = (%d, %v), want (4, nil)", count, err)
 	}
 
 	// 4 → 2: conditional memset zeros slots [2, 3]; must not overrun entries[].
-	if err := pub.Publish(entries[:2], 1); err != nil {
-		t.Fatalf("Publish(shrink to 2 entries): %v", err)
+	if count, err := pub.Publish(entries[:2], 1); err != nil || count != 2 {
+		t.Fatalf("Publish(shrink to 2 entries) = (%d, %v), want (2, nil)", count, err)
 	}
 
 	// 2 → 0: conditional memset zeros slots [0, 1].
-	if err := pub.Publish(nil, 0); err != nil {
-		t.Fatalf("Publish(shrink to 0 entries): %v", err)
+	if count, err := pub.Publish(nil, 0); err != nil || count != 0 {
+		t.Fatalf("Publish(shrink to 0 entries) = (%d, %v), want (0, nil)", count, err)
+	}
+
+	// Larger than capacity: only the prefix is acknowledged.
+	oversized := make([]ebpfPidStat, total+1)
+	for i := range oversized {
+		oversized[i].pid = uint32(i + 1)
+	}
+	if count, err := pub.Publish(oversized, 1); err != nil || count != total {
+		t.Fatalf("Publish(over capacity) = (%d, %v), want (%d, nil)", count, err, total)
 	}
 }

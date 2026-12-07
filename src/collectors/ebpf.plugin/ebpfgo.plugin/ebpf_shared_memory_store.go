@@ -142,7 +142,8 @@ type ebpfSharedMemoryStore struct {
 	fdStale  []uint32
 
 	// ---- socket ----
-	socketData         map[uint32]ebpfSocketPublishApps // per-interval deltas written to SHM this cycle
+	socketPublishEvery uint32                           // nonzero when the SHM owner is slower than socket
+	socketData         map[uint32]ebpfSocketPublishApps // deltas for live PIDs, accumulated until copied by a slower owner
 	prevSocketData     map[uint32]ebpfSocketPublishApps // raw cumulative counters from the previous cycle
 	nextPrevSocketData map[uint32]ebpfSocketPublishApps // scratch buffer for the next prevSocketData
 
@@ -204,23 +205,42 @@ func (s *ebpfSharedMemoryStore) Snapshot() []ebpfPidStat {
 //
 // selfFlag is the caller's own EBPFGO_SHM_FLAG_* bit.
 //
-// The lock is held for the duration of the C memcpy because of scratch-buffer
-// reuse, NOT because anything writes s.entries in place: rebuildEntriesLocked
-// builds a fresh slice and swaps it in, which hands the array the C side is
-// reading back to s.nextEntries.  The very next rebuild overwrites that array, so
-// releasing the lock around the memcpy would expose a data race.  Do not drop the
-// lock on the grounds that the swap makes it unnecessary.
+// The store lock protects the entry slice through the copy and ensures a
+// successful publication acknowledges only the deltas included in that copy.
 func (s *ebpfSharedMemoryStore) Publish(publisher *SharedPidMemoryPublisher, selfFlag uint32) error {
+	if publisher == nil {
+		return s.publish(nil, selfFlag)
+	}
+	return s.publish(publisher.Publish, selfFlag)
+}
+
+func (s *ebpfSharedMemoryStore) publish(write func([]ebpfPidStat, uint32) (int, error), selfFlag uint32) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	flags := s.activeModules
 	s.activeModules &^= selfFlag
 
-	if publisher == nil {
+	if write == nil {
 		return nil
 	}
-	return publisher.Publish(s.entries, flags)
+	count, err := write(s.entries, flags)
+	if err != nil {
+		return err
+	}
+	if s.socketPublishEvery != 0 && flags&ebpfgoSHMFlagSocket != 0 {
+		// Preserve the row and its divisor for the next write, but don't
+		// replay the deltas just sent. Rows beyond SHM capacity were not sent.
+		zero := ebpfSocketPublishApps{UpdateEverySec: s.socketPublishEvery}
+		for i := range count {
+			row := &s.entries[i]
+			if row.socket.UpdateEverySec != 0 {
+				row.socket = zero
+				s.socketData[row.pid] = zero
+			}
+		}
+	}
+	return nil
 }
 
 // MarkDCStatInactive clears the DCSTAT flag from activeModules, so a consumer
@@ -255,8 +275,13 @@ func (s *ebpfSharedMemoryStore) MarkFDInactive() {
 // socket_ok = true with zero data arrays.
 func (s *ebpfSharedMemoryStore) MarkSocketInactive() {
 	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	wasActive := s.activeModules&ebpfgoSHMFlagSocket != 0
 	s.activeModules &^= ebpfgoSHMFlagSocket
-	s.mu.Unlock()
+	if wasActive && s.socketPublishEvery != 0 {
+		s.rebuildEntriesLocked()
+	}
 }
 
 // ebpfSortedPIDLists is the number of modules that contribute an ASCENDING
@@ -302,8 +327,12 @@ func (it *mergedPIDIterator) next() (uint32, bool) {
 // rebuildEntriesLocked recomputes s.entries from every module's current-cycle
 // contribution.  Must be called with s.mu held for writing.
 func (s *ebpfSharedMemoryStore) rebuildEntriesLocked() {
+	socketData := s.socketData
+	if s.socketPublishEvery != 0 && s.activeModules&ebpfgoSHMFlagSocket == 0 {
+		socketData = nil
+	}
 	nextEntries := s.nextEntries[:0]
-	upper := len(s.cachestatPIDs) + len(s.dcstatPIDs) + len(s.fdPIDs) + len(s.socketData)
+	upper := len(s.cachestatPIDs) + len(s.dcstatPIDs) + len(s.fdPIDs) + len(socketData)
 	if cap(nextEntries) < upper {
 		nextEntries = make([]ebpfPidStat, 0, upper)
 	}
@@ -317,16 +346,16 @@ func (s *ebpfSharedMemoryStore) rebuildEntriesLocked() {
 		if !ok {
 			break
 		}
-		nextEntries = append(nextEntries, s.buildRowLocked(pid))
+		nextEntries = append(nextEntries, s.buildRowLocked(pid, socketData[pid]))
 	}
 
 	// Append PIDs seen only by socket, so services with network activity but no
 	// page-cache, directory-cache or file-descriptor activity are still visible
 	// to consumers.
 	prevLen := len(nextEntries)
-	for pid := range s.socketData {
+	for pid, socket := range socketData {
 		if !sortedEntriesContainPID(nextEntries[:prevLen], pid) {
-			nextEntries = append(nextEntries, s.buildRowLocked(pid))
+			nextEntries = append(nextEntries, s.buildRowLocked(pid, socket))
 		}
 	}
 	if len(nextEntries) > prevLen {
@@ -351,7 +380,7 @@ func (s *ebpfSharedMemoryStore) rebuildEntriesLocked() {
 // ppid is always 0 today — no module's snapshot populates it — so isEmpty()
 // effectively tests comm alone.  It still checks both fields so this stays
 // correct if a module starts reporting a parent.
-func (s *ebpfSharedMemoryStore) buildRowLocked(pid uint32) ebpfPidStat {
+func (s *ebpfSharedMemoryStore) buildRowLocked(pid uint32, socket ebpfSocketPublishApps) ebpfPidStat {
 	row := ebpfPidStat{pid: pid}
 
 	// Pick the identity to publish: the first module that actually learned
@@ -373,7 +402,7 @@ func (s *ebpfSharedMemoryStore) buildRowLocked(pid uint32) ebpfPidStat {
 	row.cachestat = s.cachestatData[pid]
 	row.dc = s.dcstatData[pid]
 	row.fd = s.fdData[pid]
-	row.socket = s.socketData[pid]
+	row.socket = socket
 
 	return row
 }
