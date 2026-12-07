@@ -34,6 +34,11 @@ impl Plan {
             cache: RefCell::new(None),
         }
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn input_labels(&self, ordinal: usize) -> Option<&crate::result::OwnedLabels> {
+        self.inputs.get(ordinal).map(|row| &row.labels)
+    }
+
     pub(crate) fn prepare_rows(
         &mut self,
         rows: AccountedVec<Descriptor>,
@@ -165,6 +170,7 @@ pub(crate) struct Step<'a> {
     stage: Stage,
     groups: AccountedVec<Group>,
     snapshot: Option<Strong<Snapshot>>,
+    retain_snapshot: bool,
     parameter: f64,
     input: usize,
     group: usize,
@@ -212,6 +218,7 @@ impl<'a> Step<'a> {
             stage,
             groups: AccountedVec::new(account, MemoryKind::Workspace),
             snapshot,
+            retain_snapshot: true,
             parameter,
             input: 0,
             group: 0,
@@ -228,6 +235,25 @@ impl<'a> Step<'a> {
             ignored: false,
         }
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn new_current(
+        plan: &'a Plan,
+        descriptors: &'a [GroupDescriptor],
+        options: EvaluationOptions,
+        step_index: i64,
+        parameter: f64,
+        account: &QueryAccounting,
+    ) -> Self {
+        let mut step = Self::new(plan, descriptors, options, step_index, account);
+        // Current-tick evaluation never reuses the frozen replay scheduler or its snapshots.
+        step.snapshot = None;
+        step.retain_snapshot = false;
+        step.stage = Stage::Scan;
+        step.parameter = parameter;
+        step.parameter_samples = Some(crate::statistics::OwnedSamples::new(account, 1));
+        step
+    }
+
     fn request(&mut self, input: usize) -> Action<'a> {
         self.waiting = true;
         self.expected = Some(input);
@@ -290,7 +316,9 @@ impl<'a> Step<'a> {
             },
             Some(&AllocationContext::new(account, MemoryKind::Workspace)),
         );
-        *self.plan.cache.borrow_mut() = Some(snapshot.clone());
+        if self.retain_snapshot {
+            *self.plan.cache.borrow_mut() = Some(snapshot.clone());
+        }
         self.snapshot = Some(snapshot);
         self.group = 0;
         self.stage = Stage::Emit;

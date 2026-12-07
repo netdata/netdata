@@ -125,7 +125,29 @@ impl Parameters {
         }
         Ok(())
     }
-    fn validate(
+    pub(crate) fn add_selection_annotations(
+        &self,
+        operator: TokenKind,
+        productive: bool,
+        annotations: &mut AnnotationBuilder,
+        span: Span,
+        source: &[u8],
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), Interrupted> {
+        if operator != TokenKind::LIMIT_RATIO || !productive {
+            return Ok(());
+        }
+        if self.maximum > 1.0 {
+            annotations.add_invalid_ratio(self.maximum, 1.0, span, source, control, account)?;
+        }
+        if self.minimum < -1.0 {
+            annotations.add_invalid_ratio(self.minimum, -1.0, span, source, control, account)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn validate(
         &self,
         operator: TokenKind,
         control: &Control,
@@ -214,11 +236,45 @@ impl Plan {
             cache: RefCell::new(None),
         }
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn input_count(&self) -> usize {
+        self.inputs.len()
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn input_labels(&self, ordinal: usize) -> Option<&crate::result::OwnedLabels> {
+        self.inputs.get(ordinal).map(|row| &row.labels)
+    }
+
     pub(crate) fn prepare_rows(
         &mut self,
         rows: AccountedVec<Descriptor>,
         expression: &ParsedExpression,
         node: NodeId,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        self.prepare_rows_with_validation(rows, expression, node, true, control, account)
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn prepare_current_rows(
+        &mut self,
+        rows: AccountedVec<Descriptor>,
+        expression: &ParsedExpression,
+        node: NodeId,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        self.prepare_rows_with_validation(rows, expression, node, false, control, account)
+    }
+
+    fn prepare_rows_with_validation(
+        &mut self,
+        rows: AccountedVec<Descriptor>,
+        expression: &ParsedExpression,
+        node: NodeId,
+        validate: bool,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
@@ -253,8 +309,13 @@ impl Plan {
                 canonical: None,
             });
         }
-        // The complete parameter and body precede this global validation in the source.
-        self.productive = self.parameters.validate(self.operator, control, account)?;
+        // Frozen supplies the complete parameter summary here. Current-tick callers validate
+        // after the body has completed, preserving the source's late-body error priority.
+        self.productive = if validate {
+            self.parameters.validate(self.operator, control, account)?
+        } else {
+            true
+        };
         self.inputs = rows;
         self.bindings = bindings;
         self.groups = hashes.len();
@@ -268,30 +329,15 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
-        if self.operator != TokenKind::LIMIT_RATIO || !self.productive {
-            return Ok(());
-        }
-        if self.parameters.maximum > 1.0 {
-            annotations.add_invalid_ratio(
-                self.parameters.maximum,
-                1.0,
-                span,
-                source,
-                control,
-                account,
-            )?;
-        }
-        if self.parameters.minimum < -1.0 {
-            annotations.add_invalid_ratio(
-                self.parameters.minimum,
-                -1.0,
-                span,
-                source,
-                control,
-                account,
-            )?;
-        }
-        Ok(())
+        self.parameters.add_selection_annotations(
+            self.operator,
+            self.productive,
+            annotations,
+            span,
+            source,
+            control,
+            account,
+        )
     }
     pub(crate) fn project(
         &mut self,
@@ -483,6 +529,7 @@ pub(crate) struct Step<'a> {
     canonical_rows: Option<&'a [Descriptor]>,
     heaps: AccountedVec<Heap>,
     snapshot: Option<Strong<Snapshot>>,
+    retain_snapshot: bool,
     k: usize,
     parameter: f64,
     input: usize,
@@ -542,6 +589,7 @@ impl<'a> Step<'a> {
             vector,
             canonical_rows,
             snapshot,
+            retain_snapshot: true,
             k,
             parameter,
             heaps: AccountedVec::new(account, MemoryKind::Workspace),
@@ -566,6 +614,25 @@ impl<'a> Step<'a> {
             emitted: None,
         }
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn new_current(
+        plan: &'a Plan,
+        options: EvaluationOptions,
+        step_index: i64,
+        parameter: f64,
+        account: &QueryAccounting,
+    ) -> Self {
+        let mut step = Self::new(plan, options, step_index, false, false, None, account);
+        // The caller supplies this tick's already validated parameter and owns all current values.
+        step.snapshot = None;
+        step.retain_snapshot = false;
+        step.stage = Stage::Scan;
+        step.parameter = parameter;
+        step.k = Self::capacity(plan, parameter);
+        step.parameter_samples = Some(crate::statistics::OwnedSamples::new(account, 1));
+        step
+    }
+
     fn capacity(plan: &Plan, parameter: f64) -> usize {
         if plan.operator == TokenKind::LIMIT_RATIO {
             if parameter == 0.0 {
@@ -666,7 +733,9 @@ impl<'a> Step<'a> {
             },
             Some(&AllocationContext::new(account, MemoryKind::Workspace)),
         );
-        *self.plan.cache.borrow_mut() = Some(snapshot.clone());
+        if self.retain_snapshot {
+            *self.plan.cache.borrow_mut() = Some(snapshot.clone());
+        }
         self.snapshot = Some(snapshot);
         self.stage = Stage::Emit;
         Ok(())

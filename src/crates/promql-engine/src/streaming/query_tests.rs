@@ -4470,6 +4470,301 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
 }
 
 #[test]
+fn general_aggregate_nested_fixed_and_dynamic_rules() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for fixed in [false, true] {
+        let modifier = if fixed { " @ 1" } else { "" };
+        let cases: [(String, f64); 4] = [
+            (
+                format!("sum by(job)(avg by(instance)(counter_total{modifier}))"),
+                3.0,
+            ),
+            (
+                format!("max by(job)(min by(instance)(counter_total{modifier}))"),
+                1.0,
+            ),
+            (format!("sum(counter_total{modifier})"), 3.0),
+            (format!("avg(counter_total{modifier})"), 1.5),
+        ];
+        for (expression, expected) in cases {
+            let query = engine
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let provider = FixtureProvider::new(3, 17, 2);
+            let request = if fixed {
+                range(2000, 4000, 1000)
+            } else {
+                QueryRequest::Instant { time_ms: 1000 }
+            };
+            let (answer, observations) = collect(&query, &provider, request, true);
+            let expected: Vec<_> = if fixed {
+                [2000, 3000, 4000]
+                    .map(|time| (time, expected.to_bits()))
+                    .to_vec()
+            } else {
+                vec![(1000, expected.to_bits())]
+            };
+            assert_eq!(floats(&answer.series[0]), expected, "{expression}");
+            observations.assert_memory_released();
+            provider.assert_closed();
+        }
+    }
+
+    for (expression, first, second) in [
+        ("topk by(instance)(time(),counter_total)", 2.0, 2.0),
+        ("bottomk by(instance)(time(),counter_total)", 1.0, 1.0),
+        ("quantile by(job)(time()/2000,counter_total)", 1.5, 2.0),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(3, 17, 2);
+        let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000), true);
+        let mut values: Vec<_> = answer
+            .series
+            .iter()
+            .flat_map(|series| series.points.iter())
+            .map(|point| {
+                let OwnedValue::Float(value) = point.value else {
+                    panic!("float rule result")
+                };
+                (point.time_ms, value)
+            })
+            .collect();
+        values.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        if !expression.starts_with("quantile") {
+            assert_eq!(values.len(), 3, "{expression}");
+            assert_eq!(values[0], (1000, first), "{expression}");
+            assert_eq!(values[1..], [(2000, 1.0), (2000, 2.0)], "{expression}");
+        } else {
+            assert_eq!(values, vec![(1000, first), (2000, second)], "{expression}");
+        }
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn general_aggregate_selection_quantile_and_generated_labels() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for (expression, expected) in [
+        ("topk by(instance)(1,counter_total)", 2.0),
+        ("bottomk by(instance)(1,counter_total)", 1.0),
+        ("quantile by(job)(0.5,counter_total)", 1.5),
+        ("limitk(2,counter_total)", 2.0),
+        ("limit_ratio(1,counter_total)", 2.0),
+    ] {
+        let query = engine
+            .compile(
+                expression.as_bytes(),
+                EngineOptions {
+                    parser: crate::frontend::ast::ParserOptions {
+                        experimental_functions: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let provider = FixtureProvider::new(1, 1, 2);
+        let (answer, observations) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 1000 },
+            true,
+        );
+        let maximum: f64 = answer
+            .series
+            .iter()
+            .filter_map(|series| series.points.first())
+            .map(|point| {
+                let OwnedValue::Float(value) = point.value else {
+                    panic!("float selection result")
+                };
+                value
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        assert_eq!(maximum, expected, "{expression}");
+        assert_eq!(
+            answer.series.len(),
+            if expression.starts_with("limit") {
+                2
+            } else {
+                1
+            },
+            "{expression}"
+        );
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
+
+    let query = engine
+        .compile(
+            b"count_values(\"value\",counter_total)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(1, 1, 2);
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    let mut values: Vec<_> = answer
+        .series
+        .iter()
+        .map(|series| {
+            let value = series
+                .labels
+                .0
+                .iter()
+                .find(|label| &*label.name == b"value")
+                .expect("generated value label")
+                .value
+                .to_vec();
+            (value, floats(series))
+        })
+        .collect();
+    values.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(values.len(), 2);
+    assert_eq!(values[0].0, b"1");
+    assert_eq!(values[1].0, b"2");
+    for (_, points) in values {
+        assert_eq!(points, [(1000, 1f64.to_bits())]);
+    }
+    observations.assert_memory_released();
+    provider.assert_closed();
+
+    let query = engine
+        .compile(
+            b"quantile by(job)(0.5,counter_total)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(1, 1, 1);
+    provider.series[0]
+        .labels
+        .iter_mut()
+        .find(|(name, _)| name == b"job")
+        .expect("job label")
+        .1
+        .clear();
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    assert!(answer.series[0].labels.0.is_empty());
+    observations.assert_memory_released();
+    provider.assert_closed();
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn general_aggregate_selection_reads_body_before_parameter_errors() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for parameter in ["0", "NaN", "Inf", "9223372036854774784"] {
+        let expression = format!("topk({parameter},counter_total)");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(1, 1, 2);
+        provider.series[1].source.fail_open = true;
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            QueryRequest::Instant { time_ms: 1000 },
+            &control,
+            &mut sink,
+        );
+        assert!(matches!(
+            &report.result,
+            Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                StorageError::Provider(_)
+            )))
+        ));
+        assert_eq!((sink.commits, sink.aborts), (0, 1), "{expression}");
+        provider.assert_closed();
+        report.assert_retained_callback_error_memory();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn general_aggregate_window_inputs_include_typed_pending_values() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for expression in [
+        "sum by(job)(avg_over_time(counter_total[4s]))",
+        "min without(instance)(rate(counter_total[4s]))",
+        "quantile by(job)(0.5,rate(counter_total[4s]))",
+        "topk by(job)(1,avg_over_time(counter_total[4s]))",
+        "count_values(\"value\",avg_over_time(counter_total[4s]))",
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(24, 2, 3);
+        let request = range(4000, 8000, 1000);
+        let (expected, reference) = collect(&query, &provider, request, false);
+        let (answer, observations) = collect(&query, &provider, request, true);
+        let normalize = |answer: &CollectedResult| {
+            let mut rows: Vec<_> = answer
+                .series
+                .iter()
+                .map(|series| (format!("{:?}", series.labels), floats(series)))
+                .collect();
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            rows
+        };
+        assert_eq!(normalize(&answer), normalize(&expected), "{expression}");
+        assert_eq!(
+            observations.statistics.samples.total_queryable_samples,
+            reference.statistics.samples.total_queryable_samples,
+            "{expression}"
+        );
+        observations.assert_memory_released();
+        reference.assert_memory_released();
+        provider.assert_closed();
+    }
+
+    let query = engine
+        .compile(
+            b"sum by(job)(last_over_time(counter_total[2s]))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(3, 17, 2);
+    for series in &mut provider.series {
+        series.source.sample = native_counter;
+    }
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 2000 },
+        true,
+    );
+    let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
+        panic!("native grouped last_over_time")
+    };
+    assert_eq!(value.as_ref().count.to_bits(), 4f64.to_bits());
+    assert_eq!(value.as_ref().sum.to_bits(), 8f64.to_bits());
+    observations.assert_memory_released();
+    provider.assert_closed();
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn raw_outer_arithmetic_composes_selector_aggregate_and_map_nodes() {
     let control = Control::default();
     let engine = Engine::default();

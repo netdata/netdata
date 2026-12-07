@@ -32,6 +32,8 @@ mod matrix;
 use maps::{Map, MapEffects, map_labels, projection_collisions};
 #[path = "numeric.rs"]
 mod numeric;
+#[path = "rules.rs"]
+mod rules;
 use numeric::NumericWindow;
 #[path = "selection.rs"]
 mod selection;
@@ -229,6 +231,7 @@ pub(super) struct FixedRaw {
     copies: i64,
 }
 
+#[derive(Clone)]
 pub(super) struct Plan {
     selector: NodeId,
     argument: NodeId,
@@ -527,25 +530,12 @@ impl Plan {
                 node = arena.unparenthesized(child, control, account)?;
             }
         }
-        let mut group_without = false;
         let aggregate = match &arena[node].expression {
             Expr::Aggregate {
-                operator:
-                    TokenKind::SUM
-                    | TokenKind::AVG
-                    | TokenKind::COUNT
-                    | TokenKind::GROUP
-                    | TokenKind::MIN
-                    | TokenKind::MAX
-                    | TokenKind::STDDEV
-                    | TokenKind::STDVAR,
                 expression: Some(child),
-                parameter: None,
-                without,
                 ..
-            } => {
+            } if graph_aggregate(&arena[node].expression) => {
                 let root = node;
-                group_without = *without;
                 node = arena.unparenthesized(*child, control, account)?;
                 Some(root)
             }
@@ -556,35 +546,20 @@ impl Plan {
         {
             return Err(unsupported().into());
         }
-        if outer.is_none()
-            && let Expr::Selector(selector) = &arena[node].expression
-            && (aggregate.is_some() || !graph_maps.is_empty())
-        {
+        let graph_leaf = if outer.is_none() && (aggregate.is_some() || !graph_maps.is_empty()) {
+            raw_leaf_node(query, node, control, account)?
+        } else {
+            None
+        };
+        if let Some(node) = graph_leaf {
+            let Expr::Selector(selector) = &arena[node].expression else {
+                unreachable!("raw graph leaf")
+            };
             let root = aggregate.unwrap_or(node);
             let lookback_ms = prepared.lookback_ms(query.options.lookback_ms);
             let offset_ns = prepared.offset(node, selector.modifiers.original_offset);
             let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
-            let operator = aggregate.map(|root| match &arena[root].expression {
-                Expr::Aggregate { operator, .. } => *operator,
-                _ => unreachable!("raw aggregate"),
-            });
-            let outer_maps = !graph_maps.is_empty();
             let fixed_lookup = if fixed {
-                if let Some(operator) = operator
-                    && !outer_maps
-                    && !matches!(series_root, SeriesRoot::Absent(_))
-                    && !matches!(
-                        operator,
-                        TokenKind::COUNT
-                            | TokenKind::GROUP
-                            | TokenKind::MIN
-                            | TokenKind::MAX
-                            | TokenKind::STDDEV
-                            | TokenKind::STDVAR
-                    )
-                {
-                    return Err(unsupported().into());
-                }
                 let source = Grid::from(prepared.scope_header(node, prepared.evaluator_header()));
                 if source.start_ms != source.end_ms
                     || !crate::evaluator::supports_selector_clock(
@@ -664,20 +639,6 @@ impl Plan {
                 query.expression.root,
                 account,
             )?));
-        }
-        if let Some(root) = aggregate
-            && !matches!(
-                arena[root].expression,
-                Expr::Aggregate {
-                    operator: TokenKind::SUM | TokenKind::AVG,
-                    ..
-                }
-            )
-        {
-            return Err(unsupported().into());
-        }
-        if group_without {
-            return Err(unsupported().into());
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
         let mut invariant_depth = None;
@@ -964,7 +925,7 @@ impl Plan {
         let (schedule, last) =
             window_schedule(inner_grid, range_ns, extra_lookback_ms).ok_or_else(unsupported)?;
         let projection = map_labels(&maps, operator.labels(), query.options.delayed_name_removal);
-        Ok(PreparedQuery::Windows(Self {
+        let plan = Self {
             selector,
             argument,
             root: series_root,
@@ -981,7 +942,24 @@ impl Plan {
             schedule,
             first: inner_grid.start_ms,
             last,
-        }))
+        };
+        if plan.aggregate.is_some()
+            && plan.outer.is_none()
+            && matches!(plan.operator, Operator::Window(_))
+        {
+            return Ok(PreparedQuery::Graph(graph::Graph::raw(
+                plan,
+                graph_maps,
+                map_grid,
+                query.options.delayed_name_removal,
+                query,
+                prepared,
+                control,
+                query.expression.root,
+                account,
+            )?));
+        }
+        Ok(PreparedQuery::Windows(plan))
     }
 
     fn range_operands(
@@ -1278,6 +1256,50 @@ struct MovingScan {
     statistics_only: bool,
 }
 
+fn graph_aggregate(expression: &Expr) -> bool {
+    match expression {
+        Expr::Aggregate {
+            operator,
+            expression: Some(_),
+            parameter,
+            ..
+        } => {
+            (parameter.is_none() && crate::aggregation::ordinary(*operator))
+                || (parameter.is_some()
+                    && matches!(
+                        operator,
+                        TokenKind::TOPK
+                            | TokenKind::BOTTOMK
+                            | TokenKind::LIMITK
+                            | TokenKind::LIMIT_RATIO
+                            | TokenKind::QUANTILE
+                            | TokenKind::COUNT_VALUES
+                    ))
+        }
+        _ => false,
+    }
+}
+
+fn raw_leaf_node(
+    query: &CompiledQuery,
+    mut node: NodeId,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<Option<NodeId>, ExecutionError> {
+    let arena = &query.expression.arena;
+    loop {
+        node = arena.unparenthesized(node, control, account)?;
+        match &arena[node].expression {
+            Expr::Selector(_) => return Ok(Some(node)),
+            Expr::Aggregate {
+                expression: Some(child),
+                ..
+            } if graph_aggregate(&arena[node].expression) => node = *child,
+            _ => return Ok(None),
+        }
+    }
+}
+
 fn raw_graph_candidate(
     query: &CompiledQuery,
     input: NodeId,
@@ -1328,21 +1350,10 @@ fn raw_graph_candidate(
                 }
             }
             Expr::Aggregate {
-                operator:
-                    TokenKind::SUM
-                    | TokenKind::AVG
-                    | TokenKind::COUNT
-                    | TokenKind::GROUP
-                    | TokenKind::MIN
-                    | TokenKind::MAX
-                    | TokenKind::STDDEV
-                    | TokenKind::STDVAR,
                 expression: Some(child),
-                parameter: None,
                 ..
-            } => {
-                let child = arena.unparenthesized(*child, control, account)?;
-                return Ok(matches!(arena[child].expression, Expr::Selector(_)));
+            } if graph_aggregate(&arena[node].expression) => {
+                return raw_leaf_node(query, *child, control, account).map(|leaf| leaf.is_some());
             }
             Expr::Selector(_) => return Ok(true),
             _ => return Ok(false),

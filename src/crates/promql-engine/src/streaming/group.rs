@@ -16,18 +16,17 @@ pub(super) struct RawSelector {
     seed: Option<ProjectedSeed<ValueParts>>,
 }
 
-struct WindowInput {
+pub(super) struct WindowInput {
     operator: WindowOperator,
     decoder: Option<crate::histogram_stats::StatisticsDecoder>,
 }
 
-struct FloatPending {
-    value: Option<(i64, f64)>,
-    samples: OwnedSamples,
+struct PendingValue {
+    value: Option<(i64, ValueParts)>,
 }
 
-struct WindowState<'a> {
-    pending: FloatPending,
+pub(super) struct WindowMemberState<'a> {
+    pending: PendingValue,
     first_label: Option<&'a [u8]>,
 }
 
@@ -77,10 +76,24 @@ pub(super) trait MemberInput: Sized {
     ) -> Result<Contribution, StorageError>;
 }
 
-/// One roster-indexed group/name owner shared by selector advancement and aggregation.
+enum MetricName<'a> {
+    Borrowed(&'a [u8]),
+    Owned(AccountedVec<u8>),
+}
+
+/// One group binding and its diagnostic name; computed names own stable storage.
 pub(super) struct Membership<'a> {
     group: usize,
-    name: &'a [u8],
+    name: MetricName<'a>,
+}
+
+impl Membership<'_> {
+    fn name(&self) -> &[u8] {
+        match &self.name {
+            MetricName::Borrowed(name) => name,
+            MetricName::Owned(name) => name,
+        }
+    }
 }
 
 pub(super) struct Member<'a, I: MemberInput> {
@@ -92,13 +105,13 @@ pub(super) struct Member<'a, I: MemberInput> {
 
 impl MemberInput for WindowInput {
     type Config = WindowOperator;
-    type State<'a> = WindowState<'a>;
+    type State<'a> = WindowMemberState<'a>;
 
     fn open<'a>(
         config: Self::Config,
         plan: &Plan,
         series: &'a impl Series,
-        account: &QueryAccounting,
+        _account: &QueryAccounting,
     ) -> (Self, Self::State<'a>) {
         (
             Self {
@@ -107,11 +120,8 @@ impl MemberInput for WindowInput {
                     .statistics_only
                     .then(crate::histogram_stats::StatisticsDecoder::default),
             },
-            WindowState {
-                pending: FloatPending {
-                    value: None,
-                    samples: OwnedSamples::new(account, 0),
-                },
+            WindowMemberState {
+                pending: PendingValue { value: None },
                 first_label: (series.label_count() > 0).then(|| series.label(0).name),
             },
         )
@@ -154,7 +164,7 @@ impl MemberInput for WindowInput {
         };
         Ok(Contribution::Added(group.add_with(
             operator,
-            &OwnedValue::Float(value),
+            &value.value,
             drop_name,
             crate::histogram_work::HistogramWork::streaming(row),
         )?))
@@ -248,22 +258,19 @@ impl Member<'_, RawSelector> {
     }
 }
 
-impl FloatPending {
-    fn put(&mut self, time: i64, value: f64) {
+impl PendingValue {
+    fn put(&mut self, time: i64, value: ValueParts) {
         debug_assert!(self.value.is_none());
         self.value = Some((time, value));
-        self.samples.resize(1);
     }
 
-    fn take(&mut self, time: i64) -> Option<f64> {
+    fn take(&mut self, time: i64) -> Option<ValueParts> {
         let (at, _) = self.value.as_ref()?;
         debug_assert!(*at >= time);
         if *at != time {
             return None;
         }
-        let (_, value) = self.value.take().expect("checked pending value");
-        self.samples.resize(0);
-        Some(value)
+        self.value.take().map(|(_, value)| value)
     }
 }
 
@@ -371,7 +378,7 @@ impl<'a, Source: crate::streaming::SeriesSource> Reduction<'a, Source> {
                 if matches!(run.plan.operator, Operator::Raw)
                     && let Some(kind) = annotation
                 {
-                    run.group_annotation(self.root, kind, self.membership[ordinal].name)?;
+                    run.group_annotation(self.root, kind, self.membership[ordinal].name())?;
                 }
             }
             if let Some(outer) = &mut self.outer {
@@ -559,7 +566,7 @@ where
                 if let Err(error) = plan.advance_group_member(
                     ordinal,
                     &mut self.members[ordinal],
-                    membership[ordinal].name,
+                    membership[ordinal].name(),
                     &mut self.readers[ordinal],
                     evaluation_time,
                     false,
@@ -599,6 +606,154 @@ where
         }
         let output = self.output.as_mut().expect("evaluated selector");
         output.set_request_time(time);
+        Ok(output)
+    }
+
+    pub(super) fn sync_resources(&mut self) {
+        for reader in &mut *self.readers {
+            reader.sync_resources();
+        }
+    }
+}
+
+pub(super) struct WindowState<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    members: AccountedVec<Member<'r, WindowInput>>,
+    readers: AccountedVec<RawReader<'r, 'q, Q>>,
+    collisions: super::graph::CollisionState,
+    pub(super) output: Option<super::graph::TickVector>,
+}
+
+impl<'r, 'q, Q> WindowState<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    pub(super) fn new(
+        roster: &[crate::query_catalog::OwnedSeries<'q, Q>],
+        members: AccountedVec<Member<'r, WindowInput>>,
+        plan: &Plan,
+        run: &mut FoldRun<'_>,
+    ) -> Result<Self, ExecutionError> {
+        let account = run.account;
+        let workspace = AllocationContext::new(account, MemoryKind::Workspace);
+        let mut projected = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+        for row in roster {
+            let (_, labels) = projected_labels(&row.value, plan.projection, run.control, account)?;
+            projected.push(labels);
+        }
+        let collisions = super::graph::CollisionState::new(
+            roster.len(),
+            |ordinal| {
+                crate::label_hash::full_views(
+                    projected[ordinal].iter().copied(),
+                    run.control,
+                    account,
+                )
+                .map_err(Into::into)
+            },
+            |left, right| {
+                Ok(projected[left].len() == projected[right].len()
+                    && projected[left]
+                        .iter()
+                        .zip(projected[right].iter())
+                        .all(|(a, b)| a.name == b.name && a.value == b.value))
+            },
+            run.control,
+            account,
+        )?;
+        Ok(Self {
+            output: Some(super::graph::TickVector::with_capacity(
+                0,
+                roster.len(),
+                account,
+            )),
+            members,
+            readers: AccountedVec::with_capacity_in(roster.len(), Some(&workspace)),
+            collisions,
+        })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.members.len()
+    }
+
+    pub(super) fn open_readers(
+        &mut self,
+        plan: &Plan,
+        roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
+        bounds: TimeBounds,
+        account: &'r QueryAccounting,
+        membership: &[Membership<'_>],
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
+        for (ordinal, row) in roster.iter().enumerate() {
+            run.control.check()?;
+            let bounds = WindowInput::reader_bounds(&row.value, bounds, plan.schedule.width);
+            match crate::streaming::open_cursor(&row.value, bounds, run.control, account) {
+                Ok(reader) => self.readers.push(reader),
+                Err(error) => {
+                    return Err(plan.arbitrate_group_failure(
+                        error.into(),
+                        ordinal,
+                        &mut self.members,
+                        &mut self.readers,
+                        membership,
+                        run,
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn evaluate(
+        &mut self,
+        plan: &Plan,
+        membership: &[Membership<'_>],
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut Row,
+    ) -> Result<&mut super::graph::TickVector, ExecutionError> {
+        for ordinal in 0..self.members.len() {
+            if let Err(error) = plan.advance_group_member(
+                ordinal,
+                &mut self.members[ordinal],
+                membership[ordinal].name(),
+                &mut self.readers[ordinal],
+                time,
+                false,
+                row,
+                run,
+            ) {
+                return Err(plan.arbitrate_group_failure(
+                    error,
+                    ordinal,
+                    &mut self.members,
+                    &mut self.readers,
+                    membership,
+                    run,
+                ));
+            }
+        }
+        let output = self.output.as_mut().expect("window output");
+        output.samples.clear();
+        for (ordinal, member) in self.members.iter_mut().enumerate() {
+            if let Some(value) = member.state.pending.take(time) {
+                output
+                    .samples
+                    .push(super::graph::TickSample::computed_value(
+                        ordinal, value, time,
+                    ));
+            }
+        }
+        output.set_computed_time(time);
+        self.collisions.check(output, run.control)?;
         Ok(output)
     }
 
@@ -684,7 +839,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
                     crate::histogram_work::HistogramWork::streaming(row),
                 )?;
                 if let Some(kind) = annotation {
-                    run.group_annotation(self.root, kind, member.name)?;
+                    run.group_annotation(self.root, kind, member.name())?;
                 }
             }
             finish_groups(
@@ -863,7 +1018,7 @@ impl Plan {
                     .scanned_to()
                     .map(|scanned| (next - self.schedule.width).min(scanned))
             });
-            let (result, units, release_from) = scan.evaluate_tick(
+            let (mut result, units, release_from) = scan.evaluate_tick(
                 member.input.operator,
                 reader,
                 tick,
@@ -892,8 +1047,30 @@ impl Plan {
             if let Some(value) = produced?
                 && !discard_pending
             {
-                let SampleValueRef::Float(value) = value.as_ref() else {
-                    unreachable!("prepared group requires float results")
+                let value = match value {
+                    crate::streaming::selector::SelectorValue::Owned(parts) => parts,
+                    crate::streaming::selector::SelectorValue::Borrowed(_)
+                        if run.map_effects.is_empty() =>
+                    {
+                        ValueParts {
+                            value: result.value.take().expect("pending window value"),
+                            float_samples: result.float_samples.take(),
+                        }
+                    }
+                    crate::streaming::selector::SelectorValue::Borrowed(value) => {
+                        let value = OwnedValue::from_sample_with(
+                            value,
+                            run.account,
+                            MemoryKind::Workspace,
+                            crate::histogram_work::HistogramWork::streaming(row),
+                        )?;
+                        let float_samples =
+                            crate::statistics::hold_float(run.account, value.as_ref());
+                        ValueParts {
+                            value,
+                            float_samples,
+                        }
+                    }
                 };
                 member.state.pending.put(tick, value);
             }
@@ -942,7 +1119,7 @@ impl Plan {
                     self.advance_group_member(
                         earlier,
                         &mut members[earlier],
-                        membership[earlier].name,
+                        membership[earlier].name(),
                         &mut readers[earlier],
                         tick,
                         true,
@@ -995,6 +1172,83 @@ impl Plan {
         }
     }
 
+    pub(super) fn prepare_computed_group_members(
+        &self,
+        root: NodeId,
+        children: &[GroupDescriptor],
+        run: &mut FoldRun<'_>,
+    ) -> Result<
+        (
+            AccountedVec<GroupDescriptor>,
+            AccountedVec<Membership<'static>>,
+        ),
+        ExecutionError,
+    > {
+        let Expr::Aggregate {
+            grouping, without, ..
+        } = &run.compiled.expression.arena[root].expression
+        else {
+            unreachable!("computed aggregate")
+        };
+        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
+        let mut descriptors =
+            AccountedVec::<GroupDescriptor>::new(run.account, MemoryKind::Workspace);
+        let mut membership = AccountedVec::with_capacity_in(children.len(), Some(&workspace));
+        let mut positions = crate::position_index::PositionIndex::new(run.account);
+        for child in children {
+            run.control.check()?;
+            let hash = crate::evaluator_roster::group_hash(
+                &child.labels,
+                grouping.as_deref(),
+                *without,
+                run.control,
+                run.account,
+            )?;
+            let mut labels = crate::evaluator_roster::copy_group_key(
+                &child.labels,
+                grouping.as_deref(),
+                *without,
+                run.control,
+                run.account,
+            )?;
+            labels.reset_checked(run.account, run.control)?;
+            let group = positions.find(
+                hash,
+                |position| Ok(descriptors[position].labels.same(&labels)),
+                run.control,
+                run.account,
+            )?;
+            let group = if let Some(group) = group {
+                group
+            } else {
+                let group = descriptors.len();
+                descriptors.push(GroupDescriptor {
+                    hash,
+                    labels,
+                    whole_drop_name: None,
+                });
+                positions.insert_new(
+                    hash,
+                    group,
+                    |position| Ok(descriptors[position].hash),
+                    run.control,
+                    run.account,
+                )?;
+                group
+            };
+            let name = child
+                .labels
+                .get_checked(b"__name__", run.account, run.control)?;
+            let mut owned = AccountedVec::new(run.account, MemoryKind::Workspace);
+            crate::result::append_bytes_checked(&mut owned, name, run.account, run.control)?;
+            membership.push(Membership {
+                group,
+                name: MetricName::Owned(owned),
+            });
+        }
+        Ok((descriptors, membership))
+    }
+
     pub(super) fn prepare_selector_members<'a, 'q, Q: QueryProvider + 'q>(
         &self,
         roster: &'a [crate::query_catalog::OwnedSeries<'q, Q>],
@@ -1022,7 +1276,41 @@ impl Plan {
             });
             membership.push(Membership {
                 group: ordinal,
-                name,
+                name: MetricName::Borrowed(name),
+            });
+        }
+        Ok((members, membership))
+    }
+
+    pub(super) fn prepare_window_members<'a, 'q, Q: QueryProvider + 'q>(
+        &self,
+        roster: &'a [crate::query_catalog::OwnedSeries<'q, Q>],
+        run: &mut FoldRun<'_>,
+        operator: WindowOperator,
+    ) -> Result<
+        (
+            AccountedVec<Member<'a, WindowInput>>,
+            AccountedVec<Membership<'a>>,
+        ),
+        ExecutionError,
+    > {
+        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
+        let mut members = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+        let mut membership = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+        for (ordinal, row) in roster.iter().enumerate() {
+            run.control.check()?;
+            let series = &row.value;
+            let (name, _) = projected_labels(series, self.projection, run.control, run.account)?;
+            let (input, state) = WindowInput::open(operator, self, series, run.account);
+            members.push(Member {
+                through: None,
+                input,
+                state,
+                logical: 0,
+            });
+            membership.push(Membership {
+                group: ordinal,
+                name: MetricName::Borrowed(name),
             });
         }
         Ok((members, membership))
@@ -1053,6 +1341,7 @@ impl Plan {
         let mut members = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
         let mut membership = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
         let mut descriptors = AccountedVec::<GroupDescriptor>::new(account, MemoryKind::Workspace);
+        let mut positions = crate::position_index::PositionIndex::new(account);
         let mut projected = AccountedVec::<LabelRef<'_>>::new(account, MemoryKind::Workspace);
         for row in roster {
             control.check()?;
@@ -1080,68 +1369,33 @@ impl Plan {
                         .zip(projected.iter())
                         .all(|(a, b)| &*a.name == b.name && &*a.value == b.value)
             };
-            let index = if matches!(self.operator, Operator::Raw) {
-                // A hash collision is not a grouping collision; find the exact raw key.
-                let mut found = None;
-                for (i, group) in descriptors.iter().enumerate() {
-                    control.check()?;
-                    account.work(1);
-                    if group.hash == hash && same_labels(group) {
-                        found = Some(i);
-                        break;
-                    }
-                }
-                control.check()?;
-                found
+            let group = if let Some(group) = positions.find(
+                hash,
+                |position| Ok(same_labels(&descriptors[position])),
+                control,
+                account,
+            )? {
+                group
             } else {
-                crate::evaluator_roster::group_position(
-                    &descriptors,
+                let group = descriptors.len();
+                descriptors.push(GroupDescriptor {
                     hash,
-                    |g| g.hash,
+                    labels: OwnedLabels::copy_from_checked(
+                        &projected,
+                        account,
+                        MemoryKind::Workspace,
+                        control,
+                    )?,
+                    whole_drop_name: None,
+                });
+                positions.insert_new(
+                    hash,
+                    group,
+                    |position| Ok(descriptors[position].hash),
                     control,
                     account,
-                )?
-            };
-            let group = match index {
-                Some(i) => {
-                    if !matches!(self.operator, Operator::Raw) && !same_labels(&descriptors[i]) {
-                        return Err(EvaluationError::Unsupported(
-                            "streaming group has colliding raw label keys",
-                        )
-                        .into());
-                    }
-                    i
-                }
-                None => {
-                    // Legacy windows retain their merger rejection until their graph migration.
-                    if self.outer.is_none() && !matches!(self.operator, Operator::Raw) {
-                        for existing in descriptors.iter() {
-                            control.check()?;
-                            let a = existing.labels.0.iter().filter(|l| !l.value.is_empty());
-                            let b = projected.iter().filter(|l| !l.value.is_empty());
-                            if a.map(|l| (&*l.name, &*l.value))
-                                .eq(b.map(|l| (l.name, l.value)))
-                            {
-                                return Err(EvaluationError::Unsupported(
-                                    "streaming groups have overlapping output labels",
-                                )
-                                .into());
-                            }
-                        }
-                    }
-                    let i = descriptors.len();
-                    descriptors.push(GroupDescriptor {
-                        hash,
-                        labels: OwnedLabels::copy_from_checked(
-                            &projected,
-                            account,
-                            MemoryKind::Workspace,
-                            control,
-                        )?,
-                        whole_drop_name: None,
-                    });
-                    i
-                }
+                )?;
+                group
             };
             let (input, state) = I::open(config, self, series, account);
             members.push(Member {
@@ -1150,7 +1404,10 @@ impl Plan {
                 state,
                 logical: 0,
             });
-            membership.push(Membership { group, name });
+            membership.push(Membership {
+                group,
+                name: MetricName::Borrowed(name),
+            });
         }
         Ok((descriptors, members, membership))
     }
@@ -1235,7 +1492,7 @@ impl Plan {
                             if let Err(error) = self.advance_group_member(
                                 ordinal,
                                 &mut members[ordinal],
-                                membership[ordinal].name,
+                                membership[ordinal].name(),
                                 &mut readers[ordinal],
                                 time,
                                 false,
@@ -1301,10 +1558,10 @@ mod layout_tests {
         );
         assert!(std::mem::size_of::<WindowInput>() < 176);
         assert_eq!(
-            std::mem::size_of::<FloatPending>(),
-            std::mem::size_of::<Option<(i64, f64)>>() + std::mem::size_of::<OwnedSamples>()
+            std::mem::size_of::<PendingValue>(),
+            std::mem::size_of::<Option<(i64, ValueParts)>>()
         );
-        assert!(std::mem::size_of::<WindowState<'static>>() < 88);
+        assert!(std::mem::size_of::<WindowMemberState<'static>>() < 88);
         assert_eq!(std::mem::size_of::<RawSelector>(), 80);
         assert_eq!(std::mem::size_of::<ProjectedSeed<ValueParts>>(), 72);
         assert_eq!(
