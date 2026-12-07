@@ -69,7 +69,7 @@ func TestLoadFromDefaultDirs_StockProfilesUseSelectorShorthand(t *testing.T) {
 				continue
 			}
 
-			assert.NotContainsf(t, selector, ".", "stock profile %q should use selector shorthand, found %q", name, selector)
+			assert.Falsef(t, strings.HasPrefix(selector, strings.TrimSuffix(name, ext)+"."), "stock profile %q should use selector shorthand, found %q", name, selector)
 		}
 	}
 }
@@ -101,13 +101,22 @@ func TestLoadFromDefaultDirs_StockFileSharesRequireExplicitSelection(t *testing.
 	assert.Empty(t, profile.Metrics)
 	assert.Equal(t, []string{"resource_uid", "file_share"}, profile.Template.ChartDefaults.Instances.ByLabels)
 	assert.Equal(t, "storage_file_shares", profile.Template.ContextNamespace)
-	require.Len(t, profile.Template.Charts, 1)
+	require.Len(t, profile.Template.Charts, 2)
 	chart := profile.Template.Charts[0]
 	assert.Equal(t, "free_capacity", chart.Context)
+	assert.Equal(t, "Azure File Share Free Capacity", chart.Title)
 	assert.Equal(t, "bytes", chart.Units)
 	require.Len(t, chart.Dimensions, 1)
 	assert.Equal(t, "free", chart.Dimensions[0].Name)
 	assert.Equal(t, "storage_file_shares.free_capacity_bytes", chart.Dimensions[0].Selector)
+
+	capacity := profile.Template.Charts[1]
+	assert.Equal(t, "capacity", capacity.Context)
+	assert.Equal(t, "Azure File Share Capacity", capacity.Title)
+	assert.Equal(t, "bytes", capacity.Units)
+	require.Len(t, capacity.Dimensions, 2)
+	assert.Equal(t, "used", capacity.Dimensions[0].Name)
+	assert.Equal(t, "quota", capacity.Dimensions[1].Name)
 }
 
 // Catalog caching (load-once, retry-after-failure, disabled-under-test) is now

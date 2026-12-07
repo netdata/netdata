@@ -75,13 +75,22 @@ func (c *managementClient) listFileShares(ctx context.Context, account resourceI
 	return names, result.NextLink, nil
 }
 
-func (c *managementClient) fileShareFreeBytes(ctx context.Context, account resourceInfo, name string) (int64, error) {
+type fileShareCapacity struct {
+	usedBytes  int64
+	quotaBytes int64
+}
+
+func (s fileShareCapacity) freeBytes() int64 {
+	return max(0, s.quotaBytes-s.usedBytes)
+}
+
+func (c *managementClient) fileShareStats(ctx context.Context, account resourceInfo, name string) (fileShareCapacity, error) {
 	if !validFileShareName(name) {
-		return 0, errors.New("invalid Azure file share name")
+		return fileShareCapacity{}, errors.New("invalid Azure file share name")
 	}
 	endpoint, err := c.fileShareListEndpoint(account)
 	if err != nil {
-		return 0, err
+		return fileShareCapacity{}, err
 	}
 	endpoint.Path += "/" + name
 	endpoint.RawQuery = url.Values{"api-version": {fileShareAPIVersion}, "$expand": {"stats"}}.Encode()
@@ -93,13 +102,13 @@ func (c *managementClient) fileShareFreeBytes(ctx context.Context, account resou
 		}
 	}
 	if err := c.get(ctx, endpoint, armFileShareRequest(account, name), &result); err != nil {
-		return 0, err
+		return fileShareCapacity{}, err
 	}
 	p := result.Properties
 	if !p.live() || p.ShareQuota == nil || *p.ShareQuota <= 0 || p.ShareUsageBytes == nil || *p.ShareUsageBytes < 0 {
-		return 0, errors.New("missing or invalid quota or usage in Azure file share stats response")
+		return fileShareCapacity{}, errors.New("missing or invalid quota or usage in Azure file share stats response")
 	}
-	return max(0, int64(*p.ShareQuota)*(1<<30)-*p.ShareUsageBytes), nil
+	return fileShareCapacity{usedBytes: *p.ShareUsageBytes, quotaBytes: int64(*p.ShareQuota) << 30}, nil
 }
 
 func validFileShareName(name string) bool {

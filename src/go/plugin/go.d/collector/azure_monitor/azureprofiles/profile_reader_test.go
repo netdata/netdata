@@ -29,6 +29,15 @@ template:
       dimensions:
         - selector: free_capacity_bytes{region="eastus"}
           name: free
+    - id: custom_capacity
+      title: Share Capacity
+      context: capacity
+      units: bytes
+      dimensions:
+        - selector: file_share.capacity_used_bytes
+          name: used
+        - selector: file_share.capacity_quota_bytes
+          name: quota
 `
 
 func TestCatalog_ProfileSelectionAndReaderBasename(t *testing.T) {
@@ -60,6 +69,9 @@ resource_labels:
 		assert.Equal(t, "azure_file_shares", p.Config.Reader)
 		assert.Equal(t, "explicit", p.Config.Selection)
 		assert.Empty(t, p.Config.Metrics)
+		capacity := p.Config.Template.Charts[1].Dimensions
+		assert.Equal(t, p.Name+".file_share.capacity_used_bytes", capacity[0].Selector)
+		assert.Equal(t, p.Name+".file_share.capacity_quota_bytes", capacity[1].Selector)
 		assert.Equal(t, p.Name+`.free_capacity_bytes{region="eastus"}`, p.Config.Template.Charts[0].Dimensions[0].Selector)
 	}
 	assert.Equal(t, "custom_shares.free_capacity", FileShareCapacityInstrument("custom_shares"))
@@ -121,7 +133,7 @@ metrics:
       - aggregation: average
         kind: gauge
 resource_states:
-  - id: account_state
+  - id: capacity
     property: properties.statusOfPrimary
     states:
       - name: available
@@ -130,8 +142,10 @@ resource_states:
 	require.NoError(t, p.Normalize("custom_shares"))
 	require.NoError(t, p.Validate("custom_shares", "custom_shares"))
 	assert.Equal(t, []string{
-		"custom_shares.account_state",
 		"custom_shares.availability_average",
+		"custom_shares.capacity",
+		"custom_shares.file_share.capacity_quota_bytes",
+		"custom_shares.file_share.capacity_used_bytes",
 		"custom_shares.free_capacity_bytes",
 	}, p.VisibleMetrics("custom_shares"))
 }

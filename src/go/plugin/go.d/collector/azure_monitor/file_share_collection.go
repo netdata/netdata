@@ -32,8 +32,13 @@ type fileShareBinding struct {
 	account     *fileShareAccount
 	parentMeter metrix.SnapshotMeter
 	meter       metrix.SnapshotMeter
-	instrument  string
-	gauges      map[string]metrix.SnapshotMeasureSetGauge
+	profile     string
+	gauges      map[string]fileShareGauges
+}
+
+type fileShareGauges struct {
+	free     metrix.SnapshotMeasureSetGauge
+	capacity metrix.SnapshotMeasureSetGauge
 }
 
 type fileShareAccount struct {
@@ -49,7 +54,7 @@ type fileShareAccount struct {
 }
 
 type fileShareSample struct {
-	freeBytes  int64
+	capacity   fileShareCapacity
 	nextRead   time.Time
 	validUntil time.Time
 	attempted  bool
@@ -112,8 +117,8 @@ func (s *fileShareCollection) reconcile(c *Collector) {
 					account:     account,
 					parentMeter: parent.meter,
 					meter:       resourceMeter(c.observations.meter, info.HostScope, labels),
-					instrument:  azureprofiles.FileShareCapacityInstrument(profile),
-					gauges:      make(map[string]metrix.SnapshotMeasureSetGauge),
+					profile:     profile,
+					gauges:      make(map[string]fileShareGauges),
 				}
 			}
 			bindings[id] = binding
@@ -184,9 +189,10 @@ func (c *Collector) collectFileShares(ctx context.Context, pollDeadline time.Tim
 			inventoryUnavailable = true
 		}
 	}
-	point := metrix.MeasureSetPoint{Values: make([]float64, 1)}
+	free := metrix.MeasureSetPoint{Values: make([]float64, 1)}
+	capacity := metrix.MeasureSetPoint{Values: make([]float64, 2)}
 	for _, binding := range s.bindings {
-		available, unavailable := binding.publish(now, point)
+		available, unavailable := binding.publish(now, free, capacity)
 		result.useful = result.useful || available
 		capacityUnavailable = capacityUnavailable || unavailable
 	}
@@ -201,28 +207,39 @@ func (c *Collector) collectFileShares(ctx context.Context, pollDeadline time.Tim
 	return result
 }
 
-func (b *fileShareBinding) publish(now time.Time, point metrix.MeasureSetPoint) (available, unavailable bool) {
+func (b *fileShareBinding) publish(now time.Time, free, capacity metrix.MeasureSetPoint) (available, unavailable bool) {
 	for name := range b.gauges {
 		if b.account.shares[name] == nil {
 			delete(b.gauges, name)
 		}
 	}
 	for name, sample := range b.account.shares {
-		gauge := b.gauges[name]
-		if gauge == nil {
-			gauge = b.meter.WithLabels(metrix.Label{Key: "file_share", Value: name}).
-				MeasureSetGauge(b.instrument, metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{Name: "bytes"}))
-			b.gauges[name] = gauge
+		gauges, ok := b.gauges[name]
+		if !ok {
+			meter := b.meter.WithLabels(metrix.Label{Key: "file_share", Value: name})
+			gauges.free = meter.MeasureSetGauge(azureprofiles.FileShareCapacityInstrument(b.profile),
+				metrix.WithMeasureSetFields(metrix.MeasureFieldSpec{Name: "bytes"}))
+			gauges.capacity = meter.MeasureSetGauge(azureprofiles.FileShareUsageInstrument(b.profile),
+				metrix.WithMeasureSetFields(
+					// ARM int64 usage can round above MaxInt64 in the metric store.
+					metrix.MeasureFieldSpec{Name: "used_bytes", Float: true},
+					metrix.MeasureFieldSpec{Name: "quota_bytes"},
+				))
+			b.gauges[name] = gauges
 		}
 		// Inventory owns chart lifetime. Expired values produce a gap.
-		point.Values[0] = math.NaN()
 		if now.Before(sample.validUntil) {
-			point.Values[0] = float64(sample.freeBytes)
+			free.Values[0] = float64(sample.capacity.freeBytes())
+			capacity.Values[0] = float64(sample.capacity.usedBytes)
+			capacity.Values[1] = float64(sample.capacity.quotaBytes)
 			available = true
-		} else if sample.attempted {
-			unavailable = true
+		} else {
+			free.Values[0] = math.NaN()
+			capacity.Values[0], capacity.Values[1] = math.NaN(), math.NaN()
+			unavailable = unavailable || sample.attempted
 		}
-		gauge.ObservePoint(point)
+		gauges.free.ObservePoint(free)
+		gauges.capacity.ObservePoint(capacity)
 	}
 	return available, unavailable
 }
@@ -255,13 +272,13 @@ func (c *Collector) readDueFileShares(ctx, budgetCtx context.Context, due []file
 		var (
 			names []string
 			next  string
-			free  int64
+			stats fileShareCapacity
 			err   error
 		)
 		if op.name == "" {
 			names, next, err = c.management.listFileShares(readCtx, a.info, a.nextLink)
 		} else {
-			free, err = c.management.fileShareFreeBytes(readCtx, a.info, op.name)
+			stats, err = c.management.fileShareStats(readCtx, a.info, op.name)
 		}
 		finished := time.Now()
 		deadlineReached := readCtx.Err() == context.DeadlineExceeded || !finished.Before(deadline)
@@ -294,7 +311,7 @@ func (c *Collector) readDueFileShares(ctx, budgetCtx context.Context, due []file
 			operation = "stats"
 			sample.attempted = true
 			if err == nil {
-				sample.freeBytes = free
+				sample.capacity = stats
 				sample.validUntil = received.Add(time.Hour)
 				sample.nextRead = sample.validUntil
 			}

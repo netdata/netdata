@@ -28,3 +28,14 @@ template:
       dimensions:
         - selector: free_capacity_bytes
           name: free
+    - id: am_azure_storage_file_shares__capacity
+      title: Azure File Share Capacity
+      context: capacity
+      family: Capacity
+      type: line
+      units: bytes
+      dimensions:
+        - selector: file_share.capacity_used_bytes
+          name: used
+        - selector: file_share.capacity_quota_bytes
+          name: quota

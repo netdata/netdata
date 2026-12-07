@@ -352,6 +352,12 @@ func FileShareCapacityMetric(profileName string) string {
 	return FileShareCapacityInstrument(profileName) + "_bytes"
 }
 
+// FileShareUsageInstrument groups used and quota bytes. The namespace keeps
+// both series distinct from user-defined metric and state IDs.
+func FileShareUsageInstrument(profileName string) string {
+	return strings.TrimSpace(profileName) + ".file_share.capacity"
+}
+
 // ResourcePropertyColumn is the discovery query column that carries a resource property.
 // Property segments cannot contain underscores, so distinct properties never share a column.
 func ResourcePropertyColumn(property string) string {
@@ -465,6 +471,9 @@ func (p Profile) visibleMetricNames(baseName string) map[string]struct{} {
 	}
 	if normalizeKey(p.Reader) == ReaderAzureFileShares {
 		visible[FileShareCapacityMetric(baseName)] = struct{}{}
+		capacity := FileShareUsageInstrument(baseName)
+		visible[capacity+"_used_bytes"] = struct{}{}
+		visible[capacity+"_quota_bytes"] = struct{}{}
 	}
 	return visible
 }
@@ -509,7 +518,11 @@ func normalizeChartSelectors(baseName string, visible, states map[string]struct{
 
 func normalizeSelector(baseName string, visible map[string]struct{}, selector string) string {
 	metricName, suffix, ok := splitSelectorMetric(selector)
-	if !ok || strings.Contains(metricName, ".") {
+	if !ok {
+		return selector
+	}
+	// A fully qualified user metric takes precedence over reader shorthand.
+	if _, qualified := visible[metricName]; qualified {
 		return selector
 	}
 
