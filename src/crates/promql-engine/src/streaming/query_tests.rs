@@ -47,6 +47,30 @@ fn floats(series: &crate::result::ResultSeries) -> Vec<(i64, u64)> {
         .collect()
 }
 
+fn doubled_counter(index: usize) -> Sample {
+    Sample {
+        time_ms: (index as i64 + 1) * 1000,
+        start_time_ms: 0,
+        value: SampleValue::Float((index as f64 + 1.0) * 2.0),
+    }
+}
+
+fn nan_counter(_: usize) -> Sample {
+    Sample {
+        time_ms: 1000,
+        start_time_ms: 0,
+        value: SampleValue::Float(f64::NAN),
+    }
+}
+
+fn two_counter(_: usize) -> Sample {
+    Sample {
+        time_ms: 1000,
+        start_time_ms: 0,
+        value: SampleValue::Float(2.0),
+    }
+}
+
 #[test]
 fn interleaved_label_calls_observe_each_window_and_selector_map_projection() {
     let control = Control::default();
@@ -3961,28 +3985,6 @@ fn raw_count_and_group_preserve_mixed_membership_and_failure_order() {
 
 #[test]
 fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
-    fn doubled(index: usize) -> Sample {
-        Sample {
-            time_ms: (index as i64 + 1) * 1000,
-            start_time_ms: 0,
-            value: SampleValue::Float((index as f64 + 1.0) * 2.0),
-        }
-    }
-    fn nan_sample(_: usize) -> Sample {
-        Sample {
-            time_ms: 1000,
-            start_time_ms: 0,
-            value: SampleValue::Float(f64::NAN),
-        }
-    }
-    fn two(_: usize) -> Sample {
-        Sample {
-            time_ms: 1000,
-            start_time_ms: 0,
-            value: SampleValue::Float(2.0),
-        }
-    }
-
     let control = Control::default();
     let engine = Engine::default();
     for (operator, moving_expected, fixed_expected) in
@@ -3993,7 +3995,7 @@ fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let mut provider = FixtureProvider::new(4, 1, 2);
-        provider.series[1].source.sample = doubled;
+        provider.series[1].source.sample = doubled_counter;
         let (answer, observations) = collect(
             &query,
             &provider,
@@ -4011,7 +4013,7 @@ fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
         for (first_nan, second_nan) in [(true, false), (false, true), (true, true)] {
             let mut provider = FixtureProvider::new(1, 1, 2);
             for (series, nan) in provider.series.iter_mut().zip([first_nan, second_nan]) {
-                series.source.sample = if nan { nan_sample } else { two };
+                series.source.sample = if nan { nan_counter } else { two_counter };
             }
             let (answer, observations) = collect(
                 &query,
@@ -4034,7 +4036,7 @@ fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let mut provider = FixtureProvider::new(4, 17, 2);
-        provider.series[1].source.sample = doubled;
+        provider.series[1].source.sample = doubled_counter;
         let (answer, observations) = collect(&query, &provider, range(3000, 5000, 1000), true);
         assert_eq!(
             floats(&answer.series[0]),
@@ -4049,10 +4051,78 @@ fn raw_min_and_max_cover_moving_fixed_and_nan_values() {
 }
 
 #[test]
-fn raw_min_and_max_ignore_histograms_and_warn_on_mixed_inputs() {
+fn raw_stddev_and_stdvar_cover_moving_fixed_and_nonfinite_values() {
     let control = Control::default();
     let engine = Engine::default();
-    for (operator, token) in [("min", TokenKind::MIN), ("max", TokenKind::MAX)] {
+    for (operator, moving_expected, fixed_expected) in
+        [("stddev", 2.0_f64, 1.0_f64), ("stdvar", 4.0_f64, 1.0_f64)]
+    {
+        let expression = format!("{operator} by(job)(counter_total)");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 2);
+        provider.series[1].source.sample = doubled_counter;
+        let (answer, observations) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 4000 },
+            true,
+        );
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(4000, moving_expected.to_bits())],
+            "{expression}"
+        );
+        observations.assert_memory_released();
+        provider.assert_closed();
+
+        let mut provider = FixtureProvider::new(1, 1, 2);
+        provider.series[0].source.sample = nan_counter;
+        provider.series[1].source.sample = two_counter;
+        let (answer, observations) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 1000 },
+            true,
+        );
+        let [(time, value)] = floats(&answer.series[0])[..] else {
+            panic!("expected one spread result")
+        };
+        assert_eq!(time, 1000);
+        assert!(f64::from_bits(value).is_nan(), "{expression}");
+        observations.assert_memory_released();
+        provider.assert_closed();
+
+        let expression = format!("{operator} by(job)(counter_total @ 2)");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 17, 2);
+        provider.series[1].source.sample = doubled_counter;
+        let (answer, observations) = collect(&query, &provider, range(3000, 5000, 1000), true);
+        assert_eq!(
+            floats(&answer.series[0]),
+            [3000, 4000, 5000].map(|time| (time, fixed_expected.to_bits())),
+            "{expression}"
+        );
+        assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for (operator, token, float_result) in [
+        ("min", TokenKind::MIN, 1.0_f64),
+        ("max", TokenKind::MAX, 1.0_f64),
+        ("stddev", TokenKind::STDDEV, 0.0_f64),
+        ("stdvar", TokenKind::STDVAR, 0.0_f64),
+    ] {
         for fixed in [false, true] {
             let modifier = if fixed { " @ 1" } else { "" };
             let expression = format!("{operator} by(job)(counter_total{modifier})");
@@ -4091,9 +4161,12 @@ fn raw_min_and_max_ignore_histograms_and_warn_on_mixed_inputs() {
             };
             let (answer, observations) = collect(&query, &provider, request, true);
             let expected = if fixed {
-                vec![(1000, 1f64.to_bits()), (2000, 1f64.to_bits())]
+                vec![
+                    (1000, float_result.to_bits()),
+                    (2000, float_result.to_bits()),
+                ]
             } else {
-                vec![(1000, 1f64.to_bits())]
+                vec![(1000, float_result.to_bits())]
             };
             assert_eq!(floats(&answer.series[0]), expected, "{expression}");
             assert_eq!(answer.annotations.len(), 1, "{expression}");

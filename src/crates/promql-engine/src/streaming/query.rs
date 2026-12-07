@@ -481,7 +481,9 @@ impl Plan {
                     | TokenKind::COUNT
                     | TokenKind::GROUP
                     | TokenKind::MIN
-                    | TokenKind::MAX,
+                    | TokenKind::MAX
+                    | TokenKind::STDDEV
+                    | TokenKind::STDVAR,
                 expression: Some(child),
                 parameter: None,
                 without,
@@ -513,7 +515,12 @@ impl Plan {
             let fixed_lookup = if fixed {
                 if !matches!(
                     operator,
-                    TokenKind::COUNT | TokenKind::GROUP | TokenKind::MIN | TokenKind::MAX
+                    TokenKind::COUNT
+                        | TokenKind::GROUP
+                        | TokenKind::MIN
+                        | TokenKind::MAX
+                        | TokenKind::STDDEV
+                        | TokenKind::STDVAR
                 ) {
                     return Err(unsupported().into());
                 }
