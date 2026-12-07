@@ -313,15 +313,34 @@ def qualify(oracle, binaries, output):
                 raise ValueError(f"unresolved outer collision reached storage or had the wrong diagnostic: {task}")
             actual = checked_candidate_packets(responses, [group])
             fetched = [response["observations"]["samples_fetched"] for response in responses[1:]]
-            # Two dense series each cover 900 seconds. The sparse interval excludes its point at zero.
-            # Wider pages include one more fetched position per source in the grouped clock subqueries.
-            clock_subquery_reads = (14, 8) if page_size == 1 else (16, 10)
-            chain_reads = [1800, 1800, 1800, 1800, 6, 0, 1, 1800, 1800, 11, 3, 6, *clock_subquery_reads, 2, 0]
-            function_reads = [11] * len(NUMERIC_FOLDS) + [9] * len(FLOAT_MAPS) + [11]
-            if fetched[:-len(MEDIAN_CASES)] != chain_reads + function_reads + [case[-1] for case in window_cases()]:
+            # F6: interim ABI4 replay re-delivers each tick and may include a whole page.
+            # Step 4 replaces these physical counts with page-independent [from,to] visits.
+            if page_size == 1:
+                expected_fetched = [
+                    51000, 51000, 26400, 26400, 27, 0, 6, 51000,
+                    26400, 33, 6, 27, 41, 22, 6, 0,
+                ]
+                expected_fetched += [28] * len(NUMERIC_FOLDS) + [18] * len(FLOAT_MAPS) + [28]
+                expected_fetched += [23, 30] * 9 + [
+                    35, 47, 23, 33, 23, 33, 23, 23, 30, 30, 34,
+                    23, 14, 14, 4, 4, 9, 28, 28, 23, 30,
+                ]
+                expected_fetched += [72, 112, 28, 91]
+            else:
+                rate_reads = 52116 if page_size == 17 else 100200
+                average_reads = 27036 if page_size == 17 else 51000
+                expected_fetched = [
+                    rate_reads, rate_reads, average_reads, average_reads, 29, 0, 6,
+                    rate_reads, average_reads, 42, 6, 29, 105, 44, 6, 0,
+                ]
+                expected_fetched += [54] * (len(NUMERIC_FOLDS) + len(FLOAT_MAPS) + 1)
+                expected_fetched += [36, 43] * 9 + [
+                    55, 72, 34, 49, 34, 49, 36, 34, 43, 43, 53,
+                    23, 14, 14, 4, 4, 9, 49, 49, 36, 43,
+                ]
+                expected_fetched += [140, 220, 39, 91]
+            if fetched != expected_fetched:
                 raise ValueError(f"source positions per query changed: {fetched}; evidence in {task}")
-            if not all(fetched[-len(MEDIAN_CASES):]):
-                raise ValueError(f"median did not read its data: {task}")
             for result, case in zip(responses[-len(MEDIAN_CASES):], MEDIAN_CASES, strict=True):
                 temporary = result["observations"]["temporary_storage"]
                 expected_peak = 13 * 8 if "median_edge" in case[0] else 0
