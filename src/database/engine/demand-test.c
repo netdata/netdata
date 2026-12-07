@@ -955,6 +955,20 @@ static int fixture_window_overlap(struct rrdengine_instance *ctx, READ_TEST_ACCO
         errors += rrdeng_reader_window_next(reader, first, &op, &page, &error) != RRDENG_DEMAND_READY || page.first != first + 4;
         time_t expected = first;
         errors += !rrdeng_reader_window_visit(reader, first, last, fixture_overlap_point, &expected, &op, &error) || expected != last + 1;
+        // A replay over overlapping retained pages never re-delivers an already delivered time.
+        errors += !rrdeng_reader_window_begin(reader, first, last, &op, &error);
+        time_t previous = first - 1;
+        unsigned replayed = 0;
+        for(;;) {
+            STORAGE_POINT replayed_point = STORAGE_POINT_UNSET;
+            RRDENG_DEMAND_STATUS replay_status = rrdeng_reader_window_read(reader, &replayed_point, &op, &error);
+            if(replay_status == RRDENG_DEMAND_END) break;
+            if(replay_status != RRDENG_DEMAND_READY) { errors++; break; }
+            errors += replayed_point.end_time_s <= previous;
+            previous = replayed_point.end_time_s;
+            replayed++;
+        }
+        errors += replayed != (unsigned)(last - first + 1);
         rrdeng_reader_window_trim(reader, first + 8);
         expected = first + 8;
         errors += !rrdeng_reader_window_visit(reader, expected, last, fixture_overlap_point, &expected, &op, &error) || expected != last + 1;
@@ -963,6 +977,67 @@ static int fixture_window_overlap(struct rrdengine_instance *ctx, READ_TEST_ACCO
     read_test_drain(account);
     for(unsigned n = 0; n < 2; n++) errors += fixture_evict_clean(main_cache, (Word_t)ctx, id, first + n * 4);
     mrg_metric_release(main_mrg, metric);
+
+    // A gap whose stale marker lies beyond the first replay bound stays retained until a larger bound reaches it.
+    nd_uuid_t gap_uuid;
+    fixture_uuid(902, &gap_uuid);
+    METRIC *gap_metric = mrg_metric_add_and_acquire(main_mrg, (MRG_ENTRY){
+        .uuid = &gap_uuid, .section = (Word_t)ctx, .first_time_s = first, .last_time_s = last,
+        .latest_update_every_s = 1,
+    }, &added);
+    if(!gap_metric) return errors + 1;
+    Word_t gap_id = mrg_metric_id(main_mrg, gap_metric);
+    const time_t starts[] = {first, first + 8};
+    for(unsigned n = 0; n < 2; n++) {
+        time_t start = starts[n];
+        PGD *pg = pgd_create(RRDENG_PAGE_TYPE_ARRAY_32BIT, 4);
+        for(unsigned i = 0; i < 4; i++)
+            pgd_append_point(pg, (usec_t)(start + i) * USEC_PER_SEC, 4, 4, 4, 1, 0, SN_FLAG_NOT_ANOMALOUS, i);
+        RRDENG_PAGE_PROVENANCE provenance = {.origin = RRDENG_PAGE_COLLECTED};
+        PGC_PAGE *entry = pgc_page_add_and_acquire(main_cache, (PGC_ENTRY){
+            .section = (Word_t)ctx, .metric_id = gap_id, .start_time_s = start, .end_time_s = start + 3,
+            .update_every_s = 1, .data = pg, .size = pgd_memory_footprint(pg), .custom_data = (uint8_t *)&provenance,
+        }, &added);
+        if(!added) { pgd_free(pg); errors++; }
+        if(entry) pgc_page_release(main_cache, entry);
+        else errors++;
+    }
+    RRDENG_READER *gap_reader = NULL;
+    if(!rrdeng_reader_open(gap_metric, NULL, first, last, &op, &gap_reader, &error)) errors++;
+    if(gap_reader) {
+        RRDENG_DEMAND_PAGE page;
+        while(rrdeng_reader_window_next(gap_reader, first, &op, &page, &error) == RRDENG_DEMAND_READY ||
+              rrdeng_reader_window_next(gap_reader, first, &op, &page, &error) == RRDENG_DEMAND_GAP) {
+            if(page.last >= last) break;
+        }
+        errors += !rrdeng_reader_window_begin(gap_reader, first, first + 3, &op, &error);
+        unsigned bounded = 0;
+        for(;;) {
+            STORAGE_POINT point = STORAGE_POINT_UNSET;
+            RRDENG_DEMAND_STATUS status = rrdeng_reader_window_read(gap_reader, &point, &op, &error);
+            if(status == RRDENG_DEMAND_END) break;
+            if(status != RRDENG_DEMAND_READY) { errors++; break; }
+            bounded++;
+        }
+        errors += bounded != 4;
+        errors += !rrdeng_reader_window_extend(gap_reader, last, &error);
+        bool marker_seen = false;
+        time_t last_delivered = first + 3;
+        for(;;) {
+            STORAGE_POINT point = STORAGE_POINT_UNSET;
+            RRDENG_DEMAND_STATUS status = rrdeng_reader_window_read(gap_reader, &point, &op, &error);
+            if(status == RRDENG_DEMAND_END) break;
+            if(status != RRDENG_DEMAND_READY) { errors++; break; }
+            if(isnan(point.sum)) marker_seen = true;
+            errors += point.end_time_s <= last_delivered;
+            last_delivered = point.end_time_s;
+        }
+        errors += !marker_seen;
+        rrdeng_reader_close(gap_reader, &op);
+    }
+    read_test_drain(account);
+    for(unsigned n = 0; n < 2; n++) errors += fixture_evict_clean(main_cache, (Word_t)ctx, gap_id, starts[n]);
+    mrg_metric_release(main_mrg, gap_metric);
     printf("{\"window_overlap\":true,\"errors\":%d}\n", errors);
     return errors;
 }
