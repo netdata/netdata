@@ -483,11 +483,30 @@ slots are occupied. An unanswered tracked query times out after five seconds.
 Each snapshot holds up to 1,000 completed queries. Latency uses the time the job
 reads each packet, so receive queue delays can affect it.
 
-The job tracks standard, single-question Internet-class DNS queries. It handles
-complete length-prefixed TCP messages beginning at a packet boundary, including
-multiple messages in one packet. Messages split across
-packets and messages following a split frame can be missed. IP fragments and
-IPv6 extension header chains are outside the current capture scope.
+The job tracks standard, single-question Internet-class DNS queries. On TCP it
+reassembles length-prefixed messages in each direction, including multiple messages
+in one segment and messages split across segments. It records a query or reply
+when the complete message is available. When the job observes a reconnect, a
+repeated DNS ID and question are timed from the new request. An unanswered
+request on the previous connection keeps its original five-second deadline.
+A TCP reset clears the current connection when its sequence information matches
+that connection. If capture gives too little information to identify the reset,
+the job retains the pending questions until a reply or their normal timeout.
+If capture starts midstream, decoding assumes the first observed payload begins
+at a DNS message boundary.
+
+The collector tracks up to 1,024 TCP directions and shares 2 MiB of payload
+storage across partial messages and out-of-order data. Each direction can queue
+up to 64 ranges within one maximum-sized DNS frame. Segments with overlapping
+bytes share a range and the collector stores the shared bytes once.
+After five seconds without forward progress, the collector drops the state and
+treats the next payload as a new framing boundary. Closed directions give up their
+slots first. When all directions are active, the reader can still decode complete
+DNS messages that fit in a packet. It remembers the handshake for up to 512 such
+connections for five seconds after their last matched reply. A capture gap or
+exhausted buffer can cause a query to be missed or
+a reply to appear as a timeout. IP fragments and IPv6 extension header chains
+remain outside the capture scope.
 
 Run one DNS producer per shared `/dev/shm` mount. On a clean development VM,
 leave `dns = no` under `[ebpf programs]` in the shipped `ebpf.d.conf`. If stock

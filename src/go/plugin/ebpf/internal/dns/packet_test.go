@@ -28,6 +28,18 @@ type testLink struct {
 }
 
 func (l testLink) frame(payload []byte, response bool) []byte {
+	return l.frameWithTCPHeader(payload, response, 0, testTCPACK)
+}
+
+func (l testLink) frameWithTCPHeader(payload []byte, response bool, sequence uint32, flags uint8) []byte {
+	return l.frameWithTCPHeaderAndAck(payload, response, sequence, flags, 0)
+}
+
+func (l testLink) tcpSYNACK(sequence, acknowledgment uint32) []byte {
+	return l.frameWithTCPHeaderAndAck(nil, true, sequence, testTCPSYN|testTCPACK, acknowledgment)
+}
+
+func (l testLink) frameWithTCPHeaderAndAck(payload []byte, response bool, sequence uint32, flags uint8, acknowledgment uint32) []byte {
 	const ephemeral = 12345
 	sourceIP, destIP := l.client, l.server
 	sourcePort, destPort := uint16(ephemeral), uint16(53)
@@ -46,7 +58,10 @@ func (l testLink) frame(payload []byte, response bool) []byte {
 	if l.protocol == protocolUDP {
 		binary.BigEndian.PutUint16(l4[4:], uint16(transportSize+len(payload)))
 	} else {
+		binary.BigEndian.PutUint32(l4[4:], sequence)
+		binary.BigEndian.PutUint32(l4[8:], acknowledgment)
 		l4[12] = byte(transportSize/4) << 4
+		l4[13] = flags
 	}
 	l4 = append(l4, payload...)
 
@@ -144,30 +159,6 @@ func TestUDPQuestionCorrelation(t *testing.T) {
 			}}, flows.snapshot(220))
 		})
 	}
-}
-
-func TestTCPCompleteFramesAndPartialTail(t *testing.T) {
-	link := testLink{client: clientIPv4, server: serverIPv4, ipVersion: 4, protocol: protocolTCP}
-	query1 := dnsMessage(t, 1, "first.example.", dnsmessage.TypeA, false, 0)
-	query2 := dnsMessage(t, 2, "second.example.", dnsmessage.TypeAAAA, false, 0)
-	query3 := dnsMessage(t, 3, "partial.example.", dnsmessage.TypeA, false, 0)
-	response1 := dnsMessage(t, 1, "first.example.", dnsmessage.TypeA, true, 0)
-	response2 := dnsMessage(t, 2, "second.example.", dnsmessage.TypeAAAA, true, 0)
-	response3 := dnsMessage(t, 3, "partial.example.", dnsmessage.TypeA, true, 0)
-
-	partial := tcpPayload(query3)
-	split := len(partial) - 3
-	var flows tracker
-	flows.observeFrame(link.frame(append(tcpPayload(query1, query2), partial[:split]...), false), 100)
-	flows.observeFrame(link.frame(partial[split:], false), 120)
-	flows.observeFrame(link.frame(tcpPayload(response2, response1, response3), true), 150)
-
-	rows := flows.snapshot(150)
-	require.Len(t, rows, 2)
-	require.Equal(t, "second.example", rows[0].Domain)
-	require.Equal(t, "first.example", rows[1].Domain)
-	require.Equal(t, uint8(protocolTCP), rows[0].Protocol)
-	require.EqualValues(t, 50, rows[1].LatencyUsec)
 }
 
 func TestMalformedFramesDoNotCreateQueries(t *testing.T) {

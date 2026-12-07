@@ -16,6 +16,7 @@ const (
 )
 
 type questionKey struct {
+	connection *tcpConnection
 	server     [16]byte
 	client     [16]byte
 	domain     string
@@ -27,6 +28,7 @@ type questionKey struct {
 }
 
 type tracker struct {
+	tcp        tcpStreams
 	pending    map[questionKey]uint64
 	nextExpiry uint64
 	records    [flowLimit]Flow
@@ -42,6 +44,9 @@ func (t *tracker) query(key questionKey, now uint64) {
 		t.pending = make(map[questionKey]uint64, pendingLimit)
 	}
 	t.pending[key] = now
+	if key.connection != nil {
+		key.connection.refs++
+	}
 	if t.nextExpiry == 0 {
 		t.nextExpiry = now + queryTimeoutUsec
 	}
@@ -52,11 +57,22 @@ func (t *tracker) respond(key questionKey, now uint64, rcode uint16) {
 	if !exists {
 		return
 	}
-	delete(t.pending, key)
+	if c := key.connection; c != nil && c.aligned != nil {
+		t.tcp.rememberAlignedReply(c, now)
+	}
+	t.removeQuestion(key)
 	t.record(key, now, now-start, rcode, false)
 }
 
+func (t *tracker) removeQuestion(key questionKey) {
+	delete(t.pending, key)
+	if key.connection != nil {
+		t.tcp.releaseConnection(key.connection)
+	}
+}
+
 func (t *tracker) expire(now uint64) {
+	t.tcp.expire(now)
 	if t.nextExpiry == 0 || now < t.nextExpiry {
 		return
 	}
@@ -70,7 +86,7 @@ func (t *tracker) expire(now uint64) {
 	for key, timestamp := range t.pending {
 		deadline := timestamp + queryTimeoutUsec
 		if now >= deadline {
-			delete(t.pending, key)
+			t.removeQuestion(key)
 			if now-deadline <= flowTTLUsec {
 				expired = append(expired, expiration{key: key, deadline: deadline})
 			}
