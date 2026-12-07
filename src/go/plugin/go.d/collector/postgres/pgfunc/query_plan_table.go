@@ -25,6 +25,7 @@ type planColumn struct {
 // Plan column keys, which the dashboard shows as headers.
 const (
 	planColOrder    = "Order"
+	planColParent   = "Parent"
 	planColCostPct  = "Cost %"
 	maxCostShare    = 100.0
 	planDecimalCost = 2
@@ -46,18 +47,19 @@ var planColumns = []planColumn{
 	}, value: func(r planRow) any { return r.ID }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name: "Node",
-		Tooltip: "The plan node, indented under the node it feeds, as EXPLAIN prints it. The first node of a " +
-			"subplan starts with the subplan's name, such as CTE or InitPlan.",
-		Type:      funcapi.FieldTypeString,
-		Transform: funcapi.FieldTransformNone,
-		Sort:      funcapi.FieldSortAscending,
-		Sortable:  false,
-		Visible:   true,
-		Summary:   funcapi.FieldSummaryCount,
-		Filter:    funcapi.FieldFilterNone,
-		Sticky:    true,
-		FullWidth: true,
-		Wrap:      true, // keeps the indentation
+		Tooltip: "The plan node as EXPLAIN names it, nested under the node it feeds. The first node of a subplan " +
+			"starts with the subplan's name, such as CTE or InitPlan.",
+		Type:       funcapi.FieldTypeString,
+		Transform:  funcapi.FieldTransformNone,
+		Sort:       funcapi.FieldSortAscending,
+		Sortable:   false,
+		Visible:    true,
+		Summary:    funcapi.FieldSummaryCount,
+		Filter:     funcapi.FieldFilterNone,
+		Sticky:     true,
+		FullWidth:  true,
+		Wrap:       true, // a scan names its index and relation, which can be long
+		TreeParent: planColParent,
 	}, value: func(r planRow) any { return r.Node }},
 	{ColumnMeta: funcapi.ColumnMeta{
 		Name: planColCostPct,
@@ -216,7 +218,7 @@ var planColumns = []planColumn{
 		Filter:    funcapi.FieldFilterRange,
 	}, value: func(r planRow) any { return r.Depth }},
 	{ColumnMeta: funcapi.ColumnMeta{
-		Name:      "Parent",
+		Name:      planColParent,
 		Tooltip:   "The Order of the node this node feeds",
 		Type:      funcapi.FieldTypeInteger,
 		Transform: funcapi.FieldTransformNone,

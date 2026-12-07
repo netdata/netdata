@@ -270,6 +270,9 @@ never show a plan, and disables the ones Netdata does not plan unless the
 server recorded plans for them. The `rowId` of a `postgres:top-queries`
 row is also accepted as `statement`, listed or not. If a selected
 statement returns HTTP 400, read the response message for the reason.
+Each data row is one plan node, in plan order: `Node` holds its label
+without indentation, `Parent` the `Order` of the node it feeds, and
+`Depth` its level, so rebuild the plan tree from those columns.
 
 ---
 
