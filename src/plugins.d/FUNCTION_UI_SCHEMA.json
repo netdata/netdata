@@ -384,6 +384,7 @@
         "status": { "type": "integer" },
         "type": { "type": "string" },
         "has_history": { "type": "boolean" },
+        "show_ids": { "type": "boolean" },
         "accepted_params": { "$ref": "#/definitions/accepted_params" },
         "required_params": { "$ref": "#/definitions/required_params" },
         "v": { "type": "integer" },
@@ -413,6 +414,7 @@
           }
         },
         "has_history": { "type": "boolean" },
+        "show_ids": { "type": "boolean" },
         "accepted_params": { "$ref": "#/definitions/accepted_params" },
         "required_params": { "$ref": "#/definitions/required_params" },
         "help": { "type": "string" },
