@@ -459,13 +459,6 @@ jobs:
         with:
           path: artifacts/cache
           key: ${{ steps.cache-key.outputs.key }}
-      - name: Set up QEMU
-        id: qemu
-        if: matrix.qemu && needs.file-check.outputs.run == 'true'
-        run: |
-          sudo apt-get update
-          sudo apt-get upgrade -y
-          sudo apt-get install -y qemu-user-static
       - name: Download topology-ip-intel stock payload
         id: fetch-topology-stock
         if: needs.file-check.outputs.run == 'true'
@@ -477,6 +470,7 @@ jobs:
         id: build
         if: needs.file-check.outputs.run == 'true'
         run: |
+          # Native lanes fail fast on runners that cannot run their platform; rerun-unsupported-runners.yml re-runs them.
           [ "${{ matrix.qemu }}" == "true" ] || export SKIP_EMULATION=1
           export NETDATA_TOPOLOGY_IP_INTEL_STOCK_DIR="${GITHUB_WORKSPACE}/.topology-ip-intel-stock"
           .github/scripts/build-static.sh ${{ matrix.arch }}
@@ -573,7 +567,6 @@ jobs:
               Checkout: ${{ steps.checkout.outcome }}
               Fix Tags: ${{ steps.fix-tags.outcome }}
               Mark stable: ${{ steps.channel.outcome }}
-              Set up QEMU: ${{ steps.qemu.outcome }}
               Download topology stock payload: ${{ steps.fetch-topology-stock.outcome }}
               Build: ${{ steps.build.outcome }}
               Verify topology stock payload: ${{ steps.verify-topology-stock.outcome }}

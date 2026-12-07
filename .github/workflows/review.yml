@@ -32,7 +32,7 @@ jobs:
         run: |
           if [ "${{ contains(github.event.pull_request.labels.*.name, 'run-ci/actionlint') }}" = "true" ]; then
             echo "run=true" >> "${GITHUB_OUTPUT}"
-          elif git diff --name-only origin/${{ github.base_ref }} HEAD | grep -Eq '^\.github/workflows/|^\.github/scripts/test-ci-workflow-file-selection\.py$' ; then
+          elif git diff --name-only origin/${{ github.base_ref }} HEAD | grep -Eq '^\.github/workflows/|^\.github/scripts/test-ci-workflow-file-selection\.py$|^\.github/scripts/(test-)?rerun-unsupported-runners\.py$|^packaging/ensure-container-platform\.sh$' ; then
             echo "run=true" >> "${GITHUB_OUTPUT}"
             echo 'GitHub Actions workflows have changed, need to run actionlint.'
           else
@@ -123,6 +123,8 @@ jobs:
           reporter: github-pr-check
       - name: Test CI workflow file selection
         run: python3 .github/scripts/test-ci-workflow-file-selection.py
+      - name: Test re-runs of jobs on unsupported runners
+        run: python3 .github/scripts/test-rerun-unsupported-runners.py
 
 #  clang-format:
 #    name: clang-format

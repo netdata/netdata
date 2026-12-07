@@ -31,6 +31,16 @@ using signing credentials, publishing and contacting SRE each require scope for 
 - Use the architecture runner from `.github/data/distros.yml` for native build jobs. Architecture-independent
   orchestration can use `ubuntu-latest` when it has no host-version requirement. Pin the payload's toolchain and
   donor inputs separately. Changing a CI runner should not silently select a different browser or library.
+- 32-bit ARM lanes run on arm64 runners, and not every hosted arm64 host executes 32-bit ARM code. Emulating there
+  takes hours and can break 32-bit builds, so CI fails fast and re-runs instead:
+  - A job that runs target-platform containers MUST first call `packaging/ensure-container-platform.sh <platform>`,
+    with `SKIP_EMULATION` set unless its matrix entry has `qemu: true`. On an unsupported host it fails with the
+    "Runner cannot run the target platform" annotation.
+  - `.github/workflows/rerun-unsupported-runners.yml` re-runs such failures. A new workflow with these jobs MUST be
+    added to its `workflows:` list. A job that fails whenever such a lane fails MUST be listed in `CONSEQUENCE_JOBS`
+    in `.github/scripts/rerun-unsupported-runners.py`, or the run is not re-run.
+  - The `distros.yml` `qemu` field drops always-emulated architectures from native-only matrices and lets lanes meant
+    to be emulated register QEMU.
 - Derive repository targets from the active `include` entries with package metadata. Intersect each entry's
   `packages.arches` with the architectures the artifact supports, map DEB/RPM architecture names, and deduplicate
   actual destinations. Use the normal Agent native workflow for paired components; it owns distro/channel routing.
