@@ -17,6 +17,8 @@ use crate::{
 };
 use std::ops::ControlFlow;
 
+#[path = "graph.rs"]
+mod graph;
 #[path = "group.rs"]
 mod group;
 #[path = "labels.rs"]
@@ -51,6 +53,7 @@ mod window_members;
 mod tests;
 
 pub(super) enum PreparedQuery<'q> {
+    Graph(graph::Graph),
     Scalar(streaming_scalar::ScalarPlan<'q>),
     Selector(selection::SelectionPlan),
     Matrix(matrix::MatrixPlan),
@@ -105,6 +108,7 @@ impl<'q> PreparedQuery<'q> {
         notes: &mut Annotations,
     ) -> Result<(), ExecutionError> {
         let result = match &mut self {
+            Self::Graph(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::Scalar(plan) => plan.run(scope, control, account, sink),
             Self::Selector(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::Matrix(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
@@ -219,6 +223,12 @@ impl WindowOperator {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct FixedRaw {
+    lookup_ms: i64,
+    copies: i64,
+}
+
 pub(super) struct Plan {
     selector: NodeId,
     argument: NodeId,
@@ -230,6 +240,7 @@ pub(super) struct Plan {
     maps: AccountedVec<Map>,
     parameter_nodes: [Option<NodeId>; 2],
     aggregate: Option<NodeId>,
+    fixed: Option<FixedRaw>,
     outer: Option<subquery::Average>,
     map_grid: Grid,
     schedule: WindowSchedule,
@@ -464,7 +475,7 @@ impl Plan {
         let mut group_without = false;
         let aggregate = match &arena[node].expression {
             Expr::Aggregate {
-                operator: TokenKind::SUM | TokenKind::AVG,
+                operator: TokenKind::SUM | TokenKind::AVG | TokenKind::COUNT | TokenKind::GROUP,
                 expression: Some(child),
                 parameter: None,
                 without,
@@ -489,11 +500,44 @@ impl Plan {
             let lookback_ms = prepared.lookback_ms(query.options.lookback_ms);
             let offset_ns = prepared.offset(node, selector.modifiers.original_offset);
             let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
+            let operator = match &arena[root].expression {
+                Expr::Aggregate { operator, .. } => *operator,
+                _ => unreachable!("raw aggregate"),
+            };
+            let fixed_lookup = if fixed {
+                if !matches!(operator, TokenKind::COUNT | TokenKind::GROUP) {
+                    return Err(unsupported().into());
+                }
+                let source = Grid::from(prepared.scope_header(node, prepared.evaluator_header()));
+                if source.start_ms != source.end_ms
+                    || !crate::evaluator::supports_selector_clock(
+                        node,
+                        &selector.modifiers,
+                        prepared,
+                        false,
+                        lookback_ms,
+                        source,
+                    )
+                {
+                    return Err(unsupported().into());
+                }
+                let offset_ms = prepared.selector_lookup_offset(
+                    node,
+                    &selector.modifiers,
+                    source.start_ms,
+                    source.start_ms,
+                    false,
+                ) / 1_000_000;
+                source.start_ms.checked_sub(offset_ms)
+            } else {
+                None
+            };
             let span = grid.end_ms.checked_sub(grid.start_ms);
             if !matches!(series_root, SeriesRoot::Values)
                 || lookback_ms < 0
-                || fixed
-                || !plain_time(&selector.modifiers, offset_ns)
+                || offset_ns != 0
+                || (fixed_lookup.is_none() && !plain_time(&selector.modifiers, offset_ns))
+                || (fixed && fixed_lookup.is_none())
                 || selector.modifiers.original_offset_expression.is_some()
                 || selector.anchored
                 || selector.smoothed
@@ -504,30 +548,38 @@ impl Plan {
             {
                 return Err(unsupported().into());
             }
+            let fixed = fixed_lookup.map(|lookup_ms| FixedRaw {
+                lookup_ms,
+                copies: grid.steps().expect("checked raw selector grid"),
+            });
             let span = span.expect("checked raw selector grid");
             let last = grid.end_ms - span % grid.interval_ms;
-            return Ok(PreparedQuery::Windows(Self {
-                selector: node,
-                argument: node,
-                root: series_root,
-                fold: root,
-                operator: Operator::Raw,
-                statistics_only: false,
-                projection: Operator::Raw.labels(),
-                maps: AccountedVec::new(account, MemoryKind::Workspace),
-                parameter_nodes: [None; 2],
-                aggregate: Some(root),
-                outer: None,
-                map_grid,
-                schedule: WindowSchedule {
-                    step_ms: grid.interval_ms,
-                    width: lookback_ms,
-                    range_ns: 0,
-                    max_windows: 0,
+            return Ok(PreparedQuery::Graph(graph::Graph::raw(
+                Self {
+                    selector: node,
+                    argument: node,
+                    root: series_root,
+                    fold: root,
+                    operator: Operator::Raw,
+                    statistics_only: false,
+                    projection: Operator::Raw.labels(),
+                    maps: AccountedVec::new(account, MemoryKind::Workspace),
+                    parameter_nodes: [None; 2],
+                    aggregate: Some(root),
+                    fixed,
+                    outer: None,
+                    map_grid,
+                    schedule: WindowSchedule {
+                        step_ms: grid.interval_ms,
+                        width: lookback_ms,
+                        range_ns: 0,
+                        max_windows: 0,
+                    },
+                    first: grid.start_ms,
+                    last,
                 },
-                first: grid.start_ms,
-                last,
-            }));
+                account,
+            )));
         }
         if group_without {
             return Err(unsupported().into());
@@ -828,6 +880,7 @@ impl Plan {
             maps,
             parameter_nodes,
             aggregate,
+            fixed: None,
             outer,
             map_grid,
             schedule,
@@ -977,14 +1030,9 @@ impl Plan {
                 }
                 _ => (None, 0),
             };
-            let bounds = if matches!(self.operator, Operator::Raw) {
-                scope.data_bounds
-            } else {
-                TimeBounds {
-                    start_ms: (self.first - self.schedule.width + 1)
-                        .max(scope.data_bounds.start_ms),
-                    end_ms: scope.data_bounds.end_ms,
-                }
+            let bounds = TimeBounds {
+                start_ms: (self.first - self.schedule.width + 1).max(scope.data_bounds.start_ms),
+                end_ms: scope.data_bounds.end_ms,
             };
             let mut missing = self.root.absence().map(|arg| {
                 Absence::new(

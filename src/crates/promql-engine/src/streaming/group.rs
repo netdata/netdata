@@ -8,10 +8,10 @@ use crate::{
     result::{OwnedLabels, OwnedValue},
     statistics::ValueParts,
     storage::{LabelRef, SelectorSpan},
-    streaming::{Row, SeriesReader, SeriesSource, Vector},
+    streaming::{CursorSource, Row, SeriesReader, SeriesSource, Vector},
 };
 
-struct RawSelector {
+pub(super) struct RawSelector {
     widest_ms: i64,
     seed: Option<ProjectedSeed<ValueParts>>,
 }
@@ -31,12 +31,12 @@ struct WindowState<'a> {
     first_label: Option<&'a [u8]>,
 }
 
-enum Contribution {
+pub(super) enum Contribution {
     Missing,
     Added(Option<AnnotationKind>),
 }
 
-trait MemberInput: Sized {
+pub(super) trait MemberInput: Sized {
     type Config: Copy;
     type State<'a>;
 
@@ -76,7 +76,7 @@ trait MemberInput: Sized {
     ) -> Result<Contribution, StorageError>;
 }
 
-struct Member<'a, I: MemberInput> {
+pub(super) struct Member<'a, I: MemberInput> {
     group: usize,
     name: &'a [u8],
     through: Option<i64>,
@@ -252,13 +252,45 @@ struct Reduction<'a, Source: crate::streaming::SeriesSource> {
     waiting: usize,
 }
 
-impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
+impl<'a, Source: crate::streaming::SeriesSource> Reduction<'a, Source> {
     fn ready<I: MemberInput, S: OutputSink>(
         &mut self,
         members: &mut [Member<'_, I>],
         row: &mut Row,
         run: &mut FoldRun<'_>,
         sink: &mut S,
+    ) -> Result<(), ExecutionError> {
+        let (control, account) = (run.control, run.account);
+        self.ready_with(members, row, run, sink, |sink, i, sample| {
+            let labels = sample.labels.as_ref().views_checked(account, control)?;
+            scheduled_output::emit_point(
+                sink,
+                i,
+                &labels,
+                SampleRef {
+                    time_ms: sample.source_time_ms,
+                    start_time_ms: 0,
+                    value: sample.value.as_ref(),
+                },
+                control,
+                account,
+            )?;
+            account.output(1);
+            Ok(())
+        })
+    }
+
+    fn ready_with<I: MemberInput, S: OutputSink>(
+        &mut self,
+        members: &mut [Member<'_, I>],
+        row: &mut Row,
+        run: &mut FoldRun<'_>,
+        sink: &mut S,
+        mut publish: impl FnMut(
+            &mut S,
+            usize,
+            crate::evaluator::EvaluatedSample<'a>,
+        ) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         while let Some(time) = self.next_tick {
             while let Some(member) = members.get(self.waiting) {
@@ -318,23 +350,7 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
                     outer.receive(i, time, Some(value), row)?;
                     continue;
                 }
-                let labels = sample
-                    .labels
-                    .as_ref()
-                    .views_checked(run.account, run.control)?;
-                scheduled_output::emit_point(
-                    sink,
-                    i,
-                    &labels,
-                    SampleRef {
-                        time_ms: time,
-                        start_time_ms: 0,
-                        value: sample.value.as_ref(),
-                    },
-                    run.control,
-                    run.account,
-                )?;
-                run.account.output(1);
+                publish(sink, i, sample)?;
             }
             if let Some(outer) = &mut self.outer {
                 outer.finish_before(time + 1, row, sink)?;
@@ -345,6 +361,168 @@ impl<Source: crate::streaming::SeriesSource> Reduction<'_, Source> {
                 .filter(|t| *t <= run.plan.last);
         }
         Ok(())
+    }
+}
+
+type RawSource<'r, 'q, Q> =
+    CursorSource<<crate::query_catalog::SelectedSeries<'q, Q> as Series>::Cursor<'r>>;
+type RawReader<'r, 'q, Q> = SeriesReader<RawSource<'r, 'q, Q>>;
+
+pub(super) struct RawAggregate<'d, 'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    members: AccountedVec<Member<'r, RawSelector>>,
+    readers: AccountedVec<RawReader<'r, 'q, Q>>,
+    descriptors: &'d [GroupDescriptor],
+    groups: AccountedVec<Group<'d>>,
+    operator: TokenKind,
+    root: NodeId,
+    next_tick: Option<i64>,
+    output: Option<super::graph::TickVector<'d>>,
+}
+
+impl<'d, 'r, 'q, Q> RawAggregate<'d, 'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    pub(super) fn new(
+        plan: &Plan,
+        root: NodeId,
+        roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
+        bounds: TimeBounds,
+        account: &'r QueryAccounting,
+        run: &mut FoldRun<'_>,
+        descriptors: &'d [GroupDescriptor],
+        mut members: AccountedVec<Member<'r, RawSelector>>,
+    ) -> Result<Self, ExecutionError> {
+        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
+        let mut groups = AccountedVec::with_capacity_in(descriptors.len(), Some(&workspace));
+        for (i, descriptor) in descriptors.iter().enumerate() {
+            groups.push(Group::new(descriptor, i));
+        }
+        let mut readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+        for (ordinal, row) in roster.iter().enumerate() {
+            run.control.check()?;
+            let bounds = RawSelector::reader_bounds(&row.value, bounds, plan.schedule.width);
+            match crate::streaming::open_cursor(&row.value, bounds, run.control, account) {
+                Ok(reader) => readers.push(reader),
+                Err(error) => {
+                    return Err(plan.arbitrate_group_failure(
+                        error.into(),
+                        ordinal,
+                        &mut members,
+                        &mut readers,
+                        run,
+                    ));
+                }
+            }
+        }
+        let operator = match &run.compiled.expression.arena[root].expression {
+            Expr::Aggregate { operator, .. } => *operator,
+            _ => unreachable!("raw graph aggregate"),
+        };
+        Ok(Self {
+            members,
+            readers,
+            descriptors,
+            groups,
+            operator,
+            root,
+            next_tick: Some(plan.first),
+            output: None,
+        })
+    }
+
+    pub(super) fn next_tick(&self) -> Option<i64> {
+        self.next_tick
+    }
+
+    pub(super) fn evaluate<S: OutputSink>(
+        &mut self,
+        plan: &Plan,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut Row,
+        sink: &mut S,
+    ) -> Result<&mut super::graph::TickVector<'d>, ExecutionError> {
+        let fixed = plan.fixed;
+        if fixed.is_none() || self.output.is_none() {
+            let evaluation_time = fixed.map_or(time, |fixed| fixed.lookup_ms);
+            let mut output = self.output.take().unwrap_or_else(|| {
+                super::graph::TickVector::with_capacity(
+                    evaluation_time,
+                    self.descriptors.len(),
+                    run.account,
+                )
+            });
+            output.time_ms = evaluation_time;
+            output.samples.clear();
+            for ordinal in 0..self.members.len() {
+                if let Err(error) = plan.advance_group_member(
+                    ordinal,
+                    &mut self.members[ordinal],
+                    &mut self.readers[ordinal],
+                    evaluation_time,
+                    false,
+                    row,
+                    run,
+                ) {
+                    return Err(plan.arbitrate_group_failure(
+                        error,
+                        ordinal,
+                        &mut self.members,
+                        &mut self.readers,
+                        run,
+                    ));
+                }
+            }
+            let mut reduction: Reduction<'d, RawSource<'r, 'q, Q>> = Reduction {
+                outer: None,
+                descriptors: self.descriptors,
+                groups: std::mem::take(&mut self.groups),
+                operator: self.operator,
+                root: self.root,
+                next_tick: Some(evaluation_time),
+                waiting: 0,
+            };
+            let result = reduction.ready_with(&mut self.members, row, run, sink, |_, _, sample| {
+                output.samples.push(sample);
+                Ok(())
+            });
+            self.groups = std::mem::take(&mut reduction.groups);
+            if fixed.is_none() {
+                self.next_tick = reduction.next_tick;
+            }
+            result?;
+            if fixed.is_some() {
+                // A fixed lookup has no later physical work; release its readers before publication.
+                self.sync_resources();
+                self.readers.clear();
+            }
+            self.output = Some(output);
+        }
+        if fixed.is_some() {
+            self.next_tick = time
+                .checked_add(plan.schedule.step_ms)
+                .filter(|next| *next <= plan.last);
+        }
+        let output = self.output.as_mut().expect("evaluated raw aggregate");
+        output.time_ms = time;
+        for sample in &mut output.samples {
+            sample.source_time_ms = time;
+        }
+        Ok(output)
+    }
+
+    pub(super) fn sync_resources(&mut self) {
+        for reader in &mut *self.readers {
+            reader.sync_resources();
+        }
     }
 }
 
@@ -369,13 +547,18 @@ impl Plan {
         row: &mut Row,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
+        let fixed = self.fixed.map(|fixed| fixed.lookup_ms);
         while member.through.is_none_or(|old| old < time) {
-            let tick = match member.through {
-                None => self.first,
-                Some(previous) => previous
-                    .checked_add(self.schedule.step_ms)
-                    .filter(|tick| *tick <= time)
-                    .ok_or(StorageError::Invalid("invalid raw selector drain schedule"))?,
+            let tick = if let Some(fixed) = fixed {
+                fixed
+            } else {
+                match member.through {
+                    None => self.first,
+                    Some(previous) => previous
+                        .checked_add(self.schedule.step_ms)
+                        .filter(|tick| *tick <= time)
+                        .ok_or(StorageError::Invalid("invalid raw selector drain schedule"))?,
+                }
             };
             let widest_ms = member.input.widest_ms;
             let seed = member.input.seed.take().map(|seed| {
@@ -431,7 +614,13 @@ impl Plan {
                 run.account,
             );
             member.restore_raw(state);
-            member.examined(ordinal, tick, discard_pending, run)?;
+            // Fixed input has one lookup; its watermark also completes the failure-only drain.
+            member.examined(
+                ordinal,
+                fixed.map_or(tick, |_| self.last.max(tick)),
+                discard_pending,
+                run,
+            )?;
         }
         Ok(())
     }
@@ -587,6 +776,9 @@ impl Plan {
             for member in &members[..=winner] {
                 crate::statistics::add_units(&mut logical, member.logical, run.account);
             }
+            if let Some(fixed) = self.fixed {
+                logical = crate::statistics::repeated_units(logical, fixed.copies, run.account);
+            }
             run.account.queryable_samples(logical);
         }
         error
@@ -604,13 +796,115 @@ impl Plan {
             Operator::Window(window) => {
                 self.run_group_with::<WindowInput, Q, S>(root, catalog, bounds, run, sink, window)
             }
-            Operator::Raw => {
-                self.run_group_with::<RawSelector, Q, S>(root, catalog, bounds, run, sink, ())
-            }
+            Operator::Raw => unreachable!("raw aggregates execute through Graph"),
             Operator::Single(_) | Operator::Numeric(_) => {
                 unreachable!("stored or numeric window is not grouped")
             }
         }
+    }
+
+    pub(super) fn prepare_group_members<'a, 'q, I: MemberInput, Q: QueryProvider + 'q>(
+        &self,
+        root: NodeId,
+        roster: &'a [crate::query_catalog::OwnedSeries<'q, Q>],
+        run: &mut FoldRun<'_>,
+        config: I::Config,
+    ) -> Result<(AccountedVec<GroupDescriptor>, AccountedVec<Member<'a, I>>), ExecutionError> {
+        let (control, account) = (run.control, run.account);
+        let Expr::Aggregate {
+            grouping, without, ..
+        } = &run.compiled.expression.arena[root].expression
+        else {
+            unreachable!()
+        };
+        let workspace = AllocationContext::new(account, MemoryKind::Workspace);
+        let mut members = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+        let mut descriptors = AccountedVec::<GroupDescriptor>::new(account, MemoryKind::Workspace);
+        let mut projected = AccountedVec::<LabelRef<'_>>::new(account, MemoryKind::Workspace);
+        for row in roster {
+            control.check()?;
+            let series = &row.value;
+            let (name, labels) = projected_labels(series, self.projection, control, account)?;
+            let hash = group_hash_refs(&labels, grouping.as_deref(), *without, control, account)?;
+            projected.clear();
+            for label in &*labels {
+                if crate::binary_labels::keep_name(
+                    label.name,
+                    grouping.as_deref(),
+                    *without,
+                    control,
+                    account,
+                )? {
+                    projected.push(*label);
+                }
+            }
+            let index = crate::evaluator_roster::group_position(
+                &descriptors,
+                hash,
+                |g| g.hash,
+                control,
+                account,
+            )?;
+            let group = match index {
+                Some(i) => {
+                    let group = &descriptors[i];
+                    if group.labels.0.len() != projected.len()
+                        || !group
+                            .labels
+                            .0
+                            .iter()
+                            .zip(projected.iter())
+                            .all(|(a, b)| &*a.name == b.name && &*a.value == b.value)
+                    {
+                        return Err(EvaluationError::Unsupported(
+                            "streaming group has colliding raw label keys",
+                        )
+                        .into());
+                    }
+                    i
+                }
+                None => {
+                    // Direct aggregation publishes normalized labels. An outer function checks its own projection.
+                    if self.outer.is_none() {
+                        for existing in descriptors.iter() {
+                            control.check()?;
+                            let a = existing.labels.0.iter().filter(|l| !l.value.is_empty());
+                            let b = projected.iter().filter(|l| !l.value.is_empty());
+                            if a.map(|l| (&*l.name, &*l.value))
+                                .eq(b.map(|l| (l.name, l.value)))
+                            {
+                                return Err(EvaluationError::Unsupported(
+                                    "streaming groups have overlapping output labels",
+                                )
+                                .into());
+                            }
+                        }
+                    }
+                    let i = descriptors.len();
+                    descriptors.push(GroupDescriptor {
+                        hash,
+                        labels: OwnedLabels::copy_from_checked(
+                            &projected,
+                            account,
+                            MemoryKind::Workspace,
+                            control,
+                        )?,
+                        whole_drop_name: None,
+                    });
+                    i
+                }
+            };
+            let (input, state) = I::open(config, self, series, account);
+            members.push(Member {
+                group,
+                name,
+                through: None,
+                input,
+                state,
+                logical: 0,
+            });
+        }
+        Ok((descriptors, members))
     }
 
     fn run_group_with<I: MemberInput, Q: QueryProvider, S: OutputSink>(
@@ -623,12 +917,7 @@ impl Plan {
         config: I::Config,
     ) -> Result<(), ExecutionError> {
         let (control, account) = (run.control, run.account);
-        let Expr::Aggregate {
-            operator,
-            grouping,
-            without,
-            ..
-        } = &run.compiled.expression.arena[root].expression
+        let Expr::Aggregate { operator, .. } = &run.compiled.expression.arena[root].expression
         else {
             unreachable!()
         };
@@ -637,94 +926,8 @@ impl Plan {
                 return Ok(());
             }
             let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-            let mut members = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
-            let mut descriptors =
-                AccountedVec::<GroupDescriptor>::new(account, MemoryKind::Workspace);
-            let mut projected = AccountedVec::<LabelRef<'_>>::new(account, MemoryKind::Workspace);
-            for row in roster {
-                control.check()?;
-                let series = &row.value;
-                let (name, labels) = projected_labels(series, self.projection, control, account)?;
-                let hash =
-                    group_hash_refs(&labels, grouping.as_deref(), *without, control, account)?;
-                projected.clear();
-                for label in &*labels {
-                    if crate::binary_labels::keep_name(
-                        label.name,
-                        grouping.as_deref(),
-                        *without,
-                        control,
-                        account,
-                    )? {
-                        projected.push(*label);
-                    }
-                }
-                let index = crate::evaluator_roster::group_position(
-                    &descriptors,
-                    hash,
-                    |g| g.hash,
-                    control,
-                    account,
-                )?;
-                let group = match index {
-                    Some(i) => {
-                        let group = &descriptors[i];
-                        if group.labels.0.len() != projected.len()
-                            || !group
-                                .labels
-                                .0
-                                .iter()
-                                .zip(projected.iter())
-                                .all(|(a, b)| &*a.name == b.name && &*a.value == b.value)
-                        {
-                            return Err(EvaluationError::Unsupported(
-                                "streaming group has colliding raw label keys",
-                            )
-                            .into());
-                        }
-                        i
-                    }
-                    None => {
-                        // Direct aggregation publishes normalized labels. An outer function checks its own projection.
-                        if self.outer.is_none() {
-                            for existing in descriptors.iter() {
-                                control.check()?;
-                                let a = existing.labels.0.iter().filter(|l| !l.value.is_empty());
-                                let b = projected.iter().filter(|l| !l.value.is_empty());
-                                if a.map(|l| (&*l.name, &*l.value))
-                                    .eq(b.map(|l| (l.name, l.value)))
-                                {
-                                    return Err(EvaluationError::Unsupported(
-                                        "streaming groups have overlapping output labels",
-                                    )
-                                    .into());
-                                }
-                            }
-                        }
-                        let i = descriptors.len();
-                        descriptors.push(GroupDescriptor {
-                            hash,
-                            labels: OwnedLabels::copy_from_checked(
-                                &projected,
-                                account,
-                                MemoryKind::Workspace,
-                                control,
-                            )?,
-                            whole_drop_name: None,
-                        });
-                        i
-                    }
-                };
-                let (input, state) = I::open(config, self, series, account);
-                members.push(Member {
-                    group,
-                    name,
-                    through: None,
-                    input,
-                    state,
-                    logical: 0,
-                });
-            }
+            let (descriptors, mut members) =
+                self.prepare_group_members::<I, Q>(root, roster, run, config)?;
             let mut groups = AccountedVec::with_capacity_in(descriptors.len(), Some(&workspace));
             for (i, d) in descriptors.iter().enumerate() {
                 groups.push(Group::new(d, i));

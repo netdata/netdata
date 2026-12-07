@@ -489,6 +489,7 @@ mod tests {
             maps: AccountedVec::new(account, MemoryKind::Workspace),
             parameter_nodes: [None; 2],
             aggregate: None,
+            fixed: None,
             outer: None,
             map_grid: Grid {
                 start_ms: first,

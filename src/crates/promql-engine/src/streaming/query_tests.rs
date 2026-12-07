@@ -3815,6 +3815,244 @@ fn grouped_raw_selector_typed_sum_preserves_the_histogram() {
 }
 
 #[test]
+fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for (operator, value) in [("count", 4.0_f64), ("group", 1.0)] {
+        for grouping in ["by(job)", "without(instance)", "by(__type__,__unit__)"] {
+            let expression = format!("{operator} {grouping} (counter_total)");
+            let query = engine
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let mut provider = FixtureProvider::new(4, 1, 2);
+            for series in &mut provider.series {
+                series
+                    .labels
+                    .push((b"__type__".to_vec(), b"counter".to_vec()));
+                series
+                    .labels
+                    .push((b"__unit__".to_vec(), b"requests".to_vec()));
+                series.labels.sort_by(|a, b| a.0.cmp(&b.0));
+            }
+            let (answer, observations) = collect(
+                &query,
+                &provider,
+                QueryRequest::Instant { time_ms: 4000 },
+                true,
+            );
+            assert_eq!(answer.series.len(), 1, "{expression}");
+            assert_eq!(
+                floats(&answer.series[0]),
+                [(4000, (value * 2.0).to_bits())],
+                "{expression}"
+            );
+            assert_eq!(observations.statistics.samples.samples_read, 8);
+            observations.assert_memory_released();
+            provider.assert_closed();
+        }
+
+        let expression = format!("{operator} by(job)(counter_total @ 2)");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(4, 17, 2);
+        let (answer, observations) = collect(&query, &provider, range(3000, 5000, 1000), true);
+        assert_eq!(answer.series.len(), 1);
+        assert_eq!(
+            floats(&answer.series[0]),
+            [3000, 4000, 5000].map(|time| (time, (value * 2.0).to_bits()))
+        );
+        assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
+        let short_provider = FixtureProvider::new(4, 17, 2);
+        let (short_answer, short_observations) =
+            collect(&query, &short_provider, range(3000, 3000, 1000), true);
+        assert_eq!(
+            floats(&short_answer.series[0]),
+            [(3000, (value * 2.0).to_bits())]
+        );
+        assert_eq!(
+            short_observations
+                .statistics
+                .samples
+                .total_queryable_samples,
+            2
+        );
+        assert_eq!(
+            short_observations.statistics.samples.samples_read,
+            observations.statistics.samples.samples_read
+        );
+        observations.assert_memory_released();
+        short_observations.assert_memory_released();
+        provider.assert_closed();
+        short_provider.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn raw_count_and_group_preserve_mixed_membership_and_failure_order() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for operator in ["count", "group"] {
+        let expression = format!("{operator} by(job)(counter_total)");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(1, 1, 2);
+        provider.series[1].source.sample = |_| Sample {
+            time_ms: 1000,
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(Default::default()),
+        };
+        let (answer, observations) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 1000 },
+            true,
+        );
+        let expected: f64 = if operator == "count" { 2.0 } else { 1.0 };
+        assert_eq!(floats(&answer.series[0]), [(1000, expected.to_bits())]);
+        assert!(answer.annotations.is_empty());
+        observations.assert_memory_released();
+        provider.assert_closed();
+
+        for failing in [0, 1] {
+            for fixed in [false, true] {
+                let expression = if fixed {
+                    format!("{operator} by(job)(counter_total @ 2)")
+                } else {
+                    format!("{operator} by(job)(counter_total)")
+                };
+                let query = engine
+                    .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                    .unwrap();
+                let mut provider = FixtureProvider::new(2, 1, 2);
+                provider.series[failing].source.failure_message = if failing == 0 {
+                    Some(b"count/group member a")
+                } else {
+                    Some(b"count/group member b")
+                };
+                provider.series[failing].source.fail_page = Some(0);
+                let mut sink = Transaction::default();
+                let report = query.execute_streaming_reported(
+                    &provider,
+                    range(1000, 2000, 1000),
+                    &control,
+                    &mut sink,
+                );
+                let expected = if failing == 0 {
+                    b"count/group member a".as_slice()
+                } else {
+                    b"count/group member b".as_slice()
+                };
+                assert!(matches!(
+                    &report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(message))))
+                        if &message[..] == expected
+                ));
+                assert_eq!((sink.commits, sink.aborts), (0, 1));
+                provider.assert_closed();
+                report.assert_retained_callback_error_memory();
+            }
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn raw_count_and_group_empty_and_disappearing_membership() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for operator in ["count", "group"] {
+        for fixed in [false, true] {
+            let modifier = if fixed { " @ 1" } else { "" };
+            let expression = format!("{operator} by(instance)(counter_total{modifier})");
+            let query = engine
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let provider = FixtureProvider::new(0, 1, 2);
+            let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000), true);
+            assert!(answer.series.is_empty(), "{expression}");
+            assert_eq!(observations.statistics.samples.total_queryable_samples, 0);
+            assert_eq!(observations.statistics.samples.samples_read, 0);
+            observations.assert_memory_released();
+            provider.assert_closed();
+        }
+
+        let expression = format!("{operator} by(instance)(counter_total)");
+        let query = engine
+            .compile(
+                expression.as_bytes(),
+                EngineOptions {
+                    lookback_ms: 1000,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let mut provider = FixtureProvider::new(1, 1, 2);
+        provider.series[0].source.sample = |_| Sample {
+            time_ms: 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(1.0),
+        };
+        provider.series[1].source.sample = |_| Sample {
+            time_ms: 4000,
+            start_time_ms: 0,
+            value: SampleValue::Float(1.0),
+        };
+        let (answer, observations) = collect(&query, &provider, range(1000, 4000, 1000), true);
+        assert_eq!(answer.series.len(), 2, "{expression}");
+        assert_eq!(floats(&answer.series[0]), [(1000, 1f64.to_bits())]);
+        assert_eq!(floats(&answer.series[1]), [(4000, 1f64.to_bits())]);
+        assert_eq!(observations.statistics.samples.total_queryable_samples, 2);
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn raw_count_and_group_reject_normalized_duplicate_groups() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for operator in ["count", "group"] {
+        let expression = format!("{operator} by(job,instance)(counter_total)");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(1, 1, 2);
+        provider.series[0]
+            .labels
+            .retain(|(name, _)| name != b"instance");
+        provider.series[1]
+            .labels
+            .iter_mut()
+            .find(|(name, _)| name == b"instance")
+            .expect("instance label")
+            .1
+            .clear();
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            QueryRequest::Instant { time_ms: 1000 },
+            &control,
+            &mut sink,
+        );
+        assert!(matches!(
+            &report.result,
+            Err(ExecutionError::Evaluation(EvaluationError::Unsupported(
+                "streaming groups have overlapping output labels"
+            )))
+        ));
+        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        provider.assert_closed();
+        report.assert_retained_callback_error_memory();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn grouped_raw_selector_resumes_sparse_future_pages() {
     let query = Engine::default()
         .compile(

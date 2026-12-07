@@ -16,7 +16,7 @@ use std::cell::RefCell;
 
 pub(crate) type SelectedSeries<'q, Q> =
     <<Q as QueryProvider>::Selection<'q> as SeriesSelection>::Series;
-type OwnedSeries<'q, Q> =
+pub(crate) type OwnedSeries<'q, Q> =
     ResourceOwner<SelectedSeries<'q, Q>, <SelectedSeries<'q, Q> as Series>::Owner>;
 type OwnedSelection<'q, Q> = ResourceOwner<
     <Q as QueryProvider>::Selection<'q>,

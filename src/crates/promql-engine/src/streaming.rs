@@ -14,7 +14,7 @@ use crate::{
 use std::ops::ControlFlow;
 
 mod cursor;
-pub(crate) use cursor::open_cursor;
+pub(crate) use cursor::{CursorSource, open_cursor};
 pub(crate) use cursor::{
     MatrixInterval, MatrixStream, open_matrix, open_window_cursor, read_matrix,
 };

@@ -9,7 +9,7 @@ use crate::{
 
 type OwnedCursor<C> = ResourceOwner<C, <C as SampleCursor>::Owner>;
 
-struct CursorSource<C: SampleCursor> {
+pub(crate) struct CursorSource<C: SampleCursor> {
     cursor: OwnedCursor<C>,
     maximum: usize,
     bounds: TimeBounds,
@@ -29,7 +29,7 @@ pub(crate) fn open_cursor<'a, S: Series>(
     bounds: TimeBounds,
     control: &Control,
     account: &'a QueryAccounting,
-) -> Result<SeriesReader<impl SeriesSource + 'a>, StorageError> {
+) -> Result<SeriesReader<CursorSource<S::Cursor<'a>>>, StorageError> {
     control.check()?;
     if bounds.start_ms > bounds.end_ms {
         return Err(StorageError::Invalid("invalid stream bounds"));
