@@ -126,7 +126,7 @@ With both the development writer and the shipped default buffer, the app counted
 
 At the tested revision, the shared readers subtracted consecutive sums of **current members’ cumulative counters**. On exit, removing the third worker’s history made the aggregate decrease. The readers clamped the decrease to zero and reported 100% despite fresh misses. On migration, the destination included the incoming worker’s earlier reads, and app membership stayed constant. The same readers already consumed stamped per-PID interval counts for their hit and miss charts. [App aggregation at the baseline](https://github.com/netdata/netdata/blob/7b5f31a150ece6ce15f4c80fab57afda5736c1c3/src/collectors/apps.plugin/apps_ebpf_shared_memory.c) · [Cgroup aggregation at the baseline](https://github.com/netdata/netdata/blob/7b5f31a150ece6ce15f4c80fab57afda5736c1c3/src/collectors/cgroups.plugin/cgroup_ebpfgo_cachestat.c)
 
-Selecting the shipped base object with `ebpf co-re tracing = probe` exposed a separate freshness problem under fixed membership. The loaded `cstat_pid` per-CPU hash stamped new entries at creation. Worker timestamps stayed constant as their counters advanced. All four runs omitted every worker row in two active publications, one before and one after the transition. In all four transition samples the two permanent workers had the expected v6 hit and miss deltas, yet both cgroups counted zero hits and zero misses. The cgroup reader accepts interval counts only when the PID timestamp exceeds its previous group watermark. On the second publication after the transition, both cgroups again counted 768 hits and 256 misses, but each reported 0% as it reinitialized its baseline. [Shipped writer’s timestamp and stale-row handling](../../../collectors/ebpf.plugin/ebpfgo.plugin/cachestat_shared_memory.go)
+Selecting the shipped base object with `ebpf co-re tracing = probe` exposed a separate freshness problem under fixed membership. The loaded `cstat_pid` per-CPU hash stamped new entries at creation. Worker timestamps stayed constant as their counters advanced. All four runs omitted every worker row in two active publications, one before and one after the transition. In all four transition samples the two permanent workers had the expected v6 hit and miss deltas, yet both cgroups counted zero hits and zero misses. At that revision, the cgroup reader accepted interval counts only when the PID timestamp exceeded the cgroup’s previous watermark. On the second publication after the transition, both cgroups again counted 768 hits and 256 misses, but each reported 0% as it reinitialized its baseline. [Shipped writer’s timestamp and stale-row handling](../../../collectors/ebpf.plugin/ebpfgo.plugin/cachestat_shared_memory.go)
 
 #### After the shared reader fix
 
@@ -134,6 +134,38 @@ We repeated all 12 Debian cases with the original writer binaries and workloads.
 
 - **Development writer and shipped default buffer.** Across both exits and moves, the app reported **75%** on 1,536 hits and 512 misses. Each cgroup reported **75%** on 768 hits and 256 misses. All 24 transition readings and both subsequent active publications matched the workers. The mixed control still gave 30% for the app, 22% for the source and 75% for the destination. The source and destination also reported 75% on their first counted 75% interval. The 154 extra access hooks during each exit belonged to the departing PID and were absent from the readers’ accepted counts.
 - **Shipped base object.** The app also reported **75%** at each transition. The cgroup reader rejected the fixed-stamp rows, so both cgroups reported **100% on zero hits and zero misses** while each permanent worker recorded 768 hits and 256 misses. Both returned to 75% when they next accepted those counts. The 16 intervals without charts were the two early intervals in each cgroup across the four base-object runs, before the cgroups accepted their first activity.
+
+### Page-cache counts when an idle worker leaves and returns between publications
+
+On Debian 13 amd64 (Linux 6.12.111), the app counted each worker burst once. The two cgroups combined counted each burst **three times**. The development writer ran continuously at a six-second interval on master `9a1f58903e`. Apps and cgroups collected every second. Both cgroup charts were active before the test.
+
+A single worker read known warm and cold pages in the source cgroup, then stayed idle. After the source counted the burst, one stationary poll returned zero new hits and misses. We moved the worker to the empty destination for exactly one observed poll and returned it to the now-empty source before the next publication. The destination counted the burst on arrival and the source counted it again on return.
+
+All count pairs below are hits / misses over one publication. The app column uses the change in its cumulative counters. The cgroup columns sum the six one-second samples from each chart.
+
+| Worker burst | Fixed PID timestamp (`ct`, ns since boot) | App | Source cgroup | Destination cgroup | Both cgroups |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 768 / 256 | 29,029,528,483 | 768 / 256 | 1,536 / 512 | 768 / 256 | 2,304 / 768 |
+| 384 / 128 | 47,029,613,707 | 384 / 128 | 768 / 256 | 384 / 128 | 1,152 / 384 |
+
+In each trial, six reads under the shared-memory semaphore confirmed that the publication header and all PID rows stayed byte-for-byte identical. Independent probes verified the worker's burst and recorded zero additional cache events during the moves. The worker returned 2.591 s and 2.569 s after publication, respectively. A fresh burst of 128 hits and 64 misses after each trial advanced the PID timestamp. Apps and the source each counted it once at the next active sample. The destination counted zero.
+
+At the tested revision, apps remembered which sample each PID had contributed. The cgroup reader compared each PID timestamp with the maximum timestamp from that cgroup's previous membership. An empty poll reset that maximum to zero, so the same published counts qualified again when the worker entered. This experiment measured one worker moving between otherwise empty cgroups. [App sample check](https://github.com/netdata/netdata/blob/9a1f58903e20a37c5c331b22bf0149ea336a747d/src/collectors/apps.plugin/apps_ebpf_shared_memory.c#L32-L49) · [Cgroup timestamp check](https://github.com/netdata/netdata/blob/9a1f58903e20a37c5c331b22bf0149ea336a747d/src/collectors/cgroups.plugin/cgroup_ebpfgo_cachestat.c#L179-L226)
+
+#### After tracking the last counted interval per PID
+
+The cgroup reader at `554dec966d` identifies an interval by its PID, timestamp and both sets of cumulative counters. The first monitored cgroup that observes the interval counts it. A later move can change which cgroup receives the next interval. The tested reader and regression match the rebased implementation. [Published reader fix](https://github.com/netdata/netdata/commit/4e6e2e774f2322a6af0b16f990a7e499d2f7260b)
+
+We reran both trials on Debian 13 amd64 with the patched Agent and apps binaries and the same development writer binary as the master run. The two cgroups combined counted each burst **once**. Every hit and miss stayed with the source, which had already counted the burst before the worker moved.
+
+| Worker hits / misses | Fixed PID timestamp (ns since boot) | App | Source cgroup | Destination cgroup | Both cgroups |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 768 / 256 | 29,116,117,281 | 768 / 256 | 768 / 256 | 0 / 0 | 768 / 256 |
+| 384 / 128 | 47,116,365,935 | 384 / 128 | 384 / 128 | 0 / 0 | 384 / 128 |
+
+The worker spent one reader poll in the destination and returned 2.684 s and 2.708 s after publication, respectively. In each trial, six reads under the shared-memory semaphore found identical header and PID rows. Independent probes counted zero cache events during the moves. After each return, a fresh burst of 128 hits and 64 misses advanced the PID timestamp. Apps and the source counted it once, and the destination counted zero.
+
+The C reader regression failed on parent `257a74324b`. The idle move added 10 hits, 81 misses and 2 dirty pages to the destination. In a separate poll, the reader missed 1 hit and 4 misses when the timestamp stayed fixed but the counters advanced. The same test passed with the fix on Linux arm64, including a fresh interval counted at the destination and a PID listed twice in one group and once in another. The apps cachestat regression also passed. [Cgroup reader regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_cachestat.c)
 
 ## Recovery, framing and configuration
 

@@ -680,14 +680,21 @@ reports 100% when it counts no accesses. If a process exits before a reader
 sees its row, that process's hits and misses can be missing from the app or
 cgroup counts and the corresponding ratio. Host charts count activity independently.
 
+For page-cache counts, the first monitored cgroup that sees a PID interval
+gets all of its hits, misses and dirties. Moving that PID after collection
+does not transfer or repeat the interval. The next interval goes to the
+cgroup where the reader first sees it. The timestamp and the previous and
+current per-PID counters identify the interval, even with a writer that
+keeps the timestamp fixed.
+
 If the PID is reused after the identity check, a reader can attribute the
 old row to the replacement. Jobs verify identities at their own intervals. When
 one observes an exit, another job's last sample can still be visible until its
 next scan or expiry. The per-thread cachestat backend can lose activity from workers
 that exit between scans. Dcstat and fd attribute worker activity to the process while its
-verified identity remains live. The current cgroups reader can also count a
-published delta again if the process leaves its cgroup and returns before the
-next publication.
+verified identity remains live. If a PID moves between cgroups before the next
+dcstat publication, the destination can count the same lookup interval again
+when its last collection timestamp is older than the PID's sample.
 
 If the writer is killed before cleanup, readers stop using its last snapshot
 when it expires. A restarted writer can replace a complete generation owned
