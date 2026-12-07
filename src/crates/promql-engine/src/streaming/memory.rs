@@ -11,7 +11,41 @@ use crate::{
 
 pub type EmitFloat<'a> = dyn FnMut(i64, i64, f64) -> Result<(), ExecutionError> + 'a;
 
-struct MemoryVector<P> {
+pub(crate) trait ProduceFloat {
+    fn produce(
+        &mut self,
+        bounds: TimeBounds,
+        control: &Control,
+        emit: &mut EmitFloat<'_>,
+    ) -> Result<(), ExecutionError>;
+}
+
+impl<F> ProduceFloat for F
+where
+    F: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionError>,
+{
+    fn produce(
+        &mut self,
+        bounds: TimeBounds,
+        control: &Control,
+        emit: &mut EmitFloat<'_>,
+    ) -> Result<(), ExecutionError> {
+        self(bounds, control, emit)
+    }
+}
+
+impl ProduceFloat for () {
+    fn produce(
+        &mut self,
+        _bounds: TimeBounds,
+        _control: &Control,
+        _emit: &mut EmitFloat<'_>,
+    ) -> Result<(), ExecutionError> {
+        Ok(())
+    }
+}
+
+pub(crate) struct MemoryVector<P> {
     produce: P,
     values: AccountedVec<Point>,
     head: usize,
@@ -22,17 +56,15 @@ struct MemoryVector<P> {
     terminal_at: usize,
 }
 
-/// The producer receives the next interval and publishes (time, start time, value).
+pub(crate) type DirectFloatReader = SeriesReader<MemoryVector<()>>;
+
 /// The ring is allocated once from the consumer's prepared window capacity.
-pub(crate) fn computed_floats<'a, P>(
+fn memory_vector<P: ProduceFloat>(
     bounds: TimeBounds,
     capacity: usize,
-    account: &'a QueryAccounting,
+    account: &QueryAccounting,
     produce: P,
-) -> Result<SeriesReader<impl SeriesSource + 'a>, StorageError>
-where
-    P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionError> + 'a,
-{
+) -> Result<SeriesReader<MemoryVector<P>>, StorageError> {
     if capacity == 0 {
         return Err(StorageError::Invalid("zero computed vector ring capacity"));
     }
@@ -55,6 +87,29 @@ where
     )
 }
 
+/// The producer receives the next interval and publishes (time, start time, value).
+#[cfg(test)]
+pub(crate) fn computed_floats<'a, P>(
+    bounds: TimeBounds,
+    capacity: usize,
+    account: &'a QueryAccounting,
+    produce: P,
+) -> Result<SeriesReader<impl SeriesSource + 'a>, StorageError>
+where
+    P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionError> + 'a,
+{
+    memory_vector(bounds, capacity, account, produce)
+}
+
+/// A concrete reader type permits first-appearance rings to live in consumer-owned rows.
+pub(crate) fn direct_floats(
+    bounds: TimeBounds,
+    capacity: usize,
+    account: &QueryAccounting,
+) -> Result<DirectFloatReader, StorageError> {
+    memory_vector(bounds, capacity, account, ())
+}
+
 fn sample(point: Point) -> SampleRef<'static> {
     SampleRef {
         time_ms: point.time,
@@ -63,9 +118,7 @@ fn sample(point: Point) -> SampleRef<'static> {
     }
 }
 
-impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionError>>
-    MemoryVector<P>
-{
+impl<P: ProduceFloat> MemoryVector<P> {
     fn point(&self, index: usize) -> Point {
         self.values[(self.head + index) % self.values.len()]
     }
@@ -95,34 +148,78 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
         mut emit: impl FnMut(Batch<'_>) -> ControlFlow<()>,
     ) -> Result<(), ExecutionError> {
         let mut stopped = false;
-        let result = (self.produce)(bounds, control, &mut |time, start, value| {
-            if stopped {
-                return Err(ExecutionError::Internal);
-            }
-            let point = Point { time, start, value };
-            if retain_for_replay {
-                Self::push_parts(
-                    &mut self.values,
-                    self.head,
-                    &mut self.len,
-                    &mut self.samples,
-                    point,
-                )?;
-            }
-            stopped = emit(Batch::Computed(sample(point))).is_break();
-            if stopped {
-                Err(ExecutionError::Internal)
-            } else {
-                Ok(())
-            }
-        });
+        let result = self
+            .produce
+            .produce(bounds, control, &mut |time, start, value| {
+                if stopped {
+                    return Err(ExecutionError::Internal);
+                }
+                let point = Point { time, start, value };
+                if retain_for_replay {
+                    Self::push_parts(
+                        &mut self.values,
+                        self.head,
+                        &mut self.len,
+                        &mut self.samples,
+                        point,
+                    )?;
+                }
+                stopped = emit(Batch::Computed(sample(point))).is_break();
+                if stopped {
+                    Err(ExecutionError::Internal)
+                } else {
+                    Ok(())
+                }
+            });
         if stopped { Ok(()) } else { result }
     }
 }
 
-impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionError>> SeriesSource
-    for MemoryVector<P>
-{
+impl SeriesReader<MemoryVector<()>> {
+    /// Feed one current computed tick without invoking a producer closure or growing the ring.
+    pub(crate) fn produce(
+        &mut self,
+        time_ms: i64,
+        value: Option<f64>,
+        row: &mut Row,
+    ) -> Result<(), ExecutionError> {
+        if self.failed {
+            return Err(ExecutionError::Internal);
+        }
+        let result = (|| {
+            if self.scanned_to.is_some_and(|last| last >= time_ms) {
+                return Err(StorageError::Invalid("computed vector moved backwards").into());
+            }
+            if let Some(value) = value {
+                let source = self.source.as_mut().expect("open computed vector");
+                MemoryVector::<()>::push_parts(
+                    &mut source.value.values,
+                    source.value.head,
+                    &mut source.value.len,
+                    &mut source.value.samples,
+                    Point {
+                        time: time_ms,
+                        start: 0,
+                        value,
+                    },
+                )?;
+            }
+            let point = self.next_until(time_ms, row)?;
+            match (value, point) {
+                (Some(_), Some(point)) if point.sample.time_ms == time_ms => {}
+                (None, None) => {}
+                _ => return Err(ExecutionError::Internal),
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+}
+
+impl<P: ProduceFloat> SeriesSource for MemoryVector<P> {
     type Owner = crate::storage::SelfAccounting;
 
     fn resources(&self) -> ProviderResources {
@@ -144,15 +241,17 @@ impl<P: FnMut(TimeBounds, &Control, &mut EmitFloat<'_>) -> Result<(), ExecutionE
             if bounds.start_ms > bounds.end_ms {
                 return Ok(None);
             }
-            let result = (self.produce)(bounds, row.control, &mut |time, start, value| {
-                Self::push_parts(
-                    &mut self.values,
-                    self.head,
-                    &mut self.len,
-                    &mut self.samples,
-                    Point { time, start, value },
-                )
-            });
+            let result = self
+                .produce
+                .produce(bounds, row.control, &mut |time, start, value| {
+                    Self::push_parts(
+                        &mut self.values,
+                        self.head,
+                        &mut self.len,
+                        &mut self.samples,
+                        Point { time, start, value },
+                    )
+                });
             self.terminal_at = self.len;
             if let Err(error) = result {
                 self.terminal = Some(error);

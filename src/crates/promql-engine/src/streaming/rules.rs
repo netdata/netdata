@@ -80,10 +80,6 @@ impl Spec {
             count: None,
         }))
     }
-
-    pub(super) fn operator(&self) -> Operator {
-        self.operator
-    }
 }
 
 enum Kind {
@@ -186,6 +182,37 @@ impl State {
         })
     }
 
+    pub(super) fn rebind(
+        &mut self,
+        rows: AccountedVec<crate::evaluator_roster::Descriptor>,
+        control: &Control,
+        account: &QueryAccounting,
+        expression: &ParsedExpression,
+        node: NodeId,
+    ) -> Result<(), ExecutionError> {
+        self.positions.resize(rows.len(), usize::MAX);
+        match &mut self.kind {
+            Kind::Selection(plan) => {
+                plan.prepare_current_rows(rows, expression, node, control, account)?;
+            }
+            Kind::Quantile { plan, descriptors } => {
+                let mut rebound = plan.prepare_rows(rows, expression, node, control, account)?;
+                for descriptor in &mut *rebound {
+                    descriptor.labels.reset_checked(account, control)?;
+                }
+                *descriptors = rebound;
+            }
+            Kind::CountValues { inputs, .. } => {
+                inputs.clear();
+                for row in rows {
+                    inputs.push(row.labels);
+                }
+            }
+        }
+        self.fixed_complete = false;
+        Ok(())
+    }
+
     pub(super) fn set_parameter(
         &mut self,
         value: f64,
@@ -207,16 +234,20 @@ impl State {
     }
 
     pub(super) fn labels(
-        &self,
+        &mut self,
         ordinal: usize,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
-        let labels = match &self.kind {
+        let labels = match &mut self.kind {
             Kind::Selection(plan) => plan.input_labels(ordinal),
             Kind::Quantile { descriptors, .. } => descriptors.get(ordinal).map(|row| &row.labels),
-            Kind::CountValues { .. } => {
-                unreachable!("count_values parents are not admitted")
+            Kind::CountValues { cache, .. } => {
+                let labels = cache
+                    .get_mut()
+                    .binding_labels(ordinal)
+                    .expect("emitted count_values binding");
+                return labels.views_checked(account, control).map_err(Into::into);
             }
         }
         .expect("rule label ordinal");
@@ -459,39 +490,6 @@ impl State {
         output.set_computed_time(time);
         self.fixed_complete = self.fixed;
         Ok(output)
-    }
-
-    pub(super) fn publish<S: OutputSink>(
-        &self,
-        vector: &TickVector,
-        sink: &mut S,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
-        let Kind::CountValues { cache, .. } = &self.kind else {
-            unreachable!("only count_values needs cache-bound publication")
-        };
-        let cache = cache.borrow();
-        for sample in &vector.samples {
-            let labels = cache
-                .binding_labels(sample.ordinal)
-                .expect("emitted count_values binding")
-                .views_checked(account, control)?;
-            scheduled_output::emit_point(
-                sink,
-                sample.ordinal,
-                &labels,
-                SampleRef {
-                    time_ms: vector.time_ms,
-                    start_time_ms: 0,
-                    value: sample.value.as_ref(),
-                },
-                control,
-                account,
-            )?;
-            account.output(1);
-        }
-        Ok(())
     }
 
     pub(super) fn finish(&self, run: &mut FoldRun<'_>) -> Result<(), ExecutionError> {

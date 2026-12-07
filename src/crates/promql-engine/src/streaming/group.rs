@@ -303,8 +303,8 @@ fn finish_groups<'a>(
     Ok(())
 }
 
-struct Reduction<'a, Source: crate::streaming::SeriesSource> {
-    outer: Option<subquery::Consumer<'a, Source>>,
+struct Reduction<'a> {
+    outer: Option<subquery::Consumer<'a>>,
     descriptors: &'a [GroupDescriptor],
     membership: &'a [Membership<'a>],
     groups: AccountedVec<Group<'a>>,
@@ -314,7 +314,7 @@ struct Reduction<'a, Source: crate::streaming::SeriesSource> {
     waiting: usize,
 }
 
-impl<'a, Source: crate::streaming::SeriesSource> Reduction<'a, Source> {
+impl<'a> Reduction<'a> {
     fn ready<I: MemberInput, S: OutputSink>(
         &mut self,
         members: &mut [Member<'_, I>],
@@ -864,6 +864,90 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         let output = self.output.as_mut().expect("evaluated aggregate");
         output.set_computed_time(time);
         Ok(output)
+    }
+}
+
+pub(super) struct ComputedAggregateState {
+    pub(super) descriptors: AccountedVec<GroupDescriptor>,
+    membership: AccountedVec<Membership<'static>>,
+    collisions: super::graph::CollisionState,
+    pub(super) output: Option<super::graph::TickVector>,
+    root: NodeId,
+    fixed: bool,
+    fixed_complete: bool,
+}
+
+impl ComputedAggregateState {
+    pub(super) fn new(root: NodeId, fixed: bool, account: &QueryAccounting) -> Self {
+        Self {
+            descriptors: AccountedVec::new(account, MemoryKind::Workspace),
+            membership: AccountedVec::new(account, MemoryKind::Workspace),
+            collisions: super::graph::CollisionState::empty(account),
+            output: None,
+            root,
+            fixed,
+            fixed_complete: false,
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.descriptors.len()
+    }
+
+    pub(super) fn rebind(
+        &mut self,
+        children: &[GroupDescriptor],
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
+        let (descriptors, membership) = run
+            .plan
+            .prepare_computed_group_members(self.root, children, run)?;
+        self.collisions = super::graph::CollisionState::new(
+            descriptors.len(),
+            |ordinal| {
+                crate::label_hash::full(&descriptors[ordinal].labels, run.control, run.account)
+                    .map_err(Into::into)
+            },
+            |left, right| Ok(descriptors[left].labels.same(&descriptors[right].labels)),
+            run.control,
+            run.account,
+        )?;
+        self.descriptors = descriptors;
+        self.membership = membership;
+        self.fixed_complete = false;
+        Ok(())
+    }
+
+    pub(super) fn evaluate(
+        &mut self,
+        input: &super::graph::TickVector,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut Row,
+    ) -> Result<(), ExecutionError> {
+        if self.fixed && self.fixed_complete {
+            self.output
+                .as_mut()
+                .expect("computed aggregate output")
+                .set_computed_time(time);
+            return Ok(());
+        }
+        let mut tick =
+            AggregateState::new(self.root, false, &self.descriptors, &self.membership, run)?;
+        tick.output = self.output.take();
+        tick.collisions = std::mem::replace(
+            &mut self.collisions,
+            super::graph::CollisionState::empty(run.account),
+        );
+        let result = tick.evaluate(input, time, run, row).map(|_| ());
+        self.output = tick.output.take();
+        self.collisions = std::mem::replace(
+            &mut tick.collisions,
+            super::graph::CollisionState::empty(run.account),
+        );
+        result?;
+        self.fixed_complete = self.fixed;
+        Ok(())
     }
 }
 
@@ -1437,7 +1521,6 @@ impl Plan {
             for (i, d) in descriptors.iter().enumerate() {
                 groups.push(Group::new(d, i));
             }
-            let slot = std::cell::Cell::new(None);
             let outer = self
                 .outer
                 .map(|spec| {
@@ -1446,7 +1529,6 @@ impl Plan {
                             start_ms: self.first,
                             end_ms: self.last,
                         },
-                        &slot,
                         &descriptors,
                         run.scope,
                         control,

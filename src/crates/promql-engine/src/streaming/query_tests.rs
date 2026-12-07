@@ -4765,6 +4765,147 @@ fn general_aggregate_window_inputs_include_typed_pending_values() {
 }
 
 #[test]
+fn general_aggregate_rebinds_generated_and_histogram_parent_identities() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for expression in [
+        "sum(count_values(\"value\",counter_total))",
+        "count_values(\"outer\",count_values(\"inner\",counter_total))",
+        "label_replace(count_values(\"value\",counter_total),\"job\",\"rewritten\",\"job\",\".*\")",
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(3, 17, 1);
+        let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000), true);
+        let points: Vec<_> = answer
+            .series
+            .iter()
+            .flat_map(|series| series.points.iter())
+            .map(|point| point.time_ms)
+            .collect();
+        assert_eq!(points, [1000, 2000, 3000], "{expression}");
+        for series in &answer.series {
+            assert!(
+                floats(series)
+                    .iter()
+                    .all(|(_, bits)| *bits == 1f64.to_bits())
+            );
+            if expression.starts_with("label_replace") {
+                assert!(
+                    series
+                        .labels
+                        .0
+                        .iter()
+                        .any(|label| { &*label.name == b"job" && &*label.value == b"rewritten" })
+                );
+            }
+        }
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
+
+    for expression in [
+        "abs(histogram_quantile(0.5,counter_total))",
+        "sum(histogram_quantile(0.5,counter_total))",
+        "topk(1,histogram_quantile(0.5,counter_total))",
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(3, 17, 2);
+        for series in &mut provider.series {
+            series.source.sample = native_counter;
+        }
+        let request = QueryRequest::Instant { time_ms: 1000 };
+        let (expected, reference) = collect(&query, &provider, request, false);
+        let (answer, observations) = collect(&query, &provider, request, true);
+        let normalize = |result: &CollectedResult| {
+            let mut rows: Vec<_> = result
+                .series
+                .iter()
+                .map(|series| (format!("{:?}", series.labels), floats(series)))
+                .collect();
+            rows.sort_by(|a, b| a.0.cmp(&b.0));
+            rows
+        };
+        assert_eq!(normalize(&answer), normalize(&expected), "{expression}");
+        observations.assert_memory_released();
+        reference.assert_memory_released();
+        provider.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn count_values_subquery_allocates_fixed_rings_on_first_appearance() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let normalize = |result: &CollectedResult| {
+        let mut rows: Vec<_> = result
+            .series
+            .iter()
+            .map(|series| (format!("{:?}", series.labels), floats(series)))
+            .collect();
+        rows.sort_by(|a, b| a.0.cmp(&b.0));
+        rows
+    };
+    for modifier in ["", " @ 4"] {
+        let expression =
+            format!("avg_over_time((count_values(\"value\",counter_total{modifier}))[4s:1s])");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(8, 17, 1);
+        let request = range(4000, 8000, 1000);
+        let (expected, reference) = collect(&query, &provider, request, false);
+        let (answer, observations) = collect(&query, &provider, request, true);
+        assert!(!answer.series.is_empty(), "{expression}");
+        assert_eq!(normalize(&answer), normalize(&expected), "{expression}");
+        assert_eq!(
+            observations.statistics.samples.total_queryable_samples,
+            reference.statistics.samples.total_queryable_samples,
+            "{expression}"
+        );
+        observations.assert_memory_released();
+        reference.assert_memory_released();
+        provider.assert_closed();
+    }
+
+    let query = engine
+        .compile(
+            br#"avg_over_time((count_values by(__name__,value)("value",{job="worker"}))[4s:1s])"#,
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(1, 1, 2);
+    provider.series[1]
+        .labels
+        .iter_mut()
+        .find(|(name, _)| name == b"__name__")
+        .expect("metric name")
+        .1 = b"other_total".to_vec();
+    let mut sink = Transaction::default();
+    let report = query.execute_streaming_reported(
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        &control,
+        &mut sink,
+    );
+    assert!(matches!(
+        &report.result,
+        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+            "vector cannot contain metrics with the same labelset"
+        )))
+    ));
+    assert_eq!((sink.commits, sink.aborts), (0, 1));
+    provider.assert_closed();
+    report.assert_retained_callback_error_memory();
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn raw_outer_arithmetic_composes_selector_aggregate_and_map_nodes() {
     let control = Control::default();
     let engine = Engine::default();

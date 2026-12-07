@@ -3,10 +3,11 @@
 use super::*;
 use crate::{
     evaluator_roster::GroupDescriptor,
+    result::OwnedLabels,
     sample_labels::SampleLabels,
-    streaming::{SeriesReader, SeriesSource, computed_floats},
+    storage::LabelRef,
+    streaming::{DirectFloatReader, direct_floats},
 };
-use std::cell::Cell;
 
 #[derive(Clone, Copy)]
 pub(super) struct Average {
@@ -17,21 +18,31 @@ pub(super) struct Average {
     pub(super) last: i64,
 }
 
-struct Row<'a, S: crate::streaming::SeriesSource> {
-    input: SeriesReader<S>,
+struct Row<'a> {
+    input: DirectFloatReader,
     labels: SampleLabels<'a>,
     projected: bool,
 }
 
-pub(super) struct Consumer<'a, S: crate::streaming::SeriesSource> {
+struct Dynamic {
+    bounds: TimeBounds,
+    // Cache ordinal -> stable consumer row. Several raw identities may alias after projection.
+    bindings: AccountedVec<usize>,
+    identities: crate::position_index::PositionIndex,
+    hashes: AccountedVec<u64>,
+    // One value per consumer row for the current inner tick; cleared as each row advances.
+    values: AccountedVec<Option<f64>>,
+}
+
+pub(super) struct Consumer<'a> {
     spec: Average,
-    rows: AccountedVec<Row<'a, S>>,
-    slot: &'a Cell<Option<f64>>,
+    rows: AccountedVec<Row<'a>>,
     prepared: &'a Prepared<'a>,
     account: &'a QueryAccounting,
     control: &'a Control,
     progress: PrimaryProgress<'a>,
     next: Option<i64>,
+    dynamic: Option<Dynamic>,
     pub(super) work: WindowWork,
 }
 
@@ -39,12 +50,11 @@ impl Average {
     pub(super) fn open<'a>(
         self,
         child: TimeBounds,
-        slot: &'a Cell<Option<f64>>,
         groups: &'a [GroupDescriptor],
         scope: EvaluationScope<'a>,
         control: &'a Control,
         account: &'a QueryAccounting,
-    ) -> Result<Consumer<'a, impl SeriesSource + 'a>, ExecutionError> {
+    ) -> Result<Consumer<'a>, ExecutionError> {
         let allocation = AllocationContext::new(account, MemoryKind::Workspace);
         // The range function consumes normalized aggregate labels and checks its own output key.
         let keys = projection_collisions(
@@ -78,39 +88,66 @@ impl Average {
         let mut rows = AccountedVec::with_capacity_in(groups.len(), Some(&allocation));
         for group in groups {
             control.check()?;
-            // The producer has completed this tick for every group, including those with no value.
-            let input = computed_floats(
-                child,
-                self.ring_capacity,
-                account,
-                move |bounds, _, emit| {
-                    if let Some(value) = slot.take() {
-                        emit(bounds.end_ms, 0, value)?;
-                    }
-                    Ok(())
-                },
-            )?;
             rows.push(Row {
-                input,
+                input: direct_floats(child, self.ring_capacity, account)?,
                 labels: SampleLabels::aggregate(&group.labels, account, control)?,
                 projected: false,
             });
         }
-        Ok(Consumer {
-            spec: self,
+        Ok(Consumer::new(
+            self, rows, child, scope, control, account, false,
+        ))
+    }
+
+    pub(super) fn open_dynamic<'a>(
+        self,
+        child: TimeBounds,
+        scope: EvaluationScope<'a>,
+        control: &'a Control,
+        account: &'a QueryAccounting,
+    ) -> Consumer<'a> {
+        Consumer::new(
+            self,
+            AccountedVec::new(account, MemoryKind::Workspace),
+            child,
+            scope,
+            control,
+            account,
+            true,
+        )
+    }
+}
+
+impl<'a> Consumer<'a> {
+    fn new(
+        spec: Average,
+        rows: AccountedVec<Row<'a>>,
+        child: TimeBounds,
+        scope: EvaluationScope<'a>,
+        control: &'a Control,
+        account: &'a QueryAccounting,
+        dynamic: bool,
+    ) -> Self {
+        let dynamic = dynamic.then(|| Dynamic {
+            bounds: child,
+            bindings: AccountedVec::new(account, MemoryKind::Workspace),
+            identities: crate::position_index::PositionIndex::new(account),
+            hashes: AccountedVec::new(account, MemoryKind::Workspace),
+            values: AccountedVec::new(account, MemoryKind::Workspace),
+        });
+        Self {
+            spec,
             rows,
-            slot,
             prepared: scope.prepared,
             account,
             control,
             progress: PrimaryProgress::new(account, 0, true),
-            next: Some(self.first),
+            next: Some(spec.first),
+            dynamic,
             work: WindowWork::default(),
-        })
+        }
     }
-}
 
-impl<S: SeriesSource> Consumer<'_, S> {
     pub(super) fn receive(
         &mut self,
         index: usize,
@@ -118,18 +155,98 @@ impl<S: SeriesSource> Consumer<'_, S> {
         value: Option<f64>,
         vector_row: &mut crate::streaming::Row,
     ) -> Result<(), ExecutionError> {
-        let row = &mut self.rows[index];
-        self.slot.set(value);
-        while row.input.scanned_to() != Some(time) {
-            if row.input.next_until(time, vector_row)?.is_none() {
-                break;
+        self.rows[index].input.produce(time, value, vector_row)
+    }
+
+    /// Bind one generated input identity without retaining a reference into its cache.
+    pub(super) fn stage_dynamic<'s>(
+        &mut self,
+        ordinal: usize,
+        value: Option<f64>,
+        source: impl FnOnce() -> Result<AccountedVec<LabelRef<'s>>, ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        let control = self.control;
+        let account = self.account;
+        let Self { rows, dynamic, .. } = self;
+        let dynamic = dynamic.as_mut().expect("dynamic consumer");
+        while dynamic.bindings.len() <= ordinal {
+            dynamic.bindings.push(usize::MAX);
+        }
+        let row = if dynamic.bindings[ordinal] != usize::MAX {
+            dynamic.bindings[ordinal]
+        } else {
+            let source = source()?;
+            let mut labels =
+                OwnedLabels::copy_from_checked(&source, account, MemoryKind::Workspace, control)?;
+            crate::evaluator::drop_reserved(&mut labels, false, account, control)?;
+            let hash = crate::label_hash::full(&labels, control, account)?;
+            let found = dynamic.identities.find(
+                hash,
+                |prior| {
+                    crate::binary_labels::same(
+                        rows[prior].labels.as_ref(),
+                        &labels,
+                        control,
+                        account,
+                    )
+                },
+                control,
+                account,
+            )?;
+            let row = if let Some(row) = found {
+                row
+            } else {
+                // First-appearance allocation retains the existing constructor control boundary.
+                control.check()?;
+                let row = rows.len();
+                rows.push(Row {
+                    input: direct_floats(dynamic.bounds, self.spec.ring_capacity, account)?,
+                    labels: SampleLabels::Owned(labels),
+                    projected: true,
+                });
+                dynamic.values.push(None);
+                dynamic.hashes.push(hash);
+                dynamic.identities.insert_new(
+                    hash,
+                    row,
+                    |prior| Ok(dynamic.hashes[prior]),
+                    control,
+                    account,
+                )?;
+                row
+            };
+            dynamic.bindings[ordinal] = row;
+            row
+        };
+        if let Some(value) = value {
+            if dynamic.values[row].is_some() {
+                control.check()?;
+                return Err(EvaluationError::Invalid(
+                    "vector cannot contain metrics with the same labelset",
+                )
+                .into());
             }
+            dynamic.values[row] = Some(value);
+        }
+        Ok(())
+    }
+
+    /// Produce every known row once, including absent series and post-projection aliases.
+    pub(super) fn finish_dynamic_tick(
+        &mut self,
+        time: i64,
+        vector_row: &mut crate::streaming::Row,
+    ) -> Result<(), ExecutionError> {
+        let dynamic = self.dynamic.as_mut().expect("dynamic consumer");
+        for (ordinal, row) in self.rows.iter_mut().enumerate() {
+            row.input
+                .produce(time, dynamic.values[ordinal].take(), vector_row)?;
         }
         Ok(())
     }
 
     pub(super) fn sync_resources(&mut self) {
-        for row in &mut self.rows {
+        for row in &mut *self.rows {
             row.input.sync_resources();
         }
     }
@@ -212,7 +329,7 @@ impl<S: SeriesSource> Consumer<'_, S> {
                 }
                 Ok(())
             })();
-            for row in &mut self.rows {
+            for row in &mut *self.rows {
                 row.input.sync_resources();
             }
             vector_row.end();
@@ -222,5 +339,10 @@ impl<S: SeriesSource> Consumer<'_, S> {
                 .filter(|t| *t <= self.spec.last);
         }
         Ok(())
+    }
+
+    pub(super) fn finish(&mut self, sink: &mut impl OutputSink) -> Result<(), ExecutionError> {
+        let mut row = crate::streaming::Row::new(self.control, self.account);
+        self.finish_before(self.spec.last.saturating_add(1), &mut row, sink)
     }
 }

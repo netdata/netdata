@@ -402,6 +402,48 @@ fn computed_ring_rotates_without_growth_and_rejects_overflow() {
 }
 
 #[test]
+fn direct_computed_ring_advances_gaps_replays_and_rejects_overflow() {
+    let account = EngineAccounting::default().query();
+    let control = Control::default();
+    let mut row = Row::new(&control, &account);
+    let mut reader = direct_floats(bounds(0, 3), 2, &account).unwrap();
+    reader.produce(0, Some(10.0), &mut row).unwrap();
+    reader.produce(1, None, &mut row).unwrap();
+    reader.produce(2, Some(30.0), &mut row).unwrap();
+    let mut values = Vec::new();
+    reader
+        .window(0, &mut row, &mut |point| {
+            let SampleValueRef::Float(value) = point.sample.value else {
+                panic!("direct computed float")
+            };
+            values.push((point.sample.time_ms, value.to_bits()));
+            Ok(ControlFlow::Continue(()))
+        })
+        .unwrap();
+    assert_eq!(values.len(), 2);
+    assert_eq!(values[0].0, 0);
+    assert_eq!(values[0].1, 10f64.to_bits());
+    assert_eq!(values[1].0, 2);
+    assert_eq!(values[1].1, 30f64.to_bits());
+    reader.release(0, &mut row).unwrap();
+    reader.produce(3, Some(40.0), &mut row).unwrap();
+    drop(reader);
+
+    let mut overflow = direct_floats(bounds(0, 2), 1, &account).unwrap();
+    overflow.produce(0, Some(1.0), &mut row).unwrap();
+    assert!(matches!(
+        overflow.produce(1, Some(2.0), &mut row),
+        Err(ExecutionError::Internal)
+    ));
+    assert!(matches!(
+        overflow.produce(2, None, &mut row),
+        Err(ExecutionError::Internal)
+    ));
+    drop(overflow);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
 fn both_ends_of_the_timestamp_domain_can_be_scanned_replayed_and_released() {
     let disk: [DiskPage; 1] = [Rc::from([
         (i64::MIN, Datum::Float(1)),

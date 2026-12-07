@@ -143,7 +143,7 @@ enum Operation {
     Selector(Plan),
     Window(Plan),
     Aggregate,
-    Rule(rules::Operator),
+    Rule,
     Map(MapOperator),
     Absence,
     Scalar(streaming_scalar::OperandPlan),
@@ -167,6 +167,7 @@ where
     Selector(group::SelectorState<'r, 'q, Q>),
     Window(group::WindowState<'r, 'q, Q>),
     Aggregate(group::AggregateState<'d, 'r>),
+    ComputedAggregate(group::ComputedAggregateState),
     Rule(rules::State),
     Map(MapState),
     Absence(AbsenceState),
@@ -175,8 +176,8 @@ where
     Histogram(HistogramState),
 }
 
-enum Produced<'s> {
-    Vector(usize, &'s mut TickVector),
+enum Produced {
+    Vector(usize),
     Scalar(f64),
 }
 
@@ -192,11 +193,47 @@ where
         }
     }
 
+    fn output(&self) -> &TickVector {
+        match self {
+            Self::Selector(state) => state.output.as_ref().expect("selector output"),
+            Self::Window(state) => state.output.as_ref().expect("window output"),
+            Self::Aggregate(state) => state.output.as_ref().expect("aggregate output"),
+            Self::ComputedAggregate(state) => {
+                state.output.as_ref().expect("computed aggregate output")
+            }
+            Self::Rule(state) => state.output.as_ref().expect("rule output"),
+            Self::Absence(state) => state.output.as_ref().expect("absence output"),
+            Self::Conversion(state) => state.output.as_ref().expect("conversion output"),
+            Self::Histogram(state) => state.output.as_ref().expect("histogram output"),
+            Self::Map(_) | Self::Scalar(_) => unreachable!("operator has no owned vector"),
+        }
+    }
+
+    fn output_mut(&mut self) -> &mut TickVector {
+        match self {
+            Self::Selector(state) => state.output.as_mut().expect("selector output"),
+            Self::Window(state) => state.output.as_mut().expect("window output"),
+            Self::Aggregate(state) => state.output.as_mut().expect("aggregate output"),
+            Self::ComputedAggregate(state) => {
+                state.output.as_mut().expect("computed aggregate output")
+            }
+            Self::Rule(state) => state.output.as_mut().expect("rule output"),
+            Self::Absence(state) => state.output.as_mut().expect("absence output"),
+            Self::Conversion(state) => state.output.as_mut().expect("conversion output"),
+            Self::Histogram(state) => state.output.as_mut().expect("histogram output"),
+            Self::Map(_) | Self::Scalar(_) => unreachable!("operator has no owned vector"),
+        }
+    }
+
     fn take_output(&mut self) -> TickVector {
         match self {
             Self::Selector(state) => state.output.take().expect("produced selector vector"),
             Self::Window(state) => state.output.take().expect("produced window vector"),
             Self::Aggregate(state) => state.output.take().expect("produced aggregate vector"),
+            Self::ComputedAggregate(state) => state
+                .output
+                .take()
+                .expect("produced computed aggregate vector"),
             Self::Rule(state) => state.output.take().expect("produced rule vector"),
             Self::Map(_) => unreachable!("maps transform their input vector"),
             Self::Absence(state) => state.output.take().expect("produced absence vector"),
@@ -211,6 +248,7 @@ where
             Self::Selector(state) => state.output = Some(output),
             Self::Window(state) => state.output = Some(output),
             Self::Aggregate(state) => state.output = Some(output),
+            Self::ComputedAggregate(state) => state.output = Some(output),
             Self::Rule(state) => state.output = Some(output),
             Self::Map(_) => unreachable!("maps transform their input vector"),
             Self::Absence(state) => state.output = Some(output),
@@ -228,6 +266,14 @@ pub(super) struct CollisionState {
 }
 
 impl CollisionState {
+    pub(super) fn empty(account: &QueryAccounting) -> Self {
+        Self {
+            by_ordinal: AccountedVec::new(account, MemoryKind::Workspace),
+            stamps: AccountedVec::new(account, MemoryKind::Workspace),
+            generation: 0,
+        }
+    }
+
     pub(super) fn new(
         count: usize,
         mut hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
@@ -566,6 +612,18 @@ impl HistogramState {
         }
     }
 
+    fn rebind(
+        &mut self,
+        rows: AccountedVec<crate::evaluator_roster::Descriptor>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        self.positions.resize(rows.len(), usize::MAX);
+        self.plan = Some(crate::histogram_call::Plan::new(rows, control, account)?);
+        self.fixed_complete = false;
+        Ok(())
+    }
+
     fn set_scalar(&mut self, parameter: NodeId, value: f64) {
         for (index, candidate) in self.parameters().iter().enumerate() {
             if *candidate == parameter {
@@ -710,36 +768,6 @@ impl HistogramState {
         self.fixed_complete = self.fixed;
         Ok(())
     }
-
-    fn publish<S: OutputSink>(
-        &self,
-        vector: &TickVector,
-        sink: &mut S,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
-        let cache = self.cache.borrow();
-        for sample in &vector.samples {
-            let labels = cache
-                .binding_labels(sample.ordinal)
-                .expect("emitted histogram binding")
-                .views_checked(account, control)?;
-            scheduled_output::emit_point(
-                sink,
-                sample.ordinal,
-                &labels,
-                SampleRef {
-                    time_ms: vector.time_ms,
-                    start_time_ms: 0,
-                    value: sample.value.as_ref(),
-                },
-                control,
-                account,
-            )?;
-            account.output(1);
-        }
-        Ok(())
-    }
 }
 
 pub(super) fn scope_start(run: &FoldRun<'_>) -> i64 {
@@ -852,15 +880,11 @@ impl<'q> Graph<'q> {
                 });
                 children.push(nodes.len() - 1);
             }
-            if rule.is_none() && matches!(nodes[parent].operation, Operation::Rule(_)) {
-                return Err(EvaluationError::Unsupported(
-                    "streaming aggregate parents need computed child identities",
-                )
-                .into());
-            }
-            let operation = rule.as_ref().map_or(Operation::Aggregate, |spec| {
-                Operation::Rule(spec.operator())
-            });
+            let operation = if rule.is_some() {
+                Operation::Rule
+            } else {
+                Operation::Aggregate
+            };
             nodes.push(Node {
                 ast: aggregate,
                 children,
@@ -1024,30 +1048,6 @@ impl<'q> Graph<'q> {
             });
             parent = nodes.len() - 1;
         }
-        if let Some(histogram) = nodes.iter().position(|node| {
-            matches!(
-                node.operation,
-                Operation::Map(MapOperator::HistogramCall(_))
-            )
-        }) && histogram != parent
-        {
-            return Err(EvaluationError::Unsupported(
-                "streaming histogram outputs need dynamic parent identities",
-            )
-            .into());
-        }
-        if let Some(count) = nodes.iter().position(|node| {
-            matches!(
-                node.operation,
-                Operation::Rule(rules::Operator::CountValues)
-            )
-        }) && count != parent
-        {
-            return Err(EvaluationError::Unsupported(
-                "streaming count_values outputs need dynamic parent identities",
-            )
-            .into());
-        }
         if delayed && nodes[parent].projection == LabelProjection::DropName {
             nodes[parent].projection = LabelProjection::DropReserved;
         }
@@ -1060,16 +1060,18 @@ impl<'q> Graph<'q> {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn evaluate<'s, Q>(
+    fn evaluate<Q>(
         nodes: &[Node<'_>],
-        states: &'s mut [RuntimeState<'_, '_, '_, Q>],
+        states: &mut [RuntimeState<'_, '_, '_, Q>],
+        roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
         memberships: &[Option<AccountedVec<group::Membership<'_>>>],
         effects: &mut [Option<MapEffects<'_>>],
+        bound: &mut [usize],
         index: usize,
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut Row,
-    ) -> Result<Produced<'s>, ExecutionError>
+    ) -> Result<Produced, ExecutionError>
     where
         Q: QueryProvider,
     {
@@ -1086,8 +1088,10 @@ impl<'q> Graph<'q> {
                 let produced = Self::evaluate(
                     nodes,
                     inputs,
+                    roster,
                     memberships,
                     effects,
+                    bound,
                     *parameter,
                     time,
                     run,
@@ -1111,46 +1115,72 @@ impl<'q> Graph<'q> {
             }
         }
         let input = nodes[index].children.first().copied().map(|input| {
-            Self::evaluate(nodes, inputs, memberships, effects, input, time, run, row)
+            Self::evaluate(
+                nodes,
+                inputs,
+                roster,
+                memberships,
+                effects,
+                bound,
+                input,
+                time,
+                run,
+                row,
+            )
         });
         let input = input.transpose()?;
+        if matches!(input, Some(Produced::Vector(_))) {
+            Self::bind_input(
+                nodes,
+                inputs,
+                current,
+                index,
+                nodes[index].children[0],
+                &mut bound[index],
+                roster,
+                run,
+            )?;
+        }
         match (&nodes[index].operation, current) {
             (Operation::Selector(plan), RuntimeState::Selector(state)) => {
                 let membership = memberships[nodes[index].metadata.expect("selector membership")]
                     .as_deref()
                     .expect("selector membership table");
-                state
-                    .evaluate(plan, membership, time, run, row)
-                    .map(|output| Produced::Vector(index, output))
+                state.evaluate(plan, membership, time, run, row)?;
+                Ok(Produced::Vector(index))
             }
             (Operation::Window(plan), RuntimeState::Window(state)) => {
                 let membership = memberships[nodes[index].metadata.expect("window membership")]
                     .as_deref()
                     .expect("window membership table");
-                state
-                    .evaluate(plan, membership, time, run, row)
-                    .map(|output| Produced::Vector(index, output))
+                state.evaluate(plan, membership, time, run, row)?;
+                Ok(Produced::Vector(index))
             }
             (Operation::Aggregate, RuntimeState::Aggregate(state)) => {
-                let Produced::Vector(_, input) = input.expect("aggregate input") else {
+                let Produced::Vector(owner) = input.expect("aggregate input") else {
                     unreachable!("aggregate requires vector input")
                 };
-                state
-                    .evaluate(input, time, run, row)
-                    .map(|output| Produced::Vector(index, output))
+                state.evaluate(inputs[owner].output(), time, run, row)?;
+                Ok(Produced::Vector(index))
             }
-            (Operation::Rule(_), RuntimeState::Rule(state)) => {
+            (Operation::Aggregate, RuntimeState::ComputedAggregate(state)) => {
+                let Produced::Vector(owner) = input.expect("computed aggregate input") else {
+                    unreachable!("aggregate requires vector input")
+                };
+                state.evaluate(inputs[owner].output(), time, run, row)?;
+                Ok(Produced::Vector(index))
+            }
+            (Operation::Rule, RuntimeState::Rule(state)) => {
                 let input = match input {
-                    Some(Produced::Vector(_, input)) => Some(&*input),
+                    Some(Produced::Vector(owner)) => Some(inputs[owner].output()),
                     Some(Produced::Scalar(_)) => unreachable!("rule requires vector input"),
                     None => None,
                 };
-                state
-                    .evaluate(nodes[index].ast, input, time, run)
-                    .map(|output| Produced::Vector(index, output))
+                state.evaluate(nodes[index].ast, input, time, run)?;
+                Ok(Produced::Vector(index))
             }
             (Operation::Map(MapOperator::HistogramCall(_)), RuntimeState::Histogram(state)) => {
-                let Produced::Vector(_, input) = input.expect("histogram input") else {
+                let Produced::Vector(owner) = input.expect("histogram input") else {
                     unreachable!("histogram requires vector input")
                 };
                 state.evaluate(
@@ -1159,48 +1189,47 @@ impl<'q> Graph<'q> {
                         .as_ref()
                         .expect("histogram specification"),
                     nodes[index].ast,
-                    input,
+                    inputs[owner].output(),
                     time,
                     run.compiled,
                     run,
                 )?;
-                Ok(Produced::Vector(
-                    index,
-                    state.output.as_mut().expect("histogram output"),
-                ))
+                Ok(Produced::Vector(index))
             }
             (Operation::Map(operator), RuntimeState::Map(state)) => {
-                let Produced::Vector(owner, input) = input.expect("map input") else {
+                let Produced::Vector(owner) = input.expect("map input") else {
                     unreachable!("map requires vector input")
                 };
                 state.evaluate(
                     operator,
                     nodes[index].projection,
-                    input,
+                    inputs[owner].output_mut(),
                     time,
                     effects[index].as_mut().expect("prepared map effects"),
                     run.control,
                     run.account,
                 )?;
-                Ok(Produced::Vector(owner, input))
+                Ok(Produced::Vector(owner))
             }
             (Operation::Absence, RuntimeState::Absence(state)) => {
-                let Produced::Vector(_, input) = input.expect("absence input") else {
+                let Produced::Vector(owner) = input.expect("absence input") else {
                     unreachable!("absence requires vector input")
                 };
-                Ok(Produced::Vector(index, state.evaluate(input, time)))
+                state.evaluate(inputs[owner].output(), time);
+                Ok(Produced::Vector(index))
             }
             (Operation::ToScalar, RuntimeState::Conversion(state)) => {
-                let Produced::Vector(_, input) = input.expect("scalar conversion input") else {
+                let Produced::Vector(owner) = input.expect("scalar conversion input") else {
                     unreachable!("scalar conversion requires vector input")
                 };
-                Ok(Produced::Scalar(state.to_scalar(input)))
+                Ok(Produced::Scalar(state.to_scalar(inputs[owner].output())))
             }
             (Operation::ToVector, RuntimeState::Conversion(state)) => {
                 let Produced::Scalar(value) = input.expect("vector conversion input") else {
                     unreachable!("vector conversion requires scalar input")
                 };
-                Ok(Produced::Vector(index, state.to_vector(value, time)))
+                state.to_vector(value, time);
+                Ok(Produced::Vector(index))
             }
             (Operation::Scalar(_), RuntimeState::Scalar(state)) => Ok(Produced::Scalar(
                 state.evaluate(time, run.control, run.account)?,
@@ -1221,6 +1250,7 @@ impl<'q> Graph<'q> {
             RuntimeState::Selector(state) => state.len(),
             RuntimeState::Window(state) => state.len(),
             RuntimeState::Aggregate(state) => state.len(),
+            RuntimeState::ComputedAggregate(state) => state.len(),
             RuntimeState::Rule(state) => state.cardinality(),
             RuntimeState::Absence(_) => 1,
             RuntimeState::Scalar(_) => unreachable!("scalar has no vector cardinality"),
@@ -1239,7 +1269,7 @@ impl<'q> Graph<'q> {
 
     fn labels<'a, Q>(
         nodes: &[Node<'_>],
-        states: &'a [RuntimeState<'_, '_, '_, Q>],
+        states: &'a mut [RuntimeState<'_, '_, '_, Q>],
         roster: &'a [crate::query_catalog::OwnedSeries<'_, Q>],
         index: usize,
         ordinal: usize,
@@ -1249,7 +1279,20 @@ impl<'q> Graph<'q> {
     where
         Q: QueryProvider,
     {
-        match (&nodes[index].operation, &states[index]) {
+        if let RuntimeState::Map(state) = &states[index]
+            && matches!(state.labels.as_ref(), Some(MapLabels::Forward))
+        {
+            return Self::labels(
+                nodes,
+                states,
+                roster,
+                nodes[index].children[0],
+                ordinal,
+                control,
+                account,
+            );
+        }
+        match (&nodes[index].operation, &mut states[index]) {
             (Operation::Selector(plan), RuntimeState::Selector(_)) => {
                 projected_labels(&roster[ordinal].value, plan.projection, control, account)
                     .map(|(_, labels)| labels)
@@ -1264,23 +1307,23 @@ impl<'q> Graph<'q> {
                 .labels
                 .views_checked(account, control)
                 .map_err(Into::into),
-            (Operation::Rule(_), RuntimeState::Rule(state)) => {
-                state.labels(ordinal, control, account)
-            }
-            (Operation::Map(MapOperator::HistogramCall(_)), RuntimeState::Histogram(_)) => {
-                unreachable!("histogram parents are not admitted")
+            (Operation::Aggregate, RuntimeState::ComputedAggregate(state)) => state.descriptors
+                [ordinal]
+                .labels
+                .views_checked(account, control)
+                .map_err(Into::into),
+            (Operation::Rule, RuntimeState::Rule(state)) => state.labels(ordinal, control, account),
+            (Operation::Map(MapOperator::HistogramCall(_)), RuntimeState::Histogram(state)) => {
+                let cache = state.cache.get_mut();
+                cache
+                    .binding_labels(ordinal)
+                    .expect("emitted histogram binding")
+                    .views_checked(account, control)
+                    .map_err(Into::into)
             }
             (Operation::Map(_), RuntimeState::Map(state)) => {
                 match state.labels.as_ref().expect("initialized map labels") {
-                    MapLabels::Forward => Self::labels(
-                        nodes,
-                        states,
-                        roster,
-                        nodes[index].children[0],
-                        ordinal,
-                        control,
-                        account,
-                    ),
+                    MapLabels::Forward => unreachable!("forward labels resolved above"),
                     MapLabels::Owned { labels, .. } => labels[ordinal]
                         .views_checked(account, control)
                         .map_err(Into::into),
@@ -1305,7 +1348,7 @@ impl<'q> Graph<'q> {
 
     fn current_descriptors<Q>(
         nodes: &[Node<'_>],
-        states: &[RuntimeState<'_, '_, '_, Q>],
+        states: &mut [RuntimeState<'_, '_, '_, Q>],
         roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
         input: usize,
         drop_name: bool,
@@ -1337,6 +1380,99 @@ impl<'q> Graph<'q> {
         Ok(rows)
     }
 
+    fn rebind_map<Q>(
+        nodes: &[Node<'_>],
+        inputs: &mut [RuntimeState<'_, '_, '_, Q>],
+        current: &mut RuntimeState<'_, '_, '_, Q>,
+        roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
+        index: usize,
+        compiled: &CompiledQuery,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError>
+    where
+        Q: QueryProvider,
+    {
+        let input = nodes[index].children[0];
+        let RuntimeState::Map(state) = current else {
+            unreachable!("map runtime")
+        };
+        let label_operation = nodes[index].label_operation.as_deref();
+        if matches!(
+            nodes[index].operation,
+            Operation::Map(MapOperator::Value(Map::Histogram { .. }))
+        ) && compiled.options.delayed_name_removal
+        {
+            let count = Self::cardinality(nodes, inputs, input);
+            for ordinal in state.input_names.len()..count {
+                let labels = Self::labels(nodes, inputs, roster, input, ordinal, control, account)?;
+                let mut name = AccountedVec::new(account, MemoryKind::Workspace);
+                if let Some(label) = labels.iter().find(|label| label.name == b"__name__") {
+                    crate::result::append_bytes_checked(&mut name, label.value, account, control)?;
+                }
+                state.input_names.push(name);
+            }
+        }
+        if label_operation.is_none() && nodes[index].projection == nodes[input].projection {
+            state.labels.get_or_insert(MapLabels::Forward);
+            return Ok(());
+        }
+        let count = Self::cardinality(nodes, inputs, input);
+        let workspace = AllocationContext::new(account, MemoryKind::Workspace);
+        let mut labels = match state.labels.take() {
+            Some(MapLabels::Owned { labels, .. }) => labels,
+            _ => AccountedVec::with_capacity_in(count, Some(&workspace)),
+        };
+        let start = labels.len();
+        for ordinal in start..count {
+            let child = Self::labels(nodes, inputs, roster, input, ordinal, control, account)?;
+            let mut output =
+                OwnedLabels::copy_from_checked(&child, account, MemoryKind::Workspace, control)?;
+            if let Some(operation) = &label_operation {
+                let rewrote_name = operation.apply(&mut output, account, control)?;
+                match nodes[index].projection {
+                    LabelProjection::DropReserved if rewrote_name => {
+                        output.retain_labels_checked(account, control, |label| {
+                            Ok::<_, Interrupted>(
+                                &*label.name == b"__name__"
+                                    || !crate::evaluator::metadata(&label.name),
+                            )
+                        })?;
+                    }
+                    LabelProjection::DropReserved => {
+                        crate::evaluator::drop_reserved(&mut output, false, account, control)?;
+                    }
+                    LabelProjection::DropName if !rewrote_name => {
+                        crate::evaluator::drop_reserved(&mut output, true, account, control)?;
+                    }
+                    _ => {}
+                }
+            } else {
+                crate::evaluator::drop_reserved(
+                    &mut output,
+                    nodes[index].projection == LabelProjection::DropName,
+                    account,
+                    control,
+                )?;
+            }
+            labels.push(output);
+        }
+        if start != count {
+            state.fixed_complete = false;
+        }
+        let collisions = CollisionState::new(
+            labels.len(),
+            |ordinal| {
+                crate::label_hash::full(&labels[ordinal], control, account).map_err(Into::into)
+            },
+            |left, right| Ok(labels[left].same(&labels[right])),
+            control,
+            account,
+        )?;
+        state.labels = Some(MapLabels::Owned { labels, collisions });
+        Ok(())
+    }
+
     fn initialize_labels<Q>(
         &self,
         states: &mut [RuntimeState<'_, '_, '_, Q>],
@@ -1352,9 +1488,15 @@ impl<'q> Graph<'q> {
             if !matches!(self.nodes[index].operation, Operation::Map(_)) {
                 continue;
             }
-            let input = self.nodes[index].children[0];
-            let (inputs, current) = states.split_at_mut(index);
-            if let RuntimeState::Histogram(state) = &mut current[0] {
+            if matches!(
+                self.nodes[index].operation,
+                Operation::Map(MapOperator::HistogramCall(_))
+            ) {
+                let input = self.nodes[index].children[0];
+                let (inputs, current) = states.split_at_mut(index);
+                let RuntimeState::Histogram(state) = &mut current[0] else {
+                    unreachable!("histogram runtime")
+                };
                 let rows = Self::current_descriptors(
                     &self.nodes,
                     inputs,
@@ -1364,106 +1506,119 @@ impl<'q> Graph<'q> {
                     control,
                     account,
                 )?;
-                state.plan = Some(crate::histogram_call::Plan::new(rows, control, account)?);
-                continue;
-            }
-            let RuntimeState::Map(state) = &mut current[0] else {
-                unreachable!("map runtime")
-            };
-            let label_operation = self.nodes[index].label_operation.as_deref();
-            if matches!(
-                self.nodes[index].operation,
-                Operation::Map(MapOperator::Value(Map::Histogram { .. }))
-            ) && compiled.options.delayed_name_removal
-            {
-                let count = Self::cardinality(&self.nodes, inputs, input);
-                for ordinal in 0..count {
-                    let labels = Self::labels(
-                        &self.nodes,
-                        inputs,
-                        roster,
-                        input,
-                        ordinal,
-                        control,
-                        account,
-                    )?;
-                    let mut name = AccountedVec::new(account, MemoryKind::Workspace);
-                    if let Some(label) = labels.iter().find(|label| label.name == b"__name__") {
-                        crate::result::append_bytes_checked(
-                            &mut name,
-                            label.value,
-                            account,
-                            control,
-                        )?;
-                    }
-                    state.input_names.push(name);
-                }
-            }
-            if label_operation.is_none()
-                && self.nodes[index].projection == self.nodes[input].projection
-            {
-                state.labels = Some(MapLabels::Forward);
-                continue;
-            }
-            let count = Self::cardinality(&self.nodes, inputs, input);
-            let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-            let mut labels = AccountedVec::<OwnedLabels>::with_capacity_in(count, Some(&workspace));
-            for ordinal in 0..count {
-                let child = Self::labels(
+                state.rebind(rows, control, account)?;
+            } else {
+                let (inputs, current) = states.split_at_mut(index);
+                Self::rebind_map(
                     &self.nodes,
+                    inputs,
+                    &mut current[0],
+                    roster,
+                    index,
+                    compiled,
+                    control,
+                    account,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn bind_input<Q>(
+        nodes: &[Node<'_>],
+        inputs: &mut [RuntimeState<'_, '_, '_, Q>],
+        current: &mut RuntimeState<'_, '_, '_, Q>,
+        index: usize,
+        input: usize,
+        bound: &mut usize,
+        roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
+        run: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError>
+    where
+        Q: QueryProvider,
+    {
+        let count = Self::cardinality(nodes, inputs, input);
+        if count < *bound {
+            return Err(ExecutionError::Internal);
+        }
+        if count == *bound {
+            return Ok(());
+        }
+        match current {
+            RuntimeState::Rule(state) => {
+                let rows = Self::current_descriptors(
+                    nodes,
                     inputs,
                     roster,
                     input,
-                    ordinal,
-                    control,
-                    account,
+                    nodes[input].projection != LabelProjection::All,
+                    run.control,
+                    run.account,
                 )?;
-                let mut output = OwnedLabels::copy_from_checked(
-                    &child,
-                    account,
-                    MemoryKind::Workspace,
-                    control,
+                state.rebind(
+                    rows,
+                    run.control,
+                    run.account,
+                    &run.compiled.expression,
+                    nodes[index].ast,
                 )?;
-                if let Some(operation) = &label_operation {
-                    let rewrote_name = operation.apply(&mut output, account, control)?;
-                    match self.nodes[index].projection {
-                        LabelProjection::DropReserved if rewrote_name => {
-                            output.retain_labels_checked(account, control, |label| {
-                                Ok::<_, Interrupted>(
-                                    &*label.name == b"__name__"
-                                        || !crate::evaluator::metadata(&label.name),
-                                )
-                            })?;
-                        }
-                        LabelProjection::DropReserved => {
-                            crate::evaluator::drop_reserved(&mut output, false, account, control)?;
-                        }
-                        LabelProjection::DropName if !rewrote_name => {
-                            crate::evaluator::drop_reserved(&mut output, true, account, control)?;
-                        }
-                        _ => {}
-                    }
-                } else {
-                    crate::evaluator::drop_reserved(
-                        &mut output,
-                        self.nodes[index].projection == LabelProjection::DropName,
-                        account,
-                        control,
-                    )?;
-                }
-                labels.push(output);
             }
-            let collisions = CollisionState::new(
-                labels.len(),
-                |ordinal| {
-                    crate::label_hash::full(&labels[ordinal], control, account).map_err(Into::into)
-                },
-                |left, right| Ok(labels[left].same(&labels[right])),
-                control,
-                account,
-            )?;
-            state.labels = Some(MapLabels::Owned { labels, collisions });
+            RuntimeState::Histogram(state) => {
+                let rows = Self::current_descriptors(
+                    nodes,
+                    inputs,
+                    roster,
+                    input,
+                    false,
+                    run.control,
+                    run.account,
+                )?;
+                state.rebind(rows, run.control, run.account)?;
+            }
+            RuntimeState::Map(_) => {
+                Self::rebind_map(
+                    nodes,
+                    inputs,
+                    current,
+                    roster,
+                    index,
+                    run.compiled,
+                    run.control,
+                    run.account,
+                )?;
+            }
+            RuntimeState::ComputedAggregate(state) => {
+                let rows = Self::current_descriptors(
+                    nodes,
+                    inputs,
+                    roster,
+                    input,
+                    false,
+                    run.control,
+                    run.account,
+                )?;
+                let mut children = AccountedVec::with_capacity_in(
+                    rows.len(),
+                    Some(&AllocationContext::new(run.account, MemoryKind::Workspace)),
+                );
+                for row in rows {
+                    children.push(crate::evaluator_roster::GroupDescriptor {
+                        hash: row.hash,
+                        labels: row.labels,
+                        whole_drop_name: None,
+                    });
+                }
+                state.rebind(&children, run)?;
+            }
+            RuntimeState::Selector(_)
+            | RuntimeState::Window(_)
+            | RuntimeState::Aggregate(_)
+            | RuntimeState::Absence(_)
+            | RuntimeState::Scalar(_)
+            | RuntimeState::Conversion(_) => {}
         }
+        *bound = count;
         Ok(())
     }
 
@@ -1492,7 +1647,7 @@ impl<'q> Graph<'q> {
                 failure.error
             })?;
         let result = (|| {
-            let progress = PrimaryProgress::new(account, 0, !self.fixed);
+            let progress = PrimaryProgress::new(account, 0, !self.fixed && plan.outer.is_none());
             let mut run = FoldRun {
                 plan: &plan,
                 compiled,
@@ -1510,6 +1665,7 @@ impl<'q> Graph<'q> {
                 control,
                 account,
                 work: WindowWork::default(),
+                rank_bits: AccountedVec::new(account, MemoryKind::Workspace),
             };
             catalog.with_roster(plan.selector, |roster| -> Result<(), ExecutionError> {
                 let produces_on_empty = self.nodes.iter().any(|node| {
@@ -1517,7 +1673,7 @@ impl<'q> Graph<'q> {
                         node.operation,
                         Operation::Absence
                             | Operation::ToScalar
-                            | Operation::Rule(_)
+                            | Operation::Rule
                             | Operation::Map(MapOperator::HistogramCall(_))
                     )
                 });
@@ -1542,7 +1698,7 @@ impl<'q> Graph<'q> {
                             descriptor_nodes.push(None);
                             membership_nodes.push(None);
                         }
-                        Operation::Rule(_)
+                        Operation::Rule
                             if matches!(
                                 self.nodes[self.nodes[index].children[0]].operation,
                                 Operation::Selector(_) | Operation::Window(_)
@@ -1606,15 +1762,18 @@ impl<'q> Graph<'q> {
                                     }
                                     _ => unreachable!("direct aggregate leaf"),
                                 }
-                            } else {
-                                let children = descriptor_nodes[input]
-                                    .as_deref()
-                                    .expect("aggregate child descriptors");
+                            } else if let Some(children) = descriptor_nodes[input].as_deref() {
                                 plan.prepare_computed_group_members(
                                     self.nodes[index].ast,
                                     children,
                                     &mut run,
                                 )?
+                            } else {
+                                // Computed/rule inputs bind after their first completed child tick.
+                                self.nodes[index].metadata = None;
+                                descriptor_nodes.push(None);
+                                membership_nodes.push(None);
+                                continue;
                             };
                             if direct {
                                 for descriptor in &mut *descriptors {
@@ -1658,22 +1817,26 @@ impl<'q> Graph<'q> {
                             &mut run,
                         )?),
                         Operation::Aggregate => {
-                            RuntimeState::Aggregate(group::AggregateState::new(
-                                node.ast,
-                                node.fixed,
-                                descriptor_nodes[index]
-                                    .as_deref()
-                                    .expect("aggregate descriptors"),
-                                membership_nodes[index]
-                                    .as_deref()
-                                    .expect("aggregate membership"),
-                                &mut run,
-                            )?)
+                            if let Some(descriptors) = descriptor_nodes[index].as_deref() {
+                                RuntimeState::Aggregate(group::AggregateState::new(
+                                    node.ast,
+                                    node.fixed,
+                                    descriptors,
+                                    membership_nodes[index]
+                                        .as_deref()
+                                        .expect("aggregate membership"),
+                                    &mut run,
+                                )?)
+                            } else {
+                                RuntimeState::ComputedAggregate(group::ComputedAggregateState::new(
+                                    node.ast, node.fixed, account,
+                                ))
+                            }
                         }
-                        Operation::Rule(_) => {
+                        Operation::Rule => {
                             let rows = Self::current_descriptors(
                                 &self.nodes,
-                                &states,
+                                &mut states,
                                 roster,
                                 node.children[0],
                                 self.nodes[node.children[0]].projection != LabelProjection::All,
@@ -1749,6 +1912,30 @@ impl<'q> Graph<'q> {
                         )?;
                     }
                 }
+                let mut bound = AccountedVec::with_capacity_in(
+                    self.nodes.len(),
+                    Some(&AllocationContext::new(account, MemoryKind::Workspace)),
+                );
+                for index in 0..self.nodes.len() {
+                    bound.push(
+                        self.nodes[index]
+                            .children
+                            .first()
+                            .map_or(0, |input| Self::cardinality(&self.nodes, &states, *input)),
+                    );
+                }
+                let mut outer = plan.outer.map(|spec| {
+                    spec.open_dynamic(
+                        TimeBounds {
+                            start_ms: plan.first,
+                            end_ms: plan.last,
+                        },
+                        scope,
+                        control,
+                        account,
+                    )
+                });
+                let mut outer_positions = AccountedVec::new(account, MemoryKind::Workspace);
                 let selector_membership = membership_nodes
                     [self.nodes[0].metadata.expect("selector membership")]
                 .as_deref()
@@ -1789,13 +1976,51 @@ impl<'q> Graph<'q> {
                         let produced = Self::evaluate(
                             &self.nodes,
                             &mut states,
+                            roster,
                             &membership_nodes,
                             &mut effects,
+                            &mut bound,
                             self.root,
                             time,
                             &mut run,
                             &mut row,
                         )?;
+                        if let Some(outer) = outer.as_mut() {
+                            outer.finish_before(time, &mut row, sink)?;
+                            let Produced::Vector(owner) = produced else {
+                                return Err(ExecutionError::Internal);
+                            };
+                            let vector = states[owner].take_output();
+                            let publish = (|| {
+                                let RuntimeState::Rule(rule) = &mut states[owner] else {
+                                    return Err(ExecutionError::Internal);
+                                };
+                                let count = rule.cardinality();
+                                outer_positions.resize(count, usize::MAX);
+                                outer_positions.fill(usize::MAX);
+                                for (position, sample) in vector.samples.iter().enumerate() {
+                                    outer_positions[sample.ordinal] = position;
+                                }
+                                for ordinal in 0..count {
+                                    let position = outer_positions[ordinal];
+                                    let value = if position == usize::MAX {
+                                        None
+                                    } else {
+                                        match vector.samples[position].value.as_ref() {
+                                            SampleValueRef::Float(value) => Some(value),
+                                            _ => return Err(ExecutionError::Internal),
+                                        }
+                                    };
+                                    outer.stage_dynamic(ordinal, value, || {
+                                        rule.labels(ordinal, control, account)
+                                    })?;
+                                }
+                                outer.finish_dynamic_tick(time, &mut row)?;
+                                outer.finish_before(time.saturating_add(1), &mut row, sink)
+                            })();
+                            states[owner].restore_output(vector);
+                            return publish;
+                        }
                         if self.nodes[self.root].fixed {
                             let index = (time - plan.first) / plan.schedule.step_ms;
                             scope.prepared.statistics_index(
@@ -1835,42 +2060,14 @@ impl<'q> Graph<'q> {
                                 account.output(1);
                                 return Ok::<_, ExecutionError>(());
                             }
-                            Produced::Vector(owner, _) => owner,
+                            Produced::Vector(owner) => owner,
                         };
-                        if matches!(
-                            self.nodes[self.root].operation,
-                            Operation::Rule(rules::Operator::CountValues)
-                        ) {
-                            let vector = states[owner].take_output();
-                            let publish = (|| {
-                                let RuntimeState::Rule(state) = &states[owner] else {
-                                    unreachable!("count_values root")
-                                };
-                                state.publish(&vector, sink, control, account)
-                            })();
-                            states[owner].restore_output(vector);
-                            return publish;
-                        }
-                        if matches!(
-                            self.nodes[self.root].operation,
-                            Operation::Map(MapOperator::HistogramCall(_))
-                        ) {
-                            let vector = states[owner].take_output();
-                            let publish = (|| {
-                                let RuntimeState::Histogram(state) = &states[owner] else {
-                                    unreachable!("histogram root")
-                                };
-                                state.publish(&vector, sink, control, account)
-                            })();
-                            states[owner].restore_output(vector);
-                            return publish;
-                        }
                         let mut vector = states[owner].take_output();
                         let publish = (|| {
                             for sample in &mut vector.samples {
                                 let labels = Self::labels(
                                     &self.nodes,
-                                    &states,
+                                    &mut states,
                                     roster,
                                     self.root,
                                     sample.ordinal,
@@ -1899,11 +2096,18 @@ impl<'q> Graph<'q> {
                     for state in &mut *states {
                         state.sync_resources();
                     }
+                    if let Some(outer) = &mut outer {
+                        outer.sync_resources();
+                    }
                     row.end();
                     tick_result?;
                     tick = time
                         .checked_add(plan.schedule.step_ms)
                         .filter(|next| *next <= plan.last);
+                }
+                if let Some(outer) = &mut outer {
+                    outer.finish(sink)?;
+                    outer.sync_resources();
                 }
                 for state in &*states {
                     if let RuntimeState::Rule(state) = state {
@@ -1930,9 +2134,16 @@ impl<'q> Graph<'q> {
                         )?;
                     }
                 }
+                if let Some(outer) = &outer {
+                    catalog.query().forward_range_work(
+                        outer.work.folds,
+                        outer.work.max_windows,
+                        outer.work.max_resets,
+                    );
+                }
                 Ok(())
             })?;
-            if self.fixed {
+            if self.fixed && plan.outer.is_none() {
                 account.queryable_samples(crate::statistics::repeated_units(
                     progress.units(),
                     plan.fixed.expect("fixed graph").copies,

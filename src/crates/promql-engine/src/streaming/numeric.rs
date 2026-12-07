@@ -115,6 +115,7 @@ impl Plan {
     ) -> Result<(), ExecutionError> {
         let mut tick = self.first;
         let mut row = Row::new(control, account);
+        let mut scratch = AccountedVec::new(account, MemoryKind::Workspace);
         loop {
             row.begin()?;
             let range = TimeBounds {
@@ -139,6 +140,7 @@ impl Plan {
                     control,
                     account,
                     work,
+                    &mut scratch,
                 )?;
                 emit(tick, result, units, Some(quantile))?;
             }
@@ -244,6 +246,7 @@ impl Plan {
                             control,
                             account,
                             &mut run.work,
+                            &mut run.rank_bits,
                         )?;
                         run.annotations(&result, Some(quantile), member.name)?;
                         if result.nonempty {
@@ -360,6 +363,7 @@ pub(super) fn ranked_window(
     control: &Control,
     account: &QueryAccounting,
     work: &mut WindowWork,
+    scratch: &mut AccountedVec<u64>,
 ) -> Result<(Output, u64), ExecutionError> {
     let tick = grid.end_ms;
     let mut step = Kernel::numeric_current(window.kind, window.parameters, tick, account);
@@ -397,6 +401,7 @@ pub(super) fn ranked_window(
             control,
             account,
             work,
+            scratch,
             &arithmetic,
             |visit| {
                 reader.window(range.start_ms, row, &mut |point| {
@@ -418,6 +423,7 @@ pub(super) fn finish_window(
     control: &Control,
     account: &QueryAccounting,
     work: &mut WindowWork,
+    scratch: &mut AccountedVec<u64>,
     row: &Row,
     mut replay: impl FnMut(
         &mut dyn FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
@@ -435,6 +441,7 @@ pub(super) fn finish_window(
                     backing.plan,
                     row,
                     account,
+                    scratch,
                     |writer| {
                         replay(&mut |sample| {
                             if let SampleValueRef::Float(value) = sample.value
@@ -875,6 +882,7 @@ mod tests {
                 &control,
                 &account,
                 &mut WindowWork::default(),
+                &mut AccountedVec::new(&account, MemoryKind::Workspace),
             );
             let expected = if cancelled {
                 EvaluationError::Interrupted(Interrupted::Cancelled)
@@ -930,6 +938,7 @@ mod tests {
             &control,
             &account,
             &mut WindowWork::default(),
+            &mut AccountedVec::new(&account, MemoryKind::Workspace),
         );
         let (output, units) = result.unwrap();
         assert_eq!(units, 13);
@@ -985,6 +994,7 @@ mod tests {
             &control,
             &account,
             &mut WindowWork::default(),
+            &mut AccountedVec::new(&account, MemoryKind::Workspace),
         );
         let (output, units) = result.unwrap();
         assert_eq!(units, 13);

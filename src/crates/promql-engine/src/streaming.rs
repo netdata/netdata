@@ -19,7 +19,9 @@ pub(crate) use cursor::{
     MatrixInterval, MatrixStream, open_matrix, open_window_cursor, read_matrix,
 };
 mod memory;
+#[cfg(test)]
 pub(crate) use memory::computed_floats;
+pub(crate) use memory::{DirectFloatReader, direct_floats};
 mod scheduled;
 pub(crate) use scheduled::{visit_once_row, visit_selected_row};
 pub(crate) mod selector;

@@ -263,6 +263,7 @@ struct FoldRun<'a> {
     control: &'a Control,
     account: &'a QueryAccounting,
     work: WindowWork,
+    rank_bits: AccountedVec<u64>,
 }
 
 impl FoldRun<'_> {
@@ -546,7 +547,20 @@ impl Plan {
         {
             return Err(unsupported().into());
         }
-        let graph_leaf = if outer.is_none() && (aggregate.is_some() || !graph_maps.is_empty()) {
+        let outer_count = outer.is_some()
+            && graph_maps.is_empty()
+            && aggregate.is_some_and(|root| {
+                matches!(
+                    arena[root].expression,
+                    Expr::Aggregate {
+                        operator: TokenKind::COUNT_VALUES,
+                        ..
+                    }
+                )
+            });
+        let graph_leaf = if (outer.is_none() || outer_count)
+            && (aggregate.is_some() || !graph_maps.is_empty())
+        {
             raw_leaf_node(query, node, control, account)?
         } else {
             None
@@ -584,7 +598,8 @@ impl Plan {
             } else {
                 None
             };
-            let span = grid.end_ms.checked_sub(grid.start_ms);
+            let graph_grid = if outer.is_some() { inner_grid } else { grid };
+            let span = graph_grid.end_ms.checked_sub(graph_grid.start_ms);
             if !matches!(series_root, SeriesRoot::Values)
                 || lookback_ms < 0
                 || offset_ns != 0
@@ -593,19 +608,19 @@ impl Plan {
                 || selector.modifiers.original_offset_expression.is_some()
                 || selector.anchored
                 || selector.smoothed
-                || grid.interval_ms <= 0
+                || graph_grid.interval_ms <= 0
                 || span.is_none_or(|span| span < 0)
-                || grid.start_ms.checked_sub(lookback_ms).is_none()
-                || !grid.steps().is_ok_and(|steps| steps > 0)
+                || graph_grid.start_ms.checked_sub(lookback_ms).is_none()
+                || !graph_grid.steps().is_ok_and(|steps| steps > 0)
             {
                 return Err(unsupported().into());
             }
             let fixed = fixed_lookup.map(|lookup_ms| FixedRaw {
                 lookup_ms,
-                copies: grid.steps().expect("checked raw selector grid"),
+                copies: graph_grid.steps().expect("checked raw selector grid"),
             });
             let span = span.expect("checked raw selector grid");
-            let last = grid.end_ms - span % grid.interval_ms;
+            let last = graph_grid.end_ms - span % graph_grid.interval_ms;
             return Ok(PreparedQuery::Graph(graph::Graph::raw(
                 Self {
                     selector: node,
@@ -619,15 +634,15 @@ impl Plan {
                     parameter_nodes: [None; 2],
                     aggregate,
                     fixed,
-                    outer: None,
+                    outer,
                     map_grid,
                     schedule: WindowSchedule {
-                        step_ms: grid.interval_ms,
+                        step_ms: graph_grid.interval_ms,
                         width: lookback_ms,
                         range_ns: 0,
                         max_windows: 0,
                     },
-                    first: grid.start_ms,
+                    first: graph_grid.start_ms,
                     last,
                 },
                 graph_maps,
@@ -1127,6 +1142,7 @@ impl Plan {
                 control,
                 account,
                 work: WindowWork::default(),
+                rank_bits: AccountedVec::new(account, MemoryKind::Workspace),
                 map_effects,
             };
             if let Some(root) = self.aggregate {

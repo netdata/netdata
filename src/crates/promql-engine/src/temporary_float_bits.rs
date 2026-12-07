@@ -248,13 +248,13 @@ pub(crate) fn quantile<Q: QueryProvider, E: From<StorageError>>(
 }
 
 #[cfg(any(test, feature = "qualification"))]
-pub(crate) struct RamWriter {
-    values: AccountedVec<u64>,
+pub(crate) struct RamWriter<'a> {
+    values: &'a mut AccountedVec<u64>,
     count: usize,
 }
 
 #[cfg(any(test, feature = "qualification"))]
-impl RamWriter {
+impl RamWriter<'_> {
     pub(crate) fn push_with(
         &mut self,
         bits: u64,
@@ -278,20 +278,25 @@ pub(crate) fn quantile_ram(
     plan: Plan,
     row: &crate::streaming::Row,
     account: &QueryAccounting,
+    scratch: &mut AccountedVec<u64>,
     materialize: impl FnOnce(&mut RamWriter) -> Result<(), crate::execution::ExecutionError>,
 ) -> Result<f64, crate::execution::ExecutionError> {
     let count = usize::try_from(count)
         .map_err(|_| StorageError::Invalid("temporary float window exceeds address space"))?;
+    scratch.clear();
+    if scratch.capacity() < count {
+        scratch.reserve(count);
+    }
     let context = AllocationContext::new(account, MemoryKind::Workspace);
     let mut writer = RamWriter {
-        values: AccountedVec::with_capacity_in(count, Some(&context)),
+        values: scratch,
         count,
     };
     materialize(&mut writer)?;
     if writer.values.len() != count {
         return Err(StorageError::Invalid("temporary float replay membership changed").into());
     }
-    let mut values = writer.values;
+    let values = writer.values;
     let mut program = AccountedBox::new(Program::sort(count as u64), &context);
     let mut reply = None;
     loop {
@@ -493,12 +498,20 @@ mod tests {
         let account = engine.query();
         let control = Control::default();
         let row = crate::streaming::Row::new(&control, &account);
-        let actual = quantile_ram(bits.len() as u64, plan, &row, &account, |writer| {
-            for bits in bits {
-                writer.push_with(bits, &row)?;
-            }
-            Ok(())
-        })
+        let mut scratch = AccountedVec::new(&account, MemoryKind::Workspace);
+        let actual = quantile_ram(
+            bits.len() as u64,
+            plan,
+            &row,
+            &account,
+            &mut scratch,
+            |writer| {
+                for bits in bits {
+                    writer.push_with(bits, &row)?;
+                }
+                Ok(())
+            },
+        )
         .unwrap();
         assert_eq!(actual.to_bits(), expected.to_bits());
         let snapshot = account.snapshot();

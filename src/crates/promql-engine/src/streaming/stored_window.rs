@@ -108,6 +108,7 @@ impl Plan {
             control,
             account,
             work: WindowWork::default(),
+            rank_bits: AccountedVec::new(account, MemoryKind::Workspace),
             map_effects: MapEffects::new_request(
                 child_maps,
                 compiled,
@@ -335,6 +336,7 @@ impl FoldRun<'_> {
                     control,
                     account,
                     &mut self.work,
+                    &mut self.rank_bits,
                     &arithmetic,
                     |consume| {
                         reader.visit(Read::Replay, row, |sample| {
