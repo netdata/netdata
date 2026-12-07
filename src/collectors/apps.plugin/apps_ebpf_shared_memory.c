@@ -63,12 +63,9 @@ static inline void apps_ebpf_add_fd_totals(struct target *w, const struct ebpf_p
 
 void apps_ebpf_accumulate_cachestat(void)
 {
-    // dirty/hit/miss are monotonic accumulators that only grow; do not zero them.
     for (struct target *w = apps_groups_root_target; w; w = w->next) {
-        w->cachestat_totals_prev = w->cachestat_totals;
-        memset(&w->cachestat_totals, 0, sizeof(w->cachestat_totals));
-        w->cachestat.ct = 0;
-        w->cachestat.ratio = 0;
+        w->cachestat.interval_hit = 0;
+        w->cachestat.interval_miss = 0;
     }
 
     for (struct pid_stat *p = root_of_pids(); p; p = p->next) {
@@ -76,44 +73,18 @@ void apps_ebpf_accumulate_cachestat(void)
             continue;
 
         struct target *w = p->target;
-        if (!w)
+        if (!w || !apps_ebpf_take_cachestat_sample(p))
             continue;
 
-        const struct ebpf_cachestat *current = &p->ebpf.cachestat.current;
-
-        w->cachestat_totals.account_page_dirtied += current->account_page_dirtied;
-        w->cachestat_totals.add_to_page_cache_lru += current->add_to_page_cache_lru;
-        w->cachestat_totals.mark_buffer_dirty += current->mark_buffer_dirty;
-        w->cachestat_totals.mark_page_accessed += current->mark_page_accessed;
-
-        if (p->ebpf.cachestat.ct > w->cachestat.ct)
-            w->cachestat.ct = p->ebpf.cachestat.ct;
-
-        if (!apps_ebpf_take_cachestat_sample(p))
-            continue;
-
+        w->cachestat.interval_hit += p->ebpf.cachestat.hit;
+        w->cachestat.interval_miss += p->ebpf.cachestat.miss;
         w->cachestat.dirty += p->ebpf.cachestat.dirty;
-        w->cachestat.hit   += p->ebpf.cachestat.hit;
-        w->cachestat.miss  += p->ebpf.cachestat.miss;
     }
 
     for (struct target *w = apps_groups_root_target; w; w = w->next) {
-        // ratio uses per-interval deltas for current-interval accuracy
-        int64_t mpa = apps_ebpf_diff_counters(w->cachestat_totals.mark_page_accessed, w->cachestat_totals_prev.mark_page_accessed);
-        int64_t mbd = apps_ebpf_diff_counters(w->cachestat_totals.mark_buffer_dirty, w->cachestat_totals_prev.mark_buffer_dirty);
-        int64_t apcl = apps_ebpf_diff_counters(w->cachestat_totals.add_to_page_cache_lru, w->cachestat_totals_prev.add_to_page_cache_lru);
-        int64_t apd = apps_ebpf_diff_counters(w->cachestat_totals.account_page_dirtied, w->cachestat_totals_prev.account_page_dirtied);
-
-        int64_t total = mpa - mbd;
-        if (total < 0)
-            total = 0;
-        int64_t misses = apcl - apd;
-        if (misses < 0)
-            misses = 0;
-        int64_t hits = total - misses;
-        if (hits < 0)
-            hits = 0;
-        w->cachestat.ratio = (total > 0) ? (hits * 100) / total : 100;
+        w->cachestat.hit += w->cachestat.interval_hit;
+        w->cachestat.miss += w->cachestat.interval_miss;
+        w->cachestat.ratio = ebpfgo_cachestat_hit_ratio(w->cachestat.interval_hit, w->cachestat.interval_miss);
     }
 }
 
