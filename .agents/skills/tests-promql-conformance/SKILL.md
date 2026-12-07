@@ -46,7 +46,7 @@ Netdata metadata, dbengine formats, HTTP transports and rule scheduling are call
 
 - Do not turn empty-data or parse-only checks into successful function-coverage claims.
 - Do not edit retained reference results to match the candidate, or reattribute old binaries to new source.
-- Do not replace bounded replay with a complete metric/time array or a hidden RAM spill fallback.
+- Do not replace bounded replay with a complete metric/time array or hidden RAM spill; the approved U2 exception is an accounted active-window vector only for raw-bit-ambiguous quantile/MAD.
 - Do not apply native-host math when it changes the selected portable arithmetic contract.
 
 ## Workflow checklist

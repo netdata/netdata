@@ -1,18 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Pinned promql/functions.go:1438-1471 and quantile.go:717-738; see NOTICE.
-use crate::numerical::source_sub;
+use crate::numerical::{quiet_nan, source_sub};
 use crate::{
     accounting::QueryAccounting,
     annotations::AnnotationKind,
     range_numeric::{NumericRangeInput, NumericRangeOutput, scan},
-    range_quantile_rank::{Plan, Selector, ordered_value},
+    range_quantile_rank::{NAN_KEY, Plan, Selector, ZERO_KEY, ordered_value},
     storage::{Control, Series, StorageError},
     value::{SampleRef, SampleValueRef},
 };
 
 const SOURCE_NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
 
-fn deviation(value: f64, median: f64) -> f64 {
+pub(crate) fn deviation(value: f64, median: f64) -> f64 {
     source_sub(value, median).abs()
 }
 
@@ -38,19 +38,17 @@ impl Median {
             crate::histogram_work::HistogramWork::accounting(account),
         );
     }
-    fn receive_with(&mut self, value: f64, work: crate::histogram_work::HistogramWork<'_>) {
+    fn receive_with(&mut self, value: f64, work: crate::histogram_work::HistogramWork<'_>) -> f64 {
         let value = self.center.map_or(value, |median| deviation(value, median));
         self.selector.receive_with(value, work);
+        value
     }
     fn finish_pass(
         &mut self,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Option<f64>, StorageError> {
-        Ok(self
-            .selector
-            .finish_pass(control, account)?
-            .map(|keys| self.plan.interpolate(keys.map(ordered_value))))
+    ) -> Result<Option<[u64; 2]>, StorageError> {
+        self.selector.finish_pass(control, account)
     }
 }
 
@@ -60,8 +58,20 @@ pub(crate) struct Step {
     raw_nan: bool,
     histograms: bool,
     median: Option<Median>,
+    exact_bits: bool,
+    zero_signs: u8,
+    first_nan: Option<u64>,
+    mixed_nan: bool,
 }
 impl Step {
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn new_current() -> Self {
+        Self {
+            exact_bits: true,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn receive(
         &mut self,
         sample: SampleRef<'_>,
@@ -85,7 +95,8 @@ impl Step {
         }
         if let Some(median) = &mut self.median {
             if let SampleValueRef::Float(value) = sample.value {
-                median.receive_with(value, work);
+                let value = median.receive_with(value, work);
+                self.observe(value);
             }
         } else {
             work.charge(1);
@@ -99,18 +110,64 @@ impl Step {
         Ok(())
     }
 
+    fn observe(&mut self, value: f64) {
+        if !self.exact_bits {
+            return;
+        }
+        if value == 0.0 {
+            self.zero_signs |= if value.is_sign_negative() { 2 } else { 1 };
+        } else if value.is_nan() {
+            let bits = quiet_nan(value).to_bits();
+            if let Some(first) = self.first_nan {
+                self.mixed_nan |= first != bits;
+            } else {
+                self.first_nan = Some(bits);
+            }
+        }
+    }
+
+    fn reset_classes(&mut self) {
+        self.zero_signs = 0;
+        self.first_nan = None;
+        self.mixed_nan = false;
+    }
+
+    fn output(&self, value: Option<f64>, account: &QueryAccounting) -> NumericRangeOutput {
+        NumericRangeOutput {
+            float_samples: value.map(|_| crate::statistics::OwnedSamples::new(account, 1)),
+            progress: None,
+            value,
+            invalid_quantile: false,
+            nonempty: self.count != 0 || self.histograms,
+            annotation: (self.histograms && self.count > 0)
+                .then_some(AnnotationKind::HistogramIgnoredInMixedRange),
+        }
+    }
+
     pub(crate) fn finish_pass(
         &mut self,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<Option<NumericRangeOutput>, StorageError> {
+    ) -> Result<crate::temporal_quantile::Pass, StorageError> {
         let value = if let Some(median) = &mut self.median {
-            let Some(value) = median.finish_pass(control, account)? else {
-                return Ok(None);
+            let Some(keys) = median.finish_pass(control, account)? else {
+                return Ok(crate::temporal_quantile::Pass::Replay);
             };
+            let ambiguous_nan = self.mixed_nan && keys.contains(&NAN_KEY);
+            let ambiguous_zero = self.zero_signs == 3 && keys.contains(&ZERO_KEY);
+            if self.exact_bits && self.count > 12 && (ambiguous_nan || ambiguous_zero) {
+                return Ok(crate::temporal_quantile::Pass::Backing(
+                    crate::temporal_quantile::Backing {
+                        count: self.count,
+                        plan: median.plan,
+                    },
+                ));
+            }
+            let value = median.plan.interpolate(keys.map(ordered_value));
             if median.center.is_none() {
                 self.median = Some(Median::new(self.count, Some(value), account));
-                return Ok(None);
+                self.reset_classes();
+                return Ok(crate::temporal_quantile::Pass::Replay);
             }
             Some(value)
         } else if self.count == 0 {
@@ -120,17 +177,37 @@ impl Step {
         } else {
             // Complete membership precedes the shortcut and every median pass.
             self.median = Some(Median::new(self.count, None, account));
-            return Ok(None);
+            self.reset_classes();
+            return Ok(crate::temporal_quantile::Pass::Replay);
         };
-        Ok(Some(NumericRangeOutput {
-            float_samples: value.map(|_| crate::statistics::OwnedSamples::new(account, 1)),
-            progress: None,
-            value,
-            invalid_quantile: false,
-            nonempty: self.count != 0 || self.histograms,
-            annotation: (self.histograms && self.count > 0)
-                .then_some(AnnotationKind::HistogramIgnoredInMixedRange),
-        }))
+        Ok(crate::temporal_quantile::Pass::Complete(
+            self.output(value, account),
+        ))
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn backed_output(
+        &mut self,
+        value: f64,
+        account: &QueryAccounting,
+    ) -> crate::temporal_quantile::Pass {
+        let center = self
+            .median
+            .as_ref()
+            .and_then(|median| median.center)
+            .is_none();
+        if center {
+            self.median = Some(Median::new(self.count, Some(value), account));
+            self.reset_classes();
+            crate::temporal_quantile::Pass::Replay
+        } else {
+            crate::temporal_quantile::Pass::Complete(self.output(Some(value), account))
+        }
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn backing_center(&self) -> Option<f64> {
+        self.median.as_ref().and_then(|median| median.center)
     }
 }
 
@@ -146,9 +223,15 @@ pub(crate) fn evaluate<S: Series>(
         let progress = scan(series, input, control, account, |sample| {
             step.receive(sample, control, account)
         })?;
-        if let Some(mut output) = step.finish_pass(control, account)? {
-            output.progress = progress;
-            return Ok(output);
+        match step.finish_pass(control, account)? {
+            crate::temporal_quantile::Pass::Complete(mut output) => {
+                output.progress = progress;
+                return Ok(output);
+            }
+            crate::temporal_quantile::Pass::Replay => {}
+            crate::temporal_quantile::Pass::Backing(_) => {
+                unreachable!("frozen MAD retains its rank-only path")
+            }
         }
         input.matrix = input.matrix.map(|window| window.with_progress(progress));
     }

@@ -362,7 +362,7 @@ pub(super) fn ranked_window(
     work: &mut WindowWork,
 ) -> Result<(Output, u64), ExecutionError> {
     let tick = grid.end_ms;
-    let mut step = Kernel::numeric(window.kind, window.parameters, tick, account);
+    let mut step = Kernel::numeric_current(window.kind, window.parameters, tick, account);
     let mut units = 0;
     let mut distinct = 0;
     let arithmetic = Row::new(control, account);
@@ -414,7 +414,7 @@ pub(super) fn ranked_window(
 /// A kernel can request another visit to its own window, including a pass for exact float bits.
 pub(super) fn finish_window(
     step: &mut Kernel,
-    query: &impl QueryProvider,
+    _query: &impl QueryProvider,
     control: &Control,
     account: &QueryAccounting,
     work: &mut WindowWork,
@@ -424,7 +424,35 @@ pub(super) fn finish_window(
     ) -> Result<(), ExecutionError>,
 ) -> Result<Output, ExecutionError> {
     loop {
-        match step.finish_pass(control, account)? {
+        let pass = match step.finish_pass(control, account)? {
+            Pass::Backing(backing) => {
+                let center = match step {
+                    Kernel::Mad(step) => step.backing_center(),
+                    _ => None,
+                };
+                let value = crate::temporary_float_bits::quantile_ram(
+                    backing.count,
+                    backing.plan,
+                    row,
+                    account,
+                    |writer| {
+                        replay(&mut |sample| {
+                            if let SampleValueRef::Float(value) = sample.value
+                                && !sample.value.is_stale()
+                            {
+                                let value = center
+                                    .map_or(value, |median| crate::mad::deviation(value, median));
+                                writer.push_with(value.to_bits(), row)?;
+                            }
+                            Ok(())
+                        })
+                    },
+                )?;
+                step.backed_pass(value, account)
+            }
+            pass => pass,
+        };
+        match pass {
             Pass::Complete(result) => return Ok(result),
             Pass::Replay => replay(&mut |sample| {
                 work.folds = work
@@ -433,26 +461,7 @@ pub(super) fn finish_window(
                 Ok(step
                     .receive_with(sample, crate::histogram_work::HistogramWork::streaming(row))?)
             })?,
-            Pass::Backing(backing) => {
-                let value = crate::temporary_float_bits::quantile(
-                    query,
-                    backing.count,
-                    backing.plan,
-                    control,
-                    account,
-                    |writer| {
-                        replay(&mut |sample| {
-                            if let SampleValueRef::Float(value) = sample.value
-                                && !sample.value.is_stale()
-                            {
-                                writer.push_with(value.to_bits(), row)?;
-                            }
-                            Ok(())
-                        })
-                    },
-                )?;
-                return Ok(step.backed_output(value, account));
-            }
+            Pass::Backing(_) => unreachable!("one RAM backing pass completes each median stage"),
         }
     }
 }
@@ -885,7 +894,7 @@ mod tests {
     }
 
     #[test]
-    fn an_exceptional_window_reports_unavailable_backing_and_closes_its_only_cursor() {
+    fn an_exceptional_window_uses_active_window_ram_and_closes_its_only_cursor() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
         let bounds = TimeBounds {
@@ -922,14 +931,72 @@ mod tests {
             &account,
             &mut WindowWork::default(),
         );
-        assert!(
-            matches!(result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(ref message))))
-            if &message[..] == b"temporary float storage unavailable")
-        );
-        drop(result);
+        let (output, units) = result.unwrap();
+        assert_eq!(units, 13);
+        let Some(OwnedValue::Float(value)) = output.value else {
+            panic!("float quantile result")
+        };
+        assert!(value.is_nan());
         drop(reader);
         assert_eq!(input.counters.opened.load(Ordering::Relaxed), 1);
         assert_eq!(input.counters.active.load(Ordering::Relaxed), 0);
-        account.snapshot().assert_memory_released();
+        let snapshot = account.snapshot();
+        assert_eq!(snapshot.temporary_storage.stores.peak, 0);
+        assert_eq!(snapshot.temporary_storage.extent.peak, 0);
+        assert!(
+            snapshot.memory[MemoryKind::Workspace as usize].peak >= 13 * 8,
+            "the active-window bit scratch is accounted"
+        );
+        snapshot.assert_memory_released();
+    }
+
+    #[test]
+    fn exceptional_mad_preserves_exact_nan_without_provider_backing() {
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let bounds = TimeBounds {
+            start_ms: 1,
+            end_ms: 13,
+        };
+        let input = GeneratedSeries::new(13, 3, |i| {
+            let value = if i < 6 { i as f64 } else { f64::INFINITY };
+            Sample {
+                time_ms: i as i64 + 1,
+                start_time_ms: 0,
+                value: SampleValue::Float(value),
+            }
+        });
+        let mut reader = crate::streaming::open_cursor(&input, bounds, &control, &account).unwrap();
+        let mut row = Row::new(&control, &account);
+        let result = ranked_window(
+            NumericWindow {
+                kind: NumericRangeFunction::Mad,
+                parameters: [0.0; 2],
+            },
+            &mut reader,
+            &NoTemporary,
+            Grid {
+                start_ms: bounds.end_ms,
+                end_ms: bounds.end_ms,
+                interval_ms: 1,
+            },
+            bounds,
+            &mut row,
+            &control,
+            &account,
+            &mut WindowWork::default(),
+        );
+        let (output, units) = result.unwrap();
+        assert_eq!(units, 13);
+        let Some(OwnedValue::Float(value)) = output.value else {
+            panic!("float MAD result")
+        };
+        assert!(value.is_nan());
+        drop(reader);
+        assert_eq!(input.counters.active.load(Ordering::Relaxed), 0);
+        let snapshot = account.snapshot();
+        assert_eq!(snapshot.temporary_storage.stores.peak, 0);
+        assert_eq!(snapshot.temporary_storage.extent.peak, 0);
+        snapshot.assert_memory_released();
     }
 }

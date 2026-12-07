@@ -151,8 +151,10 @@ qualification are stated here; a finite corpus does not establish equivalence fo
 Raw-input memory is bounded by pages and decoder/operator state. Series metadata, derived group state, histogram
 payloads and an independently owned complete result can still grow with cardinality. All resource caps remain
 disabled, so this stage does not guarantee bounded total memory or process RSS for every query. Streaming output
-consumers may release provisional chunks immediately. General exact temporal quantiles need provider-owned
-temporary backing; the core has no whole-history RAM fallback.
+consumers may release provisional chunks immediately. Frozen exact temporal quantiles retain provider-owned
+temporary backing. Streaming allocates accounted active-window RAM only when mixed NaN payloads or signed zeros
+make a window longer than twelve samples depend on Go's raw-bit sort permutation; there is no whole-history RAM
+fallback.
 
 ## Cooperative control and work observations
 
@@ -1276,8 +1278,9 @@ The shared sort/heap controller uses `u64` logical addresses and canonical 64-bi
 frames. Physical metadata ordinals remain `usize`; each controller comparison and swap checks conversion and
 the physical buffer boundary before access. Boxed reducer state is charged at its actual allocation size.
 The controller can therefore address a paged logical window without constructing its whole-length array.
-ABI 4 provider-owned temporary storage backs exact quantile windows through this controller and two bounded
-pages. Providers choose their backing policy; unavailable or full backing returns a specific query error.
+ABI 4 provider-owned temporary storage backs frozen exact quantile windows through this controller and two bounded
+pages. Providers choose their backing policy; unavailable or full backing returns a specific query error. The
+streaming raw-bit exception uses one accounted active-window vector through the same controller and no provider call.
 
 Nine virtual controls captured from unchanged Go 1.27.1 AMD64 sort/heap helpers cover `Fix` at four lengths,
 `choosePivot`, three `breakPatterns` masks and `Push`. Exact captured comparisons, swaps and helper returns

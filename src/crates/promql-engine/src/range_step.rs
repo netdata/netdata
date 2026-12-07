@@ -106,6 +106,35 @@ impl Kernel {
         }
     }
 
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn numeric_current(
+        function: NumericRangeFunction,
+        parameters: [f64; 2],
+        time_ms: i64,
+        account: &QueryAccounting,
+    ) -> Self {
+        if function == NumericRangeFunction::Mad {
+            Self::Mad(mad::Step::new_current())
+        } else {
+            Self::numeric(function, parameters, time_ms, account)
+        }
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn backed_pass(&mut self, value: f64, account: &QueryAccounting) -> Pass {
+        match self {
+            Self::Quantile(step) => Pass::Complete(step.backed_output(value, account).into()),
+            Self::Mad(step) => match step.backed_output(value, account) {
+                crate::temporal_quantile::Pass::Replay => Pass::Replay,
+                crate::temporal_quantile::Pass::Complete(output) => Pass::Complete(output.into()),
+                crate::temporal_quantile::Pass::Backing(_) => {
+                    unreachable!("MAD backing completes one median pass")
+                }
+            },
+            _ => unreachable!("backed numeric continuation"),
+        }
+    }
+
     pub(crate) fn backed_output(&self, value: f64, account: &QueryAccounting) -> Output {
         let Self::Quantile(step) = self else {
             unreachable!("backed quantile continuation")
@@ -170,8 +199,12 @@ impl Kernel {
                 output = result.into();
             }
             Self::Mad(step) => {
-                let Some(result) = step.finish_pass(control, account)? else {
-                    return Ok(Pass::Replay);
+                let result = match step.finish_pass(control, account)? {
+                    crate::temporal_quantile::Pass::Replay => return Ok(Pass::Replay),
+                    crate::temporal_quantile::Pass::Backing(backing) => {
+                        return Ok(Pass::Backing(backing));
+                    }
+                    crate::temporal_quantile::Pass::Complete(result) => result,
                 };
                 output = result.into();
             }

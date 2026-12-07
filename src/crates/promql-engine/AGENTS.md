@@ -17,7 +17,7 @@ qualification cohorts. Use the Netdata root's review and approval rules; source 
 ## Runtime contracts
 
 - Preserve the pinned same-input expression contract. Retained-data approximation belongs to the provider.
-- Keep raw samples paged across both metrics and time; exact general quantiles use provider-owned temporary backing.
+- Keep raw samples paged across both metrics and time. Frozen exact quantiles retain provider-owned temporary backing; the streaming evaluator uses accounted active-window RAM only for the approved raw-bit quantile/MAD cases.
 - Contain ordinary Rust panics at the C boundary. Preserve independent panic=unwind profiles, including release-min.
 - Account resource ownership, work, time and concurrency. Implicit caps remain disabled; explicit controls remain active.
 - Preserve the pinned AMD64/FMA-on arithmetic, byte/label/regex behavior and supported-target C interface.

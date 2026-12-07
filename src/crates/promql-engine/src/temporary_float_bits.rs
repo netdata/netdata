@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Literal pinned sorting over provider backing with two bounded dirty pages.
+#[cfg(any(test, feature = "qualification"))]
+use crate::accounting::AccountedVec;
 use crate::{
     accounting::{AccountedBox, AllocationContext, MemoryKind, QueryAccounting},
     go_sort_program::{Operation, Program},
@@ -27,16 +29,6 @@ impl Writer<'_> {
     pub(crate) fn push(&mut self, bits: u64) -> Result<(), StorageError> {
         self.control.check()?;
         self.account.work(1);
-        self.push_inner(bits)
-    }
-
-    #[cfg(any(test, feature = "qualification"))]
-    pub(crate) fn push_with(
-        &mut self,
-        bits: u64,
-        row: &crate::streaming::Row,
-    ) -> Result<(), StorageError> {
-        row.work(1);
         self.push_inner(bits)
     }
 
@@ -255,6 +247,72 @@ pub(crate) fn quantile<Q: QueryProvider, E: From<StorageError>>(
         .map_err(|error| E::from(error.accounted(account)))?
 }
 
+#[cfg(any(test, feature = "qualification"))]
+pub(crate) struct RamWriter {
+    values: AccountedVec<u64>,
+    count: usize,
+}
+
+#[cfg(any(test, feature = "qualification"))]
+impl RamWriter {
+    pub(crate) fn push_with(
+        &mut self,
+        bits: u64,
+        row: &crate::streaming::Row,
+    ) -> Result<(), StorageError> {
+        if self.values.len() == self.count {
+            return Err(StorageError::Invalid(
+                "temporary float replay membership changed",
+            ));
+        }
+        row.work(1);
+        self.values.push(bits);
+        Ok(())
+    }
+}
+
+/// Exact current-window sorting uses RAM only after rank ambiguity requires raw float bits.
+#[cfg(any(test, feature = "qualification"))]
+pub(crate) fn quantile_ram(
+    count: u64,
+    plan: Plan,
+    row: &crate::streaming::Row,
+    account: &QueryAccounting,
+    materialize: impl FnOnce(&mut RamWriter) -> Result<(), crate::execution::ExecutionError>,
+) -> Result<f64, crate::execution::ExecutionError> {
+    let count = usize::try_from(count)
+        .map_err(|_| StorageError::Invalid("temporary float window exceeds address space"))?;
+    let context = AllocationContext::new(account, MemoryKind::Workspace);
+    let mut writer = RamWriter {
+        values: AccountedVec::with_capacity_in(count, Some(&context)),
+        count,
+    };
+    materialize(&mut writer)?;
+    if writer.values.len() != count {
+        return Err(StorageError::Invalid("temporary float replay membership changed").into());
+    }
+    let mut values = writer.values;
+    let mut program = AccountedBox::new(Program::sort(count as u64), &context);
+    let mut reply = None;
+    loop {
+        row.work(1);
+        match program.next(reply.take()) {
+            Operation::Step => (),
+            Operation::Less(a, b) => {
+                let left = f64::from_bits(values[a as usize]);
+                let right = f64::from_bits(values[b as usize]);
+                reply = Some(left.is_nan() || left < right);
+            }
+            Operation::Swap(a, b) => values.swap(a as usize, b as usize),
+            Operation::Done => break,
+        }
+    }
+    Ok(plan.interpolate([
+        f64::from_bits(values[plan.ordinals[0] as usize]),
+        f64::from_bits(values[plan.ordinals[1] as usize]),
+    ]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,6 +449,63 @@ mod tests {
                 })
             })
         }
+    }
+
+    #[test]
+    fn current_window_ram_matches_provider_raw_bit_sorting() {
+        let bits = [
+            0x8000_0000_0000_0000,
+            0,
+            0x7ff8_0000_0000_0001,
+            0xfff8_0000_0000_0002,
+            0x7ff0_0000_0000_0000,
+            0xfff0_0000_0000_0000,
+            0x3ff0_0000_0000_0000,
+            0xbff0_0000_0000_0000,
+            0x8000_0000_0000_0000,
+            0,
+            0x7ff8_0000_0000_0003,
+            0xfff8_0000_0000_0004,
+            0x4000_0000_0000_0000,
+        ];
+        let plan = Plan::new(0.5, bits.len() as u64);
+        let expected = {
+            let engine = EngineAccounting::default();
+            let account = engine.query();
+            let control = Control::default();
+            let query = Query::default();
+            quantile(
+                &&query,
+                bits.len() as u64,
+                plan,
+                &control,
+                &account,
+                |writer| {
+                    for bits in bits {
+                        writer.push(bits)?;
+                    }
+                    Ok::<_, StorageError>(())
+                },
+            )
+            .unwrap()
+        };
+        let engine = EngineAccounting::default();
+        let account = engine.query();
+        let control = Control::default();
+        let row = crate::streaming::Row::new(&control, &account);
+        let actual = quantile_ram(bits.len() as u64, plan, &row, &account, |writer| {
+            for bits in bits {
+                writer.push_with(bits, &row)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(actual.to_bits(), expected.to_bits());
+        let snapshot = account.snapshot();
+        assert_eq!(snapshot.temporary_storage.stores.peak, 0);
+        assert_eq!(snapshot.temporary_storage.extent.peak, 0);
+        assert!(snapshot.memory[MemoryKind::Workspace as usize].peak >= bits.len() as u64 * 8);
+        snapshot.assert_memory_released();
     }
 
     #[test]
