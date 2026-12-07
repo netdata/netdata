@@ -3,63 +3,161 @@
 #include "../cgroup-internals.h"
 #include "../cgroup_ebpfgo_shared_memory.h"
 
+#include <fcntl.h>
+#include <sys/mman.h>
+
 static pid_t sender = 42;
 static struct cgroup group = {.enabled = true, .ebpf_pids = &sender, .ebpf_pids_count = 1};
 struct cgroup *cgroup_root = &group;
 int cgroup_update_every = 1;
 
-static struct ebpf_pid_stat row = {
-    .pid = 42,
-    .socket = {.bytes_sent = 1048576, .bytes_received = 8192, .socket_update_every_s = 6}
+static char fixture_name[64];
+static int fixture_fd;
+static usec_t clock_ut;
+static usec_t clock_step_ut;
+
+static struct {
+    struct ebpfgo_shm_header header;
+    struct ebpf_pid_stat row;
+} fixture = {
+    .header = {
+        .flags = EBPFGO_SHM_FLAG_SOCKET,
+        .update_every_s = 6,
+        .last_publish_ut = USEC_PER_SEC,
+        .live_count = 1,
+    },
+    .row = {
+        .pid = 42,
+        .socket = {
+            .bytes_sent = 1048576,
+            .bytes_received = 8192,
+            .retransmit = 3,
+            .call_close = 2,
+            .socket_update_every_s = 6,
+        }
+    }
 };
-static usec_t snapshot_age;
 
-const struct ebpf_pid_stat *cgroup_ebpfgo_shared_memory_lookup(pid_t pid)
+bool __real_netdata_ebpfgo_shared_pid_memory_refresh(
+    netdata_ebpfgo_shared_pid_memory_t *ctx, const char *shm_name, const char *sem_name);
+
+bool __wrap_netdata_ebpfgo_shared_pid_memory_refresh(
+    netdata_ebpfgo_shared_pid_memory_t *ctx, const char *shm_name __maybe_unused, const char *sem_name __maybe_unused)
 {
-    return pid == (pid_t)row.pid ? &row : NULL;
+    return __real_netdata_ebpfgo_shared_pid_memory_refresh(ctx, fixture_name, fixture_name);
 }
 
-usec_t cgroup_ebpfgo_shared_memory_age_usec(void)
+int __real_clock_gettime(clockid_t clock, struct timespec *ts);
+
+int __wrap_clock_gettime(clockid_t clock, struct timespec *ts)
 {
-    return snapshot_age;
+    if (clock != CLOCK_MONOTONIC)
+        return __real_clock_gettime(clock, ts);
+
+    ts->tv_sec = clock_ut / USEC_PER_SEC;
+    ts->tv_nsec = (clock_ut % USEC_PER_SEC) * NSEC_PER_USEC;
+    clock_ut += clock_step_ut;
+    return 0;
 }
 
-static int check_bandwidth(usec_t age, bool active)
+static int check_socket_interval(usec_t age, usec_t delay, bool active)
 {
-    snapshot_age = age;
+    if (pwrite(fixture_fd, &fixture, sizeof(fixture), 0) != sizeof(fixture)) {
+        perror("write socket PID snapshot");
+        return 1;
+    }
+
+    clock_ut = fixture.header.last_publish_ut + age;
+    if (!cgroup_ebpfgo_shared_memory_refresh()) {
+        fprintf(stderr, "socket snapshot refresh failed at age %" PRIu64 " usec\n", age);
+        return 1;
+    }
+
+    clock_ut += delay;
     cgroup_ebpfgo_socket_update_locked();
-    uint64_t sent = active ? row.socket.bytes_sent : 0;
-    uint64_t received = active ? row.socket.bytes_received : 0;
-    if (group.net.bytes_sent == sent && group.net.bytes_received == received)
-        return 0;
 
-    fprintf(stderr, "socket snapshot age %" PRIu64 " usec: sent %" PRIu64 ", received %" PRIu64
-                    ", expected %" PRIu64 "/%" PRIu64 "\n",
-            age, group.net.bytes_sent, group.net.bytes_received, sent, received);
-    return 1;
+    const struct ebpf_socket_publish_apps *s = &fixture.row.socket;
+    const struct {
+        const char *name;
+        uint64_t observed;
+        uint64_t published;
+    } counters[] = {
+        { "bytes sent", group.net.bytes_sent, s->bytes_sent },
+        { "bytes received", group.net.bytes_received, s->bytes_received },
+        { "retransmit", group.net.retransmit, s->retransmit },
+        { "TCP close", group.net.call_close, s->call_close },
+    };
+
+    int failures = 0;
+    for (size_t i = 0; i < sizeof(counters) / sizeof(counters[0]); ++i) {
+        uint64_t expected = active ? counters[i].published : 0;
+        if (counters[i].observed != expected) {
+            fprintf(stderr, "socket snapshot age %" PRIu64 " usec, aggregation delay %" PRIu64
+                            " usec: %s %" PRIu64 ", expected %" PRIu64 "\n",
+                    age, delay, counters[i].name, counters[i].observed, expected);
+            ++failures;
+        }
+    }
+    return failures;
 }
 
 int main(void)
 {
+    snprintf(fixture_name, sizeof(fixture_name), "/netdata-socket-test-%ld", (long)getpid());
+    fixture_fd = shm_open(fixture_name, O_RDWR | O_CREAT | O_EXCL, 0600);
+    if (fixture_fd == -1) {
+        perror("create test shared memory");
+        return 1;
+    }
+
+    sem_t *sem = sem_open(fixture_name, O_CREAT | O_EXCL, 0600, 1);
+    if (sem == SEM_FAILED) {
+        perror("create test semaphore");
+        close(fixture_fd);
+        shm_unlink(fixture_name);
+        return 1;
+    }
+
     int failures = 0;
     for (unsigned int poll = 0; poll < 12; ++poll)
-        failures += check_bandwidth(poll * USEC_PER_SEC, poll < 6);
+        failures += check_socket_interval(poll * USEC_PER_SEC, 0, poll < 6);
 
     // A fresh publication may carry exactly the same traffic as its predecessor.
-    failures += check_bandwidth(0, true);
-    failures += check_bandwidth(6 * USEC_PER_SEC - 1, true);
-    failures += check_bandwidth(6 * USEC_PER_SEC, false);
+    fixture.header.last_publish_ut += 12 * USEC_PER_SEC;
+    failures += check_socket_interval(0, 0, true);
+    // Cgroup work between refresh and aggregation can cross the expiry boundary.
+    failures += check_socket_interval(6 * USEC_PER_SEC - 1, 1, true);
+
+    // A semaphore timeout reuses the rows, but their age advances on the new poll.
+    if (sem_trywait(sem) == 0) {
+        clock_step_ut = USEC_PER_SEC;
+        failures += check_socket_interval(6 * USEC_PER_SEC, 0, false);
+        clock_step_ut = 0;
+        sem_post(sem);
+    }
+    else {
+        perror("lock test semaphore");
+        ++failures;
+    }
+    failures += check_socket_interval(6 * USEC_PER_SEC, 0, false);
 
     // Joining after expiry cannot restart the publication's interval.
     group.ebpf_pids_count = 0;
-    failures += check_bandwidth(7 * USEC_PER_SEC, false);
+    failures += check_socket_interval(7 * USEC_PER_SEC, 0, false);
     group.ebpf_pids_count = 1;
-    failures += check_bandwidth(8 * USEC_PER_SEC, false);
+    failures += check_socket_interval(8 * USEC_PER_SEC, 0, false);
 
     // A missing producer interval uses the existing chart cadence fallback.
-    row.socket.socket_update_every_s = 0;
+    fixture.header.last_publish_ut += 9 * USEC_PER_SEC;
+    fixture.row.socket.socket_update_every_s = 0;
     cgroup_update_every = 2;
-    failures += check_bandwidth(2 * USEC_PER_SEC - 1, true);
-    failures += check_bandwidth(2 * USEC_PER_SEC, false);
+    failures += check_socket_interval(2 * USEC_PER_SEC - 1, 0, true);
+    failures += check_socket_interval(2 * USEC_PER_SEC, 0, false);
+
+    cgroup_ebpfgo_shared_memory_close();
+    sem_close(sem);
+    sem_unlink(fixture_name);
+    close(fixture_fd);
+    shm_unlink(fixture_name);
     return failures ? 1 : 0;
 }

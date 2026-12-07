@@ -55,9 +55,15 @@ if(OS_LINUX)
 
     add_executable(cgroup-ebpfgo-socket-bandwidth-test EXCLUDE_FROM_ALL
             src/collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c
-            src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c)
+            src/collectors/cgroups.plugin/cgroup_ebpfgo_socket.c
+            src/collectors/cgroups.plugin/cgroup_ebpfgo_shared_memory.c
+            src/collectors/collectors-ipc/ebpfgo_shared_memory.c)
+    # Preserve the call to the SHM reader so the fixture can redirect it to private IPC.
+    set_property(TARGET cgroup-ebpfgo-socket-bandwidth-test PROPERTY INTERPROCEDURAL_OPTIMIZATION FALSE)
     target_compile_options(cgroup-ebpfgo-socket-bandwidth-test PRIVATE -ffunction-sections -fdata-sections)
-    target_link_options(cgroup-ebpfgo-socket-bandwidth-test PRIVATE -Wl,--no-export-dynamic -Wl,--gc-sections)
+    target_link_options(cgroup-ebpfgo-socket-bandwidth-test PRIVATE
+            -Wl,--no-export-dynamic -Wl,--gc-sections
+            -Wl,--wrap=netdata_ebpfgo_shared_pid_memory_refresh -Wl,--wrap=clock_gettime)
     target_link_libraries(cgroup-ebpfgo-socket-bandwidth-test libnetdata)
 
     add_executable(cgroup-ebpfgo-cachestat-test EXCLUDE_FROM_ALL
