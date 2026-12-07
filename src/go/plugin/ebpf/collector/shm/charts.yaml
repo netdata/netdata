@@ -21,6 +21,21 @@ groups:
             name: dt
           - selector: shmctl_calls
             name: ctl
+  - family: capture quality
+    context_namespace: ebpf
+    metrics:
+      - scope_activity_capture_failures
+      - scope_app_identity_capture_failures
+    charts:
+      - title: Workload scope capture failures
+        context: scope_capture_failures
+        units: events/s
+        priority: 21203
+        dimensions:
+          - selector: scope_activity_capture_failures
+            name: activity
+          - selector: scope_app_identity_capture_failures
+            name: app_identity
   - family: ipc shm
     context_namespace: app
     chart_defaults:

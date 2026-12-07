@@ -83,6 +83,17 @@ func (r *reader) Close() {
 	r.handle = nil
 }
 
+func (r *reader) ReadScopeLoss() (process.ScopeLoss, error) {
+	if r.handle == nil {
+		return process.ScopeLoss{}, errClosed
+	}
+	var loss C.struct_nd_scope_loss
+	if status := C.nd_shm_read_scope_loss(r.handle, &loss); status != 0 {
+		return process.ScopeLoss{}, fmt.Errorf("read scoped shm loss: %w", syscall.Errno(-status))
+	}
+	return process.ScopeLoss{Activity: uint64(loss.activity), AppIdentity: uint64(loss.app_identity)}, nil
+}
+
 func (r *reader) Drain() (process.Batch, error) {
 	if r.handle == nil {
 		return process.Batch{}, errClosed

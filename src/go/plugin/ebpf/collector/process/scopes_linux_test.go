@@ -13,6 +13,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/process"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/workload"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -29,7 +30,17 @@ func (r *testScopeReader) Drain() (native.Batch, error) {
 	r.events = nil
 	return native.Batch{Events: events}, nil
 }
+func (r *testScopeReader) ReadScopeLoss() (native.ScopeLoss, error) { return native.ScopeLoss{}, nil }
 func (r *testScopeReader) SetWitnessReader(native.ProcReader) error { return nil }
+
+func TestScopeLossMetrics(t *testing.T) {
+	ebpftest.CheckScopeLoss(t, "process", func(r *ebpftest.ScopeLossReader[native.Snapshot]) collectorapi.CollectorV2 {
+		c := New(workload.New())
+		c.CollectPIDs = true
+		c.openScoped = func(bool) (native.ScopedReader, error) { return r, nil }
+		return c
+	})
+}
 
 func TestScopedChartsFromManagedJob(t *testing.T) {
 	run := t.TempDir()

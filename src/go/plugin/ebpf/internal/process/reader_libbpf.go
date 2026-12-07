@@ -83,6 +83,17 @@ func (r *reader) Close() {
 	r.handle = nil
 }
 
+func (r *reader) ReadScopeLoss() (ScopeLoss, error) {
+	if r.handle == nil {
+		return ScopeLoss{}, errors.New("process reader is closed")
+	}
+	var loss C.struct_nd_scope_loss
+	if status := C.nd_process_read_scope_loss(r.handle, &loss); status != 0 {
+		return ScopeLoss{}, fmt.Errorf("read scoped process loss: %w", syscall.Errno(-status))
+	}
+	return ScopeLoss{Activity: uint64(loss.activity), AppIdentity: uint64(loss.app_identity)}, nil
+}
+
 func (r *reader) Drain() (Batch, error) {
 	if r.handle == nil {
 		return Batch{}, errors.New("process reader is closed")
@@ -99,9 +110,9 @@ func (r *reader) Drain() (Batch, error) {
 func DecodeScopeBatch(native unsafe.Pointer, count int) Batch {
 	raw := (*C.struct_nd_scope_batch)(native)
 	batch := Batch{
-		Loss:        uint64(raw.loss),
-		ReleaseLoss: uint64(raw.release_loss),
-		WitnessLoss: uint64(raw.witness_loss),
+		Loss:        uint64(raw.loss.activity),
+		ReleaseLoss: uint64(raw.loss.release),
+		WitnessLoss: uint64(raw.loss.app_identity),
 		Produced:    uint64(raw.produced),
 		Consumed:    uint64(raw.consumed),
 		More:        bool(raw.more),

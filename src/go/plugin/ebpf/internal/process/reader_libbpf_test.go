@@ -276,8 +276,11 @@ func TestScopedNativeRingLoss(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	witnessLoss, err := reader.ReadScopeLoss()
+	require.NoError(t, err)
+	require.NotZero(t, witnessLoss.AppIdentity)
 	witnesses := drainFence(t, reader)
-	require.NotZero(t, witnesses.WitnessLoss)
+	require.Equal(t, witnessLoss.AppIdentity, witnesses.WitnessLoss)
 	require.Equal(t, uint64(burst), witnesses.WitnessLoss+uint64(len(eventsOf(witnesses.Events, ProcWitness, uint32(os.Getpid())))))
 	require.NoError(t, reader.SetWitnessReader(ProcReader{}))
 
@@ -286,7 +289,12 @@ func TestScopedNativeRingLoss(t *testing.T) {
 			t.Fatalf("clone3 with zero-sized arguments: got %v, want EINVAL", errno)
 		}
 	}
+	activityLoss, err := reader.ReadScopeLoss()
+	require.NoError(t, err)
+	require.Greater(t, activityLoss.Activity, witnessLoss.Activity)
+	require.Equal(t, witnessLoss.AppIdentity, activityLoss.AppIdentity)
 	lifecycle := drainFence(t, reader)
+	require.GreaterOrEqual(t, lifecycle.Loss, activityLoss.Activity)
 	failed := eventsOf(lifecycle.Events, FailedCreate, uint32(os.Getpid()))
 	require.Less(t, len(failed), burst)
 	require.Equal(t, witnesses.WitnessLoss, lifecycle.WitnessLoss)

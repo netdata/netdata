@@ -21,6 +21,7 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `filesystem.dc_hit_ratio` | `ratio` | `%` |
 | `filesystem.dc_reference` | `reference`, `slow`, `miss` | `files` |
 | `ebpf.dcstat_pid_ring_drops` (when the PID ring is active) | `dropped` | `events/s` |
+| `ebpf.scope_capture_failures` (process and SHM with `collect_pids: true`) | `activity`, `app_identity`, per job | `events/s` |
 | `filesystem.file_descriptor` | `open`, `close` | `calls/s` |
 | `filesystem.file_error` (when `report_errors: true`) | `open`, `close` | `calls/s` |
 | `filesystem.read_latency`, `filesystem.write_latency`, `filesystem.open_latency` | Inclusive latency bounds in microseconds, one heatmap per filesystem type | `calls/s` |
@@ -284,7 +285,8 @@ service attaches it, their `get` and `at` counts go to their respective charts.
 Application attribution requires a verified apps.plugin assignment. Cgroup and
 service attribution uses the task's unified v2 cgroup at entry. Host totals
 include unclassified calls. Scoped rates can undercount when the ring fills
-or classification is unavailable.
+or classification is unavailable. The [scope capture failures chart](#scope-capture-failures)
+reports failed SHM activity and app identity captures.
 
 Scoped collection needs BPF ring buffers and the kernel helper
 `bpf_get_current_task_btf`. If either is unavailable, use host-only collection.
@@ -376,13 +378,15 @@ mode-0700 `ebpf-process` subdirectory. One development plugin instance owns
 that directory and recovers its sockets after an unclean stop. Its scoped jobs
 share the sockets. Command lines stay in apps.plugin.
 
-If a burst fills the event ring, scoped rates can undercount. The kernel counts
-lost records. The job logs the loss, keeps verified events and discards incomplete
+If a burst fills the event ring, scoped rates can undercount. The job reports
+kernel losses on the [scope capture failures chart](#scope-capture-failures).
+It logs the loss, keeps verified events and discards incomplete
 app assignments before accepting another scan. When apps.plugin disconnects, the job can finish
 the last scan it witnessed. Events after that scan need a new verified assignment
 to contribute to app totals. The job also logs skipped classifier updates. If a
 cgroup appears and disappears entirely within skipped updates, its events can be
 absent from scoped rates. Host counters continue to advance in the kernel.
+
 The job keeps a verified exit assignment across the loss of other event types.
 If a release itself was lost, outstanding exit assignments can become uncertain.
 A subsequent release can still count toward its kernel cgroup in that case.
@@ -394,6 +398,28 @@ reports it and discards the incomplete scan. A host that persistently exceeds
 the app limit can have no app rates even when host collection is healthy.
 Use `scope_target` to query a named service across cgroup recreations. Its
 `cgroup_id` label distinguishes directory lifetimes within a boot.
+
+### Scope capture failures
+
+With `collect_pids: true`, each of the `process` and `shm` jobs publishes
+`ebpf.scope_capture_failures`. It reports two rates.
+
+- `activity` counts failures to capture scoped lifecycle events or SHM calls.
+  For `process`, it includes failed identity or cgroup reads, failures to save
+  the exit identity for a later release, and failed ring writes, including
+  deferred releases. Several failures can occur on one event, and a partial
+  event can still reach the ring. For `shm`, this dimension counts failed
+  writes of syscall events to the ring.
+- `app_identity` counts failures to capture the observations used to verify
+  apps.plugin classifications. One such failure can affect attribution for
+  multiple events. The counter can stay at zero if the optional witness hook
+  is inactive or if children exit between classification scans.
+
+Both dimensions are cumulative kernel counters since probe attachment. The
+chart shows their rates in events/s. For the totals, query the Agent's
+Prometheus export with `source=as-collected`. Each job reads its counters
+independently of ring progress. If CPU throttling delays collection, the next
+successful sample includes losses accumulated during the gap.
 
 ## Mount and synchronization calls
 

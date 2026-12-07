@@ -62,6 +62,7 @@ func TestManagedSHM(t *testing.T) {
 	}
 	assert.Contains(t, wire, "BEGIN '"+chart+"'\nSET 'get' = 7\nSET 'at' = 12\nSET 'dt' = 5\nSET 'ctl' = 2\n")
 	assert.NotContains(t, wire, "'cgroup.shared_memory_calls'")
+	assert.NotContains(t, wire, "ebpf.scope_capture_failures")
 	wire = job.Collect(r, ebpftest.ReadResult[native.Snapshot]{Err: errors.New("map read failed")})
 	assert.NotContains(t, wire, "BEGIN '"+chart+"'")
 	wire = job.Collect(r, ebpftest.ReadResult[native.Snapshot]{Snapshot: native.Snapshot{Get: 10, At: 15, Dt: 8, Ctl: 3}})
