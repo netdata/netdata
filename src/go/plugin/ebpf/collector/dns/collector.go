@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package dns supplies recent DNS queries to the installed network viewer.
+// Package dns publishes node DNS metrics and supplies recent queries to the network viewer.
 package dns
 
 import (
@@ -13,12 +13,14 @@ import (
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dnsshm"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
-	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
 //go:embed config_schema.json
 var configSchema string
+
+//go:embed charts.yaml
+var charts string
 
 const defaultUpdateEvery = 10
 
@@ -42,7 +44,7 @@ func Register(reg collectorapi.Registry) {
 
 type packetReader interface {
 	Pump() error
-	Snapshot() ([]native.Flow, error)
+	Snapshot() (native.Snapshot, error)
 	Close()
 }
 
@@ -52,9 +54,11 @@ type publisher interface {
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config:     Config{UpdateEvery: defaultUpdateEvery},
-		store:      metrix.NewCollectorStore(),
+		store:      store,
+		metrics:    newCollectorMetrics(store.Write().SnapshotMeter("")),
 		openReader: func() (packetReader, error) { return native.Open() },
 		openWriter: func(interval int) (publisher, error) { return dnsshm.Open(interval) },
 	}
@@ -65,17 +69,17 @@ type Collector struct {
 	Config `yaml:",inline" json:""`
 
 	store      metrix.CollectorStore
-	templates  *chartengine.TemplateSet
+	metrics    collectorMetrics
 	openReader func() (packetReader, error)
 	openWriter func(int) (publisher, error)
 	reader     packetReader
 	writer     publisher
 }
 
-func (c *Collector) Configuration() any                         { return c.Config }
-func (c *Collector) MetricStore() metrix.CollectorStore         { return c.store }
-func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
-func (*Collector) Check(ctx context.Context) error              { return ctx.Err() }
+func (c *Collector) Configuration() any                 { return c.Config }
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+func (*Collector) ChartTemplateYAML() string            { return charts }
+func (*Collector) Check(ctx context.Context) error      { return ctx.Err() }
 
 func (c *Collector) UnmarshalYAML(decode func(any) error) error {
 	return jobconfig.DecodeLocal(decode, "dns", &c.Config)
@@ -85,12 +89,7 @@ func (c *Collector) Init(ctx context.Context) error {
 	if c.UpdateEvery < 1 || c.UpdateEvery > 20 {
 		return errors.New("update_every must be between 1 and 20 seconds")
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	var err error
-	c.templates, err = chartengine.NewTemplateSet(chartengine.TemplateSetSpec{})
-	return err
+	return ctx.Err()
 }
 
 func (c *Collector) Run(ctx context.Context, ready func()) error {
@@ -132,14 +131,18 @@ func (c *Collector) Collect(ctx context.Context) error {
 	if c.reader == nil || c.writer == nil {
 		return errors.New("DNS capture is unavailable")
 	}
-	rows, err := c.reader.Snapshot()
+	snapshot, err := c.reader.Snapshot()
 	if err != nil {
 		return fmt.Errorf("snapshot DNS queries: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	return c.writer.Publish(rows)
+	if err := c.writer.Publish(snapshot.Flows); err != nil {
+		return err
+	}
+	c.metrics.observe(snapshot.Stats)
+	return nil
 }
 
 // The framework joins acquisition and collection before releasing the job.

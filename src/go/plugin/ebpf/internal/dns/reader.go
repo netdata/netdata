@@ -2,6 +2,12 @@
 
 package dns
 
+// Snapshot contains reader-lifetime totals and the bounded live viewer window.
+type Snapshot struct {
+	Flows []Flow
+	Stats Stats
+}
+
 // Flow is a completed or timed-out DNS transaction. Addresses are in network
 // byte order, with IPv4 occupying the first four bytes.
 type Flow struct {

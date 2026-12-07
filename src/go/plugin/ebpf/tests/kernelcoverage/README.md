@@ -306,9 +306,11 @@ test. It requires the kernel `bpf_loop` helper and the `end_clone_bio` symbol.
 ## Check DNS capture
 
 On amd64 or arm64, boot a guest with only the loopback interface
-and UDP port 53 free. Run `sudo env NETDATA_EBPF_TEST_DNS=1 ./coverage.test -test.v -test.run '^TestDNSLoopback$'`.
-The workload sends an IPv4 and an IPv6 query to a local responder and checks
-the addresses and NXDOMAIN results in the native capture.
+and UDP port 53 free. Run `sudo env NETDATA_EBPF_TEST_DNS=1 ./coverage.test -test.v -test.run '^TestDNS'`.
+The loopback test checks the live IPv4 and IPv6 rows and the cumulative NXDOMAIN count.
+The accounting test pauses reads for 26 seconds to verify an unanswered query still counts
+after its live row expires. It then fills the packet socket while receiving every datagram
+at a local resolver and compares that count with decoded queries plus kernel-reported drops.
 
 ## Check MD array flush requests
 

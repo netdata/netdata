@@ -18,7 +18,8 @@ const (
 	udpHeaderSize         = 8
 	tcpHeaderSize         = 20
 	dnsHeaderSize         = 12
-	dnsQuestionFieldsSize = 4 // QTYPE and QCLASS
+	dnsQuestionFieldsSize = 4  // QTYPE and QCLASS
+	dnsRRFieldsSize       = 10 // TYPE, CLASS, TTL and RDLENGTH
 	dnsResponseBit        = 0x8000
 	dnsOpcodeMask         = 0x7800
 	dnsRCodeMask          = 0x000f
@@ -181,15 +182,75 @@ func (t *tracker) observeMessage(packet *transport, message []byte, now uint64, 
 		protocol:   packet.protocol,
 		ipVersion:  packet.ipVersion,
 	}
+	if !isResponse {
+		t.stats.Questions++
+	}
 	if packet.protocol == protocolTCP && conn == nil {
 		key.connection = t.tcp.alignedConnection(packet, !isResponse && len(t.pending) < pendingLimit)
 		if key.connection == nil {
+			if !isResponse {
+				t.stats.PendingSkips++
+			}
 			return
 		}
 	}
 	if isResponse {
-		t.respond(key, now, flags&dnsRCodeMask)
+		t.respond(key, now, flags&dnsRCodeMask, message, offset+dnsQuestionFieldsSize)
 		return
 	}
 	t.query(key, now)
+}
+
+// The header supplies the entire code when no additional records are declared.
+// Otherwise OPT may follow answers, authorities and other additional records.
+func responseCode(message []byte, offset int, headerCode uint16) uint16 {
+	additional := int(binary.BigEndian.Uint16(message[10:12]))
+	if additional == 0 {
+		return headerCode
+	}
+	beforeAdditional := int(binary.BigEndian.Uint16(message[6:8])) + int(binary.BigEndian.Uint16(message[8:10]))
+	code := headerCode
+	seenOPT := false
+	for i := range beforeAdditional + additional {
+		ownerEnd, ok := skipDNSOwner(message, offset)
+		if !ok || len(message)-ownerEnd < dnsRRFieldsSize {
+			return unknownResponseCode
+		}
+		length := int(binary.BigEndian.Uint16(message[ownerEnd+8:]))
+		next := ownerEnd + dnsRRFieldsSize + length
+		if next > len(message) {
+			return unknownResponseCode
+		}
+		if i >= beforeAdditional && binary.BigEndian.Uint16(message[ownerEnd:]) == dnswire.TypeOPT {
+			// OPT requires the root owner and may only appear once.
+			if seenOPT || message[offset] != 0 {
+				return unknownResponseCode
+			}
+			seenOPT = true
+			// The high byte of OPT's TTL supplies the upper eight bits (RFC 6891).
+			code |= uint16(message[ownerEnd+4]) << 4
+		}
+		offset = next
+	}
+	return code
+}
+
+// The record boundary does not require decoding the owner. Skip wire labels
+// and terminal compression pointers without interpreting their label bytes.
+func skipDNSOwner(message []byte, offset int) (int, bool) {
+	for offset < len(message) {
+		label := int(message[offset])
+		switch {
+		case label == 0:
+			return offset + 1, true
+		case label <= 63:
+			offset += 1 + label
+		case label >= 0xc0 && offset+1 < len(message):
+			target := ((label & 0x3f) << 8) | int(message[offset+1])
+			return offset + 2, target >= dnsHeaderSize && target < offset
+		default:
+			return 0, false
+		}
+	}
+	return 0, false
 }

@@ -41,10 +41,11 @@ func (seg *tcpSegment) extend(seq uint32, size, budget int) {
 	seg.seq, seg.off = seq, off
 }
 
-func (streams *tcpStreams) queue(s *tcpStream, seq uint32, data []byte) {
+// queue reports whether the range fit within the reassembly limits.
+func (streams *tcpStreams) queue(s *tcpStream, seq uint32, data []byte) bool {
 	start := seq - s.next
 	if uint64(start)+uint64(len(data)) > tcpWindowBytes {
-		return
+		return false
 	}
 	end := start + uint32(len(data))
 	// Offsets from next stay ordered even when TCP sequence numbers wrap.
@@ -53,16 +54,16 @@ func (streams *tcpStreams) queue(s *tcpStream, seq uint32, data []byte) {
 	})
 	if first == len(s.queued) || s.queued[first].seq-s.next >= end {
 		if len(s.queued) >= tcpSegmentLimit || streams.buffered+len(data) > tcpBufferBudget {
-			return
+			return false
 		}
 		owned := make([]byte, len(data))
 		copy(owned, data)
 		s.queued = slices.Insert(s.queued, first, tcpSegment{seq: seq, buf: owned})
 		streams.buffered += len(owned)
-		return
+		return true
 	}
 	if s.queued[first].seq-s.next <= start && end <= s.queued[first].end()-s.next {
-		return // All bytes are already buffered.
+		return true // All bytes are already buffered.
 	}
 
 	// Only the intersecting ranges are replaced. Keep the largest as the
@@ -81,7 +82,7 @@ func (streams *tcpStreams) queue(s *tcpStream, seq uint32, data []byte) {
 	size := int(max(end, s.queued[last-1].end()-s.next) - begin)
 	available := tcpBufferBudget - (streams.buffered - released)
 	if size > available {
-		return
+		return false
 	}
 
 	merged := s.queued[largest]
@@ -105,4 +106,5 @@ func (streams *tcpStreams) queue(s *tcpStream, seq uint32, data []byte) {
 	s.queued[first] = merged
 	s.queued = slices.Delete(s.queued, first+1, last)
 	streams.buffered += cap(merged.buf) - released
+	return true
 }
