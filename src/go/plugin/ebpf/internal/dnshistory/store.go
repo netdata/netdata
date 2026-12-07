@@ -81,6 +81,7 @@ type skippedRuns struct {
 	after, before int64
 	earliestDrop  int64
 	losses        Losses
+	captureLoss   captureLossHorizon
 	policy        eventjournal.Policy
 }
 
@@ -269,7 +270,7 @@ func (s *Store) retire(r *Run, end int64) {
 		missed.earliestDrop = oldest
 	}
 	if sample := r.lastSample.Load(); sample != nil {
-		missed.losses.addCapture(sample.stats, dns.Stats{})
+		missed.captureLoss.merge(missed.losses.addCapture(*sample, dns.Stats{}))
 	}
 }
 

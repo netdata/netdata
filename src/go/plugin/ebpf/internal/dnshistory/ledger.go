@@ -26,6 +26,8 @@ const (
 var errInvalidLedger = errors.New("invalid DNS history coverage")
 
 type ledger struct {
+	CaptureLoss              captureLossHorizon  `json:"capture_loss,omitzero"`
+	OverlappingLosses        []Interval          `json:"overlapping_losses,omitempty"`
 	Version                  int                 `json:"version"`
 	Policy                   eventjournal.Policy `json:"policy"`
 	Intervals                []Interval          `json:"intervals,omitempty"`
@@ -53,7 +55,7 @@ func readLedger(dir string) (ledger, error) {
 		return ledger{}, fmt.Errorf("%w: unreadable", errInvalidLedger)
 	}
 	if (s.Version != 1 && s.Version != stateVersion) || !finitePolicy(s.Policy) ||
-		len(s.Files) > maxFileMarks || len(s.Intervals) > maxIntervals {
+		len(s.Files) > maxFileMarks || len(s.Intervals) > maxIntervals || len(s.OverlappingLosses) > maxIntervals {
 		return ledger{}, fmt.Errorf("%w: unsupported format", errInvalidLedger)
 	}
 	var before int64
@@ -68,6 +70,23 @@ func readLedger(dir string) (ledger, error) {
 		}
 		before = i.BeforeUsec
 	}
+	for _, evidence := range s.OverlappingLosses {
+		if evidence.AfterUsec >= evidence.BeforeUsec || evidence.Losses == (Losses{}) {
+			return ledger{}, fmt.Errorf("%w: invalid overlapping loss", errInvalidLedger)
+		}
+	}
+	if s.CaptureLoss == (captureLossHorizon{}) {
+		// Earlier ledgers recorded the loss counters without a durable
+		// horizon. Restore the last possible pending window conservatively.
+		for i := len(s.Intervals) - 1; i >= 0; i-- {
+			evidence := s.Intervals[i]
+			if horizon := evidence.Losses.missedStartHorizon(evidence.BeforeUsec); horizon != (captureLossHorizon{}) {
+				s.CaptureLoss = horizon
+				break
+			}
+		}
+	}
+
 	if s.Version == 1 {
 		s.UnverifiedOrdering = s.UnverifiedOrdering || s.ClockBefore != 0
 	}

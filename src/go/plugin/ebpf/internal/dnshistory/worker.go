@@ -43,14 +43,13 @@ type worker struct {
 	head, tail                 sdkjournal.RootRetentionFile
 	observedHead, observedTail observedEdges
 
-	last               checkpoint
-	lastEvent          int64
-	losses             Losses
-	pending            uint64
-	synced             uint64
-	confirmed          uint64
-	captureLossThrough int64
-	lastWritten        int64
+	last        checkpoint
+	lastEvent   int64
+	losses      Losses
+	pending     uint64
+	synced      uint64
+	confirmed   uint64
+	lastWritten int64
 }
 
 func (s *Store) work(startedAt int64) {
@@ -127,7 +126,7 @@ func (w *worker) transition(next *Run, skipped skippedRuns) {
 		end := w.run.end.Load()
 		w.noteDrops(w.run.dropped.Load(), w.run.droppedEarliest.Load())
 		if sample := w.run.lastSample.Load(); sample != nil {
-			w.losses.addCapture(sample.stats, w.last.stats)
+			w.state.CaptureLoss.merge(w.losses.addCapture(*sample, w.last.stats))
 		}
 		w.addWindow(end, ReasonNoCheckpoint)
 		w.offSince = max(w.last.at, end)
@@ -155,7 +154,6 @@ func (w *worker) transition(next *Run, skipped skippedRuns) {
 	w.losses = Losses{}
 	w.confirmed = 0
 	w.checkpointStorageFault = false
-	w.captureLossThrough = 0
 
 	w.setPolicy(next.policy)
 	w.ensureWriter(true)
@@ -180,7 +178,18 @@ func (w *worker) recordSkipped(r skippedRuns) {
 	if r.losses != (Losses{}) {
 		state, reason = StatePartial, ReasonKnownLoss
 	}
-	w.state.add(Interval{AfterUsec: r.after, BeforeUsec: r.before, State: state, Reason: reason, Losses: r.losses})
+	evidence := Interval{AfterUsec: r.after, BeforeUsec: r.before, State: state, Reason: reason, Losses: r.losses}
+	if priorEnd := latestEvidence(w.state.Intervals); r.after < priorEnd {
+		w.state.clockOverlap(r.after, min(r.before, priorEnd))
+		if evidence.Losses != (Losses{}) {
+			// The chronological ledger clips the overlap. Keep this run's
+			// counters once, with its original time bounds.
+			w.state.addOverlappingLoss(evidence)
+			evidence.Losses = Losses{}
+		}
+	}
+	w.state.add(evidence)
+	w.state.CaptureLoss.merge(r.captureLoss)
 }
 
 func (w *worker) recordOffUntil(before int64) {
@@ -190,7 +199,7 @@ func (w *worker) recordOffUntil(before int64) {
 }
 
 func (w *worker) checkpoint(p checkpoint) {
-	w.losses.addCapture(p.stats, w.last.stats)
+	captureLoss := w.losses.addCapture(p, w.last.stats)
 	w.noteDrops(p.dropped, p.droppedEarliest)
 	w.ensureWriter(true)
 	w.refresh()
@@ -203,11 +212,7 @@ func (w *worker) checkpoint(p checkpoint) {
 		reason = ReasonClockOverlap
 	}
 	w.addWindow(p.at, reason)
-	if p.stats.SocketDrops != w.last.stats.SocketDrops || p.stats.PendingSkips != w.last.stats.PendingSkips {
-		// A missed question could otherwise have timed out at the end of
-		// its pending lifetime. Include that exact deadline in the gap.
-		w.captureLossThrough = max(w.captureLossThrough, p.at+dns.QueryTimeoutUsec+1)
-	}
+	w.state.CaptureLoss.merge(captureLoss)
 	w.last.stats, w.last.dropped = p.stats, p.dropped
 	if w.persist() && !w.storageFailed {
 		w.checkpointStorageFault = false
@@ -243,19 +248,7 @@ func (w *worker) addWindow(before int64, reason string) {
 		Losses:     w.losses,
 		SyncedRows: w.confirmed,
 	}
-	if state == StateVerified && evidence.AfterUsec < w.captureLossThrough {
-		end := min(w.captureLossThrough, before)
-		tail := evidence
-		tail.BeforeUsec = end
-		tail.State, tail.Reason = StatePartial, ReasonCaptureLossTail
-		if tail.SyncedRows != 0 {
-			tail.LossAfterUsec, tail.LossBeforeUsec = evidence.AfterUsec, evidence.BeforeUsec
-		}
-		w.state.add(tail)
-		evidence.AfterUsec = end
-		evidence.SyncedRows = 0
-	}
-	w.state.add(evidence)
+	w.state.addCheckpoint(evidence)
 	w.last.at = before
 	w.losses = Losses{}
 	w.confirmed = 0
@@ -392,6 +385,10 @@ func (w *worker) load(create bool) error {
 		w.lastEvent = max(w.lastEvent, last)
 		state.clockOverlap(w.start, last)
 		state.clockOverlap(w.state.ClockAfter, w.state.ClockBefore)
+		state.CaptureLoss.merge(w.state.CaptureLoss)
+		for _, evidence := range w.state.OverlappingLosses {
+			state.addOverlappingLoss(evidence)
+		}
 		// Preserve in-process evidence from an initial failed open only when it
 		// does not overlap the previous owner's durable evidence.
 		for _, evidence := range w.state.Intervals {

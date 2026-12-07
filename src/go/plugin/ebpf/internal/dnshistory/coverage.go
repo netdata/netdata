@@ -3,6 +3,7 @@
 package dnshistory
 
 import (
+	"math"
 	"slices"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
@@ -29,12 +30,13 @@ const (
 )
 
 type Coverage struct {
-	State        string     `json:"state"`
-	Reason       string     `json:"reason"`
-	Recording    bool       `json:"recording"`
-	StreamAbsent bool       `json:"stream_absent,omitempty"`
-	Intervals    []Interval `json:"intervals,omitempty"`
-	Retained     *Retained  `json:"retained,omitempty"`
+	State             string     `json:"state"`
+	Reason            string     `json:"reason"`
+	Recording         bool       `json:"recording"`
+	StreamAbsent      bool       `json:"stream_absent,omitempty"`
+	Intervals         []Interval `json:"intervals,omitempty"`
+	OverlappingLosses []Interval `json:"overlapping_losses,omitempty"`
+	Retained          *Retained  `json:"retained,omitempty"`
 }
 
 // Interval represents a half-open evidence window. Reported loss counters
@@ -60,10 +62,46 @@ type Losses struct {
 	UncertainWrites    uint64 `json:"uncertain_writes,omitempty"`
 }
 
-func (l *Losses) addCapture(current, previous dns.Stats) {
-	l.SocketDrops += current.SocketDrops - previous.SocketDrops
-	l.PendingSkips += current.PendingSkips - previous.PendingSkips
-	l.ReassemblyDiscards += current.ReassemblyDiscards - previous.ReassemblyDiscards
+// captureLossHorizon describes terminal times affected by a question that
+// may have been missed before its pending lifetime began.
+type captureLossHorizon struct {
+	AfterUsec  int64 `json:"after_usec"`
+	BeforeUsec int64 `json:"before_usec"`
+}
+
+func (h *captureLossHorizon) merge(next captureLossHorizon) {
+	if next.BeforeUsec <= next.AfterUsec {
+		return
+	}
+	if h.BeforeUsec <= next.AfterUsec {
+		*h = next
+		return
+	}
+	h.AfterUsec = min(h.AfterUsec, next.AfterUsec)
+	h.BeforeUsec = max(h.BeforeUsec, next.BeforeUsec)
+}
+
+func (l *Losses) addCapture(sample checkpoint, previous dns.Stats) captureLossHorizon {
+	loss := Losses{
+		SocketDrops:        sample.stats.SocketDrops - previous.SocketDrops,
+		PendingSkips:       sample.stats.PendingSkips - previous.PendingSkips,
+		ReassemblyDiscards: sample.stats.ReassemblyDiscards - previous.ReassemblyDiscards,
+	}
+	l.SocketDrops += loss.SocketDrops
+	l.PendingSkips += loss.PendingSkips
+	l.ReassemblyDiscards += loss.ReassemblyDiscards
+	return loss.missedStartHorizon(sample.at)
+}
+
+func (l Losses) missedStartHorizon(at int64) captureLossHorizon {
+	// Capture can miss a query on the socket, reject it at pending capacity,
+	// or discard its stream fragments before ever admitting it. Include the
+	// exact terminal timeout deadline in this half-open interval.
+	if l.SocketDrops == 0 && l.PendingSkips == 0 && l.ReassemblyDiscards == 0 {
+		return captureLossHorizon{}
+	}
+	const width = dns.QueryTimeoutUsec + 1
+	return captureLossHorizon{AfterUsec: at, BeforeUsec: min(at, math.MaxInt64-width) + width}
 }
 
 // Retained is the actual stream inventory, before applying query filters.
@@ -98,6 +136,12 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 		r.State, r.Reason = StateDisabled, ReasonDisabled
 		r.Intervals = []Interval{{AfterUsec: q.after, BeforeUsec: q.before, State: r.State, Reason: r.Reason}}
 		return r
+	}
+
+	for _, evidence := range w.state.OverlappingLosses {
+		if evidence.AfterUsec < q.before && q.after < evidence.BeforeUsec {
+			r.OverlappingLosses = append(r.OverlappingLosses, evidence)
+		}
 	}
 
 	preceding := q.after
@@ -196,6 +240,40 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 	return r
 }
 
+// addCheckpoint splits a verified interval at the carried-forward loss
+// horizon. Its synced-row count still describes the original full interval.
+func (s *ledger) addCheckpoint(i Interval) {
+	after := max(i.AfterUsec, s.CaptureLoss.AfterUsec)
+	before := min(i.BeforeUsec, s.CaptureLoss.BeforeUsec)
+	if i.State != StateVerified || after >= before {
+		s.add(i)
+		return
+	}
+	if i.SyncedRows != 0 {
+		i.LossAfterUsec, i.LossBeforeUsec = i.AfterUsec, i.BeforeUsec
+	}
+	if i.AfterUsec < after {
+		prefix := i
+		prefix.BeforeUsec = after
+		s.add(prefix)
+		i.SyncedRows, i.LossAfterUsec, i.LossBeforeUsec = 0, 0, 0
+	}
+	tail := i
+	tail.AfterUsec, tail.BeforeUsec = after, before
+	tail.State, tail.Reason = StatePartial, ReasonCaptureLossTail
+	s.add(tail)
+	i.AfterUsec = before
+	i.SyncedRows, i.LossAfterUsec, i.LossBeforeUsec = 0, 0, 0
+	s.add(i)
+}
+
+func (s *ledger) addOverlappingLoss(i Interval) {
+	if len(s.OverlappingLosses) == maxIntervals {
+		s.OverlappingLosses = slices.Delete(s.OverlappingLosses, 0, 1)
+	}
+	s.OverlappingLosses = append(s.OverlappingLosses, i)
+}
+
 func (s *ledger) add(i Interval) {
 	n := len(s.Intervals)
 	if n > 0 {
@@ -227,6 +305,7 @@ func (s *ledger) prune(before int64) {
 		drop++
 	}
 	s.Intervals = slices.Delete(s.Intervals, 0, drop)
+	s.OverlappingLosses = slices.DeleteFunc(s.OverlappingLosses, func(i Interval) bool { return i.BeforeUsec <= before })
 }
 
 func (s *ledger) clockOverlap(after, before int64) {
