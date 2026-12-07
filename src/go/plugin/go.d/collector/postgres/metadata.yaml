@@ -1490,7 +1490,8 @@ modules:
             Each row offers a Query Plan action that opens [Query Plan](#query-plan) on the event's job and statement:
             with `pg_stat_monitor`, which keeps a statement apart by application and client, the one with the most
             time when the plan was captured. Events written by earlier Agent versions carry no statement ID, so the
-            action opens Query Plan on the job without choosing a statement.
+            action opens Query Plan on the job without choosing a statement. Query Plan answers only while that job
+            runs with Query Plan enabled.
 
             :::info
 

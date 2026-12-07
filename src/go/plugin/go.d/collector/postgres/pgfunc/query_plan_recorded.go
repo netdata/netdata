@@ -18,8 +18,9 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/strmutil"
 )
 
-// Plan selector choices besides recorded plan fingerprints. Both stay valid for every statement, so a client that
-// keeps the plan choice when the statement changes still gets an answer.
+// Plan selector choices besides recorded plan fingerprints. Both are choices for every statement, so a client that
+// keeps the plan choice when the statement changes gets the plan or, for generic and a statement Netdata does not
+// explain, a refusal that says why.
 const (
 	paramPlan         = "plan"
 	planChoiceAuto    = "auto"    // the recorded plan with the most total time, else the estimated generic plan

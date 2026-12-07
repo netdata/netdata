@@ -81,7 +81,7 @@ type ParamConfig struct {
 	AcceptsUnlisted bool
 }
 
-// JobParamID is the ID of the job selector the framework adds to Functions of multi-instance modules.
+// JobParamID is the ID of the job selector the framework adds to shared Functions of per-job modules.
 const JobParamID = "__job"
 
 // RequiredParam converts ParamConfig to the wire format used by required_params.
