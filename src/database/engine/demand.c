@@ -1514,7 +1514,7 @@ bool rrdeng_reader_window_release(RRDENG_READER *reader, time_t first,
         reader->error = *error;
         return false;
     }
-    if(first == reader->keep_from) return true;
+    if(first == reader->keep_from && reader->from.valid && reader->from.first == first) return true;
     // Fold/decode the discarded prefix privately, then retain the exact next-unread state.
     if(!rrdeng_reader_window_begin(reader, first, first, operation, error)) return false;
     reader->from = (READER_SNAPSHOT){

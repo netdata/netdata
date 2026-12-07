@@ -701,9 +701,7 @@ impl GeneratedVector<'_> {
         if from_ms < self.from_ms {
             return Err(StorageError::Invalid("release before retained lower bound"));
         }
-        if from_ms == self.from_ms {
-            return Ok(());
-        }
+        // An identical release still advances a forward decoder that lags the lower bound.
         let target = self.lower_bound(from_ms);
         // The point at from_ms stays unconsumed; unread points below it are discarded.
         let mut forward = self.forward;
@@ -1413,6 +1411,44 @@ impl FixtureProvider {
             );
             assert_eq!(series.source.counters.active.load(Ordering::Relaxed), 0);
         }
+    }
+}
+
+#[cfg(test)]
+mod generated_vector_release_tests {
+    use super::*;
+    use crate::accounting::EngineAccounting;
+
+    /// release(from) leaves the forward decoder at the first point at or after from,
+    /// including when the requested bound equals the current permanent bound.
+    #[test]
+    fn identical_release_still_advances_a_lagging_forward_decoder() {
+        let source = GeneratedSeries::new(8, 2, counter);
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let mut vector = source
+            .vector_cursor(
+                TimeBounds {
+                    start_ms: 0,
+                    end_ms: 8000,
+                },
+                &control,
+            )
+            .unwrap();
+        assert!(matches!(
+            vector.next(8000, &control).unwrap(),
+            CursorNext::Point(_)
+        ));
+        vector.release(3000, &control).unwrap();
+        vector.release(3000, &control).unwrap();
+        let mut seen = Vec::new();
+        while let CursorNext::Point(point) = vector.next(8000, &control).unwrap() {
+            seen.push(point.sample.time_ms);
+        }
+        assert!(seen.iter().all(|time| *time >= 3000), "{seen:?}");
+        assert!(seen.windows(2).all(|pair| pair[0] < pair[1]), "{seen:?}");
+        assert_eq!(seen.first().copied(), Some(3000), "{seen:?}");
+        drop(account);
     }
 }
 
