@@ -65,6 +65,7 @@ type Run struct {
 	generation      uint64
 	start           int64
 	policy          eventjournal.Policy
+	startup         bool
 	dropped         atomic.Uint64
 	droppedEarliest atomic.Int64
 	end             atomic.Int64
@@ -175,24 +176,41 @@ func (s *Store) Finalize(ctx context.Context) error {
 // reader before attaching the new run. Storage ownership changes on the worker
 // only after draining preceding messages.
 func (s *Store) Begin(policy eventjournal.Policy) *Run {
+	return s.begin(&Run{store: s, policy: policy})
+}
+
+// BeginStartup records a gap until capture starts, history is turned off,
+// or the process exits. An operational failure leaves the gap open for retry.
+func (s *Store) BeginStartup(policy eventjournal.Policy) *Run {
+	return s.begin(&Run{store: s, policy: policy, startup: true})
+}
+
+// BeginCapture installs the callbacks before establishing the checkpoint baseline.
+// The caller keeps packet reads and snapshots stopped until it returns.
+func (s *Store) BeginCapture(ctx context.Context, policy eventjournal.Policy, attach func(func(dns.Event), func(int64, dns.Stats))) (*Run, error) {
+	run := &Run{store: s, policy: policy}
+	attach(run.Record, run.Checkpoint)
+	if err := ctx.Err(); err != nil {
+		attach(nil, nil)
+		return nil, err
+	}
+	return s.begin(run), nil
+}
+
+func (s *Store) begin(run *Run) *Run {
 	s.gate.Lock()
 	defer s.gate.Unlock()
 	if s.closed {
-		return &Run{store: s}
+		return run
 	}
 	now := s.now().UnixMicro()
 	s.generation++
-	r := &Run{
-		store:      s,
-		generation: s.generation,
-		start:      now,
-		policy:     policy,
-	}
-	if old := s.current.Swap(r); old != nil {
+	run.generation, run.start = s.generation, now
+	if old := s.current.Swap(run); old != nil {
 		s.retire(old, now)
 	}
 	s.notify()
-	return r
+	return run
 }
 
 // Record runs synchronously under the capture lock. The transaction contains
@@ -274,6 +292,15 @@ func (s *Store) retire(r *Run, end int64) {
 	}
 }
 
+func (r *Run) recording() bool { return r != nil && !r.startup }
+
+// EndStartup establishes the off state when the job runs with history disabled.
+func (s *Store) EndStartup() {
+	if run := s.current.Load(); run != nil && run.startup {
+		run.End()
+	}
+}
+
 // End closes this generation's admission without waiting for storage.
 func (r *Run) End() {
 	s := r.store
@@ -328,6 +355,6 @@ func (s *Store) CoverageAt(ctx context.Context, afterUsec, beforeUsec, proofUsec
 	return Coverage{
 		State:     StateUnknown,
 		Reason:    ReasonRecorderBusy,
-		Recording: s.current.Load() != nil,
+		Recording: s.current.Load().recording(),
 	}
 }

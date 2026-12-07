@@ -115,6 +115,17 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	var startup *dnshistory.Run
+	if c.QueryHistory != nil && c.QueryHistory.Enabled {
+		startup = c.history.BeginStartup(c.historyPolicy)
+		defer func() {
+			if startup != nil && errors.Is(context.Cause(ctx), context.Canceled) {
+				startup.End()
+			}
+		}()
+	} else if c.history != nil {
+		c.history.EndStartup()
+	}
 	reader, err := c.openReader()
 	if err != nil {
 		return fmt.Errorf("start DNS packet capture: %w", err)
@@ -134,9 +145,12 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := writer.Publish(nil); err != nil {
 		return fmt.Errorf("publish initial DNS snapshot: %w", err)
 	}
-	if c.QueryHistory != nil && c.QueryHistory.Enabled {
-		run := c.history.Begin(c.historyPolicy)
-		reader.SetHistorySink(run.Record, run.Checkpoint)
+	if startup != nil {
+		run, err := c.history.BeginCapture(ctx, c.historyPolicy, reader.SetHistorySink)
+		if err != nil {
+			return err
+		}
+		startup = nil
 		defer func() { reader.SetHistorySink(nil, nil); run.End() }()
 	}
 	ready()

@@ -70,14 +70,14 @@ func (s *Store) work(startedAt int64) {
 			q.reply <- w.coverage(q)
 		case <-ticker.C:
 			w.reconcile()
-			if w.run == nil {
-				w.offCheckpoint()
+			if !w.run.recording() {
+				w.idleCheckpoint()
 			} else if w.writer == nil {
 				w.ensureWriter(true)
 			}
 		case <-s.stop:
 			w.reconcile()
-			w.offCheckpoint()
+			w.idleCheckpoint()
 			w.closeWriter()
 			if w.lease != nil {
 				_ = w.lease.Unlock(ownerLockName)
@@ -289,16 +289,15 @@ func (w *worker) write(e dns.Event) {
 	w.lastWritten = e.TimestampUsec
 }
 
-func (w *worker) offCheckpoint() {
-	if w.run != nil {
-		return
-	}
-	w.ensureWriter(false)
+func (w *worker) idleCheckpoint() {
+	w.ensureWriter(w.run != nil)
 	now := w.store.now().UnixMicro()
 	if w.lease != nil {
 		w.refresh()
-		w.recordOffUntil(now)
-		w.offSince = max(w.offSince, now)
+		if w.run == nil {
+			w.recordOffUntil(now)
+			w.offSince = max(w.offSince, now)
+		}
 		w.persist()
 	}
 }

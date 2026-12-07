@@ -122,20 +122,20 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 		w.refresh()
 		w.readObservedEdges()
 	}
+	active := w.store.current.Load()
 	r := Coverage{
 		State:        StateUnknown,
 		Reason:       ReasonNoCheckpoint,
-		Recording:    w.store.current.Load() != nil,
-		StreamAbsent: w.absent && w.run == nil && !w.storageFailed,
+		Recording:    active.recording(),
+		StreamAbsent: w.absent && w.generation == 0 && w.run == nil && active == nil && !w.storageFailed,
 		Retained:     w.retained,
 	}
 	if q.before <= q.after {
 		return r
 	}
-	if r.StreamAbsent && w.generation == 0 && !r.Recording {
-		r.State, r.Reason = StateDisabled, ReasonDisabled
-		r.Intervals = []Interval{{AfterUsec: q.after, BeforeUsec: q.before, State: r.State, Reason: r.Reason}}
-		return r
+	offSince := w.offSince
+	if r.StreamAbsent {
+		offSince = math.MinInt64
 	}
 
 	for _, evidence := range w.state.OverlappingLosses {
@@ -146,7 +146,9 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 
 	preceding := q.after
 	covered := func(after, before int64, state, reason string) {
-		r.Intervals = append(r.Intervals, Interval{AfterUsec: after, BeforeUsec: before, State: state, Reason: reason})
+		if after < before {
+			r.Intervals = append(r.Intervals, Interval{AfterUsec: after, BeforeUsec: before, State: state, Reason: reason})
+		}
 	}
 	uncertain := func(after, before int64) {
 		if after >= before {
@@ -155,14 +157,10 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 		switch {
 		case w.storageFailed:
 			covered(after, before, StateUnknown, ReasonStorage)
-		case w.run == nil && !r.Recording && w.offSince != 0 && min(now, before) > w.offSince:
-			if after < w.offSince {
-				covered(after, w.offSince, StateUnknown, ReasonNoCheckpoint)
-			}
-			covered(max(after, w.offSince), min(now, before), StateDisabled, ReasonDisabled)
-			if before > now {
-				covered(max(after, now), before, StateUnknown, ReasonNoCheckpoint)
-			}
+		case w.run == nil && active == nil && offSince != 0 && min(now, before) > offSince:
+			covered(after, offSince, StateUnknown, ReasonNoCheckpoint)
+			covered(max(after, offSince), min(now, before), StateDisabled, ReasonDisabled)
+			covered(max(after, now), before, StateUnknown, ReasonNoCheckpoint)
 		default:
 			covered(after, before, StateUnknown, ReasonNoCheckpoint)
 		}

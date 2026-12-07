@@ -78,10 +78,11 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 		if response.Status != 503 {
 			return response
 		}
-		// With no readable journal the SDK cannot normalize a request. Only
-		// untouched, globally disabled recording is an all-time conclusion.
-		coverage := h.store.Coverage(ctx, 0, math.MaxInt64)
-		if !coverage.StreamAbsent || coverage.State != dnshistory.StateDisabled {
+		// The SDK has no normalized query window when the stream is unavailable.
+		coverage := h.store.Coverage(ctx, 0, 0)
+		if coverage.StreamAbsent {
+			coverage.State, coverage.Reason = dnshistory.StateDisabled, dnshistory.ReasonDisabled
+		} else {
 			coverage = dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: dnshistory.ReasonStorage, Recording: coverage.Recording}
 		}
 		return funcapi.RawResponse(map[string]any{"status": 503, "errorMessage": coverageText(coverage), "dns_coverage": coverage})
