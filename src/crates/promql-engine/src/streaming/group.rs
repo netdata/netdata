@@ -665,12 +665,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
                     Ok(())
                 },
             )?;
-            self.collisions.check(
-                &output,
-                |ordinal| &self.descriptors[ordinal].labels,
-                run.control,
-                run.account,
-            )?;
+            self.collisions.check(&output, run.control)?;
             self.output = Some(output);
         }
         let output = self.output.as_mut().expect("evaluated aggregate");

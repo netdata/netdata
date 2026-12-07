@@ -71,6 +71,18 @@ fn two_counter(_: usize) -> Sample {
     }
 }
 
+fn native_counter(index: usize) -> Sample {
+    Sample {
+        time_ms: (index as i64 + 1) * 1000,
+        start_time_ms: 0,
+        value: SampleValue::FloatHistogram(crate::histogram::FloatHistogram {
+            count: index as f64 + 1.0,
+            sum: (index as f64 + 1.0) * 2.0,
+            ..Default::default()
+        }),
+    }
+}
+
 #[test]
 fn interleaved_label_calls_observe_each_window_and_selector_map_projection() {
     let control = Control::default();
@@ -4580,6 +4592,86 @@ fn raw_count_and_group_report_only_coincident_duplicate_groups() {
     assert_eq!(observations.statistics.samples.total_queryable_samples, 2);
     observations.assert_memory_released();
     provider.assert_closed();
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn raw_histogram_count_and_sum_use_composable_map_nodes() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for (function, aggregate, values) in [
+        ("histogram_count", "sum", [2.0_f64, 4.0, 6.0]),
+        ("histogram_sum", "sum", [4.0_f64, 8.0, 12.0]),
+        ("histogram_count", "avg", [2.0_f64, 4.0, 6.0]),
+    ] {
+        for fixed in [false, true] {
+            let modifier = if fixed { " @ 1" } else { "" };
+            let expression =
+                format!("{function}({aggregate} by(__name__,job)(counter_total{modifier}))");
+            let query = engine
+                .compile(expression.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let mut provider = FixtureProvider::new(3, 17, 2);
+            for series in &mut provider.series {
+                series.source.sample = native_counter;
+            }
+            let request = if fixed {
+                range(2000, 4000, 1000)
+            } else {
+                range(1000, 3000, 1000)
+            };
+            let (answer, observations) = collect(&query, &provider, request, true);
+            assert_eq!(answer.series.len(), 1, "{expression}");
+            let expected: Vec<_> = if fixed {
+                [2000, 3000, 4000]
+                    .map(|time| (time, values[0].to_bits()))
+                    .to_vec()
+            } else {
+                [1000, 2000, 3000]
+                    .into_iter()
+                    .zip(values)
+                    .map(|(time, value)| (time, value.to_bits()))
+                    .collect()
+            };
+            assert_eq!(floats(&answer.series[0]), expected, "{expression}");
+            assert!(
+                answer.series[0]
+                    .labels
+                    .0
+                    .iter()
+                    .any(|label| &*label.name == b"job")
+            );
+            assert!(
+                answer.series[0]
+                    .labels
+                    .0
+                    .iter()
+                    .all(|label| &*label.name != b"__name__")
+            );
+            assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
+            observations.assert_memory_released();
+            provider.assert_closed();
+        }
+    }
+
+    for fixed in [false, true] {
+        let modifier = if fixed { " @ 1" } else { "" };
+        let expression = format!("histogram_count(sum(counter_total{modifier}))");
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(3, 17, 2);
+        let request = if fixed {
+            range(2000, 4000, 1000)
+        } else {
+            range(1000, 3000, 1000)
+        };
+        let (answer, observations) = collect(&query, &provider, request, true);
+        assert!(answer.series.is_empty(), "{expression}");
+        assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
     engine.accounting.snapshot().assert_memory_released();
 }
 

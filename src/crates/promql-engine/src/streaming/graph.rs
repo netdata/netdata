@@ -167,8 +167,8 @@ where
 
 pub(super) struct CollisionState {
     by_ordinal: AccountedVec<usize>,
-    seen: AccountedVec<(usize, usize)>,
-    classes: usize,
+    stamps: AccountedVec<u64>,
+    generation: u64,
 }
 
 impl CollisionState {
@@ -216,42 +216,46 @@ impl CollisionState {
                 )?;
             }
         }
+        let mut stamps = AccountedVec::with_capacity_in(classes, Some(&workspace));
+        for _ in 0..classes {
+            stamps.push(0);
+        }
         Ok(Self {
             by_ordinal,
-            seen: AccountedVec::new(account, MemoryKind::Workspace),
-            classes,
+            stamps,
+            generation: 0,
         })
     }
 
-    pub(super) fn check<'a>(
+    pub(super) fn check(
         &mut self,
         vector: &TickVector,
-        labels: impl Fn(usize) -> &'a OwnedLabels,
         control: &Control,
-        account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        if self.classes == 0 {
+        if self.stamps.is_empty() {
             return Ok(());
         }
-        self.seen.clear();
+        self.generation = match self.generation.checked_add(1) {
+            Some(generation) => generation,
+            None => {
+                self.stamps.fill(0);
+                1
+            }
+        };
         for sample in &vector.samples {
             let class = self.by_ordinal[sample.ordinal];
             if class == usize::MAX {
                 continue;
             }
-            for &(prior_class, prior) in &self.seen {
+            if self.stamps[class] == self.generation {
+                // Match the evaluator's completed-comparison cancellation boundary.
                 control.check()?;
-                account.work(1);
-                if class == prior_class && labels(sample.ordinal).same(labels(prior)) {
-                    // Match the evaluator's completed-comparison cancellation boundary.
-                    control.check()?;
-                    return Err(EvaluationError::Invalid(
-                        "vector cannot contain metrics with the same labelset",
-                    )
-                    .into());
-                }
+                return Err(EvaluationError::Invalid(
+                    "vector cannot contain metrics with the same labelset",
+                )
+                .into());
             }
-            self.seen.push((class, sample.ordinal));
+            self.stamps[class] = self.generation;
         }
         Ok(())
     }
@@ -287,7 +291,6 @@ impl MapState {
         time: i64,
         effects: &mut MapEffects<'_>,
         control: &Control,
-        account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         // Admission excludes dynamic operands, so fixed maps compute once and then repeat.
         if self.fixed && self.fixed_complete {
@@ -323,8 +326,8 @@ impl MapState {
         }
         input.samples.truncate(retained);
         input.set_computed_time(time);
-        if let Some(MapLabels::Owned { labels, collisions }) = &mut self.labels {
-            collisions.check(input, |ordinal| &labels[ordinal], control, account)?;
+        if let Some(MapLabels::Owned { collisions, .. }) = &mut self.labels {
+            collisions.check(input, control)?;
         }
         self.fixed_complete = self.fixed;
         Ok(())
@@ -462,7 +465,6 @@ impl Graph {
                     time,
                     effects[index].as_mut().expect("prepared map effects"),
                     run.control,
-                    run.account,
                 )?;
                 Ok((owner, input))
             }

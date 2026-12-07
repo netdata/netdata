@@ -507,6 +507,12 @@ impl Plan {
                             ..
                         }
                     )
+                    && !matches!(
+                        map,
+                        Map::Function(
+                            PointwiseFunction::HistogramCount | PointwiseFunction::HistogramSum
+                        )
+                    )
                 {
                     return Err(unsupported().into());
                 }
@@ -1291,6 +1297,14 @@ fn raw_graph_candidate(
                     (ValueType::Vector, ValueType::Scalar) => left,
                     _ => return Ok(false),
                 };
+            }
+            Expr::Call {
+                function: Some(function),
+                arguments,
+            } if matches!(function.name, "histogram_count" | "histogram_sum")
+                && arguments.len() == 1 =>
+            {
+                node = arguments[0];
             }
             Expr::Aggregate {
                 operator:
