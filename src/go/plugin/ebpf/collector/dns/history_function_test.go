@@ -35,6 +35,8 @@ func TestHistoryConfig(t *testing.T) {
 		{"{}", 256 << 20, 24 * time.Hour, false},
 		{"{max_size: null, max_duration: null}", 256 << 20, 24 * time.Hour, false},
 		{"{max_size: 16MB, max_duration: 3h}", 16 << 20, 3 * time.Hour, false},
+		{`{max_size: "null", max_duration: "null"}`, 256 << 20, 24 * time.Hour, false},
+		{"{max_size: 8192KB}", 8 << 20, 24 * time.Hour, false},
 		{"{max_size: 1MB}", 0, 0, true}, {"{max_duration: 0s}", 0, 0, true}, {"{max_duration: bad}", 0, 0, true},
 	} {
 		c := New(NewHistory())
@@ -47,6 +49,22 @@ func TestHistoryConfig(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, tc.size, c.historyPolicy.MaxSize)
 		require.Equal(t, tc.age, c.historyPolicy.MaxDuration)
+	}
+}
+
+func TestHistoryConfigRejectsUnknownOptions(t *testing.T) {
+	for _, tc := range []struct{ config, key string }{
+		{"{enabld: true}", "enabld"},
+		{"{enabled: true, retention: {max_sise: 8MB}}", "max_sise"},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			c := New(NewHistory())
+			err := yaml.Unmarshal([]byte("query_history: "+tc.config), c)
+			if err == nil {
+				err = c.Init(t.Context())
+			}
+			require.ErrorContains(t, err, tc.key)
+		})
 	}
 }
 

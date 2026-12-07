@@ -4,24 +4,32 @@ package dns
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dnshistory"
-
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
 
 type HistoryConfig struct {
-	Enabled   bool `yaml:"enabled" json:"enabled"`
-	Retention struct {
-		MaxSize     *string `yaml:"max_size,omitempty" json:"max_size,omitempty"`
-		MaxDuration *string `yaml:"max_duration,omitempty" json:"max_duration,omitempty"`
+	Unsupported map[string]any `yaml:",inline" json:"-"`
+	Enabled     bool           `yaml:"enabled" json:"enabled"`
+	Retention   struct {
+		Unsupported map[string]any `yaml:",inline" json:"-"`
+		MaxSize     *string        `yaml:"max_size,omitempty" json:"max_size,omitempty"`
+		MaxDuration *string        `yaml:"max_duration,omitempty" json:"max_duration,omitempty"`
 	} `yaml:"retention,omitempty" json:"retention,omitempty"`
 }
 
 func (cfg HistoryConfig) policy() (eventjournal.Policy, error) {
+	for key := range cfg.Unsupported {
+		return eventjournal.Policy{}, fmt.Errorf("unknown option %q", key)
+	}
+	for key := range cfg.Retention.Unsupported {
+		return eventjournal.Policy{}, fmt.Errorf("unknown retention option %q", key)
+	}
 	duration := cfg.Retention.MaxDuration
-	if duration == nil || strings.TrimSpace(*duration) == "" {
+	if duration == nil || strings.TrimSpace(*duration) == "" || *duration == "null" {
 		value := dnshistory.DefaultMaxDuration.String()
 		duration = &value
 	}

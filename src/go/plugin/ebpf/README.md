@@ -645,11 +645,11 @@ and preallocation. Names, traffic mix and event rate affect how much history fit
 
 In **Logs → DNS Query History**, choose the node and the same absolute window as the DNS chart. Group by
 resolver and compare reply latency bands, then filter by query name or client. A client-first investigation
-can start with the client address and incident time alone. Each matched reply shows its latency, response
-code, answer count and truncation flag. An unanswered row records the five-second deadline and omits the
-reply fields. A truncated UDP reply and a TCP retry are separate observed transactions. A local forwarding
-resolver can appear as either endpoint on different legs. The Function requires a signed-in member of
-the node's Space with sensitive-data access.
+can start with the client address and incident time alone. The default columns show reply latency and
+response code. Select **Answer records** and **Truncated** to see those fields for matched replies.
+An unanswered row records the five-second deadline and omits the reply fields. A truncated UDP reply
+and a TCP retry are separate observed transactions. A local forwarding resolver can appear as either
+endpoint on different legs. The Function requires a signed-in member of the node's Space with sensitive-data access.
 
 Results include recording coverage for the requested interval. A verified empty result means the recorder
 covered the interval and no retained rows matched. Other results identify disabled recording, expiration,

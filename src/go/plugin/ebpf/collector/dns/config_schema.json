@@ -14,6 +14,7 @@
       },
       "query_history": {
         "title": "DNS query history",
+        "additionalProperties": false,
         "description": "Retain observed DNS names and endpoints on this node for authorized historical queries.",
         "type": [
           "object",
@@ -27,6 +28,7 @@
           },
           "retention": {
             "title": "History retention",
+            "additionalProperties": false,
             "type": [
               "object",
               "null"
