@@ -13,31 +13,40 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
-func (c *Collector) Run(ctx context.Context, ready func()) error {
+func (c *Collector) startWorker(ctx context.Context, mode string, stdout *os.File) (*ndexec.Process, *os.File, error) {
 	childInput, lifetime, err := os.Pipe()
 	if err != nil {
+		return nil, nil, err
+	}
+	defer childInput.Close()
+	p, err := ndexec.StartUnprivilegedProcessWithPreservedEnv(ctx, ndexec.ProcessOptions{
+		Stdin:  childInput,
+		Stdout: stdout,
+	}, c.worker, mode, c.path)
+	if err != nil {
+		lifetime.Close()
+		return nil, nil, err
+	}
+	return p, lifetime, nil
+}
+
+func (c *Collector) Run(ctx context.Context, ready func()) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	defer lifetime.Close()
-	defer childInput.Close()
 	status, childOutput, err := os.Pipe()
 	if err != nil {
 		return err
 	}
 	defer status.Close()
-	defer childOutput.Close()
 
 	// Closing lifetime lets the Collector flush on cancellation or loss of the manager.
 	// The job retains an owned process handle to enforce a deadline on orderly teardown.
-	p, err := ndexec.StartUnprivilegedProcess(context.WithoutCancel(ctx), ndexec.ProcessOptions{
-		Stdin:  childInput,
-		Stdout: childOutput,
-	}, c.worker, "managed", c.path)
+	p, lifetime, err := c.startWorker(context.WithoutCancel(ctx), "managed", childOutput)
+	childOutput.Close()
 	if err != nil {
 		return err
 	}
-	childInput.Close()
-	childOutput.Close()
 	done := make(chan struct{})
 	var waitErr error
 	go func() {

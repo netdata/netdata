@@ -17,7 +17,6 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/multipath"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
-	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
 //go:embed config_schema.json
@@ -96,10 +95,11 @@ func (c *Collector) Init(context.Context) error {
 func (c *Collector) Check(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	p, err := ndexec.StartUnprivilegedProcess(ctx, ndexec.ProcessOptions{}, c.worker, "validate", "--config=file:"+c.path)
+	p, lifetime, err := c.startWorker(ctx, "managed-validate", nil)
 	if err != nil {
 		return err
 	}
+	defer lifetime.Close()
 	if err := p.Wait(); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()

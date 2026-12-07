@@ -41,8 +41,8 @@ func main() {
 		},
 	}
 
-	if len(os.Args) > 1 && os.Args[1] == "managed" {
-		if err := runManaged(settings, os.Args[2:]); err != nil {
+	if len(os.Args) > 1 && (os.Args[1] == "managed" || os.Args[1] == "managed-validate") {
+		if err := runManaged(settings, os.Args[1], os.Args[2:]); err != nil {
 			fmt.Fprintln(os.Stderr, err)
 			os.Exit(1)
 		}

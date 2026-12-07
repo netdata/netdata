@@ -32,6 +32,8 @@ To run the [network-device syslog configuration](/docs/npm/syslog/otel-collector
 
 4. Check the job status in Dynamic Configuration. **Running** means the Collector started its pipelines. Send a syslog record and check the destination configured in the YAML to verify delivery.
 
+The worker runs unprivileged and inherits the Agent's application environment, including Kubernetes service discovery variables and values referenced by `${env:NAME}` in the pipeline file.
+
 Give each worker its own listener ports and checkpoint directories. The Collector also opens an internal metrics listener on port `8888` by default. Give each worker a distinct internal metrics port, or disable that listener by adding this setting to its existing `service` section:
 
 ```yaml

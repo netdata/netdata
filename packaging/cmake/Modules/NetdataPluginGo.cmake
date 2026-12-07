@@ -33,6 +33,9 @@ if(ENABLE_PLUGIN_GO)
 
     if(OS_LINUX)
         add_go_target(otel-orchestrator-plugin otel-orchestrator.plugin src/go cmd/otelorchestratorplugin)
+        add_custom_command(OUTPUT otel-orchestrator.plugin APPEND DEPENDS
+                           src/go/plugin/otelorchestrator/charts.yaml
+                           src/go/plugin/otelorchestrator/config_schema.json)
         add_go_target(netdata-otelcol-worker netdata-otelcol src/go/otel-collector .)
 
         install(PROGRAMS

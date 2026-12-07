@@ -166,6 +166,7 @@ type fixture struct {
 
 func newFixture(t *testing.T) *fixture {
 	t.Helper()
+	t.Setenv("NETDATA_TEST_OTEL_SYSLOG_PROTOCOL", "rfc5424")
 	binary := os.Getenv("NETDATA_OTEL_ORCHESTRATOR_BIN")
 	if binary == "" {
 		t.Skip("set NETDATA_OTEL_ORCHESTRATOR_BIN to the built otel-orchestrator.plugin")
@@ -209,7 +210,7 @@ func (f *fixture) pipeline(file, syslogAddress, jobTag, logFile string) {
 	receivers := fmt.Sprintf(`  syslog:
     udp:
       listen_address: %q
-    protocol: rfc5424
+    protocol: ${env:NETDATA_TEST_OTEL_SYSLOG_PROTOCOL}
 `, syslogAddress)
 	pipelines := `    logs/syslog:
       receivers: [syslog]

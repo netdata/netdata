@@ -19,11 +19,21 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-func runManaged(settings otelcol.CollectorSettings, args []string) error {
+const managedShutdownGrace = 5 * time.Second
+
+func runManaged(settings otelcol.CollectorSettings, mode string, args []string) error {
 	if len(args) != 1 || !filepath.IsAbs(args[0]) {
 		return errors.New("managed mode requires one absolute configuration path")
 	}
-	settings.ConfigProviderSettings.ResolverSettings.URIs = []string{"file:" + args[0]}
+	configURI := "file:" + args[0]
+	if mode == "managed-validate" {
+		command := otelcol.NewCommand(settings)
+		command.SilenceErrors = true
+		command.SetArgs([]string{"validate", "--config=" + configURI})
+		return withManagedLifetime(command.ExecuteContext, nil)
+	}
+
+	settings.ConfigProviderSettings.ResolverSettings.URIs = []string{configURI}
 	settings.DisableGracefulShutdown = true
 	collector, err := otelcol.NewCollector(settings)
 	if err != nil {
@@ -38,6 +48,28 @@ func runManaged(settings otelcol.CollectorSettings, args []string) error {
 	}
 	defer ready.Close()
 
+	run := func(ctx context.Context) error {
+		err := collector.Run(ctx)
+		// Collector.Run can return nil after a component signals a fatal
+		// error and the service completes an orderly shutdown.
+		if err == nil && ctx.Err() == nil {
+			return errors.New("Collector stopped without a shutdown request")
+		}
+		return err
+	}
+	reportReady := func() (bool, error) {
+		if collector.GetState() != otelcol.StateRunning {
+			return false, nil
+		}
+		if _, err := io.WriteString(ready, "READY\n"); err != nil {
+			return false, fmt.Errorf("send readiness: %w", err)
+		}
+		return true, nil
+	}
+	return withManagedLifetime(run, reportReady)
+}
+
+func withManagedLifetime(run func(context.Context) error, reportReady func() (bool, error)) error {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	go func() {
@@ -48,29 +80,45 @@ func runManaged(settings otelcol.CollectorSettings, args []string) error {
 
 	done := make(chan error, 1)
 	go func() {
-		done <- collector.Run(ctx)
+		done <- run(ctx)
 	}()
 
-	ticker := time.NewTicker(20 * time.Millisecond)
-	defer ticker.Stop()
+	var readinessTicks <-chan time.Time
+	if reportReady != nil {
+		ticker := time.NewTicker(20 * time.Millisecond)
+		defer ticker.Stop()
+		readinessTicks = ticker.C
+	}
 	for {
 		select {
-		case <-ticker.C:
-			if ctx.Err() == nil && collector.GetState() == otelcol.StateRunning {
-				ticker.Stop()
-				if _, err := io.WriteString(ready, "READY\n"); err != nil {
-					cancel()
-					return errors.Join(fmt.Errorf("send readiness: %w", err), <-done)
-				}
+		case <-readinessTicks:
+			if ctx.Err() != nil {
+				continue
 			}
+			ready, err := reportReady()
+			if err != nil {
+				cancel()
+				return errors.Join(err, waitManagedShutdown(done))
+			}
+			if ready {
+				readinessTicks = nil
+			}
+		case <-ctx.Done():
+			return waitManagedShutdown(done)
 		case err := <-done:
-			// Collector.Run can return nil after a component signals a fatal
-			// error and the service completes an orderly shutdown.
-			if err == nil && ctx.Err() == nil {
-				return errors.New("Collector stopped without a shutdown request")
-			}
 			return err
 		}
+	}
+}
+
+func waitManagedShutdown(done <-chan error) error {
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(managedShutdownGrace):
+		// A Collector component or config provider may ignore cancellation.
+		// Returning lets the worker process exit and release its resources.
+		return errors.New("Collector exceeded shutdown grace period")
 	}
 }
 
