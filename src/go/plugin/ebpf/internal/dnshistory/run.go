@@ -48,9 +48,10 @@ type captureCounters struct {
 }
 
 type captureGap struct {
-	clockThrough int64
-	recoverAt    int64
-	reason       string
+	clockThrough          int64
+	firstRejectedDeadline int64
+	recoverAt             int64
+	reason                string
 }
 
 func (g *captureGap) note(reason string, recoverAt int64) {
@@ -189,6 +190,9 @@ func (r *Run) offer(m message, socketStatsThrough int64) {
 		}
 		r.wallHigh = max(r.wallHigh, at)
 		if !room {
+			if e.TimedOut && at > 0 && (r.gap.firstRejectedDeadline == 0 || at < r.gap.firstRejectedDeadline) {
+				r.gap.firstRejectedDeadline = at
+			}
 			r.noteGap(ReasonKnownLoss, afterUsec(at))
 			return
 		}

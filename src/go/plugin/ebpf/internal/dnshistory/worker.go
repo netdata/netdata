@@ -146,11 +146,15 @@ func (w *worker) checkpoint(p checkpoint) {
 	w.lastAt = max(w.lastAt, p.at)
 	w.checkedRevision = p.revision
 	if reason := p.gap.why(); reason != "" {
+		gapStart := priorAt
 		recoverAt := max(p.at, p.gap.recoverAt)
 		if p.gap.clockThrough > 0 {
 			recoverAt = max(recoverAt, afterUsec(p.gap.clockThrough))
+		} else if p.gap.firstRejectedDeadline > 0 {
+			// A pending timeout can be due before the previous wall sample.
+			gapStart = min(gapStart, p.gap.firstRejectedDeadline)
 		}
-		w.breakWindow(reason, priorAt, recoverAt)
+		w.breakWindow(reason, gapStart, recoverAt)
 	}
 	w.ensureWriter(true)
 	w.refresh()

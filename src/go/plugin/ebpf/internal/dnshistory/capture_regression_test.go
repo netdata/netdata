@@ -170,6 +170,44 @@ func pauseFirstCaptureWrite(store *Store) captureWritePause {
 	return pause
 }
 
+func TestStoreFullQueueIncludesRejectedPendingDeadlineInLossWindow(t *testing.T) {
+	c := newClock()
+	store := storeWithJournal(testDir(t), c, 1)
+	pause := pauseFirstCaptureWrite(store)
+	defer pause.resume()
+	startStore(t, store)
+	run := store.Begin(defaultPolicy())
+	start := c.afterWarmup()
+	deadline := c.step(time.Second)
+	wall := c.step(3 * time.Second)
+	run.Checkpoint(dns.HistoryCheckpoint{AtUsec: wall, VerifiedThroughUsec: deadline})
+	require.Equal(t, StateVerified, store.Coverage(t.Context(), start, deadline).State)
+
+	run.Record(transaction(wall, "in-flight.example"))
+	pause.wait(t)
+	run.Record(transaction(wall, "queued.example"))
+	for _, at := range []int64{deadline, deadline + 1} {
+		timeout := transaction(at, "dropped-timeout.example")
+		timeout.StartUsec, timeout.TimedOut = at-dns.QueryTimeoutUsec, true
+		run.Record(timeout)
+	}
+	run.checkpointAt(c.step(time.Second), dns.Stats{}) // also rejected
+	pause.resume()
+	drained := store.Coverage(t.Context(), wall, wall+1)
+	require.NotNil(t, drained.Retained)
+	require.EqualValues(t, 2, drained.Retained.Rows)
+
+	recovery := c.step(time.Second)
+	run.checkpointAt(recovery, dns.Stats{})
+	loss := store.Coverage(t.Context(), deadline, deadline+1)
+	require.Equal(t, StatePartial, loss.State)
+	require.Equal(t, ReasonKnownLoss, loss.Reason)
+	require.Equal(t, StateUnknown, store.Coverage(t.Context(), start, deadline).State)
+	end := c.step(time.Second)
+	run.checkpointAt(end, dns.Stats{})
+	require.Equal(t, StateVerified, store.Coverage(t.Context(), recovery, end).State)
+}
+
 func TestStoreFullQueueRevokesEarlierProof(t *testing.T) {
 	for _, test := range []struct {
 		name    string
