@@ -24,8 +24,8 @@ type sdkSink struct {
 	lease               *filelock.Locker
 	checkRetention      bool // set synchronously by the SDK lifecycle observer
 	host                Host
-	uniqueOwnerRealtime bool
-	minRealtimeUsec     uint64
+	ownerCursor         *ownerCursorState
+	ownerMaxSize        uint64
 	observedAge         *observedAgeRetention
 	binaryEncodedFields atomic.Uint64
 }
@@ -72,20 +72,22 @@ func openSDKSink(
 	}()
 
 	ownerRetention := scope == OwnerRetention
-	sink := &sdkSink{lease: lease, host: host, uniqueOwnerRealtime: uniqueOwnerRealtime}
+	sink := &sdkSink{lease: lease, host: host}
 	if ownerRetention {
 		inventory, err := inspectRecoveredStream(ctx, dir, source)
 		if err != nil {
 			return nil, err
 		}
 		if uniqueOwnerRealtime {
-			// The SDK resumes one machine's clock. A restored machine ID can
-			// resume an older chain, so seed the first append from the owner.
-			sink.minRealtimeUsec = 1
+			var tail uint64
 			for _, file := range inventory.Files {
 				if file.Entries > 0 {
-					sink.minRealtimeUsec = max(sink.minRealtimeUsec, file.TailRealtime+1)
+					tail = max(tail, file.TailRealtime)
 				}
+			}
+			sink.ownerCursor, err = restoreOwnerCursor(dir, tail)
+			if err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -113,6 +115,15 @@ func openSDKSink(
 	if ownerRetention {
 		logCfg.Lifecycle = sdkjournal.LogLifecycleObserverFunc(sink.observeLifecycle)
 	}
+	if uniqueOwnerRealtime && policy.MaxSize > 0 {
+		// Implicit SDK retention can delete the last file backing the cursor.
+		// Invoke its byte pruning explicitly after securing the cursor floor.
+		sink.ownerMaxSize = policy.MaxSize
+		logCfg.RetentionPolicy.MaxBytes = nil
+		if logCfg.RotationPolicy.MaxFileSize == nil {
+			logCfg.RotationPolicy = logCfg.RotationPolicy.WithMaxFileSize(defaultRotationSize(policy.MaxSize))
+		}
+	}
 	if uniqueOwnerRealtime && policy.MaxDuration > 0 {
 		sink.observedAge = newObservedAgeRetention(policy)
 		// Let the SDK handle regular rotations and size retention. An owner
@@ -138,6 +149,9 @@ func openSDKSink(
 			return nil, errors.Join(err, sink.log.CloseWithoutRetention())
 		}
 	}
+	if err := sink.enforceOwnerSize(); err != nil {
+		return nil, errors.Join(err, sink.log.CloseWithoutRetention())
+	}
 
 	if err := ctx.Err(); err != nil {
 		return nil, errors.Join(err, sink.log.CloseWithoutRetention())
@@ -147,8 +161,39 @@ func openSDKSink(
 	return sink, nil
 }
 
-func (s *sdkSink) inspectRetention() (sdkjournal.RootRetentionInventory, error) {
-	return s.log.InspectRootRetention()
+// RetentionInventory describes the files behind a flushed writer. For observed-time
+// retention, LatestObserved maps each populated file to its newest original timestamp.
+type RetentionInventory struct {
+	sdkjournal.RootRetentionInventory
+	LatestObserved map[string]uint64
+}
+
+func (s *sdkSink) inspectRetention() (RetentionInventory, error) {
+	root, err := s.log.InspectRootRetention()
+	if err != nil {
+		return RetentionInventory{}, err
+	}
+	inventory := RetentionInventory{RootRetentionInventory: root}
+	if r := s.observedAge; r != nil {
+		inventory.LatestObserved = make(map[string]uint64, len(root.Files))
+		for _, file := range root.Files {
+			if file.Entries == 0 {
+				continue
+			}
+			bounds := r.active
+			if !file.Active {
+				archive, err := r.archiveRange(file)
+				if err != nil {
+					return RetentionInventory{}, err
+				}
+				bounds = archive.observedRange
+			}
+			if bounds.valid {
+				inventory.LatestObserved[file.Path] = bounds.last
+			}
+		}
+	}
+	return inventory, nil
 }
 
 // The SDK runs implicit owner retention after these transitions. Polling its
@@ -216,7 +261,10 @@ func (s *sdkSink) writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, mo
 		return errNegativeTimestamp
 	}
 	observedUsec := uint64(realtimeUsec)
-	realtime := max(observedUsec, s.minRealtimeUsec)
+	realtime := observedUsec
+	if s.ownerCursor != nil {
+		realtime = max(realtime, s.ownerCursor.latest+1)
+	}
 	if r := s.observedAge; r != nil && r.needsObservedRotation(observedUsec, realtime) {
 		if err := s.reopenAfterArchiving(); err != nil {
 			return err
@@ -231,8 +279,8 @@ func (s *sdkSink) writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, mo
 		BootID:           s.host.BootID(),
 	})
 	if err == nil {
-		if s.uniqueOwnerRealtime {
-			s.minRealtimeUsec = realtime + 1
+		if s.ownerCursor != nil {
+			s.ownerCursor.latest = realtime
 		}
 		if r := s.observedAge; r != nil {
 			if !r.active.valid {
@@ -244,8 +292,12 @@ func (s *sdkSink) writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, mo
 			s.binaryEncodedFields.Add(uint64(binaryFields))
 		}
 	}
+	checkSize := s.checkRetention
 	if retentionErr := s.implicitRetentionError(); retentionErr != nil {
 		return errors.Join(err, retentionErr)
+	}
+	if err == nil && checkSize {
+		return s.enforceOwnerSize()
 	}
 	return err
 }
@@ -260,6 +312,9 @@ func (s *sdkSink) sweepRetention() error {
 			return err
 		}
 	}
+	if s.ownerMaxSize > 0 {
+		return s.enforceOwnerSize()
+	}
 	err := s.log.EnforceRetention()
 	s.checkRetention = false // Explicit retention already returns its result.
 	return err
@@ -271,13 +326,13 @@ func (s *sdkSink) sync() error {
 
 func (s *sdkSink) close() error {
 	dir, source := s.log.ConfiguredDirectory(), s.log.Source()
-	err := s.log.Close()
+	err := s.closeLog()
 	if retentionErr := s.implicitRetentionError(); retentionErr != nil {
 		err = errors.Join(err, retentionErr)
 	}
 	if r := s.observedAge; r != nil {
 		if err == nil {
-			err = r.pruneClosed(dir, source, time.Now())
+			err = s.pruneClosed(dir, source, time.Now())
 		}
 		err = errors.Join(err, r.syncRemoved())
 	}

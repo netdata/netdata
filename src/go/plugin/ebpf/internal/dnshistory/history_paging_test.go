@@ -36,10 +36,12 @@ func TestQueryViewTracksFileIdentity(t *testing.T) {
 func TestQueryViewChecksPagingPastFileMarkLimit(t *testing.T) {
 	var store Store
 	files := make([]sdkjournal.RootRetentionFile, maxFileMarks+1)
+	paths := make([]string, len(files))
 	for i := range files {
 		at := uint64(i+1) * 2
+		paths[i] = fmt.Sprintf("%04d.journal", i)
 		files[i] = sdkjournal.RootRetentionFile{
-			Path: fmt.Sprintf("%04d.journal", i), MachineID: sdkjournal.UUID{1}, SeqnumID: sdkjournal.UUID{2},
+			Path: paths[i], MachineID: sdkjournal.UUID{1}, SeqnumID: sdkjournal.UUID{2},
 			Entries: 1, HeadSeqnum: uint64(i + 1), HeadRealtime: at, TailRealtime: at,
 		}
 	}
@@ -51,6 +53,11 @@ func TestQueryViewChecksPagingPastFileMarkLimit(t *testing.T) {
 	store.observeQueryFiles(files)
 	require.NotNil(t, store.QueryView(), "initial inventory remains available past the file mark limit")
 	require.False(t, store.QueryView().PagingAmbiguous(0))
+	require.True(t, store.QueryView().MatchesFiles(paths))
+	require.False(t, store.QueryView().MatchesFiles(paths[:maxFileMarks]))
+	unverified := append([]string(nil), paths...)
+	unverified[maxFileMarks] = "unknown.journal"
+	require.False(t, store.QueryView().MatchesFiles(unverified))
 
 	boundary := files[maxFileMarks-1].TailRealtime
 	last.HeadRealtime = boundary
@@ -62,4 +69,11 @@ func TestQueryViewChecksPagingPastFileMarkLimit(t *testing.T) {
 	store.observeQueryFiles(files[:maxFileMarks])
 	require.NotNil(t, store.QueryView())
 	require.False(t, store.QueryView().PagingAmbiguous(boundary))
+	require.True(t, store.QueryView().MatchesFiles(paths[:maxFileMarks]))
+	require.False(t, store.QueryView().MatchesFiles(paths))
+
+	last.HeadRealtime = boundary + 1
+	store.observeQueryFiles(files)
+	store.observeQueryFiles(nil)
+	require.True(t, store.QueryView().MatchesFiles(nil))
 }

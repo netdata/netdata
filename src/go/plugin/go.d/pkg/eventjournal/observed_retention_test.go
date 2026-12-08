@@ -41,7 +41,11 @@ func TestObservedRetentionAfterClockCorrection(t *testing.T) {
 				host.machineID[0] ^= 0x80
 				sink = open()
 			}
-			t.Cleanup(func() { require.NoError(t, sink.close()) })
+			t.Cleanup(func() {
+				if sink.log != nil {
+					require.NoError(t, sink.close())
+				}
+			})
 			writeObservedTestRow(t, sink, now, "after clock correction")
 			require.NoError(t, sink.sync())
 
@@ -69,7 +73,9 @@ func TestObservedRetentionAfterClockCorrection(t *testing.T) {
 				}
 			}
 			require.Equal(t, uint64(now.Add(48*time.Hour).UnixMicro()), before)
-			require.Greater(t, after, before, "the corrected observation still gets a unique owner cursor")
+			require.Equal(t, before+1, after, "a corrected observation gets a unique cursor without a restart gap")
+			cursorPath := filepath.Join(dir, cursorStateName)
+			require.NoFileExists(t, cursorPath, "appends and ordinary restarts do not checkpoint the cursor")
 
 			require.NoError(t, sink.maintainObservedAge(now.Add(23*time.Hour)))
 			inventory, err = sink.inspectRetention()
@@ -82,8 +88,13 @@ func TestObservedRetentionAfterClockCorrection(t *testing.T) {
 			require.Len(t, inventory.Files, 1)
 			require.Equal(t, before, inventory.Files[0].TailRealtime, "only the genuinely future observation remains")
 			require.Empty(t, sink.observedAge.pendingSync, "the deletion's directory sync completed")
+			checkpoint, err := os.ReadFile(cursorPath)
+			require.NoError(t, err)
+			require.Equal(t, strconv.FormatUint(after, 10)+"\n", string(checkpoint), "eviction checkpoints the exact cursor before close")
 
-			writeObservedTestRow(t, sink, now.Add(25*time.Hour), "after aged active rollover")
+			require.NoError(t, sink.close())
+			sink = open()
+			writeObservedTestRow(t, sink, now.Add(25*time.Hour), "after restart")
 			inventory, err = sink.inspectRetention()
 			require.NoError(t, err)
 			require.Len(t, inventory.Files, 2)
@@ -93,7 +104,7 @@ func TestObservedRetentionAfterClockCorrection(t *testing.T) {
 					newHead = file.HeadRealtime
 				}
 			}
-			require.Greater(t, newHead, after, "rollover preserves the cursor floor")
+			require.Greater(t, newHead, after, "restart preserves the expired row's cursor floor")
 		})
 	}
 }
@@ -170,6 +181,88 @@ func TestObservedRetentionPreservesSDKSizeLimit(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, sink.close()) })
 	writeObservedTestRow(t, sink, now, "second machine")
 	require.NoFileExists(t, files[0], "the SDK evicts by size even within the age limit")
+}
+
+func TestOwnerCursorSurvivesLegacySizeEvictionOnOpen(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	host := newTestHost()
+	policy := testPolicy
+	legacy, err := openSDKSink(t.Context(), dir, testSource, policy, OwnerRetention, host, false)
+	require.NoError(t, err)
+	future := now.Add(48 * time.Hour)
+	writeObservedTestRow(t, legacy, future, "legacy row")
+	require.NoError(t, legacy.close())
+	require.NoFileExists(t, filepath.Join(dir, cursorStateName))
+
+	policy.MaxSize = 1 // Only the protected active file may exceed the size budget.
+	sink, err := openSDKSink(t.Context(), dir, testSource, policy, OwnerRetention, host, true)
+	require.NoError(t, err)
+	inventory, err := sink.inspectRetention()
+	require.NoError(t, err)
+	require.Len(t, inventory.Files, 1)
+	require.Zero(t, inventory.Files[0].Entries, "the legacy archive was evicted")
+	require.NoError(t, sink.close())
+
+	sink, err = openSDKSink(t.Context(), dir, testSource, testPolicy, OwnerRetention, host, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sink.close()) })
+	writeObservedTestRow(t, sink, now, "new row after losing the legacy cursor file")
+	inventory, err = sink.inspectRetention()
+	require.NoError(t, err)
+	require.Len(t, inventory.Files, 1)
+	require.Equal(t, uint64(future.UnixMicro())+1, inventory.Files[0].HeadRealtime)
+}
+
+func TestOwnerCursorSurvivesSizeEvictionOnClose(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	future := now.Add(48 * time.Hour)
+	host := newTestHost()
+	policy := testPolicy
+	policy.MaxSize = 1
+	sink, err := openSDKSink(t.Context(), dir, testSource, policy, OwnerRetention, host, true)
+	require.NoError(t, err)
+	writeObservedTestRow(t, sink, future, "protected active row")
+	require.NoFileExists(t, filepath.Join(dir, cursorStateName))
+	require.NoError(t, sink.close())
+
+	inventory, err := sdkjournal.InspectRootRetention(dir, testSource)
+	require.NoError(t, err)
+	require.Empty(t, inventory.Files, "closing released size protection for the active row")
+	sink, err = openSDKSink(t.Context(), dir, testSource, testPolicy, OwnerRetention, host, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sink.close()) })
+	writeObservedTestRow(t, sink, now, "new row after losing the active cursor file")
+	current, err := sink.inspectRetention()
+	require.NoError(t, err)
+	require.Len(t, current.Files, 1)
+	require.Equal(t, uint64(future.UnixMicro())+1, current.Files[0].HeadRealtime)
+}
+
+func TestObservedRetentionLeavesExpiredFileWhenCursorCheckpointFails(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	policy := testPolicy
+	policy.MaxDuration = 24 * time.Hour
+	sink, err := openSDKSink(t.Context(), dir, testSource, policy, OwnerRetention, newTestHost(), true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sink.close()) })
+	writeObservedTestRow(t, sink, now, "to be expired")
+
+	cursorPath := filepath.Join(dir, cursorStateName)
+	require.NoError(t, os.Mkdir(cursorPath, 0o700))
+	require.ErrorContains(t, sink.maintainObservedAge(now.Add(25*time.Hour)), "write journal cursor checkpoint")
+	inventory, err := sink.inspectRetention()
+	require.NoError(t, err)
+	require.Len(t, inventory.Files, 1)
+	require.EqualValues(t, 1, inventory.Files[0].Entries)
+
+	require.NoError(t, os.Remove(cursorPath))
+	require.NoError(t, sink.maintainObservedAge(now.Add(25*time.Hour)))
+	inventory, err = sink.inspectRetention()
+	require.NoError(t, err)
+	require.Empty(t, inventory.Files)
 }
 
 func writeObservedTestRow(t *testing.T, sink *sdkSink, observed time.Time, message string) {

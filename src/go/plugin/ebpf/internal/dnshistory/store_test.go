@@ -447,10 +447,10 @@ func (f *failInventoryAfterWrite) Write(e dns.Event) error {
 	return f.streamWriter.Write(e)
 }
 
-func (f *failInventoryAfterWrite) RetentionInventory() (sdkjournal.RootRetentionInventory, error) {
+func (f *failInventoryAfterWrite) RetentionInventory() (eventjournal.RetentionInventory, error) {
 	if f.written {
 		_ = f.streamWriter.Flush()
-		return sdkjournal.RootRetentionInventory{}, errors.New("test durability unconfirmed")
+		return eventjournal.RetentionInventory{}, errors.New("test durability unconfirmed")
 	}
 	return f.streamWriter.RetentionInventory()
 }

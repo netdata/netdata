@@ -23,9 +23,6 @@ type LogsConfig struct {
 	// realtime. The caller must guarantee unique timestamps across the files
 	// selected by each query. A single SDK Log chain guarantees uniqueness.
 	ObservedTimePaging bool
-	// ValidateFile checks every file enumerated by the journal SDK. An
-	// unexpected file makes the whole scan unavailable.
-	ValidateFile func(path string) bool
 	// Dir is the namespace directory, normally NamespaceDir(namespace). Each subdirectory is one log source.
 	Dir string
 	// Method is the method ID the handler answers.
@@ -97,6 +94,18 @@ func (h *LogsHandler) Handle(_ context.Context, method string, _ funcapi.Resolve
 }
 
 func (h *LogsHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	return h.handleRaw(ctx, req, nil)
+}
+
+// HandleRawWithFiles also returns the journal paths the SDK discovered for
+// the request, in discovery order and before source or time filters.
+func (h *LogsHandler) HandleRawWithFiles(ctx context.Context, req funcapi.RawMethodRequest) (*funcapi.FunctionResponse, []string) {
+	var paths []string
+	resp := h.handleRaw(ctx, req, &paths)
+	return resp, paths
+}
+
+func (h *LogsHandler) handleRaw(ctx context.Context, req funcapi.RawMethodRequest, paths *[]string) *funcapi.FunctionResponse {
 	if req.Method != h.cfg.Method {
 		return funcapi.NotFoundResponse(req.Method)
 	}
@@ -109,13 +118,8 @@ func (h *LogsHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReques
 		return funcapi.ErrorResponse(400, "%s logs query failed: %v", h.cfg.Subject, err)
 	}
 
-	state := &sourceState{root: root, validateFile: h.cfg.ValidateFile}
+	state := &sourceState{root: root, paths: paths}
 	resp, err := h.run(root, payload, runOptions(ctx, req.Timeout, state))
-	if state.unexpectedFile {
-		return funcapi.RawResponse(map[string]any{
-			"status": uint64(503), "errorMessage": h.cfg.Subject + " found a journal outside the configured stream.",
-		})
-	}
 	if err != nil {
 		return funcapi.ErrorResponse(400, "%s logs query failed: %v", h.cfg.Subject, err)
 	}
@@ -258,7 +262,7 @@ func runOptions(ctx context.Context, timeout time.Duration, state *sourceState) 
 	}
 	opts.State = state
 	opts.CancellationCallback = func() bool {
-		return ctx.Err() != nil || state.unexpectedFile
+		return ctx.Err() != nil
 	}
 	return opts
 }
@@ -290,14 +294,13 @@ func validateRequestPayload(payload []byte) error {
 
 // sourceState names each journal file's source after its owner directory: the first path segment under root.
 type sourceState struct {
-	root           string
-	validateFile   func(path string) bool
-	unexpectedFile bool
+	root  string
+	paths *[]string
 }
 
 func (s *sourceState) FileMetadata(path string) *sdkjournal.NetdataJournalFileMetadata {
-	if s.validateFile != nil && !s.validateFile(path) {
-		s.unexpectedFile = true
+	if s.paths != nil {
+		*s.paths = append(*s.paths, path)
 	}
 	rel, err := filepath.Rel(s.root, path)
 	if err != nil {

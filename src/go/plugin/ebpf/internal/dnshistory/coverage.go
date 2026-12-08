@@ -30,13 +30,14 @@ const (
 )
 
 type Coverage struct {
-	State             string     `json:"state"`
-	Reason            string     `json:"reason"`
-	Recording         bool       `json:"recording"`
-	StreamAbsent      bool       `json:"stream_absent,omitempty"`
-	Intervals         []Interval `json:"intervals,omitempty"`
-	OverlappingLosses []Interval `json:"overlapping_losses,omitempty"`
-	Retained          *Retained  `json:"retained,omitempty"`
+	State              string        `json:"state"`
+	Reason             string        `json:"reason"`
+	Recording          bool          `json:"recording"`
+	StreamAbsent       bool          `json:"stream_absent,omitempty"`
+	Intervals          []Interval    `json:"intervals,omitempty"`
+	OverlappingLosses  []Interval    `json:"overlapping_losses,omitempty"`
+	OlderLossSummaries []LossSummary `json:"older_loss_summaries,omitempty"`
+	Retained           *Retained     `json:"retained,omitempty"`
 }
 
 // Interval represents a half-open evidence window. Reported loss counters
@@ -87,9 +88,7 @@ func (l *Losses) addCapture(sample checkpoint, previous dns.Stats) captureLossHo
 		PendingSkips:       sample.stats.PendingSkips - previous.PendingSkips,
 		ReassemblyDiscards: sample.stats.ReassemblyDiscards - previous.ReassemblyDiscards,
 	}
-	l.SocketDrops += loss.SocketDrops
-	l.PendingSkips += loss.PendingSkips
-	l.ReassemblyDiscards += loss.ReassemblyDiscards
+	l.add(loss)
 	return loss.missedStartHorizon(sample.at)
 }
 
@@ -140,6 +139,12 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 	for _, evidence := range w.state.OverlappingLosses {
 		if evidence.AfterUsec < q.before && q.after < evidence.BeforeUsec {
 			r.OverlappingLosses = append(r.OverlappingLosses, evidence)
+		}
+	}
+
+	for _, bucket := range w.state.OlderLosses {
+		if bucket.AfterUsec < q.before && q.after < bucket.BeforeUsec {
+			r.OlderLossSummaries = append(r.OlderLossSummaries, bucket.LossSummary)
 		}
 	}
 
@@ -288,6 +293,7 @@ func (s *ledger) addCheckpoint(i Interval) {
 
 func (s *ledger) addOverlappingLoss(i Interval) {
 	if len(s.OverlappingLosses) == maxIntervals {
+		s.summarizeLoss(s.OverlappingLosses[0])
 		s.OverlappingLosses = slices.Delete(s.OverlappingLosses, 0, 1)
 	}
 	s.OverlappingLosses = append(s.OverlappingLosses, i)
@@ -327,26 +333,32 @@ func (s *ledger) add(i Interval) {
 	}
 	s.Intervals = append(s.Intervals, i)
 	if len(s.Intervals) > maxIntervals {
+		s.summarizeLoss(s.Intervals[0])
 		copy(s.Intervals, s.Intervals[len(s.Intervals)-maxIntervals:])
 		s.Intervals = s.Intervals[:maxIntervals]
 	}
 }
 
-func (s *ledger) prune(before int64) {
+func (s *ledger) prune(ageBefore int64) {
+	before := max(ageBefore, s.ExpiredBefore)
 	drop := 0
 	for drop < len(s.Intervals) && s.Intervals[drop].BeforeUsec <= before {
 		drop++
 	}
 	s.Intervals = slices.Delete(s.Intervals, 0, drop)
 	s.OverlappingLosses = slices.DeleteFunc(s.OverlappingLosses, func(i Interval) bool { return i.BeforeUsec <= before })
+	// Physical journal deletion can precede a still-retained observation range.
+	s.OlderLosses = slices.DeleteFunc(s.OlderLosses, func(i lossSummaryBucket) bool { return i.BeforeUsec <= ageBefore })
 }
 
-func (s *ledger) clockOverlap(after, before int64) {
+func (s *ledger) clockOverlap(after, before int64) bool {
 	if after >= before {
-		return
+		return false
 	}
+	oldAfter, oldBefore := s.ClockAfter, s.ClockBefore
 	if s.ClockAfter == 0 || after < s.ClockAfter {
 		s.ClockAfter = after
 	}
 	s.ClockBefore = max(s.ClockBefore, before)
+	return s.ClockAfter != oldAfter || s.ClockBefore != oldBefore
 }

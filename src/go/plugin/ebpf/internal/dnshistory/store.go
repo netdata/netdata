@@ -10,8 +10,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
-
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
@@ -34,7 +32,7 @@ const (
 type streamWriter interface {
 	Write(dns.Event) error
 	Flush() error
-	RetentionInventory() (sdkjournal.RootRetentionInventory, error)
+	RetentionInventory() (eventjournal.RetentionInventory, error)
 	Close() error
 }
 

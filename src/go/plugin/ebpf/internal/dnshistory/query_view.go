@@ -4,9 +4,8 @@ package dnshistory
 
 import (
 	"cmp"
-	"path/filepath"
+	"crypto/sha256"
 	"slices"
-	"strings"
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 )
@@ -19,6 +18,7 @@ type queryFile struct {
 
 type queryView struct {
 	files                  []queryFile
+	pathDigest             [sha256.Size]byte
 	pagingAmbiguousThrough uint64
 }
 
@@ -36,18 +36,18 @@ func (s *Store) observeQueryFiles(files []sdkjournal.RootRetentionFile) {
 	ambiguousThrough := pagingAmbiguousThrough(files)
 	current := s.QueryView()
 	if len(files) > maxFileMarks {
-		if current == nil || current.files != nil || current.pagingAmbiguousThrough != ambiguousThrough {
-			s.queryFiles.Store(&queryView{pagingAmbiguousThrough: ambiguousThrough})
+		digest := digestFilePaths(len(files), func(i int) string { return files[i].Path })
+		if current == nil || current.files != nil || current.pathDigest != digest || current.pagingAmbiguousThrough != ambiguousThrough {
+			s.queryFiles.Store(&queryView{pathDigest: digest, pagingAmbiguousThrough: ambiguousThrough})
 		}
 		return
 	}
-	// The SDK walks machine directories and filenames in lexical order.
 	// An append preserves the identity of a populated active file. Rotation
 	// changes its name or replaces the chain head at the active pathname.
 	identity := func(file sdkjournal.RootRetentionFile) queryFile {
 		return queryFile{path: file.Path, chain: file.SeqnumID, head: file.HeadSeqnum}
 	}
-	if current != nil && current.pagingAmbiguousThrough == ambiguousThrough && len(current.files) == len(files) {
+	if current != nil && current.files != nil && current.pagingAmbiguousThrough == ambiguousThrough && len(current.files) == len(files) {
 		same := true
 		for i, file := range files {
 			if current.files[i] != identity(file) {
@@ -66,20 +66,37 @@ func (s *Store) observeQueryFiles(files []sdkjournal.RootRetentionFile) {
 	s.queryFiles.Store(next)
 }
 
-// IsQueryFile reports whether a path enumerated by the SDK is in the
-// recorder's machine directories and follows its active or archive naming.
-func (s *Store) IsQueryFile(path string) bool {
-	machineDir := filepath.Dir(path)
-	if filepath.Dir(machineDir) != s.dir {
+// MatchesFiles checks the paths from the SDK scan against the validated
+// inventory. The SDK supplies both lists in lexical path order.
+func (v *queryView) MatchesFiles(paths []string) bool {
+	if v == nil {
 		return false
 	}
-	base := filepath.Base(path)
-	if base != Source+".journal" && !(strings.HasPrefix(base, Source+"@") && strings.HasSuffix(base, ".journal")) {
+	if v.files == nil {
+		return v.pathDigest == digestFilePaths(len(paths), func(i int) string { return paths[i] })
+	}
+	if len(v.files) != len(paths) {
 		return false
 	}
-	name := filepath.Base(machineDir)
-	machine, err := sdkjournal.ParseUUID(name)
-	return err == nil && machine != (sdkjournal.UUID{}) && machine.String() == name
+	for i, file := range v.files {
+		if file.path != paths[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// Keep a bounded identity for large inventories without losing the full path
+// set. The zero byte separates names and cannot occur in a filesystem path.
+func digestFilePaths(count int, path func(int) string) [sha256.Size]byte {
+	h := sha256.New()
+	for i := range count {
+		h.Write([]byte(path(i)))
+		h.Write([]byte{0})
+	}
+	var digest [sha256.Size]byte
+	h.Sum(digest[:0])
+	return digest
 }
 
 func pagingAmbiguousThrough(files []sdkjournal.RootRetentionFile) uint64 {

@@ -52,7 +52,10 @@ func (w *worker) refresh() {
 		}
 		if len(files) < maxFileMarks {
 			key := fmt.Sprintf("%s:%d", file.SeqnumID, file.HeadSeqnum)
-			files[key] = retentionMark{TailUsec: int64(file.TailRealtime), Rows: file.Entries}
+			files[key] = retentionMark{
+				TailUsec: int64(file.TailRealtime), Rows: file.Entries,
+				ObservedMax: int64(inventory.LatestObserved[file.Path]),
+			}
 		}
 	}
 	retained.FirstJournalUsec = int64(head.HeadRealtime)
@@ -69,7 +72,12 @@ func (w *worker) refresh() {
 			appended += current.Rows - previous.Rows
 		case !incomplete && current.Rows < previous.Rows:
 			removed += previous.Rows - current.Rows
-			usec = max(usec, previous.TailUsec)
+			end := previous.ObservedMax
+			if end == 0 {
+				// Old ledgers have only the physical upper bound.
+				end = previous.TailUsec
+			}
+			usec = max(usec, end)
 		}
 	}
 	previousTotalKnown := !w.state.InventoryIncomplete
@@ -83,10 +91,17 @@ func (w *worker) refresh() {
 	expected := previouslyRetained + w.synced
 	accounted := retained.Rows + removed
 	if previousTotalKnown && expected > accounted {
-		// Several rotations may occur between checkpoints. When files appeared
-		// and vanished entirely between samples, the oldest surviving physical
-		// timestamp is a conservative boundary for verified history.
-		if head.Entries > 0 {
+		// With complete inventories on both sides, the remaining missing rows
+		// were written and evicted between samples. Bound them by the observed
+		// times in that batch, including when its physical cursors run ahead.
+		if !incomplete && !w.state.InventoryIncomplete && w.batchLatest > 0 {
+			upper := w.batchLatest
+			if head.Entries > 0 && !w.state.UnverifiedOrdering && w.state.OrderingUncertainThrough == 0 {
+				// Ordered size and age evictions remove a prefix of the stream.
+				upper = min(upper, int64(head.HeadRealtime)-1)
+			}
+			usec = max(usec, upper)
+		} else if head.Entries > 0 {
 			usec = max(usec, int64(head.HeadRealtime)-1)
 		} else {
 			usec = max(usec, w.lastEvent)
@@ -105,7 +120,7 @@ func (w *worker) refresh() {
 		// ledger without an inventory total only supplies its marked row count.
 		w.state.UnverifiedOrdering = true
 	}
-	w.synced = 0
+	w.synced, w.batchLatest = 0, 0
 	w.state.Files = files
 	w.state.Inventory = &retentionMark{Rows: retained.Rows, TailUsec: retained.LastJournalUsec}
 	if !incomplete {

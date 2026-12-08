@@ -50,6 +50,7 @@ type worker struct {
 	synced      uint64
 	confirmed   uint64
 	lastWritten int64
+	batchLatest int64 // newest observation accepted since the last inventory
 }
 
 func (s *Store) work(startedAt int64) {
@@ -108,6 +109,11 @@ func (w *worker) reconcile() {
 	}
 	if w.run != desired || skipped.generation != 0 {
 		w.transition(desired, skipped)
+	}
+	// Time can repeat after the run has already stopped. Earlier proof
+	// for that wall range cannot describe the subsequent off period.
+	if desired == nil && w.offSince != 0 && w.state.clockOverlap(w.offCut, min(w.offSince, latestEvidence(w.state.Intervals))) {
+		w.persist()
 	}
 }
 
@@ -297,6 +303,7 @@ func (w *worker) write(e dns.Event) {
 		return
 	}
 	w.pending++
+	w.batchLatest = max(w.batchLatest, e.TimestampUsec)
 	w.state.UnverifiedOrdering = w.state.UnverifiedOrdering || backward
 	w.lastWritten = e.TimestampUsec
 }
@@ -389,6 +396,9 @@ func (w *worker) load(create bool) error {
 		state.clockOverlap(w.start, last)
 		state.clockOverlap(w.state.ClockAfter, w.state.ClockBefore)
 		state.CaptureLoss.merge(w.state.CaptureLoss)
+		for _, bucket := range w.state.OlderLosses {
+			state.addOlderLoss(bucket)
+		}
 		for _, evidence := range w.state.OverlappingLosses {
 			state.addOverlappingLoss(evidence)
 		}
@@ -419,7 +429,7 @@ func (w *worker) persist() bool {
 	}
 	before := w.store.now().Add(-w.state.Policy.MaxDuration).UnixMicro()
 	if w.state.Policy.MaxDuration > 0 {
-		w.state.prune(max(before, w.state.ExpiredBefore))
+		w.state.prune(before)
 	}
 	if err := w.state.save(w.store.dir); err != nil {
 		w.storageFailed = true

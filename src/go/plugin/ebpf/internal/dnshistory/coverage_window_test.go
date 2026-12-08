@@ -210,3 +210,25 @@ func TestIdleCheckpointOnlyCoversTimeBeforeUnclaimedRun(t *testing.T) {
 		{AfterUsec: runStart, BeforeUsec: runEnd, State: StateUnknown, Reason: ReasonNoCheckpoint},
 	}, result.Intervals)
 }
+
+func TestStoreClockRollbackWhileOffDowngradesPriorCoverage(t *testing.T) {
+	c := newClock()
+	store := storeWithJournal(testDir(t), c, 4)
+	startStore(t, store)
+	run := store.Begin(defaultPolicy())
+	verifiedThrough := c.step(10 * time.Second)
+	run.Checkpoint(verifiedThrough, dns.Stats{})
+	require.Equal(t, StateVerified, store.Coverage(t.Context(), run.start, verifiedThrough).State)
+
+	run.End()
+	stopped := store.Coverage(t.Context(), run.start, verifiedThrough)
+	require.False(t, stopped.Recording)
+	require.Equal(t, StateVerified, stopped.State)
+
+	rolledBack := c.step(-3 * time.Second)
+	result := store.Coverage(t.Context(), run.start, verifiedThrough)
+	require.Equal(t, []Interval{
+		{AfterUsec: run.start, BeforeUsec: rolledBack, State: StateVerified, Reason: ReasonVerified},
+		{AfterUsec: rolledBack, BeforeUsec: verifiedThrough, State: StateUnknown, Reason: ReasonClockOverlap},
+	}, result.Intervals)
+}

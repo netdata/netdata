@@ -191,14 +191,14 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 }
 
 type afterJournalRead struct {
-	funcapi.RawMethodHandler
+	historyLogsHandler
 	after func()
 }
 
-func (r afterJournalRead) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
-	resp := r.RawMethodHandler.HandleRaw(ctx, req)
+func (r afterJournalRead) HandleRawWithFiles(ctx context.Context, req funcapi.RawMethodRequest) (*funcapi.FunctionResponse, []string) {
+	resp, files := r.historyLogsHandler.HandleRawWithFiles(ctx, req)
 	r.after()
-	return resp
+	return resp, files
 }
 
 func TestHistoryFunctionReportsIncompleteScan(t *testing.T) {
@@ -219,7 +219,7 @@ func TestHistoryFunctionReportsIncompleteScan(t *testing.T) {
 	write(first)
 	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d}`, first, first))}
 	stable := newHistoryHandler(store)
-	duringRotation := &historyHandler{store: store, RawMethodHandler: afterJournalRead{stable.RawMethodHandler, func() {
+	duringRotation := &historyHandler{store: store, historyLogsHandler: afterJournalRead{stable.historyLogsHandler, func() {
 		write(first + 5*time.Second.Microseconds())
 	}}}
 	rotated := duringRotation.HandleRaw(t.Context(), req).RawResponse
@@ -229,19 +229,19 @@ func TestHistoryFunctionReportsIncompleteScan(t *testing.T) {
 	require.Equal(t, dnshistory.StateVerified, retry["dns_coverage"].(dnshistory.Coverage).State)
 	require.Len(t, retry["data"], 1)
 
-	// A failed SDK file open remains partial even if the invalid file is
-	// gone by the recorder's post-scan inventory.
+	// An unverified path cannot participate in paging even if it is gone
+	// by the recorder's post-scan inventory.
 	files, err := filepath.Glob(filepath.Join(store.Dir(), "*", "*.journal"))
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
 	bad := filepath.Join(filepath.Dir(files[0]), "dns@05000000000000000000000000000000-0000000000000001-0000000000000001.journal")
 	require.NoError(t, os.WriteFile(bad, []byte("invalid journal"), 0600))
-	duringRemoval := &historyHandler{store: store, RawMethodHandler: afterJournalRead{stable.RawMethodHandler, func() {
+	duringRemoval := &historyHandler{store: store, historyLogsHandler: afterJournalRead{stable.historyLogsHandler, func() {
 		require.NoError(t, os.Remove(bad))
 	}}}
 	skipped := duringRemoval.HandleRaw(t.Context(), req).RawResponse
-	require.Equal(t, reasonIncompleteQuery, skipped["dns_coverage"].(dnshistory.Coverage).Reason)
-	require.Equal(t, true, skipped["partial"])
+	require.Equal(t, 503, skipped["status"])
+	require.NotContains(t, skipped, "data")
 }
 
 func writeHistoryArchive(t *testing.T, dir, source string, machine sdkjournal.UUID, timestamps ...int64) {
@@ -294,6 +294,34 @@ func TestHistoryFunctionRejectsFilesOutsideRecorderInventory(t *testing.T) {
 	require.NotContains(t, foreign, "data")
 }
 
+func TestHistoryFunctionRejectsArchiveOutsideValidatedInventory(t *testing.T) {
+	historyTestEnvironment(t)
+	dir := NewHistory().Dir()
+	at := time.Now().Add(-time.Minute).UnixMicro()
+	writeHistoryArchive(t, dir, dnshistory.Source, sdkjournal.UUID{1}, at)
+	store, stop := startHistoryStore(t)
+	defer stop()
+	handler := newHistoryHandler(store)
+	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d}`, at, at))}
+	quiet := handler.HandleRaw(t.Context(), req).RawResponse
+	require.Equal(t, 200, quiet["status"])
+	require.Len(t, quiet["data"], 1)
+	req.Info = true
+	require.Equal(t, 200, handler.HandleRaw(t.Context(), req).RawResponse["status"])
+	req.Info = false
+
+	files, err := filepath.Glob(filepath.Join(dir, "*", "dns@*.journal"))
+	require.NoError(t, err)
+	require.Len(t, files, 1)
+	archive, err := os.ReadFile(files[0])
+	require.NoError(t, err)
+	backup := filepath.Join(filepath.Dir(files[0]), "dns@backup.journal")
+	require.NoError(t, os.WriteFile(backup, archive, 0600))
+	unexpected := handler.HandleRaw(t.Context(), req).RawResponse
+	require.Equal(t, 503, unexpected["status"])
+	require.NotContains(t, unexpected, "data")
+}
+
 func TestHistoryFunctionWaitsForInitialPagingInventory(t *testing.T) {
 	historyTestEnvironment(t)
 	store := NewHistory()
@@ -319,7 +347,7 @@ func TestHistoryFunctionWaitsForInitialPagingInventory(t *testing.T) {
 	stable := newHistoryHandler(store)
 	// Let the startup sweep remove one of the overlapping legacy files only
 	// after the SDK reads both of them.
-	duringOpen := &historyHandler{store: store, RawMethodHandler: afterJournalRead{stable.RawMethodHandler, start}}
+	duringOpen := &historyHandler{store: store, historyLogsHandler: afterJournalRead{stable.historyLogsHandler, start}}
 	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d,"last":2}`, old, now))}
 	first := duringOpen.HandleRaw(t.Context(), req).RawResponse
 	require.Equal(t, 503, first["status"])

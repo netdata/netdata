@@ -28,6 +28,7 @@ var errInvalidLedger = errors.New("invalid DNS history coverage")
 type ledger struct {
 	CaptureLoss              captureLossHorizon       `json:"capture_loss,omitzero"`
 	OverlappingLosses        []Interval               `json:"overlapping_losses,omitempty"`
+	OlderLosses              []lossSummaryBucket      `json:"older_loss_summaries,omitempty"`
 	Version                  int                      `json:"version"`
 	Policy                   eventjournal.Policy      `json:"policy"`
 	Intervals                []Interval               `json:"intervals,omitempty"`
@@ -42,8 +43,9 @@ type ledger struct {
 }
 
 type retentionMark struct {
-	TailUsec int64  `json:"tail_usec"`
-	Rows     uint64 `json:"rows"`
+	ObservedMax int64  `json:"observed_max_usec,omitempty"`
+	TailUsec    int64  `json:"tail_usec"`
+	Rows        uint64 `json:"rows"`
 }
 
 func readLedger(dir string) (ledger, error) {
@@ -59,7 +61,8 @@ func readLedger(dir string) (ledger, error) {
 		return ledger{}, fmt.Errorf("%w: unreadable", errInvalidLedger)
 	}
 	if (s.Version != 1 && s.Version != stateVersion) || !finitePolicy(s.Policy) ||
-		len(s.Files) > maxFileMarks || len(s.Intervals) > maxIntervals || len(s.OverlappingLosses) > maxIntervals {
+		len(s.Files) > maxFileMarks || len(s.Intervals) > maxIntervals ||
+		len(s.OverlappingLosses) > maxIntervals || len(s.OlderLosses) > maxOlderLossSummaries {
 		return ledger{}, fmt.Errorf("%w: unsupported format", errInvalidLedger)
 	}
 	var before int64
@@ -77,6 +80,11 @@ func readLedger(dir string) (ledger, error) {
 	for _, evidence := range s.OverlappingLosses {
 		if evidence.AfterUsec >= evidence.BeforeUsec || evidence.Losses == (Losses{}) {
 			return ledger{}, fmt.Errorf("%w: invalid overlapping loss", errInvalidLedger)
+		}
+	}
+	for _, bucket := range s.OlderLosses {
+		if bucket.AfterUsec >= bucket.BeforeUsec || bucket.Losses == (Losses{}) || bucket.WidthUsec < 0 {
+			return ledger{}, fmt.Errorf("%w: invalid older loss summary", errInvalidLedger)
 		}
 	}
 	if s.CaptureLoss == (captureLossHorizon{}) {

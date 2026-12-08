@@ -105,19 +105,28 @@ func (s *sdkSink) maintainObservedAge(now time.Time) error {
 		// The SDK names the archive. Resample before selecting paths to unlink.
 		return s.maintainObservedAge(now)
 	}
-	return r.removeExpired(expired)
+	return s.removeAgeExpired(expired)
 }
 
-func (r *observedAgeRetention) pruneClosed(dir, source string, now time.Time) error {
+func (s *sdkSink) pruneClosed(dir, source string, now time.Time) error {
 	inventory, err := sdkjournal.InspectRootRetention(dir, source)
 	if err != nil {
 		return err
 	}
-	expired, _, err := r.expiredFiles(inventory, now)
+	expired, _, err := s.observedAge.expiredFiles(inventory, now)
 	if err != nil {
 		return err
 	}
-	return r.removeExpired(expired)
+	return s.removeAgeExpired(expired)
+}
+
+func (s *sdkSink) removeAgeExpired(paths []string) error {
+	if len(paths) > 0 {
+		if err := s.ownerCursor.checkpoint(); err != nil {
+			return errors.Join(err, s.observedAge.syncRemoved())
+		}
+	}
+	return s.observedAge.removeExpired(paths)
 }
 
 func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionInventory, now time.Time) (expired []string, expireActive bool, err error) {
@@ -151,13 +160,9 @@ func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionIn
 				expired = append(expired, file.Path)
 				continue
 			}
-			bounds, ok := r.archives[file.Path]
-			if !ok || bounds.headSeqnum != file.HeadSeqnum || bounds.tailSeqnum != file.TailSeqnum || bounds.tailRealtime != file.TailRealtime {
-				rangeFromDisk, err := readObservedRange(file.Path)
-				if err != nil {
-					return nil, false, err
-				}
-				bounds = archivedObservedRange{file.HeadSeqnum, file.TailSeqnum, file.TailRealtime, rangeFromDisk}
+			bounds, err := r.archiveRange(file)
+			if err != nil {
+				return nil, false, err
 			}
 			if bounds.last <= cutoff {
 				expired = append(expired, file.Path)
@@ -168,6 +173,25 @@ func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionIn
 	}
 	r.archives = archives
 	return expired, expireActive, nil
+}
+
+// A sealed file's indexed observation range is immutable. Reuse it across
+// inventory requests and age sweeps until the file leaves the inventory.
+func (r *observedAgeRetention) archiveRange(file sdkjournal.RootRetentionFile) (archivedObservedRange, error) {
+	cached, ok := r.archives[file.Path]
+	if ok && cached.headSeqnum == file.HeadSeqnum && cached.tailSeqnum == file.TailSeqnum && cached.tailRealtime == file.TailRealtime {
+		return cached, nil
+	}
+	bounds, err := readObservedRange(file.Path)
+	if err != nil {
+		return archivedObservedRange{}, err
+	}
+	if r.archives == nil {
+		r.archives = make(map[string]archivedObservedRange)
+	}
+	cached = archivedObservedRange{file.HeadSeqnum, file.TailSeqnum, file.TailRealtime, bounds}
+	r.archives[file.Path] = cached
+	return cached, nil
 }
 
 func readObservedRange(path string) (bounds observedRange, err error) {

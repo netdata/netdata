@@ -97,9 +97,13 @@ func (c RetentionConfig) Policy(defaultMaxSize uint64) (Policy, error) {
 			return Policy{}, errors.New("retention.rotation_size must be null or positive")
 		}
 	} else {
-		p.RotationSize = min(max(p.MaxSize/rotationSizeDiv, minRotationSize), maxRotationSize)
+		p.RotationSize = defaultRotationSize(p.MaxSize)
 	}
 	return p, nil
+}
+
+func defaultRotationSize(maxSize uint64) uint64 {
+	return min(max(maxSize/rotationSizeDiv, minRotationSize), maxRotationSize)
 }
 
 func retentionValue(input *string) (string, bool) {

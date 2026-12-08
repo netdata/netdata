@@ -658,7 +658,9 @@ known loss or a gap that the recorder cannot verify. Queries can still return re
 interval. If capture fails to start, coverage stays unknown through the retry. Verification begins
 once the collector attaches the recorder to a working capture. If you disable or remove the job
 between failed startup attempts, the recorder cannot observe when the job was disabled. Coverage
-for that gap stays unknown.
+for that gap stays unknown. When older loss checkpoints exceed the recorder’s bounded history,
+`dns_coverage.older_loss_summaries` reports their totals and time ranges. A search that overlaps
+a summary returns the counts for its whole range. Recent checkpoints keep their exact intervals.
 
 New journal entries keep distinct page cursors when the node's machine ID changes. Older development
 builds could leave overlapping journal timestamps across machine IDs. If a search could include those

@@ -8,8 +8,6 @@ import (
 	"fmt"
 	"sync"
 	"time"
-
-	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 )
 
 const (
@@ -47,8 +45,9 @@ type WriterConfig[T any] struct {
 	Policy Policy
 	// RetentionScope selects an on-disk mode. The zero value is owner-wide.
 	RetentionScope RetentionScope
-	// UniqueOwnerRealtime keeps new journal timestamps above all retained
-	// timestamps, including those from previous machine IDs. Requires OwnerRetention.
+	// UniqueOwnerRealtime keeps new journal timestamps above all issued
+	// timestamps, including across restart, retention, and machine ID changes.
+	// Requires OwnerRetention and maintains a durable cursor checkpoint.
 	// The encoder must also store its SetTimestamp realtime as
 	// _SOURCE_REALTIME_TIMESTAMP. With MaxDuration, age and time-based rotation
 	// use this source time.
@@ -72,13 +71,13 @@ type journalSink interface {
 	sync() error
 	sweepRetention() error
 	close() error
-	inspectRetention() (sdkjournal.RootRetentionInventory, error)
+	inspectRetention() (RetentionInventory, error)
 	binaryFieldCount() uint64
 }
 
 type flushRequest struct {
 	reply     chan error
-	inventory *sdkjournal.RootRetentionInventory
+	inventory *RetentionInventory
 }
 
 // Writer appends one stream's entries from a background worker. Write, Flush and Close are safe for concurrent use.
@@ -344,13 +343,13 @@ func (w *Writer[T]) Flush() error { return w.flush(nil) }
 
 // RetentionInventory flushes accepted entries and inspects a stream configured
 // with OwnerRetention on the writer goroutine, between appends and rotations.
-func (w *Writer[T]) RetentionInventory() (sdkjournal.RootRetentionInventory, error) {
-	var inventory sdkjournal.RootRetentionInventory
+func (w *Writer[T]) RetentionInventory() (RetentionInventory, error) {
+	var inventory RetentionInventory
 	err := w.flush(&inventory)
 	return inventory, err
 }
 
-func (w *Writer[T]) flush(inventory *sdkjournal.RootRetentionInventory) error {
+func (w *Writer[T]) flush(inventory *RetentionInventory) error {
 	w.queueMu.Lock()
 	closed, started := w.closed, w.started
 	w.queueMu.Unlock()
