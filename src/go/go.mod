@@ -4,9 +4,6 @@ go 1.27.0
 
 replace github.com/prometheus/prometheus => github.com/prometheus/prometheus v0.302.0
 
-// The canonical module can use the upstream revision after systemd-journal-sdk PR #32 merges.
-replace github.com/netdata/systemd-journal-sdk/go v0.10.1-0.20261207194746-371bb58600dd => github.com/ilyam8/netdata-systemd-journal-sdk/go v0.0.0-20261207194746-371bb58600dd
-
 require (
 	github.com/Azure/azure-sdk-for-go/sdk/azcore v1.24.0
 	github.com/Azure/azure-sdk-for-go/sdk/azidentity v1.15.0
@@ -70,7 +67,7 @@ require (
 	github.com/moby/moby/client v0.6.3
 	github.com/netdata/gosnmp v0.0.0-20261112121521-088919090b99
 	github.com/netdata/plugin-ipc/src/go v0.0.0-20261203213239-34791008fe72
-	github.com/netdata/systemd-journal-sdk/go v0.10.1-0.20261207194746-371bb58600dd
+	github.com/netdata/systemd-journal-sdk/go v0.10.1-0.20261208131022-cc954211daf1
 	github.com/oiweiwei/go-msrpc v1.6.7
 	github.com/oiweiwei/gokrb5.fork/v9 v9.0.8
 	github.com/oschwald/maxminddb-golang v1.13.1
