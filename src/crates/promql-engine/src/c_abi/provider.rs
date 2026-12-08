@@ -656,6 +656,11 @@ impl storage::Series for Series<'_> {
         self.cursor(bounds, control)
     }
 }
+enum PointWork<'a> {
+    Direct,
+    Row(&'a mut dyn FnMut(u64)),
+}
+
 impl Cursor<'_> {
     fn page_samples(&self) -> PageSamples<'_> {
         PageSamples::Adapted(AdaptedPage {
@@ -674,16 +679,15 @@ impl Cursor<'_> {
         &mut self,
         point: types::Point,
         control: &Control,
-        mut work: Option<&mut dyn FnMut(u64)>,
+        work: &mut PointWork<'_>,
     ) -> Result<(), StorageError> {
         let provider = self.owner.provider;
         if point.reserved != 0 || point.sample.value.reserved != 0 {
             return Err(Invalid("nonzero reserved point field").into());
         }
-        if let Some(work) = work.as_deref_mut() {
-            work(1);
-        } else {
-            provider.account.work(1);
+        match work {
+            PointWork::Row(charge) => charge(1),
+            PointWork::Direct => provider.account.work(1),
         }
         provider.account.samples_fetched(1);
         let mut footprint = Footprint::new(provider.account);
@@ -691,7 +695,7 @@ impl Cursor<'_> {
             unsafe { histogram_value(point.sample.value, Some(&mut footprint)) }?;
         }
         self.borrowed.resize(footprint.bytes()?);
-        if work.is_none() {
+        if matches!(work, PointWork::Direct) {
             control.check()?;
         }
         self.point = ValidatedPoint { point, valid: true };
@@ -703,7 +707,7 @@ impl Cursor<'_> {
         until_ms: i64,
         control: &Control,
         replay: bool,
-        work: Option<&mut dyn FnMut(u64)>,
+        work: &mut PointWork<'_>,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         self.invalidate();
         let provider = self.owner.provider;
@@ -779,40 +783,39 @@ impl Cursor<'_> {
         &mut self,
         control: &Control,
         snapshot: &mut ProviderResources,
-        work: Option<&mut dyn FnMut(u64)>,
+        work: &mut PointWork<'_>,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        let result = loop {
-            if self.replay && !self.replay_done {
-                let until = self.to.unwrap_or(self.bounds.end_ms);
-                match self.next_impl(until, control, true, work.as_deref_mut()) {
-                    Ok(storage::CursorNext::Point(_)) => break Ok(Some(())),
-                    Ok(storage::CursorNext::End) => {
-                        // A replay ending at `to` is not terminal: resume with the first unread point.
-                        self.replay = false;
-                        self.replay_done = false;
-                        continue;
-                    }
-                    Ok(storage::CursorNext::BeforeNext) => {
-                        break Err(StorageError::Invalid("replay returned BEFORE_NEXT"));
-                    }
-                    Err(error) => break Err(error),
+        let result = if self.replay && !self.replay_done {
+            let until = self.to.unwrap_or(self.bounds.end_ms);
+            match self.next_impl(until, control, true, work) {
+                Ok(storage::CursorNext::Point(_)) => Ok(Some(())),
+                Ok(storage::CursorNext::End) => {
+                    // A replay ending at `to` is not terminal: resume with the first unread point.
+                    self.replay = false;
+                    self.replay_done = false;
+                    return self.frozen_next(control, snapshot, work);
                 }
+                Ok(storage::CursorNext::BeforeNext) => {
+                    Err(StorageError::Invalid("replay returned BEFORE_NEXT"))
+                }
+                Err(error) => Err(error),
             }
+        } else {
             self.replay = false;
             self.replay_done = false;
-            match self.next_impl(self.bounds.end_ms, control, false, work.as_deref_mut()) {
+            match self.next_impl(self.bounds.end_ms, control, false, work) {
                 Ok(storage::CursorNext::Point(point)) => {
                     self.to = Some(point.sample.time_ms);
-                    break Ok(Some(()));
+                    Ok(Some(()))
                 }
                 Ok(storage::CursorNext::End) => {
                     self.to = Some(self.bounds.end_ms);
-                    break Ok(None);
+                    Ok(None)
                 }
                 Ok(storage::CursorNext::BeforeNext) => {
-                    break Err(StorageError::Invalid("opening cursor returned BEFORE_NEXT"));
+                    Err(StorageError::Invalid("opening cursor returned BEFORE_NEXT"))
                 }
-                Err(error) => break Err(error),
+                Err(error) => Err(error),
             }
         };
         // Publish the post-call owner snapshot before borrowing the returned point view.
@@ -857,7 +860,8 @@ impl storage::SampleCursor for Cursor<'_> {
         self.replay_done = false;
         let through = target.saturating_sub(1);
         while self.to.is_none_or(|to| to < through) {
-            match self.next_impl(through, control, false, None)? {
+            let mut work = PointWork::Direct;
+            match self.next_impl(through, control, false, &mut work)? {
                 storage::CursorNext::Point(point) => self.to = Some(point.sample.time_ms),
                 storage::CursorNext::BeforeNext => {
                     self.to = Some(through);
@@ -876,7 +880,7 @@ impl storage::SampleCursor for Cursor<'_> {
         control: &Control,
         snapshot: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        self.frozen_next(control, snapshot, None)
+        self.frozen_next(control, snapshot, &mut PointWork::Direct)
     }
     #[cfg(any(test, feature = "qualification"))]
     fn next_with(
@@ -885,7 +889,7 @@ impl storage::SampleCursor for Cursor<'_> {
         snapshot: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
         let mut charge = |amount| row.work(amount);
-        self.frozen_next(row.control, snapshot, Some(&mut charge))
+        self.frozen_next(row.control, snapshot, &mut PointWork::Row(&mut charge))
     }
 }
 
@@ -899,7 +903,8 @@ impl storage::VectorCursor for Cursor<'_> {
         until_ms: i64,
         control: &Control,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
-        self.next_impl(until_ms, control, false, None)
+        let mut work = PointWork::Direct;
+        self.next_impl(until_ms, control, false, &mut work)
     }
     fn next_with(
         &mut self,
@@ -907,7 +912,8 @@ impl storage::VectorCursor for Cursor<'_> {
         row: &mut crate::point::Row,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         let mut charge = |amount| row.work(amount);
-        self.next_impl(until_ms, row.control, false, Some(&mut charge))
+        let mut work = PointWork::Row(&mut charge);
+        self.next_impl(until_ms, row.control, false, &mut work)
     }
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
         self.release_impl(from_ms, control)
@@ -920,7 +926,8 @@ impl storage::VectorCursor for Cursor<'_> {
         until_ms: i64,
         control: &Control,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
-        self.next_impl(until_ms, control, true, None)
+        let mut work = PointWork::Direct;
+        self.next_impl(until_ms, control, true, &mut work)
     }
     fn window_next_with(
         &mut self,
@@ -928,7 +935,8 @@ impl storage::VectorCursor for Cursor<'_> {
         row: &mut crate::point::Row,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         let mut charge = |amount| row.work(amount);
-        self.next_impl(until_ms, row.control, true, Some(&mut charge))
+        let mut work = PointWork::Row(&mut charge);
+        self.next_impl(until_ms, row.control, true, &mut work)
     }
 }
 
