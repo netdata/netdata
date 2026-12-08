@@ -42,9 +42,6 @@ type observedAgeRetention struct {
 	active           observedRange
 	activeHead       uint64
 	archives         map[string]archivedObservedRange
-	archivedPath     string
-	archivedRange    observedRange
-	byteRanges       map[string]archivedObservedRange
 	pendingSync      map[string]struct{}
 }
 
@@ -150,8 +147,7 @@ func (s *sdkSink) removeAgeExpired(files []ageExpiredArchive) (err error) {
 		if err := os.Remove(file.path); err != nil {
 			return fmt.Errorf("remove age-expired journal %s: %w", file.path, err)
 		}
-		s.evictions.add(file.rows, file.through)
-		delete(r.byteRanges, file.path)
+		s.recordEviction(file.key, file.rows, file.through)
 		r.pendingSync[filepath.Dir(file.path)] = struct{}{}
 	}
 	return nil
@@ -164,6 +160,7 @@ type observedAgeExpiry struct {
 }
 
 type ageExpiredArchive struct {
+	key           retentionFileKey
 	path          string
 	rows, through uint64
 }
@@ -203,7 +200,7 @@ func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionIn
 				if cached, ok := r.cachedArchiveRange(file); ok {
 					through = cached.LatestUsec
 				}
-				expiry.archives = append(expiry.archives, ageExpiredArchive{file.Path, file.Entries, through})
+				expiry.archives = append(expiry.archives, ageExpiredArchive{retentionKey(file), file.Path, file.Entries, through})
 				continue
 			}
 			bounds, err := r.archiveRange(file)
@@ -212,7 +209,7 @@ func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionIn
 				continue
 			}
 			if bounds.LatestUsec <= cutoff {
-				expiry.archives = append(expiry.archives, ageExpiredArchive{file.Path, file.Entries, bounds.LatestUsec})
+				expiry.archives = append(expiry.archives, ageExpiredArchive{retentionKey(file), file.Path, file.Entries, bounds.LatestUsec})
 			} else {
 				archives[file.Path] = bounds
 			}
@@ -240,36 +237,12 @@ func (r *observedAgeRetention) archiveRange(file sdkjournal.RootRetentionFile) (
 	}
 	cached := archivedObservedRange{file.HeadSeqnum, file.TailSeqnum, file.TailRealtime, bounds}
 	r.archives[file.Path] = cached
-	delete(r.byteRanges, file.Path)
 	return cached, nil
-}
-
-// Match the archive named by the lifecycle event to its sealed header. These
-// ranges only supplement byte eviction evidence. Age and inventory still read
-// the index and report unreadable archives.
-func (r *observedAgeRetention) cacheRecentlyArchived(files []sdkjournal.RootRetentionFile) {
-	if r.archivedPath == "" {
-		return
-	}
-	for _, file := range files {
-		if file.Path == r.archivedPath && !file.Active && file.Entries > 0 {
-			if r.byteRanges == nil {
-				r.byteRanges = make(map[string]archivedObservedRange)
-			}
-			r.byteRanges[file.Path] = archivedObservedRange{file.HeadSeqnum, file.TailSeqnum, file.TailRealtime, r.archivedRange}
-			break
-		}
-	}
-	r.archivedPath, r.archivedRange = "", observedRange{}
 }
 
 func (r *observedAgeRetention) cachedArchiveRange(file sdkjournal.RootRetentionFile) (archivedObservedRange, bool) {
 	cached, ok := r.archives[file.Path]
-	return cached, ok && cached.matches(file)
-}
-
-func (r archivedObservedRange) matches(file sdkjournal.RootRetentionFile) bool {
-	return r.headSeqnum == file.HeadSeqnum && r.tailSeqnum == file.TailSeqnum && r.tailRealtime == file.TailRealtime
+	return cached, ok && cached.headSeqnum == file.HeadSeqnum && cached.tailSeqnum == file.TailSeqnum && cached.tailRealtime == file.TailRealtime
 }
 
 func readObservedRange(path string) (bounds observedRange, err error) {

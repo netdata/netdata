@@ -113,6 +113,7 @@ func (w *worker) handle(m message) {
 
 func (w *worker) transition(next *Run) {
 	w.run = next
+	w.latestWrite = 0
 	w.proof = Proof{}
 	w.checkedRevision = 0
 	w.writeFault = false

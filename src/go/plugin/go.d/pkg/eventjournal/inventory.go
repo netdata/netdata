@@ -21,6 +21,36 @@ type RetentionInventory struct {
 	// EvictedThroughUsec is an inclusive upper bound on the evicted source
 	// times. Zero means the bound is unavailable.
 	EvictedThroughUsec uint64
+	// ContinuityLost indicates that a previously inventoried populated file
+	// lost rows or disappeared without being fully accounted for by retention.
+	ContinuityLost bool
+}
+
+type retentionFileKey struct {
+	machine, sequence        sdkjournal.UUID
+	headSeqnum, headRealtime uint64
+}
+
+func retentionKey(file sdkjournal.RootRetentionFile) retentionFileKey {
+	return retentionFileKey{file.MachineID, file.SeqnumID, file.HeadSeqnum, file.HeadRealtime}
+}
+
+func (s *sdkSink) sampleContinuity(files []sdkjournal.RootRetentionFile) bool {
+	current := make(map[retentionFileKey]uint64, len(files))
+	for _, file := range files {
+		if file.Entries > 0 {
+			current[retentionKey(file)] = file.Entries
+		}
+	}
+	lost := false
+	for key, rows := range s.inventoriedFiles {
+		if current[key] < rows {
+			lost = true
+			break
+		}
+	}
+	s.inventoriedFiles = current
+	return lost
 }
 
 // Retained is the actual stream inventory before applying query filters.
@@ -67,6 +97,15 @@ func (i RetentionInventory) Summary() Retained {
 
 type retentionEvictions struct {
 	rows, through uint64
+}
+
+func (s *sdkSink) recordEviction(key retentionFileKey, rows, through uint64) {
+	// Keep the prior entry count if the file had already shrunk before its
+	// eviction. The next inventory then reports the unexplained loss.
+	if rows >= s.inventoriedFiles[key] {
+		delete(s.inventoriedFiles, key)
+	}
+	s.evictions.add(rows, through)
 }
 
 func (e *retentionEvictions) add(rows, through uint64) {

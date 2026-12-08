@@ -101,6 +101,8 @@ func TestObservedRetentionAfterClockCorrection(t *testing.T) {
 			require.NoError(t, err)
 			require.Len(t, inventory.Files, 1)
 			require.Equal(t, before, inventory.Files[0].TailRealtime, "only the genuinely future observation remains")
+			require.EqualValues(t, 1, inventory.EvictedRows)
+			require.False(t, inventory.ContinuityLost)
 			require.Empty(t, sink.observedAge.pendingSync, "the deletion's directory sync completed")
 			checkpoint, err := os.ReadFile(cursorPath)
 			require.NoError(t, err)
@@ -199,6 +201,10 @@ func TestObservedRetentionPreservesSDKSizeLimit(t *testing.T) {
 	t.Cleanup(func() { require.NoError(t, sink.close()) })
 	writeObservedTestRow(t, sink, now, "second machine")
 	require.NoFileExists(t, files[0], "the SDK evicts by size even within the age limit")
+	inventory, err := sink.inspectRetention()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, inventory.EvictedRows)
+	require.EqualValues(t, now.UnixMicro(), inventory.EvictedThroughUsec)
 }
 
 func TestObservedRetentionPrunesUnreadableArchiveOnlyBySize(t *testing.T) {

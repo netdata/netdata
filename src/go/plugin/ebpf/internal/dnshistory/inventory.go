@@ -17,15 +17,18 @@ func (w *worker) refresh() {
 	retained := inventory.Summary()
 	w.store.confirmJournalCursor(uint64(retained.LastJournalUsec))
 
-	if w.retentionBaseline && w.retained.Rows+w.wrote != retained.Rows+inventory.EvictedRows {
-		// The writer's retention can run during append, flush or open.
-		// A mismatched total can indicate loss outside those known removals.
+	// Check identity as well as row counts: replacing a populated archive
+	// with a different one can leave the total unchanged.
+	if inventory.ContinuityLost || (w.retentionBaseline && w.retained.Rows+w.wrote != retained.Rows+inventory.EvictedRows) {
 		w.uncertainEviction()
-	} else if inventory.EvictedRows > 0 {
+	} else if inventory.EvictedRows > 0 && w.latestWrite > 0 {
 		if inventory.EvictedThroughUsec == 0 || inventory.EvictedThroughUsec > math.MaxInt64 {
 			w.uncertainEviction()
 		} else {
-			w.trimWindow(afterUsec(int64(inventory.EvictedThroughUsec)))
+			// An older session can leave rows dated after this session's writes.
+			// Only observations recorded by this generation can limit its proof.
+			through := min(int64(inventory.EvictedThroughUsec), w.latestWrite)
+			w.trimWindow(afterUsec(through))
 		}
 	}
 	w.retentionBaseline = true

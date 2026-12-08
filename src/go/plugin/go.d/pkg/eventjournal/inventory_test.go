@@ -52,7 +52,14 @@ func TestRetentionInventoryIncludesRowsWrittenAndEvictedBeforeFlush(t *testing.T
 			now := time.Now()
 			future := now.Add(4 * time.Hour).UnixMicro()
 			recent := now.Add(2 * time.Minute).UnixMicro()
-			for _, observed := range []int64{future, future, now.UnixMicro(), recent} {
+			for range 2 {
+				require.NoError(t, writer.Write(&testEvent{message: "first active file", realtime: future}))
+			}
+			prior, err := writer.RetentionInventory()
+			require.NoError(t, err)
+			require.EqualValues(t, 2, prior.Summary().Rows)
+
+			for _, observed := range []int64{now.UnixMicro(), recent} {
 				require.NoError(t, writer.Write(&testEvent{message: "record", realtime: observed}))
 			}
 			inventory, err := writer.RetentionInventory()
@@ -64,18 +71,20 @@ func TestRetentionInventoryIncludesRowsWrittenAndEvictedBeforeFlush(t *testing.T
 				want.FirstJournalUsec = future + 3
 				want.FirstObservedUsec, want.LastObservedUsec = recent, recent
 				require.EqualValues(t, 3, inventory.EvictedRows)
-				require.EqualValues(t, future, inventory.EvictedThroughUsec)
+				require.Zero(t, inventory.EvictedThroughUsec, "the archives were evicted before their source ranges were read")
 			} else {
 				require.Zero(t, inventory.EvictedRows)
 				require.Zero(t, inventory.EvictedThroughUsec)
 			}
 			require.Equal(t, want, inventory.Summary())
+			require.False(t, inventory.ContinuityLost)
 
 			next, err := writer.RetentionInventory()
 			require.NoError(t, err)
 			require.Equal(t, want, next.Summary())
 			require.Zero(t, next.EvictedRows)
 			require.Zero(t, next.EvictedThroughUsec)
+			require.False(t, next.ContinuityLost)
 		})
 	}
 }

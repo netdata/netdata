@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 
@@ -27,10 +28,6 @@ type ownerCursorState struct {
 	path    string
 	latest  uint64
 	durable uint64
-}
-
-type bytePruneEvents struct {
-	archived, deleted []string
 }
 
 func restoreOwnerCursor(dir string, backingTail uint64) (*ownerCursorState, error) {
@@ -80,14 +77,8 @@ func (s *sdkSink) enableOwnerSizeIfNeeded() (*sdkjournal.RootRetentionInventory,
 		return nil, nil
 	}
 	inventory, err := s.log.InspectRootRetention()
-	if err != nil {
+	if err != nil || inventory.Bytes <= s.ownerMaxSize {
 		return nil, err
-	}
-	if r := s.observedAge; r != nil {
-		r.cacheRecentlyArchived(inventory.Files)
-	}
-	if inventory.Bytes <= s.ownerMaxSize {
-		return nil, nil
 	}
 	if err := s.ownerCursor.checkpoint(); err != nil {
 		return nil, err
@@ -103,76 +94,41 @@ func (s *sdkSink) enforceOwnerSize() error {
 	if before == nil || err != nil {
 		return err
 	}
-	bounds := s.byteEvictionBounds(before.Files)
-	var events bytePruneEvents
-	s.bytePruneEvents = &events
-	err = s.log.EnforceRetention()
-	s.bytePruneEvents = nil
+	result, err := s.log.MaintainRootRetention(time.Now())
 	s.checkRetention = false
+	if result.DeletedFiles > 0 && result.InventoryValid {
+		s.recordByteEvictions(before.Files, result.Inventory.Files)
+	}
 	policy := s.log.RootRetentionPolicy()
 	policy.MaxBytes = nil
-	return errors.Join(err, s.log.SetRootRetentionPolicy(policy), s.recordByteEvictions(before.Files, events, bounds))
+	return errors.Join(err, s.log.SetRootRetentionPolicy(policy))
 }
 
-func (s *sdkSink) byteEvictionBounds(files []sdkjournal.RootRetentionFile) map[string]uint64 {
-	r := s.observedAge
-	if r == nil {
-		return nil
+func (s *sdkSink) recordByteEvictions(before, after []sdkjournal.RootRetentionFile) {
+	// The SDK can archive an active file during maintenance. Its machine
+	// and archive naming fields survive that rename.
+	remaining := make(map[retentionFileKey]struct{}, len(after))
+	for _, file := range after {
+		if file.Entries > 0 {
+			remaining[retentionKey(file)] = struct{}{}
+		}
 	}
-	bounds := make(map[string]uint64, len(files))
-	for _, file := range files {
+	for _, file := range before {
 		if file.Entries == 0 {
 			continue
 		}
-		if file.Active {
-			if file.Path == s.log.ActivePath() && r.active.valid {
-				bounds[file.Path] = r.active.LatestUsec
-			}
+		if _, present := remaining[retentionKey(file)]; present {
 			continue
 		}
-		// Byte pruning can run with unopened or unreadable archives. Only
-		// attach source bounds already known to the writer.
-		if observed, ok := r.cachedArchiveRange(file); ok {
-			bounds[file.Path] = observed.LatestUsec
-		} else if observed, ok := r.byteRanges[file.Path]; ok && observed.matches(file) {
-			bounds[file.Path] = observed.LatestUsec
-		}
-	}
-	return bounds
-}
-
-func (s *sdkSink) recordByteEvictions(before []sdkjournal.RootRetentionFile, events bytePruneEvents, bounds map[string]uint64) (err error) {
-	if len(events.deleted) == 0 {
-		return nil
-	}
-	files := make(map[string]sdkjournal.RootRetentionFile, len(before))
-	active := make(map[string]sdkjournal.RootRetentionFile)
-	for _, file := range before {
-		files[file.Path] = file
-		if file.Active {
-			active[filepath.Dir(file.Path)] = file
-		}
-	}
-	// An active file can become an archive during SDK maintenance. The
-	// owner layout has one active file for this source per machine directory.
-	for _, path := range events.archived {
-		if file, ok := active[filepath.Dir(path)]; ok {
-			files[path] = file
-		}
-	}
-	for _, path := range events.deleted {
-		file, ok := files[path]
-		if !ok {
-			err = errors.Join(err, fmt.Errorf("evicted journal %s was missing from the pre-retention inventory", path))
-			continue
-		}
-		s.evictions.add(file.Entries, bounds[file.Path])
+		var through uint64
 		if r := s.observedAge; r != nil {
-			delete(r.archives, path)
-			delete(r.byteRanges, path)
+			if bounds, known := r.cachedArchiveRange(file); known {
+				through = bounds.LatestUsec
+				delete(r.archives, file.Path)
+			}
 		}
+		s.recordEviction(retentionKey(file), file.Entries, through)
 	}
-	return err
 }
 
 func (s *sdkSink) closeLog() error {

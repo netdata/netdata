@@ -7,7 +7,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -31,7 +30,7 @@ type sdkSink struct {
 	ownerMaxSize        uint64
 	observedAge         *observedAgeRetention
 	evictions           retentionEvictions
-	bytePruneEvents     *bytePruneEvents
+	inventoriedFiles    map[retentionFileKey]uint64
 	binaryEncodedFields atomic.Uint64
 }
 
@@ -201,6 +200,9 @@ func (s *sdkSink) inspectRetention() (RetentionInventory, error) {
 	}
 	inventory.EvictedRows = s.evictions.rows
 	inventory.EvictedThroughUsec = s.evictions.through
+	if s.ownerCursor != nil {
+		inventory.ContinuityLost = s.sampleContinuity(root.Files)
+	}
 	s.evictions = retentionEvictions{}
 	return inventory, nil
 }
@@ -208,22 +210,6 @@ func (s *sdkSink) inspectRetention() (RetentionInventory, error) {
 // The SDK runs implicit owner retention after these transitions. Polling its
 // result on every append would copy the previous inventory, even between sweeps.
 func (s *sdkSink) observeLifecycle(event sdkjournal.LogLifecycleEvent) {
-	if events := s.bytePruneEvents; events != nil {
-		switch event.Type {
-		case sdkjournal.LogLifecycleArchived:
-			events.archived = append(events.archived, event.ArchivedPath)
-		case sdkjournal.LogLifecycleDeleted:
-			events.deleted = append(events.deleted, event.DeletedPaths...)
-		}
-	}
-	if r := s.observedAge; r != nil && s.ownerMaxSize > 0 && r.active.valid {
-		// A rotation archives the live file. An archive event can also name
-		// a retired machine's file, which has its own observation range.
-		if event.Type == sdkjournal.LogLifecycleRotated ||
-			event.Type == sdkjournal.LogLifecycleArchived && s.log != nil && filepath.Dir(event.ArchivedPath) == s.log.JournalDirectory() {
-			r.archivedPath, r.archivedRange = event.ArchivedPath, r.active
-		}
-	}
 	switch event.Type {
 	case sdkjournal.LogLifecycleCreated, sdkjournal.LogLifecycleRotated:
 		s.checkRetention = true

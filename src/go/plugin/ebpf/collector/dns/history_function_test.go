@@ -296,6 +296,42 @@ func writeHistoryArchive(t *testing.T, dir, source string, machine sdkjournal.UU
 	require.NoError(t, journal.Close())
 }
 
+func TestHistoryFunctionLosesProofWhenArchiveIsReplaced(t *testing.T) {
+	historyTestEnvironment(t)
+	store, stop := startHistoryStore(t)
+	defer stop()
+	policy, err := (HistoryConfig{}).policy()
+	require.NoError(t, err)
+	policy.RotationDuration = time.Millisecond
+	run := beginHistoryCapture(t, store, policy)
+	defer run.End()
+	first := time.Now().UnixMicro() + native.QueryTimeoutUsec + 1
+	for _, at := range []int64{first, first + time.Second.Microseconds()} {
+		run.Record(native.Event{StartUsec: at - 1, TimestampUsec: at, MonotonicUsec: 500, Domain: "original.example", IPVersion: 4, Protocol: 17, QueryType: 1})
+		checkpointHistoryAt(t, run, at+1, native.Stats{})
+	}
+	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d}`, first, first))}
+	handler := newHistoryHandler(store)
+	require.Equal(t, dnshistory.StateVerified, store.Coverage(t.Context(), first, first+1).State)
+	before := handler.HandleRaw(t.Context(), req).RawResponse
+	require.Len(t, before["data"], 1)
+
+	// Replace one sealed row with a different valid, nonoverlapping archive.
+	// The stream has the same number of rows when the recorder samples it again.
+	archives, err := filepath.Glob(filepath.Join(store.Dir(), "*", "dns@*.journal"))
+	require.NoError(t, err)
+	require.Len(t, archives, 1)
+	require.NoError(t, os.Remove(archives[0]))
+	writeHistoryArchive(t, store.Dir(), dnshistory.Source, sdkjournal.UUID{42}, first-time.Second.Microseconds())
+	now := store.Coverage(t.Context(), first, first+1)
+	require.NotNil(t, now.Retained)
+	require.EqualValues(t, 2, now.Retained.Rows)
+	after := handler.HandleRaw(t.Context(), req).RawResponse
+	require.EqualValues(t, 200, after["status"])
+	require.Empty(t, after["data"])
+	require.Equal(t, dnshistory.StateUnknown, after["dns_coverage"].(dnshistory.Coverage).State)
+}
+
 func TestHistoryFunctionRejectsFilesOutsideRecorderInventory(t *testing.T) {
 	historyTestEnvironment(t)
 	store, stop := startHistoryStore(t)

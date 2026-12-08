@@ -271,3 +271,68 @@ func TestStoreDeletionRevokesProofEvenWhenAnAppendMaintainsRows(t *testing.T) {
 	require.NotNil(t, after.Retained)
 	require.Equal(t, before.Retained.Rows, after.Retained.Rows)
 }
+
+func TestStoreFutureArchiveEvictionDoesNotBlockCurrentCoverage(t *testing.T) {
+	dir := testDir(t)
+	c := newClock()
+	now := c.now().UnixMicro()
+	c.step(24 * time.Hour)
+	policy := defaultPolicy()
+	policy.MaxSize = 16 << 20
+	policy.RotationSize = 128 << 10
+	policy.RotationDuration = time.Second
+
+	previous := storeWithJournal(dir, c, 8)
+	stop := startStore(t, previous)
+	run := previous.Begin(policy)
+	future := c.afterWarmup()
+	run.Record(transaction(future, "future.example"))
+	through := c.step(time.Microsecond)
+	run.checkpointAt(through, dns.Stats{})
+	require.Equal(t, StateVerified, previous.Coverage(t.Context(), future, through).State)
+	stop()
+
+	c.usec.Store(now)
+	store := storeWithJournal(dir, c, 8)
+	startStore(t, store)
+	previousCoverage := store.Coverage(t.Context(), future, through)
+	require.Equal(t, StateUnknown, previousCoverage.State)
+	require.NotNil(t, previousCoverage.Retained)
+	require.Equal(t, future, previousCoverage.Retained.LastObservedUsec)
+	run = store.Begin(policy)
+	first := c.afterWarmup()
+	run.Record(transaction(first, "first-corrected.example"))
+	confirmed := c.step(time.Microsecond)
+	run.checkpointAt(confirmed, dns.Stats{})
+	initial := store.Coverage(t.Context(), first, confirmed)
+	require.Equal(t, StateVerified, initial.State)
+	require.NotNil(t, initial.Retained)
+	require.Equal(t, future, initial.Retained.LastObservedUsec)
+	proof := store.Proof()
+
+	// Rotate populated files until the ordinary byte cap evicts the archive.
+	var evictionCut int64
+	for i := range 12 {
+		at := c.step(2 * time.Second)
+		run.Record(transaction(at, fmt.Sprintf("rotate-%d.example", i)))
+		cut := c.step(time.Microsecond)
+		run.checkpointAt(cut, dns.Stats{})
+		result := store.Coverage(t.Context(), at, cut)
+		require.NotNil(t, result.Retained)
+		require.Positive(t, result.Retained.Rows)
+		if result.Retained.LastObservedUsec == at {
+			evictionCut = cut
+			break
+		}
+	}
+	require.Positive(t, evictionCut, "byte retention must evict the future-dated archive")
+
+	end := c.step(time.Second)
+	run.checkpointAt(end, dns.Stats{})
+	recovered := store.Coverage(t.Context(), evictionCut, end)
+	require.Equal(t, StateVerified, recovered.State)
+	require.NotNil(t, recovered.Retained)
+	require.Positive(t, recovered.Retained.Rows)
+	require.NotEqual(t, StateVerified, store.CoverageAt(t.Context(), first, confirmed, proof).State)
+	require.Equal(t, StateUnknown, store.Coverage(t.Context(), future, through).State)
+}
