@@ -2,8 +2,6 @@
 
 package dnshistory
 
-import "math"
-
 func (w *worker) refresh() {
 	if w.writer == nil {
 		return
@@ -22,13 +20,13 @@ func (w *worker) refresh() {
 	if inventory.ContinuityLost || (w.retentionBaseline && w.retained.Rows+w.wrote != retained.Rows+inventory.EvictedRows) {
 		w.uncertainEviction()
 	} else if inventory.EvictedRows > 0 && w.latestWrite > 0 {
-		if inventory.EvictedThroughUsec == 0 || inventory.EvictedThroughUsec > math.MaxInt64 {
+		// A later source time belongs to a previous run. It cannot establish
+		// which part of this run expired.
+		through := inventory.EvictedThroughUsec
+		if through == 0 || through > uint64(w.latestWrite) {
 			w.uncertainEviction()
 		} else {
-			// An older session can leave rows dated after this session's writes.
-			// Only observations recorded by this generation can limit its proof.
-			through := min(int64(inventory.EvictedThroughUsec), w.latestWrite)
-			w.trimWindow(afterUsec(through))
+			w.trimWindow(afterUsec(int64(through)))
 		}
 	}
 	w.retentionBaseline = true

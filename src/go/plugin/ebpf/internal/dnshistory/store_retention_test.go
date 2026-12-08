@@ -300,7 +300,8 @@ func TestStoreFutureArchiveEvictionDoesNotBlockCurrentCoverage(t *testing.T) {
 	require.NotNil(t, previousCoverage.Retained)
 	require.Equal(t, future, previousCoverage.Retained.LastObservedUsec)
 	run = store.Begin(policy)
-	first := c.afterWarmup()
+	quiet := c.afterWarmup()
+	first := c.step(time.Second)
 	run.Record(transaction(first, "first-corrected.example"))
 	confirmed := c.step(time.Microsecond)
 	run.checkpointAt(confirmed, dns.Stats{})
@@ -309,6 +310,7 @@ func TestStoreFutureArchiveEvictionDoesNotBlockCurrentCoverage(t *testing.T) {
 	require.NotNil(t, initial.Retained)
 	require.Equal(t, future, initial.Retained.LastObservedUsec)
 	proof := store.Proof()
+	require.Equal(t, StateVerified, store.Coverage(t.Context(), quiet, first).State)
 
 	// Rotate populated files until the ordinary byte cap evicts the archive.
 	var evictionCut int64
@@ -326,6 +328,8 @@ func TestStoreFutureArchiveEvictionDoesNotBlockCurrentCoverage(t *testing.T) {
 		}
 	}
 	require.Positive(t, evictionCut, "byte retention must evict the future-dated archive")
+	require.Equal(t, StateUnknown, store.Coverage(t.Context(), quiet, first).State,
+		"evicting a future archive does not establish that the earlier quiet interval expired")
 
 	end := c.step(time.Second)
 	run.checkpointAt(end, dns.Stats{})
