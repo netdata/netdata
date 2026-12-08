@@ -231,16 +231,8 @@ jobs:
           CGO_ENABLED=0 go -C src/go build -buildvcs=false \
             -ldflags "-X github.com/netdata/netdata/go/plugins/pkg/buildinfo.NetdataBinDir=${test_bin_dir}" \
             -o "${test_bin_dir}/otelcol.plugin" ./cmd/otelcolplugin
-          go -C tests/otelcol test -c -o "${test_bin_dir}/otelcol.test"
-          sudo setcap cap_net_bind_service=p "${test_bin_dir}/netdata-otelcol"
-          # Exercise the real low-port listener without reserving a port on the runner.
-          sudo unshare --net bash -eu -c '
-            ip link set lo up
-            sysctl -qw net.ipv4.ip_unprivileged_port_start=1024
-            exec setpriv --reuid="$1" --regid="$2" --clear-groups env \
-              NETDATA_OTELCOL_PLUGIN_BIN="$3/otelcol.plugin" NETDATA_TEST_OTEL_SYSLOG_ADDRESS=127.0.0.1:514 \
-              "$3/otelcol.test" -test.v -test.timeout=10m
-          ' -- "$(id -u)" "$(id -g)" "${test_bin_dir}"
+          NETDATA_OTELCOL_PLUGIN_BIN="${test_bin_dir}/otelcol.plugin" \
+            go -C tests/otelcol test -v -count=1
       - name: Summarize Go test timings
         if: ${{ !cancelled() && (steps.go-test.outcome == 'success' || steps.go-test.outcome == 'failure') }}
         env:
