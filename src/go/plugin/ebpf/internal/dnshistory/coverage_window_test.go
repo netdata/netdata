@@ -232,3 +232,47 @@ func TestStoreClockRollbackWhileOffDowngradesPriorCoverage(t *testing.T) {
 		{AfterUsec: rolledBack, BeforeUsec: verifiedThrough, State: StateUnknown, Reason: ReasonClockOverlap},
 	}, result.Intervals)
 }
+
+func TestStorePendingWallDeadlinePreservesCheckpointLoss(t *testing.T) {
+	dir := testDir(t)
+	c := newClock()
+	store := storeWithJournal(dir, c, 4)
+	stop := startStore(t, store)
+	var checkpoint func(dns.HistoryCheckpoint)
+	run, err := store.BeginCapture(t.Context(), defaultPolicy(), func(_ func(dns.Event), sample func(dns.HistoryCheckpoint)) {
+		checkpoint = sample
+	})
+	require.NoError(t, err)
+	require.NotNil(t, checkpoint)
+	pendingDeadline := c.step(time.Duration(dns.QueryTimeoutUsec) * time.Microsecond)
+	wall := c.step(time.Minute)
+	checkpoint(dns.HistoryCheckpoint{
+		AtUsec: wall, VerifiedThroughUsec: pendingDeadline, Stats: dns.Stats{SocketDrops: 2},
+	})
+
+	check := func(store *Store) {
+		t.Helper()
+		loss := Losses{SocketDrops: 2}
+		whole := store.Coverage(t.Context(), run.start, wall)
+		require.Equal(t, StatePartial, whole.State)
+		require.Equal(t, []Interval{
+			{AfterUsec: run.start, BeforeUsec: pendingDeadline, State: StatePartial, Reason: ReasonKnownLoss,
+				Losses: loss, LossAfterUsec: run.start, LossBeforeUsec: wall},
+			{AfterUsec: pendingDeadline, BeforeUsec: wall, State: StateUnknown, Reason: ReasonNoCheckpoint},
+		}, whole.Intervals)
+		require.Empty(t, whole.OverlappingLosses)
+
+		suffix := store.Coverage(t.Context(), pendingDeadline, pendingDeadline+1)
+		require.Equal(t, StateUnknown, suffix.State)
+		require.Equal(t, ReasonNoCheckpoint, suffix.Reason)
+		require.Equal(t, []Interval{{AfterUsec: pendingDeadline, BeforeUsec: pendingDeadline + 1,
+			State: StateUnknown, Reason: ReasonNoCheckpoint, Losses: loss, LossAfterUsec: run.start, LossBeforeUsec: wall}}, suffix.Intervals)
+		require.Empty(t, suffix.OverlappingLosses)
+	}
+	check(store)
+	stop()
+	c.step(time.Second)
+	restarted := storeWithJournal(dir, c, 4)
+	startStore(t, restarted)
+	check(restarted)
+}

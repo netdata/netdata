@@ -44,14 +44,15 @@ type Coverage struct {
 // describe that whole checkpoint interval, even when it overlaps only part of
 // the query. They are never apportioned to a filter or a time subrange.
 type Interval struct {
-	AfterUsec      int64  `json:"after_usec"`
-	BeforeUsec     int64  `json:"before_usec"`
-	State          string `json:"state"`
-	Reason         string `json:"reason"`
-	Losses         Losses `json:"losses,omitzero"`
-	LossAfterUsec  int64  `json:"loss_after_usec,omitempty"`
-	LossBeforeUsec int64  `json:"loss_before_usec,omitempty"`
-	SyncedRows     uint64 `json:"synced_rows,omitempty"`
+	AfterUsec        int64  `json:"after_usec"`
+	BeforeUsec       int64  `json:"before_usec"`
+	State            string `json:"state"`
+	Reason           string `json:"reason"`
+	Losses           Losses `json:"losses,omitzero"`
+	LossAfterUsec    int64  `json:"loss_after_usec,omitempty"`
+	LossBeforeUsec   int64  `json:"loss_before_usec,omitempty"`
+	SyncedRows       uint64 `json:"synced_rows,omitempty"`
+	PendingAfterUsec int64  `json:"pending_after_usec,omitempty"`
 }
 
 type Losses struct {
@@ -252,6 +253,15 @@ func (s *ledger) appendCoverage(intervals []Interval, i Interval, proof int64) [
 		i.AfterUsec = before
 		i.Losses, i.SyncedRows, i.LossAfterUsec, i.LossBeforeUsec = Losses{}, 0, 0, 0
 	}
+	if i.PendingAfterUsec != 0 {
+		// Project the pending suffix at query time so a query on either side
+		// can report the same original checkpoint counters once.
+		boundary := min(i.PendingAfterUsec, i.BeforeUsec)
+		i.PendingAfterUsec = 0
+		appendPart(boundary, i.State, i.Reason)
+		appendPart(i.BeforeUsec, StateUnknown, ReasonNoCheckpoint)
+		return intervals
+	}
 	if i.State == StateVerified || i.State == StateDisabled {
 		after := max(i.AfterUsec, s.ClockAfter)
 		before := min(i.BeforeUsec, s.ClockBefore)
@@ -311,7 +321,7 @@ func (s *ledger) add(i Interval) {
 			if i.Losses != (Losses{}) {
 				// Keep the full checkpoint counters once before clipping.
 				loss := i
-				loss.SyncedRows = 0
+				loss.SyncedRows, loss.PendingAfterUsec = 0, 0
 				s.addOverlappingLoss(loss)
 				i.Losses = Losses{}
 			}
@@ -325,7 +335,8 @@ func (s *ledger) add(i Interval) {
 		}
 		if i.AfterUsec == last.BeforeUsec && i.State == last.State && i.Reason == last.Reason &&
 			i.Losses == (Losses{}) && last.Losses == (Losses{}) &&
-			i.LossBeforeUsec == 0 && last.LossBeforeUsec == 0 {
+			i.LossBeforeUsec == 0 && last.LossBeforeUsec == 0 &&
+			i.PendingAfterUsec == 0 && last.PendingAfterUsec == 0 {
 			last.BeforeUsec = i.BeforeUsec
 			last.SyncedRows += i.SyncedRows
 			return

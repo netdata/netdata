@@ -245,6 +245,10 @@ func (w *worker) addWindow(before, verifiedThrough int64, reason string) {
 			window.AfterUsec, window.SyncedRows = verifiedThrough, 0
 		}
 		window.State, window.Reason = StateUnknown, ReasonNoCheckpoint
+	} else if window.State == StatePartial && verifiedThrough < before {
+		// Keep loss counters on the original checkpoint, including when a
+		// reader queries only the unverified suffix.
+		window.PendingAfterUsec = max(window.AfterUsec, verifiedThrough)
 	}
 	w.state.addCheckpoint(window)
 	w.last.at = before

@@ -38,6 +38,8 @@ func TestHistoryConfig(t *testing.T) {
 		{"{max_size: null, max_duration: null}", 256 << 20, 24 * time.Hour, false},
 		{"{max_size: 16MB, max_duration: 3h}", 16 << 20, 3 * time.Hour, false},
 		{`{max_size: "null", max_duration: "null"}`, 256 << 20, 24 * time.Hour, false},
+		{`{max_duration: ""}`, 256 << 20, 24 * time.Hour, false},
+		{`{max_duration: " "}`, 0, 0, true},
 		{"{max_size: 8192KB}", 8 << 20, 24 * time.Hour, false},
 		{"{max_size: 1MB}", 0, 0, true}, {"{max_duration: 0s}", 0, 0, true}, {"{max_duration: bad}", 0, 0, true},
 	} {

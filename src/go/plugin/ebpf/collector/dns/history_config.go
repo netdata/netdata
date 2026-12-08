@@ -5,7 +5,6 @@ package dns
 import (
 	"errors"
 	"fmt"
-	"strings"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dnshistory"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
@@ -29,7 +28,7 @@ func (cfg HistoryConfig) policy() (eventjournal.Policy, error) {
 		return eventjournal.Policy{}, fmt.Errorf("unknown retention option %q", key)
 	}
 	duration := cfg.Retention.MaxDuration
-	if duration == nil || strings.TrimSpace(*duration) == "" || *duration == "null" {
+	if duration == nil || *duration == "" || *duration == "null" {
 		value := dnshistory.DefaultMaxDuration.String()
 		duration = &value
 	}

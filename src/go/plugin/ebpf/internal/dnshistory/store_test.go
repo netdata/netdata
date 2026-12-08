@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -46,11 +47,16 @@ func startStore(t *testing.T, s *Store) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	started := make(chan struct{})
-	go func() {
-		close(started)
-		s.Run(ctx)
-	}()
-	<-started
+	var firstSample sync.Once
+	now := s.now
+	// Acknowledge Run's first clock sample before callers advance the
+	// fake clock. Writer setup can intentionally block in these tests.
+	s.now = func() time.Time {
+		at := now()
+		firstSample.Do(func() { close(started) })
+		return at
+	}
+	go s.Run(ctx)
 	stop := func() {
 		cancel()
 		deadline, done := context.WithTimeout(context.Background(), 3*time.Second)
@@ -58,6 +64,11 @@ func startStore(t *testing.T, s *Store) func() {
 		require.NoError(t, s.Finalize(deadline))
 	}
 	t.Cleanup(stop)
+	select {
+	case <-started:
+	case <-time.After(3 * time.Second):
+		t.Fatal("recorder did not sample its start time")
+	}
 	return stop
 }
 

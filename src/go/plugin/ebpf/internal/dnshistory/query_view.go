@@ -5,6 +5,7 @@ package dnshistory
 import (
 	"cmp"
 	"crypto/sha256"
+	"encoding/binary"
 	"slices"
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
@@ -19,6 +20,7 @@ type queryFile struct {
 type queryView struct {
 	files                  []queryFile
 	pathDigest             [sha256.Size]byte
+	identityDigest         [sha256.Size]byte
 	pagingAmbiguousThrough uint64
 }
 
@@ -36,10 +38,17 @@ func (s *Store) observeQueryFiles(files []sdkjournal.RootRetentionFile) {
 	ambiguousThrough := pagingAmbiguousThrough(files)
 	current := s.QueryView()
 	if len(files) > maxFileMarks {
-		digest := digestFilePaths(len(files), func(i int) string { return files[i].Path })
-		if current == nil || current.files != nil || current.pathDigest != digest || current.pagingAmbiguousThrough != ambiguousThrough {
-			s.queryFiles.Store(&queryView{pathDigest: digest, pagingAmbiguousThrough: ambiguousThrough})
+		paths := digestFilePaths(len(files), func(i int) string { return files[i].Path })
+		identities := digestFileIdentities(files)
+		if current != nil && current.files == nil && current.pathDigest == paths &&
+			current.identityDigest == identities && current.pagingAmbiguousThrough == ambiguousThrough {
+			return
 		}
+		s.queryFiles.Store(&queryView{
+			pathDigest:             paths,
+			identityDigest:         identities,
+			pagingAmbiguousThrough: ambiguousThrough,
+		})
 		return
 	}
 	// An append preserves the identity of a populated active file. Rotation
@@ -86,13 +95,28 @@ func (v *queryView) MatchesFiles(paths []string) bool {
 	return true
 }
 
-// Keep a bounded identity for large inventories without losing the full path
-// set. The zero byte separates names and cannot occur in a filesystem path.
+// The zero byte separates names and cannot occur in a filesystem path.
 func digestFilePaths(count int, path func(int) string) [sha256.Size]byte {
 	h := sha256.New()
 	for i := range count {
 		h.Write([]byte(path(i)))
 		h.Write([]byte{0})
+	}
+	var digest [sha256.Size]byte
+	h.Sum(digest[:0])
+	return digest
+}
+
+// Combine this digest with the ordered path digest to detect replacement at
+// an active pathname without retaining a file record for every archive.
+func digestFileIdentities(files []sdkjournal.RootRetentionFile) [sha256.Size]byte {
+	h := sha256.New()
+	var head [8]byte
+	for i := range files {
+		file := &files[i]
+		binary.LittleEndian.PutUint64(head[:], file.HeadSeqnum)
+		h.Write(file.SeqnumID[:])
+		h.Write(head[:])
 	}
 	var digest [sha256.Size]byte
 	h.Sum(digest[:0])

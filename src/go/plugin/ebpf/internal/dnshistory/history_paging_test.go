@@ -49,6 +49,8 @@ func TestQueryViewChecksPagingPastFileMarkLimit(t *testing.T) {
 	require.NotNil(t, store.QueryView())
 
 	last := &files[maxFileMarks]
+	paths[maxFileMarks] = "dns.journal"
+	last.Path, last.Active = paths[maxFileMarks], true
 	last.MachineID, last.SeqnumID = sdkjournal.UUID{3}, sdkjournal.UUID{4}
 	store.observeQueryFiles(files)
 	require.NotNil(t, store.QueryView(), "initial inventory remains available past the file mark limit")
@@ -58,6 +60,21 @@ func TestQueryViewChecksPagingPastFileMarkLimit(t *testing.T) {
 	unverified := append([]string(nil), paths...)
 	unverified[maxFileMarks] = "unknown.journal"
 	require.False(t, store.QueryView().MatchesFiles(unverified))
+
+	first := store.QueryView()
+	last.Entries++
+	last.TailRealtime++
+	store.observeQueryFiles(files)
+	require.Same(t, first, store.QueryView(), "append preserves the populated file's identity")
+	last.HeadSeqnum++
+	store.observeQueryFiles(files)
+	rotated := store.QueryView()
+	require.NotSame(t, first, rotated, "rotation replaces the identity at the active path")
+	require.True(t, rotated.MatchesFiles(paths))
+	last.SeqnumID = sdkjournal.UUID{5}
+	store.observeQueryFiles(files)
+	require.NotSame(t, rotated, store.QueryView(), "a new chain replaces the identity at the active path")
+	require.True(t, store.QueryView().MatchesFiles(paths))
 
 	boundary := files[maxFileMarks-1].TailRealtime
 	last.HeadRealtime = boundary

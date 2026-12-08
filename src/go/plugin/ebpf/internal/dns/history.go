@@ -105,6 +105,7 @@ func (h *historyCapture) timeout(key questionKey, deadline uint64) {
 }
 
 func (key questionKey) historyEvent(start, terminal int64, monotonic uint64) Event {
+	// The decoder's printable DNS escapes distinguish names that the live viewer renders alike.
 	domain := key.domain
 	if domain != "." {
 		domain = strings.TrimSuffix(domain, ".")
