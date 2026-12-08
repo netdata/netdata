@@ -194,7 +194,7 @@ func TestMalformedFramesDoNotCreateQueries(t *testing.T) {
 			var flows tracker
 			flows.observeFrame(frame, 100)
 			flows.observeFrame(response, 110)
-			require.Empty(t, flows.snapshot(queryTimeoutUsec+120))
+			require.Empty(t, flows.snapshot(QueryTimeoutUsec+120))
 		})
 	}
 }
@@ -243,10 +243,20 @@ func TestQuestionCorrelationPreservesLiteralLabelBytes(t *testing.T) {
 				return link.frame(wire, response)
 			}
 			var flows tracker
+			var names []string
+			flows.setHistorySink(recordEvents(func(e Event) { names = append(names, e.Domain) }), func() int64 { return 100 })
 			flows.observeFrame(frame(tc.query, false), 100)
 			flows.observeFrame(frame(tc.other, false), 120)
 			flows.observeFrame(frame(tc.other, true), 180)
 			flows.observeFrame(frame(tc.response, true), 200)
+			require.Len(t, names, 2)
+			require.Equal(t, tc.otherDisplay, names[0])
+			require.NotEqual(t, names[0], names[1])
+			require.Contains(t, names[1], `\`)
+			for _, b := range []byte(names[1]) {
+				require.GreaterOrEqual(t, b, byte(' '))
+				require.LessOrEqual(t, b, byte('~'))
+			}
 
 			rows := flows.snapshot(200)
 			require.Len(t, rows, 2)

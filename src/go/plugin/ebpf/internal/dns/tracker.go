@@ -8,11 +8,14 @@ import (
 	"strings"
 )
 
+// QueryTimeoutUsec is the maximum time between admitting a question and
+// producing its terminal timeout observation.
+const QueryTimeoutUsec = 5_000_000
+
 const (
-	pendingLimit     = 512
-	flowLimit        = 1000
-	queryTimeoutUsec = 5_000_000
-	flowTTLUsec      = 20_000_000
+	pendingLimit = 512
+	flowLimit    = 1000
+	flowTTLUsec  = 20_000_000
 )
 
 type questionKey struct {
@@ -30,6 +33,7 @@ type questionKey struct {
 type tracker struct {
 	tcp        tcpStreams
 	stats      Stats
+	history    *historyCapture
 	pending    map[questionKey]uint64
 	nextExpiry uint64
 	records    [flowLimit]Flow
@@ -49,11 +53,14 @@ func (t *tracker) query(key questionKey, now uint64) {
 		t.pending = make(map[questionKey]uint64, pendingLimit)
 	}
 	t.pending[key] = now
+	if t.history != nil {
+		t.history.starts[key] = t.history.wallUsec
+	}
 	if key.connection != nil {
 		key.connection.refs++
 	}
 	if t.nextExpiry == 0 {
-		t.nextExpiry = now + queryTimeoutUsec
+		t.nextExpiry = now + QueryTimeoutUsec
 	}
 }
 
@@ -67,9 +74,13 @@ func (t *tracker) respond(key questionKey, now uint64, headerCode uint16, messag
 	}
 	t.removeQuestion(key)
 	elapsed := now - start
-	t.stats.recordReply(responseCode(message, questionEnd, headerCode), elapsed)
+	code := responseCode(message, questionEnd, headerCode)
+	bucket := t.stats.recordReply(code, elapsed)
 	// The live table retains its header-code encoding.
 	t.record(key, now, elapsed, headerCode, false)
+	if t.history != nil {
+		t.history.reply(key, now, elapsed, bucket, code, message)
+	}
 }
 
 func (t *tracker) removeQuestion(key questionKey) {
@@ -92,24 +103,29 @@ func (t *tracker) expire(now uint64) {
 	expired := batch[:0]
 	t.nextExpiry = 0
 	for key, timestamp := range t.pending {
-		deadline := timestamp + queryTimeoutUsec
+		deadline := timestamp + QueryTimeoutUsec
 		if now >= deadline {
 			t.removeQuestion(key)
 			t.stats.Expirations++
-			if now-deadline <= flowTTLUsec {
+			if t.history != nil || now-deadline <= flowTTLUsec {
 				expired = append(expired, expiration{key: key, deadline: deadline})
 			}
 		} else if t.nextExpiry == 0 || deadline < t.nextExpiry {
 			t.nextExpiry = deadline
 		}
 	}
-	// The ring evicts in insertion order. A delayed scan can discover
-	// several deadlines at once, in arbitrary map iteration order.
+	// A delayed scan can discover several deadlines in arbitrary map order.
+	// Put both live and history expirations in acquisition-clock order.
 	slices.SortFunc(expired, func(a, b expiration) int {
 		return cmp.Compare(a.deadline, b.deadline)
 	})
 	for _, query := range expired {
-		t.record(query.key, query.deadline, 0, 0, true)
+		if now-query.deadline <= flowTTLUsec {
+			t.record(query.key, query.deadline, 0, 0, true)
+		}
+		if t.history != nil {
+			t.history.timeout(query.key, query.deadline)
+		}
 	}
 }
 

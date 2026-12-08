@@ -618,6 +618,69 @@ plus five seconds. A new native writer can reclaim a verified dead generation.
 If the shared memory is locked at startup, the job tries again automatically.
 The default `autodetection_retry` interval is five seconds for retryable startup failures.
 
+### DNS Query History
+
+To look up past DNS names and endpoints, enable recording in the development DNS job configuration:
+
+```yaml
+query_history:
+  enabled: true
+  retention:
+    max_size: 256MB
+    max_duration: 24h
+```
+
+Recording defaults off. The DNS job continues to produce its node charts and live table when recording is off.
+Enabling recording writes sensitive DNS names, client addresses and ports, and resolver addresses under
+`$NETDATA_LOG_DIR/ebpf-dns/node`. The time and size settings above are the defaults. The minimum size is 8 MiB
+for an active journal. Retention removes a whole file when its newest DNS observation reaches the
+configured age. A clock correction can advance page cursors without extending that age. Busy nodes
+can exhaust the size budget sooner. The process continues enforcing retention after the DNS job stops.
+
+In a Debian test, 40,800 UDP transactions occupied about 22 MiB of allocated journal blocks
+(567 bytes per transaction). At that density, 30 minutes at 100 transactions/s needs about
+97 MiB. At 1,600/s the same window needs about 1.5 GiB. Allow room for whole-file rotation
+and preallocation. Names, traffic mix and event rate affect how much history fits.
+[Debian DNS history measurements](validation-findings.md#opt-in-dns-query-history-on-debian-amd64)
+
+In **Logs → DNS Query History**, choose the node and the same absolute window as the DNS chart. Group by
+resolver and compare reply latency bands, then filter by query name or client. A client-first investigation
+can start with the client address and incident time alone. The default columns show reply latency and
+response code. Select **Answer records** and **Truncated** to see those fields for matched replies.
+An unanswered row records the five-second deadline and omits the reply fields. A truncated UDP reply
+and a TCP retry are separate observed transactions. A local forwarding resolver can appear as either
+endpoint on different legs. The Function requires a signed-in member of the node's Space with sensitive-data access.
+
+Results include recording coverage for the requested interval. A verified empty result means the recorder
+covered the interval and no retained rows matched. Other results identify disabled recording, expiration,
+known loss or a gap that the recorder cannot verify. Queries can still return retained rows from a partial
+interval. If capture fails to start, coverage stays unknown through the retry. Verification begins
+once the collector attaches the recorder to a working capture. If you disable or remove the job
+between failed startup attempts, the recorder cannot observe when the job was disabled. Coverage
+for that gap stays unknown. When older loss checkpoints exceed the recorder’s bounded history,
+`dns_coverage.older_loss_summaries` reports their totals and time ranges. A search that overlaps
+a summary returns the counts for its whole range. Recent checkpoints keep their exact intervals.
+When the size limit removes query rows, their known loss counts remain available until the age limit.
+
+New journal entries keep distinct page cursors when the node's machine ID changes. Older development
+builds could leave overlapping journal timestamps across machine IDs. If a search could include those
+timestamps, the Function reports that paging is unavailable. A window starting after the overlap can
+still be searched. If a query sees new rows while the recorder is too busy to confirm their paging
+cursors, the Function returns a retryable 503.
+
+The recording worker reports queue and storage losses separately from packet drops, pending
+limit skips and TCP reassembly discards. Linux reports a count of socket drops between reads. DNS
+history uses wall-clock samples, elapsed time and the five-second DNS timeout to estimate which
+queries could be affected. A scheduling delay can hide the time of an individual dropped reply.
+If the clock jumps forward and back between reads, either a lost reply or a missed query's timeout
+can fall outside the reported loss window.
+
+A full history queue or a failed journal open allows capture and node charts to continue. A hard
+filesystem stall, such as a guest filesystem freeze during a snapshot, can pause the entire
+development eBPF plugin while it accesses the journal. In the Debian test the same plugin resumed
+after thaw, reported the affected window as partial and counted fresh traffic normally.
+[Storage isolation follow-up](https://github.com/netdata/netdata/issues/25302)
+
 ## Arena drop charts
 
 The shipped `ebpf-go.plugin` defaults to `buffer` for cachestat, dcstat, fd and socket.

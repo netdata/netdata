@@ -25,7 +25,7 @@ import (
 
 func TestConfiguration(t *testing.T) {
 	reg := collectorapi.Registry{}
-	Register(reg)
+	Register(reg, nil)
 	creator, ok := reg.Lookup("dns")
 	require.True(t, ok)
 	require.True(t, creator.Disabled)
@@ -47,7 +47,7 @@ func TestConfiguration(t *testing.T) {
 
 func TestStockDNSWriterContentionIsRetryable(t *testing.T) {
 	reg := collectorapi.Registry{}
-	Register(reg)
+	Register(reg, nil)
 	creator, ok := reg.Lookup("dns")
 	require.True(t, ok)
 	c := creator.CreateV2().(*Collector)
@@ -77,7 +77,7 @@ func testManagedDNSPublication(t *testing.T) {
 	rows := []native.Flow{{Domain: "example.test", QueryType: 1, Protocol: 17, IPVersion: 4}}
 	reader := &testReader{ctx: run.Context(), failures: make(chan error, 1)}
 	writer := &testWriter{snapshots: make(chan []native.Flow, 2)}
-	c := New()
+	c := New(nil)
 	var out bytes.Buffer
 	var opens, interval int
 	c.openReader = func() (packetReader, error) { opens++; return reader, nil }
@@ -244,7 +244,7 @@ func assertDNSDeltas(t *testing.T, c *Collector, stats native.Stats) {
 }
 
 func TestInitialPublishFailure(t *testing.T) {
-	c := New()
+	c := New(nil)
 	reader := &testReader{}
 	writer := &testWriter{err: errors.New("semaphore unavailable")}
 	c.openReader = func() (packetReader, error) { return reader, nil }
@@ -264,6 +264,8 @@ type testReader struct {
 	failures    chan error
 	closes      int
 }
+
+func (r *testReader) SetHistorySink(native.HistorySink) {}
 
 func (r *testReader) Pump() error {
 	select {

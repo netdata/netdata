@@ -426,8 +426,8 @@ github.com/netdata/gosnmp v0.0.0-20261112121521-088919090b99 h1:dajjsOpslmuy3X4l
 github.com/netdata/gosnmp v0.0.0-20261112121521-088919090b99/go.mod h1:euKupAa7r6133FrZeTnSKWHM+vGyRgfBwnIiWqGvmo0=
 github.com/netdata/plugin-ipc/src/go v0.0.0-20261203213239-34791008fe72 h1:L7CRKceOJbRImOXZ2688lRpkQHfICqRlpdzirOS/lOg=
 github.com/netdata/plugin-ipc/src/go v0.0.0-20261203213239-34791008fe72/go.mod h1:W4Q93dcve0I7of+1EMlldx0Te4NfKw6LglrVia1RPOE=
-github.com/netdata/systemd-journal-sdk/go v0.10.1-0.20261202192255-5eea9cd06f33 h1:FP3q6id59DU+sbGuxOMJhjUoSIKIzc9cQQnLqVp3SbU=
-github.com/netdata/systemd-journal-sdk/go v0.10.1-0.20261202192255-5eea9cd06f33/go.mod h1:9Ja2zbfDOVEYzFSw060+KmHvfq7iHj7eOW3DgXIrMlE=
+github.com/netdata/systemd-journal-sdk/go v0.10.1-0.20261208131022-cc954211daf1 h1:UdB6TWYwyglYoNyM+cwKf4bVu82zkMw+iY+EqdMbJpg=
+github.com/netdata/systemd-journal-sdk/go v0.10.1-0.20261208131022-cc954211daf1/go.mod h1:9Ja2zbfDOVEYzFSw060+KmHvfq7iHj7eOW3DgXIrMlE=
 github.com/niemeyer/pretty v0.0.0-20200227124842-a10e7caefd8e/go.mod h1:zD1mROLANZcx1PVRCS0qkT7pwLkGfwJo4zjcN/Tysno=
 github.com/oiweiwei/go-math v1.0.0 h1:eBxtydohwi0RTfSX8EPQRO7Xt8j4Ck5v7PVv8Hvp7jg=
 github.com/oiweiwei/go-math v1.0.0/go.mod h1:rWG2PIZRYIjovChTlCcssArtO/s2pVj38c1h2QfH1UM=

@@ -19,6 +19,10 @@ import (
 
 // LogsConfig configures the logs Function of one namespace.
 type LogsConfig struct {
+	// ObservedTimePaging selects events by source time and pages by unique journal
+	// realtime. The caller must guarantee unique timestamps across the files
+	// selected by each query. A single SDK Log chain guarantees uniqueness.
+	ObservedTimePaging bool
 	// Dir is the namespace directory, normally NamespaceDir(namespace). Each subdirectory is one log source.
 	Dir string
 	// Method is the method ID the handler answers.
@@ -52,7 +56,7 @@ type LogsConfig struct {
 	Help string
 }
 
-// JournalFunction returns the journal SDK Function the handler runs.
+// JournalFunction builds the configured journal SDK Function with its default paging semantics.
 func (c LogsConfig) JournalFunction() sdkjournal.NetdataJournalFunction {
 	cfg := sdkjournal.SystemdJournalNetdataFunctionConfig()
 	cfg.FunctionName = c.FunctionName
@@ -66,17 +70,19 @@ func (c LogsConfig) JournalFunction() sdkjournal.NetdataJournalFunction {
 
 // LogsHandler answers raw logs Function requests over one namespace directory.
 type LogsHandler struct {
-	cfg  LogsConfig
-	logs sdkjournal.NetdataJournalFunction
+	cfg LogsConfig
+	run func(string, []byte, sdkjournal.NetdataFunctionRunOptions) (map[string]any, error)
 }
 
 var _ funcapi.RawMethodHandler = (*LogsHandler)(nil)
 
 func NewLogsHandler(cfg LogsConfig) *LogsHandler {
-	return &LogsHandler{
-		cfg:  cfg,
-		logs: cfg.JournalFunction(),
+	logs := cfg.JournalFunction()
+	run := logs.RunDirectoryRequestBytesWithOptions
+	if cfg.ObservedTimePaging {
+		run = logs.WithObservedTimePaging().RunDirectoryRequestBytesWithOptions
 	}
+	return &LogsHandler{cfg: cfg, run: run}
 }
 
 func (h *LogsHandler) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) {
@@ -88,6 +94,18 @@ func (h *LogsHandler) Handle(_ context.Context, method string, _ funcapi.Resolve
 }
 
 func (h *LogsHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
+	return h.handleRaw(ctx, req, nil)
+}
+
+// HandleRawWithFiles also returns the journal paths the SDK discovered for
+// the request, in discovery order and before source or time filters.
+func (h *LogsHandler) HandleRawWithFiles(ctx context.Context, req funcapi.RawMethodRequest) (*funcapi.FunctionResponse, []string) {
+	var paths []string
+	resp := h.handleRaw(ctx, req, &paths)
+	return resp, paths
+}
+
+func (h *LogsHandler) handleRaw(ctx context.Context, req funcapi.RawMethodRequest, paths *[]string) *funcapi.FunctionResponse {
 	if req.Method != h.cfg.Method {
 		return funcapi.NotFoundResponse(req.Method)
 	}
@@ -100,7 +118,8 @@ func (h *LogsHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReques
 		return funcapi.ErrorResponse(400, "%s logs query failed: %v", h.cfg.Subject, err)
 	}
 
-	resp, err := h.logs.RunDirectoryRequestBytesWithOptions(root, payload, runOptions(ctx, req.Timeout, root))
+	state := &sourceState{root: root, paths: paths}
+	resp, err := h.run(root, payload, runOptions(ctx, req.Timeout, state))
 	if err != nil {
 		return funcapi.ErrorResponse(400, "%s logs query failed: %v", h.cfg.Subject, err)
 	}
@@ -236,14 +255,12 @@ func responseColumn(resp map[string]any, key string) (map[string]any, bool) {
 	return column, ok
 }
 
-func runOptions(ctx context.Context, timeout time.Duration, root string) sdkjournal.NetdataFunctionRunOptions {
+func runOptions(ctx context.Context, timeout time.Duration, state *sourceState) sdkjournal.NetdataFunctionRunOptions {
 	opts := sdkjournal.DefaultNetdataFunctionRunOptions()
 	if timeout > 0 {
 		opts.Timeout = &timeout
 	}
-	opts.State = sourceState{
-		root: root,
-	}
+	opts.State = state
 	opts.CancellationCallback = func() bool {
 		return ctx.Err() != nil
 	}
@@ -277,10 +294,14 @@ func validateRequestPayload(payload []byte) error {
 
 // sourceState names each journal file's source after its owner directory: the first path segment under root.
 type sourceState struct {
-	root string
+	root  string
+	paths *[]string
 }
 
-func (s sourceState) FileMetadata(path string) *sdkjournal.NetdataJournalFileMetadata {
+func (s *sourceState) FileMetadata(path string) *sdkjournal.NetdataJournalFileMetadata {
+	if s.paths != nil {
+		*s.paths = append(*s.paths, path)
+	}
 	rel, err := filepath.Rel(s.root, path)
 	if err != nil {
 		return nil
@@ -302,6 +323,6 @@ func (s sourceState) FileMetadata(path string) *sdkjournal.NetdataJournalFileMet
 	}
 }
 
-func (s sourceState) UpdateFileJournalVsRealtimeDeltaUsec(string, uint64) {
+func (s *sourceState) UpdateFileJournalVsRealtimeDeltaUsec(string, uint64) {
 	// Per-file reader lag metrics are not published.
 }

@@ -26,9 +26,9 @@ func TestTCPResetAtOpeningAndHalfClose(t *testing.T) {
 		tr.observeFrame(link.frameWithTCPHeaderAndAck(q, false, seq, testTCPFIN|testTCPACK, 900), 1)
 		tr.observeFrame(link.frameWithTCPHeader(nil, false, 0, testTCPRST), 2)
 		tr.observeFrame(link.frameWithTCPHeaderAndAck(r, true, 900, testTCPACK, 0), 3)
-		timeout := link.tcpFlow("closing.example", dnsmessage.TypeA, 1+queryTimeoutUsec, 0)
+		timeout := link.tcpFlow("closing.example", dnsmessage.TypeA, 1+QueryTimeoutUsec, 0)
 		timeout.TimedOut = true
-		require.Equal(t, []Flow{timeout}, tr.snapshot(1+queryTimeoutUsec))
+		require.Equal(t, []Flow{timeout}, tr.snapshot(1+QueryTimeoutUsec))
 	})
 }
 
@@ -38,7 +38,7 @@ func TestTCPResetBelongsToCurrentDNSConnection(t *testing.T) {
 	q := tcpPayload(dnsMessage(t, 7, name+".", dnsmessage.TypeA, false, 0))
 	r := tcpPayload(dnsMessage(t, 7, name+".", dnsmessage.TypeA, true, 0))
 	const oldAt, retryAt, replyAt = 100_000, 1_100_000, 1_200_000
-	const oldDeadline, retryDeadline = oldAt + queryTimeoutUsec, retryAt + queryTimeoutUsec
+	const oldDeadline, retryDeadline = oldAt + QueryTimeoutUsec, retryAt + QueryTimeoutUsec
 	for _, admission := range []string{"tracked", "packet aligned"} {
 		t.Run(admission, func(t *testing.T) {
 			for _, tc := range []struct {
@@ -118,7 +118,7 @@ func TestTCPResetSurvivesStreamAdmissionOnRetransmission(t *testing.T) {
 	tr.observeFrame(link.frameWithTCPHeaderAndAck(nil, false, end, testTCPRST|testTCPACK, 900), 40)
 	tr.observeFrame(link.frameWithTCPHeaderAndAck(r, true, 900, testTCPACK, end), 50)
 	require.Empty(t, tr.snapshot(50))
-	expired := link.tcpFlow("admitted.example", dnsmessage.TypeA, 10+queryTimeoutUsec, 0)
+	expired := link.tcpFlow("admitted.example", dnsmessage.TypeA, 10+QueryTimeoutUsec, 0)
 	expired.TimedOut = true
-	require.Equal(t, []Flow{expired}, tr.snapshot(10+queryTimeoutUsec))
+	require.Equal(t, []Flow{expired}, tr.snapshot(10+QueryTimeoutUsec))
 }
