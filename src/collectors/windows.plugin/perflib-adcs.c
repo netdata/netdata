@@ -96,10 +96,11 @@ static void netdata_adcs_requests(
     struct adcs_certificate *ac,
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     int update_every)
 {
     char id[RRD_ID_LENGTH_MAX + 1];
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ac->ADCSRequestsTotal)) {
+    if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ac->ADCSRequestsTotal)) {
         return;
     }
 
@@ -134,10 +135,11 @@ static void netdata_adcs_requests_processing_time(
     struct adcs_certificate *ac,
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     int update_every)
 {
     char id[RRD_ID_LENGTH_MAX + 1];
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ac->ADCSRequestProcessingTime)) {
+    if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ac->ADCSRequestProcessingTime)) {
         return;
     }
 
@@ -174,10 +176,11 @@ static void netdata_adcs_retrievals(
     struct adcs_certificate *ac,
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     int update_every)
 {
     char id[RRD_ID_LENGTH_MAX + 1];
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ac->ADCSRetrievalsTotal)) {
+    if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ac->ADCSRetrievalsTotal)) {
         return;
     }
 
@@ -214,10 +217,11 @@ static void netdata_adcs_failed_requests(
     struct adcs_certificate *ac,
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     int update_every)
 {
     char id[RRD_ID_LENGTH_MAX + 1];
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ac->ADCSFailedRequestsTotal)) {
+    if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ac->ADCSFailedRequestsTotal)) {
         return;
     }
 
@@ -254,10 +258,11 @@ static void netdata_adcs_issued_requests(
     struct adcs_certificate *ac,
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     int update_every)
 {
     char id[RRD_ID_LENGTH_MAX + 1];
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ac->ADCSIssuedRequestsTotal)) {
+    if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ac->ADCSIssuedRequestsTotal)) {
         return;
     }
 
@@ -294,10 +299,11 @@ static void netdata_adcs_pending_requests(
     struct adcs_certificate *ac,
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     int update_every)
 {
     char id[RRD_ID_LENGTH_MAX + 1];
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ac->ADCSPendingRequestsTotal)) {
+    if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ac->ADCSPendingRequestsTotal)) {
         return;
     }
 
@@ -334,10 +340,11 @@ static void netdata_adcs_challenge_response(
     struct adcs_certificate *ac,
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     int update_every)
 {
     char id[RRD_ID_LENGTH_MAX + 1];
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ac->ADCSChallengeResponseResponsesTotal)) {
+    if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ac->ADCSChallengeResponseResponsesTotal)) {
         return;
     }
 
@@ -374,10 +381,11 @@ static void netdata_adcs_retrieval_processing(
     struct adcs_certificate *ac,
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     int update_every)
 {
     char id[RRD_ID_LENGTH_MAX + 1];
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ac->ADCSRetrievalsProcessingTime)) {
+    if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ac->ADCSRetrievalsProcessingTime)) {
         return;
     }
 
@@ -414,10 +422,11 @@ static void netdata_adcs_crypto_signing_time(
     struct adcs_certificate *ac,
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     int update_every)
 {
     char id[RRD_ID_LENGTH_MAX + 1];
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ac->ADCSRequestCryptoSigningTime)) {
+    if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ac->ADCSRequestCryptoSigningTime)) {
         return;
     }
 
@@ -460,10 +469,11 @@ static void netdata_adcs_policy_mod_processing_time(
     struct adcs_certificate *ac,
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     int update_every)
 {
     char id[RRD_ID_LENGTH_MAX + 1];
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ac->ADCSRequestPolicyModuleProcessingTime)) {
+    if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ac->ADCSRequestPolicyModuleProcessingTime)) {
         return;
     }
 
@@ -506,10 +516,11 @@ static void netdata_adcs_challenge_response_processing_time(
     struct adcs_certificate *ac,
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     int update_every)
 {
     char id[RRD_ID_LENGTH_MAX + 1];
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ac->ADCSChallengeResponseProcessingTime)) {
+    if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ac->ADCSChallengeResponseProcessingTime)) {
         return;
     }
 
@@ -552,10 +563,11 @@ static void netdata_adcs_signed_certificate_timestamp_list(
     struct adcs_certificate *ac,
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     int update_every)
 {
     char id[RRD_ID_LENGTH_MAX + 1];
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ac->ADCSSignedCertTimestampListsTotal)) {
+    if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ac->ADCSSignedCertTimestampListsTotal)) {
         return;
     }
 
@@ -598,10 +610,11 @@ static void netdata_adcs_signed_certificate_timestamp_list_processing(
     struct adcs_certificate *ac,
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
+    PERF_INSTANCE_DEFINITION *pi,
     int update_every)
 {
     char id[RRD_ID_LENGTH_MAX + 1];
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ac->ADCSSignedCertTimestampListProcessingTime)) {
+    if (!perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &ac->ADCSSignedCertTimestampListProcessingTime)) {
         return;
     }
 
@@ -650,7 +663,8 @@ static bool do_ADCS(PERF_DATA_BLOCK *pDataBlock, int update_every)
     if (!pObjectType)
         return false;
 
-    static void (*doADCS[])(struct adcs_certificate *, PERF_DATA_BLOCK *, PERF_OBJECT_TYPE *, int) = {
+    static void (*doADCS[])(
+        struct adcs_certificate *, PERF_DATA_BLOCK *, PERF_OBJECT_TYPE *, PERF_INSTANCE_DEFINITION *, int) = {
         netdata_adcs_requests,
         netdata_adcs_requests_processing_time,
         netdata_adcs_retrievals,
@@ -683,7 +697,7 @@ static bool do_ADCS(PERF_DATA_BLOCK *pDataBlock, int update_every)
         struct adcs_certificate *ptr = dictionary_set(adcs_certificates, windows_shared_buffer, NULL, sizeof(*ptr));
 
         for (int j = 0; doADCS[j]; j++)
-            doADCS[j](ptr, pDataBlock, pObjectType, update_every);
+            doADCS[j](ptr, pDataBlock, pObjectType, pi, update_every);
     }
 
     return true;

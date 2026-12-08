@@ -3,6 +3,33 @@
 #include "windows_plugin.h"
 #include "windows-internals.h"
 
+// DirectoryServices keeps its counters in one instance (NTDS), not at object scope. do_AD() selects it once per
+// collection; every chart function reads through ad_get_counter(). Only the windows.plugin thread that runs
+// do_PerflibAD() touches it.
+static PERF_INSTANCE_DEFINITION *ad_instance = NULL;
+
+static bool ad_get_counter(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, COUNTER_DATA *cd)
+{
+    return perflibGetInstanceCounter(pDataBlock, pObjectType, ad_instance, cd);
+}
+
+// The NTDS instance, or the sole instance if it has another name; NULL when neither exists.
+static PERF_INSTANCE_DEFINITION *ad_find_instance(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType)
+{
+    PERF_INSTANCE_DEFINITION *pi = NULL;
+    for (LONG i = 0; i < pObjectType->NumInstances; i++) {
+        pi = perflibForEachInstance(pDataBlock, pObjectType, pi);
+        if (!pi)
+            break;
+
+        char name[64];
+        if (getInstanceName(pDataBlock, pObjectType, pi, name, sizeof(name)) && strcasecmp(name, "NTDS") == 0)
+            return pi;
+    }
+
+    return pObjectType->NumInstances == 1 ? perflibForEachInstance(pDataBlock, pObjectType, NULL) : NULL;
+}
+
 static void netdata_ad_address_book_ambiguous_name_resolution(
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType,
@@ -12,7 +39,7 @@ static void netdata_ad_address_book_ambiguous_name_resolution(
     static RRDSET *st_address_book_ambiguous_name_resolution = NULL;
     static RRDDIM *rd_address_book_ambiguous_name_resolution = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &addressBookANRPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &addressBookANRPerSec))
         return;
 
     if (unlikely(!st_address_book_ambiguous_name_resolution)) {
@@ -52,7 +79,7 @@ static void netdata_ad_address_book_browse(PERF_DATA_BLOCK *pDataBlock, PERF_OBJ
     static RRDSET *st_address_book_browse = NULL;
     static RRDDIM *rd_address_book_browse = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &addressBookBrowsesPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &addressBookBrowsesPerSec))
         return;
 
     if (unlikely(!st_address_book_browse)) {
@@ -84,7 +111,7 @@ static void netdata_ad_address_book_find(PERF_DATA_BLOCK *pDataBlock, PERF_OBJEC
     static RRDSET *st_address_book_find = NULL;
     static RRDDIM *rd_address_book_find = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &addressBookMatchesPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &addressBookMatchesPerSec))
         return;
 
     if (unlikely(!st_address_book_find)) {
@@ -117,7 +144,7 @@ netdata_ad_address_book_property_read(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_T
     static RRDSET *st_address_book_property_read = NULL;
     static RRDDIM *rd_address_book_property_read = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &addressBookPropertyReadsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &addressBookPropertyReadsPerSec))
         return;
 
     if (unlikely(!st_address_book_property_read)) {
@@ -152,7 +179,7 @@ static void netdata_ad_address_book_search(PERF_DATA_BLOCK *pDataBlock, PERF_OBJ
     static RRDSET *st_address_book_search = NULL;
     static RRDDIM *rd_address_book_search = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &addressBookSearchesPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &addressBookSearchesPerSec))
         return;
 
     if (unlikely(!st_address_book_search)) {
@@ -185,7 +212,7 @@ netdata_ad_address_book_proxy_search(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TY
     static RRDSET *st_address_book_proxy_search = NULL;
     static RRDDIM *rd_address_book_proxy_search = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &addressBookProxyLookupsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &addressBookProxyLookupsPerSec))
         return;
 
     if (unlikely(!st_address_book_proxy_search)) {
@@ -221,7 +248,7 @@ netdata_ad_address_book_client_sessions(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT
     static RRDSET *st_address_book_client_sessions = NULL;
     static RRDDIM *rd_address_book_client_sessions = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &addressBookClientSessions))
+    if (!ad_get_counter(pDataBlock, pObjectType, &addressBookClientSessions))
         return;
 
     if (unlikely(!st_address_book_client_sessions)) {
@@ -269,7 +296,7 @@ netdata_ad_approximate_highest_dnt(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE
     static RRDSET *st_approximate_highest_dnt = NULL;
     static RRDDIM *rd_approximate_highest_dnt = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &approximateHighestDNT))
+    if (!ad_get_counter(pDataBlock, pObjectType, &approximateHighestDNT))
         return;
 
     if (unlikely(!st_approximate_highest_dnt)) {
@@ -323,31 +350,31 @@ static void netdata_ad_directory(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *
     static COUNTER_DATA directoryPercWritesFromLDAP = {.key = "DS % Writes from LDAP"};
     static COUNTER_DATA directoryPercWritesOther = {.key = "DS % Writes Other"};
 
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercReadsFromDCA);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercReadsFromKCC);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercReadsFromLSA);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercReadsFromNSPI);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercReadsFromNTDSAPI);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercReadsFromSAM);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercReadsOther);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercReadsFromDCA);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercReadsFromKCC);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercReadsFromLSA);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercReadsFromNSPI);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercReadsFromNTDSAPI);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercReadsFromSAM);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercReadsOther);
 
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercSearchesFromDCA);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercSearchesFromKCC);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercSearchesFromLSA);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercSearchesFromNSPI);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercSearchesFromNTDSAPI);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercSearchesFromSAM);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercSearchesFromLDAP);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercSearchesOther);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercSearchesFromDCA);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercSearchesFromKCC);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercSearchesFromLSA);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercSearchesFromNSPI);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercSearchesFromNTDSAPI);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercSearchesFromSAM);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercSearchesFromLDAP);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercSearchesOther);
 
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercWritesFromDCA);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercWritesFromKCC);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercWritesFromLSA);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercWritesFromNSPI);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercWritesFromNTDSAPI);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercWritesFromSAM);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercWritesFromLDAP);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &directoryPercWritesOther);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercWritesFromDCA);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercWritesFromKCC);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercWritesFromLSA);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercWritesFromNSPI);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercWritesFromNTDSAPI);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercWritesFromSAM);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercWritesFromLDAP);
+    ad_get_counter(pDataBlock, pObjectType, &directoryPercWritesOther);
 
     static RRDSET *st_directory_operation_total = NULL;
     static RRDDIM *rd_directory_operation_total_read = NULL;
@@ -410,7 +437,7 @@ static void netdata_ad_search_scope_base(PERF_DATA_BLOCK *pDataBlock, PERF_OBJEC
     static RRDSET *st_search_scope_base = NULL;
     static RRDDIM *rd_search_scope_base = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &baseSearchesPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &baseSearchesPerSec))
         return;
 
     if (unlikely(!st_search_scope_base)) {
@@ -443,7 +470,7 @@ netdata_ad_search_scope_subtree(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *p
     static RRDSET *st_search_scope_subtree = NULL;
     static RRDDIM *rd_search_scope_subtree = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &subtreeSearchesPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &subtreeSearchesPerSec))
         return;
 
     if (unlikely(!st_search_scope_subtree)) {
@@ -476,7 +503,7 @@ netdata_ad_search_scope_one_level(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE 
     static RRDSET *st_search_scope_one_level = NULL;
     static RRDDIM *rd_search_scope_one_level = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &oneLevelSearchesPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &oneLevelSearchesPerSec))
         return;
 
     if (unlikely(!st_search_scope_one_level)) {
@@ -521,7 +548,7 @@ static void netdata_ad_name_cache(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE 
     static RRDSET *st_name_cache_hits_total = NULL;
     static RRDDIM *rd_name_cache_hits_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &nameCacheHitRate))
+    if (!ad_get_counter(pDataBlock, pObjectType, &nameCacheHitRate))
         return;
 
     if (nameCacheHitRate.current.CounterType != PERF_RAW_FRACTION &&
@@ -582,7 +609,7 @@ static void netdata_ad_searches(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *p
     static RRDSET *st_ldap_searches_total = NULL;
     static RRDDIM *rd_ldap_searches_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ldapSearchesTotal)) {
+    if (!ad_get_counter(pDataBlock, pObjectType, &ldapSearchesTotal)) {
         return;
     }
 
@@ -619,7 +646,7 @@ static void netdata_ad_properties(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE 
     static RRDSET *st_dra_replication_properties_filtered = NULL;
     static RRDDIM *rd_dra_replication_properties_filtered = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationInboundPropertiesUpdatedTotal)) {
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationInboundPropertiesUpdatedTotal)) {
         goto totalPropertyChart;
     }
 
@@ -649,7 +676,7 @@ static void netdata_ad_properties(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE 
     rrdset_done(st_dra_replication_properties_updated);
 
 totalPropertyChart:
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationInboundPropertiesFilteredTotal)) {
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationInboundPropertiesFilteredTotal)) {
         return;
     }
 
@@ -699,8 +726,8 @@ static void netdata_ad_compressed_traffic(PERF_DATA_BLOCK *pDataBlock, PERF_OBJE
     static RRDDIM *rd_replication_data_intrasite_bytes_total_inbound = NULL;
     static RRDDIM *rd_replication_data_intrasite_bytes_total_outbound = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationInboundDataInterSiteBytesTotal) ||
-        !perflibGetObjectCounter(pDataBlock, pObjectType, &replicationOutboundDataInterSiteBytesTotal)) {
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationInboundDataInterSiteBytesTotal) ||
+        !ad_get_counter(pDataBlock, pObjectType, &replicationOutboundDataInterSiteBytesTotal)) {
         goto intraChart;
     }
 
@@ -737,8 +764,8 @@ static void netdata_ad_compressed_traffic(PERF_DATA_BLOCK *pDataBlock, PERF_OBJE
     rrdset_done(st_dra_replication_intersite_compressed_traffic);
 
 intraChart:
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationDataInboundIntraSiteBytesTotal) ||
-        !perflibGetObjectCounter(pDataBlock, pObjectType, &replicationDataOutboundIntraSiteBytesTotal)) {
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationDataInboundIntraSiteBytesTotal) ||
+        !ad_get_counter(pDataBlock, pObjectType, &replicationDataOutboundIntraSiteBytesTotal)) {
         return;
     }
 
@@ -785,8 +812,8 @@ static void netdata_ad_replication_highest_usn_committed(
     static RRDSET *st_replication_highest_usn_committed = NULL;
     static RRDDIM *rd_replication_highest_usn_committed = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationHighestUSNCommittedHighPart) ||
-        !perflibGetObjectCounter(pDataBlock, pObjectType, &replicationHighestUSNCommittedLowPart))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationHighestUSNCommittedHighPart) ||
+        !ad_get_counter(pDataBlock, pObjectType, &replicationHighestUSNCommittedLowPart))
         return;
 
     if (unlikely(!st_replication_highest_usn_committed)) {
@@ -825,8 +852,8 @@ netdata_ad_replication_highest_usn_issued(PERF_DATA_BLOCK *pDataBlock, PERF_OBJE
     static RRDSET *st_replication_highest_usn_issued = NULL;
     static RRDDIM *rd_replication_highest_usn_issued = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationHighestUSNIssuedHighPart) ||
-        !perflibGetObjectCounter(pDataBlock, pObjectType, &replicationHighestUSNIssuedLowPart))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationHighestUSNIssuedHighPart) ||
+        !ad_get_counter(pDataBlock, pObjectType, &replicationHighestUSNIssuedLowPart))
         return;
 
     if (unlikely(!st_replication_highest_usn_issued)) {
@@ -873,7 +900,7 @@ static void netdata_ad_replication_inbound_sync_objects_remaining(
     static RRDSET *st_replication_inbound_sync_objects_remaining = NULL;
     static RRDDIM *rd_replication_inbound_sync_objects_remaining = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationInboundSyncObjectsRemaining))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationInboundSyncObjectsRemaining))
         return;
 
     if (unlikely(!st_replication_inbound_sync_objects_remaining)) {
@@ -912,7 +939,7 @@ static void netdata_ad_replication_inbound_link_value_updates_remaining(
     static RRDSET *st_replication_inbound_link_value_updates_remaining = NULL;
     static RRDDIM *rd_replication_inbound_link_value_updates_remaining = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationInboundLinkValueUpdatesRemaining))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationInboundLinkValueUpdatesRemaining))
         return;
 
     if (unlikely(!st_replication_inbound_link_value_updates_remaining)) {
@@ -950,7 +977,7 @@ static void netdata_ad_replication_inbound_objects_updated(
     static RRDSET *st_replication_inbound_objects_updated = NULL;
     static RRDDIM *rd_replication_inbound_objects_updated = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationInboundObjectsUpdatedTotal))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationInboundObjectsUpdatedTotal))
         return;
 
     if (unlikely(!st_replication_inbound_objects_updated)) {
@@ -988,7 +1015,7 @@ static void netdata_ad_replication_inbound_objects_filtered(
     static RRDSET *st_replication_inbound_objects_filtered = NULL;
     static RRDDIM *rd_replication_inbound_objects_filtered = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationInboundObjectsFilteredTotal))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationInboundObjectsFilteredTotal))
         return;
 
     if (unlikely(!st_replication_inbound_objects_filtered)) {
@@ -1035,7 +1062,7 @@ static void netdata_ad_sync(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObje
     static RRDSET *st_dra_replication_sync_requests = NULL;
     static RRDDIM *rd_dra_replication_sync_requests = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationSyncPending)) {
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationSyncPending)) {
         goto totalSyncChart;
     }
 
@@ -1065,7 +1092,7 @@ static void netdata_ad_sync(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObje
     rrdset_done(st_dra_replication_pending_syncs);
 
 totalSyncChart:
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationSyncRequestsTotal)) {
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationSyncRequestsTotal)) {
         return;
     }
 
@@ -1103,7 +1130,7 @@ netdata_ad_replication_pending_operations(PERF_DATA_BLOCK *pDataBlock, PERF_OBJE
     static RRDSET *st_replication_pending_operations = NULL;
     static RRDDIM *rd_replication_pending_operations = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationPendingOperations))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationPendingOperations))
         return;
 
     if (unlikely(!st_replication_pending_operations)) {
@@ -1138,7 +1165,7 @@ static void netdata_ad_sync_result_success(PERF_DATA_BLOCK *pDataBlock, PERF_OBJ
     static RRDSET *st_replication_sync_requests_success = NULL;
     static RRDDIM *rd_replication_sync_requests_success = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationSyncRequestsSuccessTotal))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationSyncRequestsSuccessTotal))
         return;
 
     if (unlikely(!st_replication_sync_requests_success)) {
@@ -1177,7 +1204,7 @@ static void netdata_ad_sync_result_schema_mismatch_failure(
     static RRDSET *st_replication_sync_requests_schema_mismatch_failure = NULL;
     static RRDDIM *rd_replication_sync_requests_schema_mismatch_failure = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationSyncRequestsSchemaMismatchFailureTotal))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationSyncRequestsSchemaMismatchFailureTotal))
         return;
 
     if (unlikely(!st_replication_sync_requests_schema_mismatch_failure)) {
@@ -1219,7 +1246,7 @@ netdata_ad_name_translations_client(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYP
     static RRDSET *st_name_translations_client = NULL;
     static RRDDIM *rd_name_translations_client = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &clientNameTranslationsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &clientNameTranslationsPerSec))
         return;
 
     if (unlikely(!st_name_translations_client)) {
@@ -1255,7 +1282,7 @@ netdata_ad_name_translations_server(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYP
     static RRDSET *st_name_translations_server = NULL;
     static RRDDIM *rd_name_translations_server = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &serverNameTranslationsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &serverNameTranslationsPerSec))
         return;
 
     if (unlikely(!st_name_translations_server)) {
@@ -1297,7 +1324,7 @@ netdata_ad_change_monitors_registered(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_T
     static RRDSET *st_change_monitors_registered = NULL;
     static RRDDIM *rd_change_monitors_registered = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &changeMonitorsRegistered))
+    if (!ad_get_counter(pDataBlock, pObjectType, &changeMonitorsRegistered))
         return;
 
     if (unlikely(!st_change_monitors_registered)) {
@@ -1333,7 +1360,7 @@ netdata_ad_change_monitor_updates_pending(PERF_DATA_BLOCK *pDataBlock, PERF_OBJE
     static RRDSET *st_change_monitor_updates_pending = NULL;
     static RRDDIM *rd_change_monitor_updates_pending = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &changeMonitorUpdatesPending))
+    if (!ad_get_counter(pDataBlock, pObjectType, &changeMonitorUpdatesPending))
         return;
 
     if (unlikely(!st_change_monitor_updates_pending)) {
@@ -1376,7 +1403,7 @@ netdata_ad_directory_search_suboperations(PERF_DATA_BLOCK *pDataBlock, PERF_OBJE
     static RRDSET *st_directory_search_suboperations_total = NULL;
     static RRDDIM *rd_directory_search_suboperations_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &directorySearchSubOperationsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &directorySearchSubOperationsPerSec))
         return;
 
     if (unlikely(!st_directory_search_suboperations_total)) {
@@ -1414,7 +1441,7 @@ static void netdata_ad_security_descriptor_propagation_events(
     static RRDSET *st_security_descriptor_propagation_events = NULL;
     static RRDDIM *rd_security_descriptor_propagation_events = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &securityDescriptorSubOperationsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &securityDescriptorSubOperationsPerSec))
         return;
 
     if (unlikely(!st_security_descriptor_propagation_events)) {
@@ -1452,7 +1479,7 @@ static void netdata_ad_security_descriptor_propagation_events_queued(
     static RRDSET *st_security_descriptor_propagation_events_queued = NULL;
     static RRDDIM *rd_security_descriptor_propagation_events_queued = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &securityDescriptorPropagationsEvents))
+    if (!ad_get_counter(pDataBlock, pObjectType, &securityDescriptorPropagationsEvents))
         return;
 
     if (unlikely(!st_security_descriptor_propagation_events_queued)) {
@@ -1491,7 +1518,7 @@ static void netdata_ad_security_descriptor_propagation_access_wait(
     static RRDSET *st_security_descriptor_propagation_access_wait = NULL;
     static RRDDIM *rd_security_descriptor_propagation_access_wait = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &securityDescriptorPropagatorAverageExclusionTime))
+    if (!ad_get_counter(pDataBlock, pObjectType, &securityDescriptorPropagatorAverageExclusionTime))
         return;
 
     if (unlikely(!st_security_descriptor_propagation_access_wait)) {
@@ -1530,7 +1557,7 @@ static void netdata_ad_security_descriptor_propagation_items_queued(
     static RRDSET *st_security_descriptor_propagation_items_queued = NULL;
     static RRDDIM *rd_security_descriptor_propagation_items_queued = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &securityDescriptorPropagatorRuntimeQueue))
+    if (!ad_get_counter(pDataBlock, pObjectType, &securityDescriptorPropagatorRuntimeQueue))
         return;
 
     if (unlikely(!st_security_descriptor_propagation_items_queued)) {
@@ -1576,7 +1603,7 @@ netdata_ad_service_threads_in_use(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE 
     static RRDSET *st_directory_services_threads = NULL;
     static RRDDIM *rd_directory_services_threads = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &directoryServiceThreads)) {
+    if (!ad_get_counter(pDataBlock, pObjectType, &directoryServiceThreads)) {
         return;
     }
 
@@ -1612,7 +1639,7 @@ static void netdata_ad_bind_time(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *
     static RRDSET *st_ldap_last_bind_time_seconds_total = NULL;
     static RRDDIM *rd_ldap_last_bind_time_seconds_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ldapLastBindTimeSecondsTotal)) {
+    if (!ad_get_counter(pDataBlock, pObjectType, &ldapLastBindTimeSecondsTotal)) {
         return;
     }
 
@@ -1648,7 +1675,7 @@ static void netdata_ad_binds_digest(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYP
     static RRDSET *st_binds_digest = NULL;
     static RRDDIM *rd_binds_digest = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &digestBindsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &digestBindsPerSec))
         return;
 
     if (unlikely(!st_binds_digest)) {
@@ -1679,7 +1706,7 @@ static void netdata_ad_binds_ds_client(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_
     static RRDSET *st_binds_ds_client = NULL;
     static RRDDIM *rd_binds_ds_client = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &dsClientBindsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &dsClientBindsPerSec))
         return;
 
     if (unlikely(!st_binds_ds_client)) {
@@ -1710,7 +1737,7 @@ static void netdata_ad_binds_ds_server(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_
     static RRDSET *st_binds_ds_server = NULL;
     static RRDDIM *rd_binds_ds_server = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &dsServerBindsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &dsServerBindsPerSec))
         return;
 
     if (unlikely(!st_binds_ds_server)) {
@@ -1741,7 +1768,7 @@ static void netdata_ad_binds_external(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_T
     static RRDSET *st_binds_external = NULL;
     static RRDDIM *rd_binds_external = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &externalBindsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &externalBindsPerSec))
         return;
 
     if (unlikely(!st_binds_external)) {
@@ -1772,7 +1799,7 @@ static void netdata_ad_binds_fast(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE 
     static RRDSET *st_binds_fast = NULL;
     static RRDDIM *rd_binds_fast = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &fastBindsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &fastBindsPerSec))
         return;
 
     if (unlikely(!st_binds_fast)) {
@@ -1803,7 +1830,7 @@ static void netdata_ad_binds_negotiate(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_
     static RRDSET *st_binds_negotiate = NULL;
     static RRDDIM *rd_binds_negotiate = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &negotiatedBindsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &negotiatedBindsPerSec))
         return;
 
     if (unlikely(!st_binds_negotiate)) {
@@ -1834,7 +1861,7 @@ static void netdata_ad_binds_ntlm(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE 
     static RRDSET *st_binds_ntlm = NULL;
     static RRDDIM *rd_binds_ntlm = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ntlmBindsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &ntlmBindsPerSec))
         return;
 
     if (unlikely(!st_binds_ntlm)) {
@@ -1865,7 +1892,7 @@ static void netdata_ad_binds_simple(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYP
     static RRDSET *st_binds_simple = NULL;
     static RRDDIM *rd_binds_simple = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &simpleBindsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &simpleBindsPerSec))
         return;
 
     if (unlikely(!st_binds_simple)) {
@@ -1896,7 +1923,7 @@ static void netdata_ad_binds_ldap(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE 
     static RRDSET *st_binds_ldap = NULL;
     static RRDDIM *rd_binds_ldap = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ldapSuccessfulBindsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &ldapSuccessfulBindsPerSec))
         return;
 
     if (unlikely(!st_binds_ldap)) {
@@ -1946,7 +1973,7 @@ static void netdata_ad_atq_queue_requests(PERF_DATA_BLOCK *pDataBlock, PERF_OBJE
     static RRDSET *st_atq_outstanding_requests = NULL;
     static RRDDIM *rd_atq_outstanding_requests = NULL;
 
-    if (perflibGetObjectCounter(pDataBlock, pObjectType, &atqOutstandingRequests)) {
+    if (ad_get_counter(pDataBlock, pObjectType, &atqOutstandingRequests)) {
         if (unlikely(!st_atq_outstanding_requests)) {
             st_atq_outstanding_requests = rrdset_create_localhost(
                 "ad",
@@ -1981,7 +2008,7 @@ static void netdata_ad_atq_estimated_delay(PERF_DATA_BLOCK *pDataBlock, PERF_OBJ
     static RRDSET *st_atq_estimated_delay = NULL;
     static RRDDIM *rd_atq_estimated_delay = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &atqEstimatedDelay))
+    if (!ad_get_counter(pDataBlock, pObjectType, &atqEstimatedDelay))
         return;
 
     if (unlikely(!st_atq_estimated_delay)) {
@@ -2014,7 +2041,7 @@ netdata_ad_atq_current_threads_ldap(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYP
     static RRDSET *st_atq_current_threads_ldap = NULL;
     static RRDDIM *rd_atq_current_threads_ldap = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &atqThreadsLDAP))
+    if (!ad_get_counter(pDataBlock, pObjectType, &atqThreadsLDAP))
         return;
 
     if (unlikely(!st_atq_current_threads_ldap)) {
@@ -2048,7 +2075,7 @@ netdata_ad_atq_current_threads_other(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TY
     static RRDSET *st_atq_current_threads_other = NULL;
     static RRDDIM *rd_atq_current_threads_other = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &atqThreadsOther))
+    if (!ad_get_counter(pDataBlock, pObjectType, &atqThreadsOther))
         return;
 
     if (unlikely(!st_atq_current_threads_other)) {
@@ -2082,7 +2109,7 @@ netdata_ad_atq_current_threads_total(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TY
     static RRDSET *st_atq_current_threads_total = NULL;
     static RRDDIM *rd_atq_current_threads_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &atqThreadsTotal))
+    if (!ad_get_counter(pDataBlock, pObjectType, &atqThreadsTotal))
         return;
 
     if (unlikely(!st_atq_current_threads_total)) {
@@ -2123,7 +2150,7 @@ static void netdata_ad_atq_latency(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE
     static RRDSET *st_atq_average_request_latency = NULL;
     static RRDDIM *rd_atq_average_request_latency = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &atqAverageRequestLatency))
+    if (!ad_get_counter(pDataBlock, pObjectType, &atqAverageRequestLatency))
         return;
 
     if (unlikely(!st_atq_average_request_latency)) {
@@ -2165,10 +2192,10 @@ static void netdata_ad_op_total(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *p
     static RRDDIM *rd_database_operation_total_modify = NULL;
     static RRDDIM *rd_database_operation_total_recycle = NULL;
 
-    perflibGetObjectCounter(pDataBlock, pObjectType, &databaseAddsPerSec);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &databaseDeletesPerSec);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &databaseModifiesPerSec);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &databaseRecyclesPerSec);
+    ad_get_counter(pDataBlock, pObjectType, &databaseAddsPerSec);
+    ad_get_counter(pDataBlock, pObjectType, &databaseDeletesPerSec);
+    ad_get_counter(pDataBlock, pObjectType, &databaseModifiesPerSec);
+    ad_get_counter(pDataBlock, pObjectType, &databaseRecyclesPerSec);
 
     if (unlikely(!st_database_operation_total)) {
         st_database_operation_total = rrdset_create_localhost(
@@ -2227,7 +2254,7 @@ static void netdata_ad_directory_reads(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_
     static RRDSET *st_directory_reads = NULL;
     static RRDDIM *rd_directory_reads = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &directoryReadsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &directoryReadsPerSec))
         return;
 
     if (unlikely(!st_directory_reads)) {
@@ -2258,7 +2285,7 @@ static void netdata_ad_directory_searches(PERF_DATA_BLOCK *pDataBlock, PERF_OBJE
     static RRDSET *st_directory_searches = NULL;
     static RRDDIM *rd_directory_searches = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &directorySearchesPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &directorySearchesPerSec))
         return;
 
     if (unlikely(!st_directory_searches)) {
@@ -2290,7 +2317,7 @@ static void netdata_ad_directory_writes(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT
     static RRDSET *st_directory_writes = NULL;
     static RRDDIM *rd_directory_writes = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &directoryWritesPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &directoryWritesPerSec))
         return;
 
     if (unlikely(!st_directory_writes)) {
@@ -2326,7 +2353,7 @@ static void netdata_ad_replication_inbound_object_updates_remaining(
     static RRDSET *st_replication_inbound_object_updates_remaining = NULL;
     static RRDDIM *rd_replication_inbound_object_updates_remaining = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationInboundObjectUpdatesRemainingInPacket))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationInboundObjectUpdatesRemainingInPacket))
         return;
 
     if (unlikely(!st_replication_inbound_object_updates_remaining)) {
@@ -2364,7 +2391,7 @@ static void netdata_ad_replication_inbound_values_dns_only(
     static RRDSET *st_replication_inbound_values_dns_only = NULL;
     static RRDDIM *rd_replication_inbound_values_dns_only = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationInboundValuesDNsOnlyPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationInboundValuesDNsOnlyPerSec))
         return;
 
     if (unlikely(!st_replication_inbound_values_dns_only)) {
@@ -2400,7 +2427,7 @@ netdata_ad_replication_inbound_values_total(PERF_DATA_BLOCK *pDataBlock, PERF_OB
     static RRDSET *st_replication_inbound_values_total = NULL;
     static RRDDIM *rd_replication_inbound_values_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationInboundValuesTotalPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationInboundValuesTotalPerSec))
         return;
 
     if (unlikely(!st_replication_inbound_values_total)) {
@@ -2438,7 +2465,7 @@ static void netdata_ad_replication_outbound_objects_filtered(
     static RRDSET *st_replication_outbound_objects_filtered = NULL;
     static RRDDIM *rd_replication_outbound_objects_filtered = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationOutboundObjectsFilteredPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationOutboundObjectsFilteredPerSec))
         return;
 
     if (unlikely(!st_replication_outbound_objects_filtered)) {
@@ -2474,7 +2501,7 @@ netdata_ad_replication_outbound_objects(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT
     static RRDSET *st_replication_outbound_objects = NULL;
     static RRDDIM *rd_replication_outbound_objects = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationOutboundObjectsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationOutboundObjectsPerSec))
         return;
 
     if (unlikely(!st_replication_outbound_objects)) {
@@ -2510,7 +2537,7 @@ netdata_ad_replication_outbound_properties(PERF_DATA_BLOCK *pDataBlock, PERF_OBJ
     static RRDSET *st_replication_outbound_properties = NULL;
     static RRDDIM *rd_replication_outbound_properties = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationOutboundPropertiesPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationOutboundPropertiesPerSec))
         return;
 
     if (unlikely(!st_replication_outbound_properties)) {
@@ -2548,7 +2575,7 @@ static void netdata_ad_replication_outbound_values_dns_only(
     static RRDSET *st_replication_outbound_values_dns_only = NULL;
     static RRDDIM *rd_replication_outbound_values_dns_only = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationOutboundValuesDNsOnlyPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationOutboundValuesDNsOnlyPerSec))
         return;
 
     if (unlikely(!st_replication_outbound_values_dns_only)) {
@@ -2586,7 +2613,7 @@ static void netdata_ad_replication_outbound_values_total(
     static RRDSET *st_replication_outbound_values_total = NULL;
     static RRDDIM *rd_replication_outbound_values_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationOutboundValuesTotalPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationOutboundValuesTotalPerSec))
         return;
 
     if (unlikely(!st_replication_outbound_values_total)) {
@@ -2624,7 +2651,7 @@ static void netdata_ad_replication_threads_getting_nc_changes(
     static RRDSET *st_replication_threads_getting_nc_changes = NULL;
     static RRDDIM *rd_replication_threads_getting_nc_changes = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &draThreadsGettingNCChanges))
+    if (!ad_get_counter(pDataBlock, pObjectType, &draThreadsGettingNCChanges))
         return;
 
     if (unlikely(!st_replication_threads_getting_nc_changes)) {
@@ -2663,7 +2690,7 @@ static void netdata_ad_replication_threads_getting_nc_changes_holding_semaphore(
     static RRDSET *st_replication_threads_getting_nc_changes_holding_semaphore = NULL;
     static RRDDIM *rd_replication_threads_getting_nc_changes_holding_semaphore = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &draThreadsGettingNCChangesHoldingSemaphore))
+    if (!ad_get_counter(pDataBlock, pObjectType, &draThreadsGettingNCChangesHoldingSemaphore))
         return;
 
     if (unlikely(!st_replication_threads_getting_nc_changes_holding_semaphore)) {
@@ -2699,7 +2726,7 @@ netdata_ad_transitive_operations(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *
     static RRDSET *st_transitive_operations = NULL;
     static RRDDIM *rd_transitive_operations = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &transitiveOperationsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &transitiveOperationsPerSec))
         return;
 
     if (unlikely(!st_transitive_operations)) {
@@ -2733,7 +2760,7 @@ netdata_ad_transitive_suboperations(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYP
     static RRDSET *st_transitive_suboperations = NULL;
     static RRDDIM *rd_transitive_suboperations = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &transitiveSubOperationsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &transitiveSubOperationsPerSec))
         return;
 
     if (unlikely(!st_transitive_suboperations)) {
@@ -2769,7 +2796,7 @@ netdata_ad_replication_inbound_bytes_total(PERF_DATA_BLOCK *pDataBlock, PERF_OBJ
     static RRDSET *st_replication_inbound_bytes_total = NULL;
     static RRDDIM *rd_replication_inbound_bytes_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationInboundBytesTotalPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationInboundBytesTotalPerSec))
         return;
 
     if (unlikely(!st_replication_inbound_bytes_total)) {
@@ -2805,7 +2832,7 @@ netdata_ad_replication_outbound_bytes_total(PERF_DATA_BLOCK *pDataBlock, PERF_OB
     static RRDSET *st_replication_outbound_bytes_total = NULL;
     static RRDDIM *rd_replication_outbound_bytes_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &replicationOutboundBytesTotalPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &replicationOutboundBytesTotalPerSec))
         return;
 
     if (unlikely(!st_replication_outbound_bytes_total)) {
@@ -2841,7 +2868,7 @@ netdata_ad_ldap_closed_connections(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE
     static RRDSET *st_ldap_closed_connections_total = NULL;
     static RRDDIM *rd_ldap_closed_connections_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ldapClosedConnectionsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &ldapClosedConnectionsPerSec))
         return;
 
     if (unlikely(!st_ldap_closed_connections_total)) {
@@ -2877,7 +2904,7 @@ netdata_ad_ldap_opened_connections_ldap(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT
     static RRDSET *st_ldap_opened_connections_ldap = NULL;
     static RRDDIM *rd_ldap_opened_connections_ldap = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ldapNewConnectionsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &ldapNewConnectionsPerSec))
         return;
 
     if (unlikely(!st_ldap_opened_connections_ldap)) {
@@ -2913,7 +2940,7 @@ netdata_ad_ldap_opened_connections_ldaps(PERF_DATA_BLOCK *pDataBlock, PERF_OBJEC
     static RRDSET *st_ldap_opened_connections_ldaps = NULL;
     static RRDDIM *rd_ldap_opened_connections_ldaps = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ldapNewSSLConnectionsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &ldapNewSSLConnectionsPerSec))
         return;
 
     if (unlikely(!st_ldap_opened_connections_ldaps)) {
@@ -2948,7 +2975,7 @@ static void netdata_ad_ldap_active_threads(PERF_DATA_BLOCK *pDataBlock, PERF_OBJ
     static RRDSET *st_ldap_active_threads = NULL;
     static RRDDIM *rd_ldap_active_threads = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ldapActiveThreads))
+    if (!ad_get_counter(pDataBlock, pObjectType, &ldapActiveThreads))
         return;
 
     if (unlikely(!st_ldap_active_threads)) {
@@ -2980,7 +3007,7 @@ static void netdata_ad_ldap_udp_operations(PERF_DATA_BLOCK *pDataBlock, PERF_OBJ
     static RRDSET *st_ldap_udp_operations_total = NULL;
     static RRDDIM *rd_ldap_udp_operations_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ldapUDPOperationsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &ldapUDPOperationsPerSec))
         return;
 
     if (unlikely(!st_ldap_udp_operations_total)) {
@@ -3015,7 +3042,7 @@ static void netdata_ad_ldap_writes(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE
     static RRDSET *st_ldap_writes_total = NULL;
     static RRDDIM *rd_ldap_writes_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ldapWritesPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &ldapWritesPerSec))
         return;
 
     if (unlikely(!st_ldap_writes_total)) {
@@ -3047,7 +3074,7 @@ netdata_ad_ldap_client_sessions(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *p
     static RRDSET *st_ldap_client_sessions = NULL;
     static RRDDIM *rd_ldap_client_sessions = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &ldapClientSessions))
+    if (!ad_get_counter(pDataBlock, pObjectType, &ldapClientSessions))
         return;
 
     if (unlikely(!st_ldap_client_sessions)) {
@@ -3091,7 +3118,7 @@ netdata_ad_cleanup_link_values_cleaned(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_
     static RRDSET *st_link_values_cleaned_total = NULL;
     static RRDDIM *rd_link_values_cleaned_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &linkValuesCleanedPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &linkValuesCleanedPerSec))
         return;
 
     if (unlikely(!st_link_values_cleaned_total)) {
@@ -3127,7 +3154,7 @@ netdata_ad_cleanup_phantom_objects_cleaned(PERF_DATA_BLOCK *pDataBlock, PERF_OBJ
     static RRDSET *st_phantom_objects_cleaned_total = NULL;
     static RRDDIM *rd_phantom_objects_cleaned_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &phantomsCleanedPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &phantomsCleanedPerSec))
         return;
 
     if (unlikely(!st_phantom_objects_cleaned_total)) {
@@ -3163,7 +3190,7 @@ netdata_ad_cleanup_phantom_objects_visited(PERF_DATA_BLOCK *pDataBlock, PERF_OBJ
     static RRDSET *st_phantom_objects_visited_total = NULL;
     static RRDDIM *rd_phantom_objects_visited_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &phantomsVisitedPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &phantomsVisitedPerSec))
         return;
 
     if (unlikely(!st_phantom_objects_visited_total)) {
@@ -3201,7 +3228,7 @@ static void netdata_ad_cleanup_tombstoned_objects_collected(
     static RRDSET *st_tombstoned_objects_collected_total = NULL;
     static RRDDIM *rd_tombstoned_objects_collected_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &tombstonesGarbageCollectedPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &tombstonesGarbageCollectedPerSec))
         return;
 
     if (unlikely(!st_tombstoned_objects_collected_total)) {
@@ -3239,7 +3266,7 @@ static void netdata_ad_cleanup_tombstoned_objects_visited(
     static RRDSET *st_tombstoned_objects_visited_total = NULL;
     static RRDDIM *rd_tombstoned_objects_visited_total = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &tombstonesVisitedPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &tombstonesVisitedPerSec))
         return;
 
     if (unlikely(!st_tombstoned_objects_visited_total)) {
@@ -3292,9 +3319,9 @@ netdata_ad_sam_group_membership_evaluations(PERF_DATA_BLOCK *pDataBlock, PERF_OB
     static RRDDIM *rd_sam_group_membership_evaluations_domain_local = NULL;
     static RRDDIM *rd_sam_group_membership_evaluations_universal = NULL;
 
-    perflibGetObjectCounter(pDataBlock, pObjectType, &samGlobalGroupMembershipEvaluationsPerSec);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &samDomainLocalGroupMembershipEvaluationsPerSec);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &samUniversalGroupMembershipEvaluationsPerSec);
+    ad_get_counter(pDataBlock, pObjectType, &samGlobalGroupMembershipEvaluationsPerSec);
+    ad_get_counter(pDataBlock, pObjectType, &samDomainLocalGroupMembershipEvaluationsPerSec);
+    ad_get_counter(pDataBlock, pObjectType, &samUniversalGroupMembershipEvaluationsPerSec);
 
     if (unlikely(!st_sam_group_membership_evaluations)) {
         st_sam_group_membership_evaluations = rrdset_create_localhost(
@@ -3343,7 +3370,7 @@ static void netdata_ad_sam_group_membership_global_catalog_evaluations(
     static RRDSET *st_sam_group_membership_global_catalog_evaluations = NULL;
     static RRDDIM *rd_sam_group_membership_global_catalog_evaluations = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &samGCEvaluationsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &samGCEvaluationsPerSec))
         return;
 
     if (unlikely(!st_sam_group_membership_global_catalog_evaluations)) {
@@ -3382,7 +3409,7 @@ static void netdata_ad_sam_group_membership_evaluations_nontransitive(
     static RRDSET *st_sam_group_membership_evaluations_nontransitive = NULL;
     static RRDDIM *rd_sam_group_membership_evaluations_nontransitive = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &samNonTransitiveMembershipEvaluationsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &samNonTransitiveMembershipEvaluationsPerSec))
         return;
 
     if (unlikely(!st_sam_group_membership_evaluations_nontransitive)) {
@@ -3420,7 +3447,7 @@ static void netdata_ad_sam_group_membership_evaluations_transitive(
     static RRDSET *st_sam_group_membership_evaluations_transitive = NULL;
     static RRDDIM *rd_sam_group_membership_evaluations_transitive = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &samTransitiveMembershipEvaluationsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &samTransitiveMembershipEvaluationsPerSec))
         return;
 
     if (unlikely(!st_sam_group_membership_evaluations_transitive)) {
@@ -3459,8 +3486,8 @@ netdata_ad_sam_group_evaluation_latency(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT
     static RRDDIM *rd_sam_group_evaluation_latency_account_group = NULL;
     static RRDDIM *rd_sam_group_evaluation_latency_resource_group = NULL;
 
-    perflibGetObjectCounter(pDataBlock, pObjectType, &samAccountGroupEvaluationLatency);
-    perflibGetObjectCounter(pDataBlock, pObjectType, &samResourceGroupEvaluationLatency);
+    ad_get_counter(pDataBlock, pObjectType, &samAccountGroupEvaluationLatency);
+    ad_get_counter(pDataBlock, pObjectType, &samResourceGroupEvaluationLatency);
 
     if (unlikely(!st_sam_group_evaluation_latency)) {
         st_sam_group_evaluation_latency = rrdset_create_localhost(
@@ -3501,7 +3528,7 @@ netdata_ad_sam_computer_creation_requests(PERF_DATA_BLOCK *pDataBlock, PERF_OBJE
     static RRDSET *st_sam_computer_creation_requests = NULL;
     static RRDDIM *rd_sam_computer_creation_requests = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &samMachineCreationAttemptsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &samMachineCreationAttemptsPerSec))
         return;
 
     if (unlikely(!st_sam_computer_creation_requests)) {
@@ -3540,7 +3567,7 @@ static void netdata_ad_sam_computer_creation_successful_requests(
     static RRDSET *st_sam_computer_creation_successful_requests = NULL;
     static RRDDIM *rd_sam_computer_creation_successful_requests = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &samSuccessfulComputerCreationsPerSecIncludesAllRequests))
+    if (!ad_get_counter(pDataBlock, pObjectType, &samSuccessfulComputerCreationsPerSecIncludesAllRequests))
         return;
 
     if (unlikely(!st_sam_computer_creation_successful_requests)) {
@@ -3576,7 +3603,7 @@ netdata_ad_sam_user_creation_requests(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_T
     static RRDSET *st_sam_user_creation_requests = NULL;
     static RRDDIM *rd_sam_user_creation_requests = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &samUserCreationAttemptsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &samUserCreationAttemptsPerSec))
         return;
 
     if (unlikely(!st_sam_user_creation_requests)) {
@@ -3614,7 +3641,7 @@ static void netdata_ad_sam_user_creation_successful_requests(
     static RRDSET *st_sam_user_creation_successful_requests = NULL;
     static RRDDIM *rd_sam_user_creation_successful_requests = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &samSuccessfulUserCreationsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &samSuccessfulUserCreationsPerSec))
         return;
 
     if (unlikely(!st_sam_user_creation_successful_requests)) {
@@ -3650,7 +3677,7 @@ netdata_ad_sam_query_display_requests(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_T
     static RRDSET *st_sam_query_display_requests = NULL;
     static RRDDIM *rd_sam_query_display_requests = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &samDisplayInformationQueriesPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &samDisplayInformationQueriesPerSec))
         return;
 
     if (unlikely(!st_sam_query_display_requests)) {
@@ -3685,7 +3712,7 @@ static void netdata_ad_sam_enumerations(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT
     static RRDSET *st_sam_enumerations = NULL;
     static RRDDIM *rd_sam_enumerations = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &samEnumerationsPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &samEnumerationsPerSec))
         return;
 
     if (unlikely(!st_sam_enumerations)) {
@@ -3718,7 +3745,7 @@ netdata_ad_sam_membership_changes(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE 
     static RRDSET *st_sam_membership_changes = NULL;
     static RRDDIM *rd_sam_membership_changes = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &samMembershipChangesPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &samMembershipChangesPerSec))
         return;
 
     if (unlikely(!st_sam_membership_changes)) {
@@ -3754,7 +3781,7 @@ netdata_ad_sam_password_changes(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *p
     static RRDSET *st_sam_password_changes = NULL;
     static RRDDIM *rd_sam_password_changes = NULL;
 
-    if (!perflibGetObjectCounter(pDataBlock, pObjectType, &samPasswordChangesPerSec))
+    if (!ad_get_counter(pDataBlock, pObjectType, &samPasswordChangesPerSec))
         return;
 
     if (unlikely(!st_sam_password_changes)) {
@@ -3801,6 +3828,10 @@ static bool do_AD(PERF_DATA_BLOCK *pDataBlock, int update_every)
 {
     PERF_OBJECT_TYPE *pObjectType = perflibFindObjectTypeByName(pDataBlock, "DirectoryServices");
     if (!pObjectType)
+        return false;
+
+    ad_instance = ad_find_instance(pDataBlock, pObjectType);
+    if (!ad_instance)
         return false;
 
     static void (*doAD[])(PERF_DATA_BLOCK *, PERF_OBJECT_TYPE *, int) = {
