@@ -275,12 +275,31 @@ func TestJobCollectionOffset(t *testing.T) {
 				const offset = 150 * time.Millisecond
 				start := time.Now()
 				calls := make(chan time.Duration, 4)
-				first := true
+				durations := []time.Duration{900 * time.Millisecond, 1200 * time.Millisecond, 1900 * time.Millisecond, 0}
 				collect := func() {
 					calls <- time.Since(start)
-					if first {
-						first = false
-						time.Sleep(1200 * time.Millisecond)
+					if len(durations) > 0 {
+						time.Sleep(durations[0])
+						durations = durations[1:]
+					}
+				}
+				output := make(chan map[string]string, 4)
+				out := writeFunc(func(frame []byte) (int, error) {
+					if samples := collectorSampleTimes(string(frame), "test_job"); len(samples) > 0 {
+						output <- samples
+					}
+					return len(frame), nil
+				})
+				checkStart := func(elapsed time.Duration) {
+					t.Helper()
+					require.Len(t, calls, 1)
+					require.Equal(t, elapsed, <-calls)
+				}
+				checkSample := func(elapsed time.Duration) {
+					t.Helper()
+					require.Len(t, output, 1)
+					for _, end := range <-output {
+						assert.Equal(t, endAt(start.Add(elapsed)), end)
 					}
 				}
 
@@ -289,7 +308,6 @@ func TestJobCollectionOffset(t *testing.T) {
 					StartManaged(*ManagedRun)
 					TickAt(int, time.Time)
 				}
-				var out bytes.Buffer
 				if version == "v1" {
 					charts := v1SampleTimeCharts()
 					job = NewJob(JobConfig{
@@ -299,7 +317,7 @@ func TestJobCollectionOffset(t *testing.T) {
 						FullName:         "test_job",
 						UpdateEvery:      1,
 						CollectionOffset: offset,
-						Out:              &out,
+						Out:              out,
 						Module: &collectorapi.MockCollectorV1{
 							ChartsFunc: func() *collectorapi.Charts { return &charts },
 							CollectFunc: func(context.Context) map[string]int64 {
@@ -317,7 +335,7 @@ func TestJobCollectionOffset(t *testing.T) {
 						FullName:         "test_job",
 						UpdateEvery:      1,
 						CollectionOffset: offset,
-						Out:              &out,
+						Out:              out,
 						Module: &mockModuleV2{
 							store:    store,
 							template: chartTemplateV2BusyIdle(),
@@ -347,35 +365,49 @@ func TestJobCollectionOffset(t *testing.T) {
 				require.Empty(t, calls)
 				time.Sleep(100 * time.Millisecond)
 				synctest.Wait()
-				require.Len(t, calls, 1)
-				require.Equal(t, offset, <-calls)
+				checkStart(offset)
 
 				time.Sleep(time.Second - offset)
-				job.TickAt(1, time.Now()) // the previous collection is still running
+				job.TickAt(1, time.Now()) // busy at the tick, free before the scheduled start
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+				require.Empty(t, calls)
+				checkSample(offset)
+				time.Sleep(offset - 100*time.Millisecond)
+				synctest.Wait()
+				checkStart(time.Second + offset)
+
+				time.Sleep(time.Second - offset)
+				job.TickAt(2, time.Now()) // the previous collection spans this scheduled start
 				time.Sleep(time.Second)
 				synctest.Wait()
 				require.Empty(t, calls)
-				for _, end := range collectorSampleTimes(out.String(), "test_job") {
-					assert.Equal(t, endAt(start.Add(offset)), end)
-				}
-				require.NotEmpty(t, collectorSampleTimes(out.String(), "test_job"))
-				out.Reset()
+				checkSample(time.Second + offset)
 
-				job.TickAt(2, time.Now())
+				job.TickAt(3, time.Now())
 				synctest.Wait()
 				require.Empty(t, calls)
 				time.Sleep(offset)
 				synctest.Wait()
-				require.Len(t, calls, 1)
-				require.Equal(t, 2*time.Second+offset, <-calls)
-				samples := collectorSampleTimes(out.String(), "test_job")
-				require.NotEmpty(t, samples)
-				for _, end := range samples {
-					assert.Equal(t, endAt(start.Add(2*time.Second+offset)), end)
-				}
+				checkStart(3*time.Second + offset)
+
+				// Replace the missed tick with the newest due tick while the third run
+				// is still busy. The next collection starts at that tick's deadline.
+				time.Sleep(time.Second - offset)
+				job.TickAt(4, time.Now())
+				time.Sleep(time.Second)
+				job.TickAt(5, time.Now())
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+				require.Empty(t, calls)
+				checkSample(3*time.Second + offset)
+				time.Sleep(offset - 100*time.Millisecond)
+				synctest.Wait()
+				checkStart(5*time.Second + offset)
+				checkSample(5*time.Second + offset)
 
 				time.Sleep(time.Second - offset)
-				job.TickAt(3, time.Now())
+				job.TickAt(6, time.Now())
 				synctest.Wait()
 				run.Stop(nil)
 				<-done

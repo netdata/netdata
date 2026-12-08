@@ -89,7 +89,7 @@ func NewJob(cfg JobConfig) *Job {
 			cfg.Labels,
 		),
 		stopCtrl:                newStopController(),
-		tick:                    make(chan collectionTick),
+		tick:                    newCollectionTicks(cfg.CollectionOffset),
 		buf:                     &buf,
 		api:                     netdataapi.New(&buf),
 		vnode:                   cfg.Vnode,
@@ -362,6 +362,7 @@ func (j *Job) TickAt(clock int, at time.Time) {
 		j.functionOnly,
 		j.updateEvery,
 		int(j.retries.Load()),
+		j.collectionOffset,
 		&j.skipTracker,
 		j.Logger,
 	)
@@ -397,6 +398,7 @@ func (j *Job) StartManaged(run *ManagedRun) {
 		j.Info("stopped")
 	}()
 	var delay collectionDelay
+	var lastRunStopped time.Time
 	defer delay.stop()
 
 LOOP:
@@ -408,14 +410,21 @@ LOOP:
 			break LOOP
 		case t := <-j.tick:
 			if !j.functionOnly && j.shouldCollect(t.clock) {
-				if j.collectionOffset > 0 && !delay.wait(run.Context(), j.stopCtrl.stopCh, t.at.Add(j.collectionOffset)) {
-					return
+				if j.collectionOffset > 0 {
+					if lastRunStopped.After(t.at) {
+						logSkippedCollection(&j.skipTracker, j.Logger, j.updateEvery, t.at)
+						continue
+					}
+					if !delay.wait(run.Context(), j.stopCtrl.stopCh, t.at) {
+						return
+					}
 				}
 				markRunStartWithResumeLog(&j.skipTracker, j.Logger)
 
 				j.runOnce()
 
-				j.skipTracker.MarkRunStop(time.Now())
+				lastRunStopped = time.Now()
+				j.skipTracker.MarkRunStop(lastRunStopped)
 			}
 		}
 	}

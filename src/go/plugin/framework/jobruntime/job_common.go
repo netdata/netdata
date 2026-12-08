@@ -194,38 +194,68 @@ func (d *collectionDelay) stop() {
 	}
 }
 
+func newCollectionTicks(offset time.Duration) chan collectionTick {
+	if offset > 0 {
+		return make(chan collectionTick, 1)
+	}
+	return make(chan collectionTick)
+}
+
 func enqueueTickWithSkipLog(
 	tick chan collectionTick,
 	next collectionTick,
 	functionOnly bool,
 	updateEvery int,
 	retries int,
+	offset time.Duration,
 	skipTracker *tickstate.SkipTracker,
 	log *logger.Logger,
 ) {
-	select {
-	case tick <- next:
-	default:
+	if offset > 0 {
 		if functionOnly || !shouldCollectWithPenalty(next.clock, updateEvery, retries) {
 			return
 		}
+		next.at = next.at.Add(offset)
 
-		skip := skipTracker.MarkSkipped()
-		if skip.RunStarted.IsZero() {
-			log.Infof("skipping data collection: waiting for first collection to start (interval %ds)", updateEvery)
+		// Keep the newest due tick while the loop is busy. It may become free
+		// after the base tick and still make the offset deadline.
+		select {
+		case tick <- next:
 			return
+		default:
 		}
-		if skip.Count >= 2 {
-			log.Warningf(
-				"skipping data collection: previous run is still in progress for %s (skipped %d times in a row, interval %ds)",
-				time.Since(skip.RunStarted),
-				skip.Count,
-				updateEvery,
-			)
-			return
+		select {
+		case previous := <-tick:
+			logSkippedCollection(skipTracker, log, updateEvery, previous.at)
+		default:
 		}
-		log.Infof("skipping data collection: previous run is still in progress for %s (interval %ds)", time.Since(skip.RunStarted), updateEvery)
 	}
+	select {
+	case tick <- next:
+	default:
+		if !functionOnly && shouldCollectWithPenalty(next.clock, updateEvery, retries) {
+			logSkippedCollection(skipTracker, log, updateEvery, next.at)
+		}
+	}
+}
+
+func logSkippedCollection(skipTracker *tickstate.SkipTracker, log *logger.Logger, updateEvery int, at time.Time) {
+	skip := skipTracker.MarkSkipped()
+	if skip.RunStarted.IsZero() {
+		log.Infof("skipping data collection: waiting for first collection to start (interval %ds)", updateEvery)
+		return
+	}
+	elapsed := max(0, at.Sub(skip.RunStarted))
+	if skip.Count >= 2 {
+		log.Warningf(
+			"skipping data collection: previous run is still in progress for %s (skipped %d times in a row, interval %ds)",
+			elapsed,
+			skip.Count,
+			updateEvery,
+		)
+		return
+	}
+	log.Infof("skipping data collection: previous run is still in progress for %s (interval %ds)", elapsed, updateEvery)
 }
 
 func markRunStartWithResumeLog(skipTracker *tickstate.SkipTracker, log *logger.Logger) {
