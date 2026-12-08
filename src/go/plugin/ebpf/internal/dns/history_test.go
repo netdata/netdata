@@ -5,6 +5,7 @@ package dns
 import (
 	"encoding/binary"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/net/dns/dnsmessage"
@@ -246,4 +247,65 @@ func TestHistoryCheckpointExcludesPendingWallDeadlines(t *testing.T) {
 	require.Equal(t, HistoryCheckpoint{
 		AtUsec: wall, VerifiedThroughUsec: wall, SocketStatsThroughUsec: wall, Stats: flows.stats,
 	}, flows.historyCheckpoint(wall, wall))
+}
+
+func TestSocketStatsWallBounds(t *testing.T) {
+	origin := time.Unix(1_730_000_000, 0)
+	sample := func(wall, begin, end time.Duration) socketStatsClockSample {
+		return socketStatsClockSample{
+			wall:  origin.Add(wall),
+			begin: origin.Add(begin),
+			end:   origin.Add(end),
+		}
+	}
+	const sec = time.Second
+	const us = time.Microsecond
+	for _, test := range []struct {
+		name                  string
+		before, after         socketStatsClockSample
+		wantFrom, wantThrough time.Duration
+	}{
+		{
+			name:     "steady wall clock",
+			before:   sample(10*sec, 10*sec, 10*sec),
+			after:    sample(13*sec, 13*sec, 13*sec),
+			wantFrom: 10 * sec, wantThrough: 13 * sec,
+		},
+		{
+			name:     "rollback during getsockopt",
+			before:   sample(10*sec, 10*sec, 10*sec),
+			after:    sample(2*sec, 13*sec, 13*sec),
+			wantFrom: -sec, wantThrough: 13 * sec,
+		},
+		{
+			name:     "rollback with net wall progress",
+			before:   sample(10*sec, 10*sec, 10*sec),
+			after:    sample(11*sec, 13*sec, 13*sec),
+			wantFrom: 8 * sec, wantThrough: 13 * sec,
+		},
+		{
+			name:     "rollback since previous reset",
+			before:   sample(8*sec, 10*sec, 10*sec),
+			after:    sample(9*sec, 11*sec, 11*sec),
+			wantFrom: -2 * sec, wantThrough: 10 * sec,
+		},
+		{
+			name:     "forward clock step",
+			before:   sample(10*sec, 10*sec, 10*sec),
+			after:    sample(20*sec, 13*sec, 13*sec),
+			wantFrom: 10 * sec, wantThrough: 20 * sec,
+		},
+		{
+			name:     "wall sample skew",
+			before:   sample(10*sec, 10*sec-us, 10*sec+us),
+			after:    sample(13*sec-us, 13*sec-2*us, 13*sec),
+			wantFrom: 10 * sec, wantThrough: 13*sec + us,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			from, through := socketStatsWallBounds(sample(0, 0, 0), test.before, test.after)
+			require.Equal(t, origin.Add(test.wantFrom).UnixMicro(), from)
+			require.Equal(t, origin.Add(test.wantThrough).UnixMicro(), through)
+		})
+	}
 }

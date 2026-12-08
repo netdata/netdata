@@ -30,8 +30,9 @@ type Reader struct {
 	fd    int
 	frame []byte
 
-	mu    sync.Mutex
-	flows tracker
+	mu               sync.Mutex
+	flows            tracker
+	lastSocketSample socketStatsClockSample
 }
 
 // Open creates one capture socket. The socket receives no traffic until the
@@ -50,14 +51,16 @@ func Open() (*Reader, error) {
 		unix.Close(fd)
 		return nil, fmt.Errorf("dns: %s: %w", C.GoString(operation), syscall.Errno(-status))
 	}
+	socketStart := sampleSocketStatsClock()
 	// The protocol is a network-order value on the supported little-endian architectures.
 	if err := unix.Bind(fd, &unix.SockaddrLinklayer{Protocol: bits.ReverseBytes16(unix.ETH_P_ALL)}); err != nil {
 		unix.Close(fd)
 		return nil, fmt.Errorf("bind DNS packet socket: %w", err)
 	}
 	return &Reader{
-		fd:    fd,
-		frame: make([]byte, maxFrameSize+1),
+		fd:               fd,
+		frame:            make([]byte, maxFrameSize+1),
+		lastSocketSample: socketStart,
 	}, nil
 }
 
@@ -131,11 +134,11 @@ func (r *Reader) Snapshot() (Snapshot, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	var timestamp int64
+	var before socketStatsClockSample
 	history := r.flows.history
 	if history != nil {
 		// The expiry cutoff must be sampled after the wall checkpoint.
-		timestamp = history.clock()
+		before = sampleSocketStatsClock()
 	}
 	now, err := monotonicUsec()
 	if err != nil {
@@ -146,15 +149,20 @@ func (r *Reader) Snapshot() (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("read DNS packet socket statistics: %w", err)
 	}
-	socketStatsThrough := timestamp
-	if history != nil && packetStats.Drops != 0 {
-		// The kernel can report drops that occurred after the expiry sample.
-		socketStatsThrough = max(socketStatsThrough, history.clock())
+	wall := before.wall.UnixMicro()
+	proofCut, statsThrough := wall, wall
+	if history != nil {
+		if packetStats.Drops != 0 {
+			proofCut, statsThrough = socketStatsWallBounds(r.lastSocketSample, before, sampleSocketStatsClock())
+		}
+		r.lastSocketSample = before
 	}
 	r.flows.stats.SocketDrops += uint64(packetStats.Drops)
 	rows := r.flows.snapshot(now)
 	if history != nil {
-		history.sink.Checkpoint(r.flows.historyCheckpoint(timestamp, socketStatsThrough))
+		checkpoint := r.flows.historyCheckpoint(wall, statsThrough)
+		checkpoint.VerifiedThroughUsec = min(checkpoint.VerifiedThroughUsec, proofCut)
+		history.sink.Checkpoint(checkpoint)
 	}
 	return Snapshot{Flows: rows, Stats: r.flows.stats}, nil
 }
@@ -173,6 +181,14 @@ func monotonicUsec() (uint64, error) {
 		return 0, fmt.Errorf("read DNS monotonic clock: %w", err)
 	}
 	return uint64(ts.Sec)*1_000_000 + uint64(ts.Nsec)/1_000, nil
+}
+
+func sampleSocketStatsClock() socketStatsClockSample {
+	// Bracket the realtime reading so scheduling between clock reads
+	// does not look like a backwards offset.
+	begin := time.Now()
+	wall := time.Now()
+	return socketStatsClockSample{wall: wall, begin: begin, end: time.Now()}
 }
 
 func wallUsec() int64 {

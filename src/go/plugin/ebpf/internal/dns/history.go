@@ -5,6 +5,7 @@ package dns
 import (
 	"encoding/binary"
 	"strings"
+	"time"
 )
 
 // Event is one tracked terminal transaction. Addresses have the same encoding
@@ -41,13 +42,40 @@ type HistorySink interface {
 	Checkpoint(HistoryCheckpoint)
 }
 
-// HistoryCheckpoint separates the wall sample and exclusive expiry proof
-// from the upper wall bound of the socket drop counters.
+// HistoryCheckpoint separates the wall sample and exclusive proof boundary
+// from the upper wall bound of the socket drop counters. Pending expiries and
+// evidence of repeated wall time can move the proof boundary earlier.
 type HistoryCheckpoint struct {
 	AtUsec                 int64
 	VerifiedThroughUsec    int64
 	SocketStatsThroughUsec int64
 	Stats                  Stats
+}
+
+type socketStatsClockSample struct {
+	wall       time.Time
+	begin, end time.Time
+}
+
+// The previous sample precedes the last counter reset (or the initial bind).
+// The two elapsed intervals bound a single wall step in either interval.
+func socketStatsWallBounds(previous, before, after socketStatsClockSample) (int64, int64) {
+	previousFloor, previousCeiling := previous.wallBoundsTo(before)
+	readFloor, readCeiling := before.wallBoundsTo(after)
+	return min(previousFloor, readFloor), max(previousCeiling, readCeiling)
+}
+
+func (start socketStatsClockSample) wallBoundsTo(finish socketStatsClockSample) (int64, int64) {
+	maxElapsed := finish.end.Sub(start.begin)
+	minElapsed := finish.begin.Sub(start.end)
+	floor := finish.wall.UnixMicro()
+	ceiling := max(floor, start.wall.Add(maxElapsed).UnixMicro())
+	// A backwards correction can occur even when the sampled wall time
+	// advances. Use the minimum elapsed time to rule out sampling skew.
+	if start.wall.Add(minElapsed).UnixMicro() > floor {
+		floor = finish.wall.Add(-maxElapsed).UnixMicro()
+	}
+	return floor, ceiling
 }
 
 func (t *tracker) historyCheckpoint(wall, socketStatsThrough int64) HistoryCheckpoint {

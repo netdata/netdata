@@ -101,6 +101,30 @@ func TestStoreDelayedSocketStatsExtendTerminalHorizon(t *testing.T) {
 	require.Equal(t, StateVerified, store.Coverage(t.Context(), deadline+1, end).State)
 }
 
+func TestStoreSocketStatsRollbackRevokesEarlierProof(t *testing.T) {
+	c := newClock()
+	store := storeWithJournal(testDir(t), c, 4)
+	startStore(t, store)
+	run := store.Begin(defaultPolicy())
+	previous := c.step(20 * time.Second)
+	run.checkpointAt(previous, dns.Stats{})
+	require.Equal(t, StateVerified, store.Coverage(t.Context(), run.start, previous).State)
+
+	wall := c.step(time.Second)
+	// The clock rolls back during the statistics read. The capture side
+	// supplies an earlier proof cutoff while keeping the checkpoint wall.
+	floor := c.step(-11 * time.Second)
+	run.Checkpoint(dns.HistoryCheckpoint{
+		AtUsec: wall, VerifiedThroughUsec: floor, SocketStatsThroughUsec: wall,
+		Stats: dns.Stats{SocketDrops: 1},
+	})
+	require.Equal(t, StateVerified, store.Coverage(t.Context(), floor-1, floor).State)
+	deadline := floor + dns.QueryTimeoutUsec
+	affected := store.Coverage(t.Context(), deadline, deadline+1)
+	require.Equal(t, StateUnknown, affected.State)
+	require.Equal(t, ReasonClockOverlap, affected.Reason)
+}
+
 type pausingCaptureWriter struct {
 	streamWriter
 	beforeFirstWrite func()
