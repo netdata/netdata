@@ -846,6 +846,10 @@ int netdata_main(int argc, char **argv) {
                             unittest_running = true;
                             return query_plan_unittest();
                         }
+                        else if(strcmp(optarg, "streamsendercommittest") == 0) {
+                            unittest_running = true;
+                            return stream_sender_commit_unittest();
+                        }
 #ifdef ENABLE_DBENGINE
                         else if(strcmp(optarg, "mctest") == 0) {
                             unittest_running = true;
@@ -882,10 +886,6 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "websockettest") == 0) {
                             unittest_running = true;
                             return websocket_compression_unittest();
-                        }
-                        else if(strcmp(optarg, "streamsendercommittest") == 0) {
-                            unittest_running = true;
-                            return stream_sender_commit_unittest();
                         }
                         else if(strcmp(optarg, "stream_compressions_test") == 0) {
                             unittest_running = true;

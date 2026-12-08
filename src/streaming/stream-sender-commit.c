@@ -371,7 +371,8 @@ int stream_sender_commit_unittest(void) {
     SENDER_COMMIT_UNITTEST_CHECK(sender_commit_unittest_queued(s, "CHART b\nBEGIN2 b\nEND2\nBEGIN2 c\nEND2\nCHART c\n"),
                                  "the staged DATA was lost or reordered after the host buffer was released");
 
-    // 3. when the staged DATA does not fit, the clean payload is not queued either
+    // 3. when the staged DATA does not fit, the clean payload is not queued either:
+    //    1000 of 1024 bytes used leaves room for less than 24 more, enough for the clean payload but not the DATA
     sender_commit_unittest_reset(s);
     sender_commit_unittest_stage(host, "BEGIN2 d\nSET2 dimension_with_a_long_name = 1234567890\nEND2\n");
     char filler[1000];
@@ -385,9 +386,8 @@ int stream_sender_commit_unittest(void) {
     stream_sender_unlock(s);
     SENDER_COMMIT_UNITTEST_CHECK(filled, "cannot fill the sender buffer");
     sender_commit_unittest_clean(s, "C\n");
-    char *chunk = NULL;
     stream_sender_lock(s);
-    size_t queued = stream_circular_buffer_get_unsafe(s->scb, &chunk);
+    size_t queued = stream_circular_buffer_get_unsafe(s->scb, NULL);
     stream_sender_unlock(s);
     SENDER_COMMIT_UNITTEST_CHECK(queued == sizeof(filler),
                                  "the clean payload was queued although the staged DATA before it was not");
