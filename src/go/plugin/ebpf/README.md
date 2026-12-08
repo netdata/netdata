@@ -671,10 +671,10 @@ cursors, the Function returns a retryable 503.
 
 The recording worker reports queue and storage losses separately from packet drops, pending
 limit skips and TCP reassembly discards. Linux reports a count of socket drops between reads. DNS
-history estimates the range of possible timeout times from those counts and the five-second DNS
-timeout. The kernel supplies no timestamp for an individual dropped reply. If scheduling delays
-hide a clock correction, or the clock jumps forward and back between reads, a lost reply can fall
-outside the reported loss window.
+history uses wall-clock samples, elapsed time and the five-second DNS timeout to estimate which
+queries could be affected. A scheduling delay can hide the time of an individual dropped reply.
+If the clock jumps forward and back between reads, either a lost reply or a missed query's timeout
+can fall outside the reported loss window.
 
 A full history queue or a failed journal open allows capture and node charts to continue. A hard
 filesystem stall, such as a guest filesystem freeze during a snapshot, can pause the entire
