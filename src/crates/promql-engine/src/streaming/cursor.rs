@@ -89,7 +89,10 @@ fn next_raw<'a, C: VectorCursor>(
     row: &mut Row<'_>,
 ) -> Result<CursorNext<'a>, StorageError> {
     row.account.provider_call();
-    cursor.value.next_with(until_ms, row)
+    cursor
+        .value
+        .next_with(until_ms, row)
+        .map_err(|error| error.accounted(row.account))
 }
 
 fn release_raw<C: VectorCursor>(
@@ -98,7 +101,10 @@ fn release_raw<C: VectorCursor>(
     row: &mut Row,
 ) -> Result<(), StorageError> {
     row.account.provider_call();
-    cursor.value.release_with(from_ms, row)
+    cursor
+        .value
+        .release_with(from_ms, row)
+        .map_err(|error| error.accounted(row.account))
 }
 
 fn window_raw<C: VectorCursor>(
@@ -107,7 +113,10 @@ fn window_raw<C: VectorCursor>(
     row: &mut Row,
 ) -> Result<(), StorageError> {
     row.account.provider_call();
-    cursor.value.window_with(first_ms, row)
+    cursor
+        .value
+        .window_with(first_ms, row)
+        .map_err(|error| error.accounted(row.account))
 }
 
 /// Source membership is left-open. Sub-millisecond smoothing can place the initial
@@ -476,7 +485,11 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
         if self.exhausted {
             return Ok(CursorNext::End);
         }
-        let result = self.cursor.value.next_with(bounds.end_ms, row)?;
+        let result = self
+            .cursor
+            .value
+            .next_with(bounds.end_ms, row)
+            .map_err(|error| error.accounted(row.account))?;
         if matches!(result, CursorNext::End) {
             self.exhausted = true;
         }
@@ -485,13 +498,19 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
 
     fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
         row.account.provider_call();
-        self.cursor.value.release_with(from_ms, row)?;
+        self.cursor
+            .value
+            .release_with(from_ms, row)
+            .map_err(|error| error.accounted(row.account))?;
         Ok(())
     }
 
     fn window(&mut self, first_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
         row.account.provider_call();
-        self.cursor.value.window_with(first_ms, row)?;
+        self.cursor
+            .value
+            .window_with(first_ms, row)
+            .map_err(|error| error.accounted(row.account))?;
         Ok(())
     }
 
@@ -501,7 +520,12 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
         row: &mut Row,
     ) -> Result<CursorNext<'_>, ExecutionError> {
         row.account.provider_call();
-        Ok(self.cursor.value.window_next_with(until_ms, row)?)
+        let next = self
+            .cursor
+            .value
+            .window_next_with(until_ms, row)
+            .map_err(|error| error.accounted(row.account))?;
+        Ok(next)
     }
 }
 
