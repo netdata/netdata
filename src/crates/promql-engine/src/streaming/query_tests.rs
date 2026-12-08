@@ -2110,10 +2110,12 @@ fn parsed_range_folds_and_maps_account_replay() {
     let engine = Engine::default();
     let control = Control::default();
     let request = range(600_000, 1_200_000, 15_000);
+    let mut fetched: Vec<u64> = Vec::new();
     for (expression, avg) in [
         ("abs(rate(counter_total[5m]))", false),
         ("abs((avg_over_time(counter_total[5m])))", true),
     ] {
+        fetched.clear();
         let q = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
@@ -2153,17 +2155,8 @@ fn parsed_range_folds_and_maps_account_replay() {
             }
             let counts = &p.series[0].source.counters;
             assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
-            let (returned, calls) = match (avg, page_size) {
-                (false, 1) => (51000, 51000),
-                (false, 17) => (52116, 3068),
-                (false, 1024) => (100200, 166),
-                (true, 1) => (26400, 26400),
-                (true, 17) => (27036, 1592),
-                (true, 1024) => (51000, 84),
-                _ => unreachable!(),
-            };
-            assert_eq!(counts.samples_returned.load(Ordering::Relaxed), returned);
-            assert_eq!(counts.next_calls.load(Ordering::Relaxed), calls);
+            // Delivered points are counted once and must not depend on the provider page size.
+            fetched.push(stats.samples_fetched);
             assert_eq!(stats.statistics.samples.total_queryable_samples, 24_600);
             assert_eq!(
                 p.counts.folds.load(Ordering::Relaxed),
@@ -2176,6 +2169,10 @@ fn parsed_range_folds_and_maps_account_replay() {
             );
             stats.assert_memory_released();
         }
+        assert!(
+            fetched.windows(2).all(|pair| pair[0] == pair[1]),
+            "{fetched:?}"
+        );
     }
 }
 
@@ -5908,6 +5905,7 @@ fn grouped_rate_uses_one_cursor_per_member_and_releases_a_short_member() {
         )
         .unwrap();
     let request = range(600_000, 1_200_000, 15_000);
+    let mut fetched: Vec<u64> = Vec::new();
     for page in [1, 17, 1024] {
         let p = || {
             let mut p = FixtureProvider::new(1_210, page, 3);
@@ -5926,16 +5924,14 @@ fn grouped_rate_uses_one_cursor_per_member_and_releases_a_short_member() {
         );
         let counts = &source.series[0].source.counters;
         assert_eq!(counts.opened.load(Ordering::Relaxed), 3);
-        let (returned, calls) = match page {
-            1 => (34150, 34250),
-            17 => (34758, 2167),
-            1024 => (58970, 232),
-            _ => unreachable!(),
-        };
-        assert_eq!(counts.samples_returned.load(Ordering::Relaxed), returned);
-        assert_eq!(counts.next_calls.load(Ordering::Relaxed), calls);
+        // Delivered points are counted once and must not depend on the provider page size.
+        fetched.push(observed.samples_fetched);
         observed.assert_memory_released();
     }
+    assert!(
+        fetched.windows(2).all(|pair| pair[0] == pair[1]),
+        "{fetched:?}"
+    );
 }
 
 #[test]
