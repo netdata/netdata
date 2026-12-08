@@ -1,0 +1,11 @@
+#!/bin/sh
+
+set -e
+
+case "$1" in
+  configure|reconfigure)
+    cd /usr/libexec/netdata/plugins.d
+    chown root:netdata otelcol.plugin netdata-otelcol
+    chmod 0750 otelcol.plugin netdata-otelcol
+    ;;
+esac

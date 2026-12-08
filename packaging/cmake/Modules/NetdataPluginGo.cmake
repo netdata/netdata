@@ -41,12 +41,13 @@ if(ENABLE_PLUGIN_GO)
         install(PROGRAMS
                 ${CMAKE_BINARY_DIR}/otelcol.plugin
                 ${CMAKE_BINARY_DIR}/netdata-otelcol
-                COMPONENT plugin-go
+                COMPONENT plugin-otelcol
                 DESTINATION ${PLUGINS_DEST})
-        install(DIRECTORY COMPONENT plugin-go DESTINATION ${CONFIG_DEST}/otelcol/pipelines)
+        install(DIRECTORY COMPONENT plugin-otelcol DESTINATION ${CONFIG_DEST}/otelcol/pipelines)
         install(FILES src/go/plugin/otelcol/config/pipeline.conf
-                COMPONENT plugin-go
+                COMPONENT plugin-otelcol
                 DESTINATION ${LIBCONFIG_DEST}/otelcol)
+        netdata_add_deb_copyright(plugin-otelcol netdata-plugin-otelcol)
     endif()
 
     # Build and install nd-mcp (stdio-golang bridge) exactly like go.d.plugin

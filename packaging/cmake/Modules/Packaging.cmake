@@ -266,6 +266,10 @@ if(ENABLE_PLUGIN_GO)
         list(APPEND _main_deps "netdata-plugin-go")
 endif()
 
+if(OS_LINUX AND ENABLE_PLUGIN_GO)
+  string(APPEND CPACK_DEBIAN_NETDATA_PACKAGE_RECOMMENDS ", netdata-plugin-otelcol")
+endif()
+
 if(ENABLE_PLUGIN_DEM)
   string(APPEND CPACK_DEBIAN_NETDATA_PACKAGE_RECOMMENDS ", netdata-plugin-dem")
 endif()
@@ -352,6 +356,9 @@ if(ENABLE_PLUGIN_NFACCT)
 endif()
 
 if(NETDATA_RPM_HAVE_WEAK_DEPS)
+  if(OS_LINUX AND ENABLE_PLUGIN_GO)
+    list(APPEND _rpm_main_recommends "netdata-plugin-otelcol = ${CPACK_PACKAGE_VERSION}")
+  endif()
   if(ENABLE_PLUGIN_DEM)
     list(APPEND _rpm_main_recommends "netdata-plugin-dem = ${CPACK_PACKAGE_VERSION}")
   endif()
@@ -829,11 +836,34 @@ set(CPACK_RPM_PLUGIN-GO_DEFAULT_GROUP "netdata")
 set(CPACK_RPM_PLUGIN-GO_USER_FILELIST
     "%attr(0750,root,netdata) %caps(cap_dac_read_search,cap_net_admin,cap_net_raw,cap_net_bind_service=eip) /usr/libexec/netdata/plugins.d/go.d.plugin"
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/snmp-trap-profile-gen")
-if(OS_LINUX)
-  list(APPEND CPACK_RPM_PLUGIN-GO_USER_FILELIST
-      "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/otelcol.plugin"
-      "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/netdata-otelcol")
+
+#
+# otelcol.plugin and its OpenTelemetry Collector worker
+#
+
+set(CPACK_COMPONENT_PLUGIN-OTELCOL_DEPENDS "netdata")
+set(CPACK_COMPONENT_PLUGIN-OTELCOL_DESCRIPTION
+    "Managed OpenTelemetry Collector pipelines for the Netdata Agent
+ This plugin runs a bundled OpenTelemetry Collector for each enabled pipeline job.")
+
+set(CPACK_DEBIAN_PLUGIN-OTELCOL_PACKAGE_NAME "netdata-plugin-otelcol")
+set(CPACK_DEBIAN_PLUGIN-OTELCOL_PACKAGE_SECTION "net")
+set(CPACK_DEBIAN_PLUGIN-OTELCOL_PACKAGE_PREDEPENDS "netdata-user")
+set(CPACK_DEBIAN_PLUGIN-OTELCOL_PACKAGE_CONTROL_EXTRA
+    "${PKG_FILES_PATH}/deb/plugin-otelcol/postinst")
+set(CPACK_DEBIAN_PLUGIN-OTELCOL_DEBUGINFO_PACKAGE Off)
+
+set(CPACK_RPM_PLUGIN-OTELCOL_PACKAGE_NAME "netdata-plugin-otelcol")
+set(CPACK_RPM_PLUGIN-OTELCOL_PACKAGE_SUMMARY "Managed OpenTelemetry Collector pipelines for the Netdata Agent")
+set(CPACK_RPM_PLUGIN-OTELCOL_PACKAGE_REQUIRES "netdata = ${CPACK_PACKAGE_VERSION}")
+if(NETDATA_RPM_USER_PREDEP)
+  set(CPACK_RPM_PLUGIN-OTELCOL_PACKAGE_REQUIRES_PRE "${NETDATA_RPM_USER_PREDEP}")
 endif()
+set(CPACK_RPM_PLUGIN-OTELCOL_DEFAULT_USER "root")
+set(CPACK_RPM_PLUGIN-OTELCOL_DEFAULT_GROUP "netdata")
+set(CPACK_RPM_PLUGIN-OTELCOL_USER_FILELIST
+    "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/otelcol.plugin"
+    "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/netdata-otelcol")
 
 #
 # scripts.d.plugin
@@ -1435,6 +1465,9 @@ if(ENABLE_PLUGIN_WMI)
 endif()
 if(ENABLE_PLUGIN_GO)
         list(APPEND CPACK_COMPONENTS_ALL "plugin-go")
+endif()
+if(OS_LINUX AND ENABLE_PLUGIN_GO)
+  list(APPEND CPACK_COMPONENTS_ALL "plugin-otelcol")
 endif()
 if(ENABLE_PLUGIN_IBM)
   list(APPEND CPACK_COMPONENTS_ALL "plugin-ibm")

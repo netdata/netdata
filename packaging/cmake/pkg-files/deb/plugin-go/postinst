@@ -10,13 +10,6 @@ case "$1" in
         chown root:netdata /usr/libexec/netdata/plugins.d/snmp-trap-profile-gen
         chmod 0750 /usr/libexec/netdata/plugins.d/snmp-trap-profile-gen
     fi
-    for binary in otelcol.plugin netdata-otelcol; do
-        path="/usr/libexec/netdata/plugins.d/${binary}"
-        if [ -f "${path}" ]; then
-            chown root:netdata "${path}"
-            chmod 0750 "${path}"
-        fi
-    done
     if ! setcap "cap_dac_read_search+epi cap_net_admin=eip cap_net_raw=eip cap_net_bind_service=eip" /usr/libexec/netdata/plugins.d/go.d.plugin; then
         chmod -f 4750 /usr/libexec/netdata/plugins.d/go.d.plugin
     fi
