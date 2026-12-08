@@ -531,7 +531,8 @@ mod tests {
         }
 
         fn release(&mut self, from_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
-            self.releases.borrow_mut().push(from_ms);
+            // Record the inclusive release boundary that this exclusive lower bound replaces.
+            self.releases.borrow_mut().push(from_ms.saturating_sub(1));
             self.next_at = from_ms;
             self.replay_at = from_ms;
             Ok(())
@@ -805,7 +806,7 @@ mod tests {
             let account = EngineAccounting::default().query();
             let control = Control::default();
             let mut series = GeneratedSeries::new(1, 1, histogram);
-            series.fail_page = (!cancel).then_some(1);
+            series.fail_terminal = !cancel;
             let mut ticks = Vec::new();
             let result = scan_series(
                 &series,
