@@ -165,6 +165,7 @@ func (s *ledger) projectCoverage(r *Coverage, q coverageQuery, offSince, offCut 
 			// Expiration already describes this entire intersection. Report its
 			// original loss separately. A surviving suffix carries it below.
 			if evidence.Losses != (Losses{}) {
+				evidence.PendingAfterUsec = 0
 				r.OverlappingLosses = append(r.OverlappingLosses, evidence)
 			}
 			continue

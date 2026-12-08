@@ -108,12 +108,16 @@ func TestStoreByteRetentionPrecedesConfiguredAge(t *testing.T) {
 
 	lossAt := c.step(time.Second)
 	run.Record(transaction(lossAt, "loss-window.example"))
+	deadline := c.step(time.Microsecond)
 	lossEnd := c.step(time.Microsecond)
 	stats := dns.Stats{PendingSkips: 2}
-	run.checkpointAt(lossEnd, stats)
+	run.Checkpoint(dns.HistoryCheckpoint{AtUsec: lossEnd, VerifiedThroughUsec: deadline, Stats: stats})
 	lossWindow := s.Coverage(t.Context(), lossAt, lossEnd)
 	require.Equal(t, StatePartial, lossWindow.State)
+	require.Len(t, lossWindow.Intervals, 2)
 	require.EqualValues(t, 2, lossWindow.Intervals[0].Losses.PendingSkips)
+	require.Equal(t, StateUnknown, lossWindow.Intervals[1].State)
+	require.Equal(t, deadline, lossWindow.Intervals[1].AfterUsec)
 
 	for i := range 12 {
 		at := c.step(time.Second)
@@ -129,6 +133,7 @@ func TestStoreByteRetentionPrecedesConfiguredAge(t *testing.T) {
 	require.Equal(t, StateExpired, expiredLoss.State)
 	require.Len(t, expiredLoss.OverlappingLosses, 1)
 	require.Equal(t, Losses{PendingSkips: 2}, expiredLoss.OverlappingLosses[0].Losses)
+	require.Zero(t, expiredLoss.OverlappingLosses[0].PendingAfterUsec)
 	current := s.Coverage(t.Context(), last, end)
 	require.Equal(t, StateVerified, current.State)
 	require.NotNil(t, current.Retained)
