@@ -203,29 +203,46 @@ func TestCollectionTicksDue(t *testing.T) {
 	}
 }
 
-// Every scheduled job with an offset queues each scheduler tick. Expired ticks
-// are removed in place, so steady-state ticks allocate nothing (O(live ticks)
-// per send, at most a few). Timing is a local trend, not a CI gate.
+// Every scheduled job with an offset queues each scheduler tick, so the queue
+// must not allocate per tick.
+func TestCollectionTicksSendDoesNotAllocate(t *testing.T) {
+	ticks := newCollectionTicks(1900 * time.Millisecond)
+	var tracker tickstate.SkipTracker
+	log := logger.NewWithWriter(io.Discard)
+	start := time.Now()
+	clock := 10 // no tick in this test is due, so none is reported as skipped
+	// A paused scheduler can broadcast up to three live ticks in a burst. The
+	// queue holds them; the next burst expires them in place.
+	burst := func() {
+		base := start.Add(time.Duration(clock) * time.Second)
+		for i := range 3 {
+			clock++
+			tick := collectionTick{
+				clock: clock,
+				at:    base.Add(time.Duration(i) * 300 * time.Millisecond),
+			}
+			ticks.send(tick, false, 1<<20, 0, &tracker, log)
+		}
+	}
+	burst()
+	require.Len(t, ticks.pending, 3)
+	assert.Zero(t, testing.AllocsPerRun(100, burst))
+}
+
+// A send is O(live ticks), at most a few. Timing is a local trend, not a CI gate.
 func BenchmarkCollectionTicksSend(b *testing.B) {
 	ticks := newCollectionTicks(1500 * time.Millisecond)
 	var tracker tickstate.SkipTracker
 	log := logger.NewWithWriter(io.Discard)
 	start := time.Now()
-	clock := 0
-	send := func() {
+	clock := 10 // no tick in this benchmark is due
+	b.ReportAllocs()
+	for b.Loop() {
 		clock++
 		tick := collectionTick{
 			clock: clock,
 			at:    start.Add(time.Duration(clock) * time.Second),
 		}
 		ticks.send(tick, false, 1<<20, 0, &tracker, log)
-	}
-	for range 4 {
-		send()
-	}
-	require.Zero(b, testing.AllocsPerRun(100, send))
-	b.ReportAllocs()
-	for b.Loop() {
-		send()
 	}
 }

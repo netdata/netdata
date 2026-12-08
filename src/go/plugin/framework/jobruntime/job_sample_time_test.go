@@ -385,7 +385,8 @@ func TestJobCollectionPhase(t *testing.T) {
 				start := time.Now()
 				calls := make(chan time.Duration, 4)
 				// The whole seconds of the offset select the ticks; the rest
-				// delays the collection after each selected tick.
+				// delays the collection after each selected tick, measured from
+				// when that tick arrives.
 				job := newOffsetTestJob(version, 5, 2250*time.Millisecond, io.Discard, func() bool {
 					calls <- time.Since(start)
 					return true
@@ -401,13 +402,18 @@ func TestJobCollectionPhase(t *testing.T) {
 				synctest.Wait()
 
 				for clock := range 13 {
+					var late time.Duration
+					if clock == 2 {
+						late = 300 * time.Millisecond // a scheduler pause delays the first selected tick
+					}
+					time.Sleep(late)
 					job.TickAt(clock, time.Now())
-					time.Sleep(time.Second)
+					time.Sleep(time.Second - late)
 					synctest.Wait()
 				}
 
 				require.Len(t, calls, 3)
-				for _, want := range []time.Duration{2250 * time.Millisecond, 7250 * time.Millisecond, 12250 * time.Millisecond} {
+				for _, want := range []time.Duration{2550 * time.Millisecond, 7250 * time.Millisecond, 12250 * time.Millisecond} {
 					require.Equal(t, want, <-calls)
 				}
 			})
