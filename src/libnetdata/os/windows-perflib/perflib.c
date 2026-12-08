@@ -918,10 +918,15 @@ PERF_INSTANCE_DEFINITION *perflibForEachInstance(PERF_DATA_BLOCK *pDataBlock, PE
     if(!ObjectTypeHasInstances(pDataBlock, pObjectType))
         return NULL;
 
-    return getInstance(pDataBlock, pObjectType,
-                       lastInstance ?
-                           getInstanceCounterBlock(pDataBlock, pObjectType, lastInstance) :
-                           NULL );
+    PERF_COUNTER_BLOCK *lastCounterBlock = NULL;
+    if(lastInstance) {
+        // a NULL block would make getInstance() restart at the first instance
+        lastCounterBlock = getInstanceCounterBlock(pDataBlock, pObjectType, lastInstance);
+        if(!lastCounterBlock)
+            return NULL;
+    }
+
+    return getInstance(pDataBlock, pObjectType, lastCounterBlock);
 }
 
 // Dedup for the "giving up on metric" log line. One COUNTER_DATA exists per
@@ -1015,7 +1020,8 @@ static bool perflib_get_counter(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *p
         // caller bug (it must read an instance), not a missing counter, so it is not parked.
         nd_log_limit_static_global_var(erl, 60, 0);
         nd_log_limit(&erl, NDLS_COLLECTORS, NDLP_ERR,
-                     "WINDOWS: PERFLIB: object-scope read of '%s' on an object with instances", cd->key);
+                     "WINDOWS: PERFLIB: object-scope read of '%s' on object '%s', which has instances",
+                     cd->key, RegistryFindNameByID(pObjectType->ObjectNameTitleIndex));
         goto failed;
     }
 
@@ -1150,13 +1156,22 @@ int perflib_object_scope_unittest(void) {
     int errors = 0;
     COUNTER_DATA cd = { .key = "perflib unittest counter", .id = 1000 };
 
-    if(perflibGetObjectCounter(pdb, instanced, &cd)) {
-        fprintf(stderr, "perflib object scope unittest: object read of an object with instances returned %llu\n",
-                (unsigned long long)cd.current.Data);
+    // a wrong-scope read fails every time and is not parked as a missing counter
+    for(int i = 0; i < PERFLIB_MAX_FAILURES_TO_FIND_METRIC + 2; i++) {
+        if(perflibGetObjectCounter(pdb, instanced, &cd)) {
+            fprintf(stderr, "perflib object scope unittest: object read of an object with instances returned %llu\n",
+                    (unsigned long long)cd.current.Data);
+            errors++;
+            break;
+        }
+    }
+    if(cd.failures || cd.backoff) {
+        fprintf(stderr, "perflib object scope unittest: wrong-scope reads parked the counter (failures %u, backoff %u)\n",
+                (unsigned)cd.failures, (unsigned)cd.backoff);
         errors++;
     }
 
-    cd = (COUNTER_DATA){ .key = "perflib unittest counter", .id = 1000 };
+    // the same COUNTER_DATA then reads the instance
     PERF_INSTANCE_DEFINITION *pi = perflibForEachInstance(pdb, instanced, NULL);
     if(!pi || !perflibGetInstanceCounter(pdb, instanced, pi, &cd) || cd.current.Data != 1234) {
         fprintf(stderr, "perflib object scope unittest: instance read failed or returned %llu, expected 1234\n",
@@ -1177,8 +1192,19 @@ int perflib_object_scope_unittest(void) {
         errors++;
     }
 
+    // an instance whose counter block is invalid ends the iteration instead of restarting it
+    PERF_COUNTER_BLOCK *pcb = (PERF_COUNTER_BLOCK *)((BYTE *)pi + pi->ByteLength);
+    DWORD saved = pcb->ByteLength;
+    pcb->ByteLength = pdb->TotalByteLength;
+    PERF_INSTANCE_DEFINITION *next = perflibForEachInstance(pdb, instanced, pi);
+    pcb->ByteLength = saved;
+    if(next) {
+        fprintf(stderr, "perflib object scope unittest: iteration past an invalid counter block returned an instance\n");
+        errors++;
+    }
+
     if(!errors)
-        fprintf(stderr, "perflib object scope unittest: 4 cases passed\n");
+        fprintf(stderr, "perflib object scope unittest: 5 cases passed\n");
     return errors;
 }
 
