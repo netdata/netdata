@@ -734,7 +734,7 @@ You can also point it at a different endpoint or host when your setup requires i
 
 The system user the Agent runs as. The default is `netdata`.
 
-The entrypoint uses this user when assigning supplemental group memberships (the Docker group, the Proxmox configuration group, and the NVIDIA device group), so collectors that need those groups keep working. In normal operation you do not need to change this value.
+The entrypoint adds this user to the groups needed to access the Docker socket, Proxmox configuration, NVIDIA devices, the IPMI plugin, and the bundled OpenTelemetry Collector when they are present. In normal operation you do not need to change this value.
 
 ### DOCKER_HOST and PGID
 
