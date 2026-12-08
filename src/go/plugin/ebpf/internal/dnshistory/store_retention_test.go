@@ -134,41 +134,60 @@ func TestStoreByteRetentionPrecedesConfiguredAge(t *testing.T) {
 }
 
 func TestStoreEvictionAfterCaptureLoss(t *testing.T) {
-	c := newClock()
-	store := storeWithJournal(testDir(t), c, 8)
-	startStore(t, store)
-	policy := defaultPolicy()
-	policy.MaxSize = 16 << 20
-	policy.RotationDuration = time.Second
-	run := store.Begin(policy)
+	for _, tc := range []struct {
+		name       string
+		replaceRun bool
+	}{
+		{"same run", false},
+		{"capture replaced during loss horizon", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c := newClock()
+			store := storeWithJournal(testDir(t), c, 8)
+			startStore(t, store)
+			policy := defaultPolicy()
+			policy.MaxSize = 16 << 20
+			policy.RotationDuration = time.Second
+			run := store.Begin(policy)
 
-	healthy := c.afterWarmup()
-	run.checkpointAt(healthy, dns.Stats{})
-	dropped := c.step(time.Second)
-	stats := dns.Stats{SocketDrops: 1}
-	run.checkpointAt(dropped, stats)
-	require.Equal(t, StatePartial, store.Coverage(t.Context(), healthy, dropped).State)
+			healthy := c.afterWarmup()
+			run.checkpointAt(healthy, dns.Stats{})
+			dropped := c.step(time.Second)
+			stats := dns.Stats{SocketDrops: 1}
+			run.checkpointAt(dropped, stats)
+			require.Equal(t, StatePartial, store.Coverage(t.Context(), healthy, dropped).State)
 
-	first := c.afterWarmup()
-	run.Record(transaction(first, "expires.example"))
-	end := c.step(time.Microsecond)
-	run.checkpointAt(end, stats)
-	require.Equal(t, StateVerified, store.Coverage(t.Context(), first, end).State)
+			gapStart, gapEnd := healthy, dropped
+			if tc.replaceRun {
+				run.End()
+				run = store.Begin(policy)
+				stats = dns.Stats{}
+				gapStart, gapEnd = dropped, c.step(time.Microsecond)
+				require.Equal(t, StateUnknown, store.Coverage(t.Context(), gapStart, gapEnd).State)
+			}
 
-	// Successive rotations evict the first row and then extend the expired interval.
-	for range 3 {
-		at := c.step(2 * time.Second)
-		run.Record(transaction(at, "retained.example"))
-		run.checkpointAt(c.step(time.Microsecond), stats)
-		require.Equal(t, StateVerified, store.Coverage(t.Context(), at, at+1).State)
-	}
-	expired := store.Coverage(t.Context(), first, end)
-	require.Equal(t, StateExpired, expired.State)
-	require.Greater(t, expired.Retained.FirstObservedUsec, first)
-	for _, before := range []int64{dropped, end} {
-		result := store.Coverage(t.Context(), healthy, before)
-		require.Equal(t, StateUnknown, result.State)
-		require.NotEqual(t, ReasonExpired, result.Reason)
+			first := c.afterWarmup()
+			run.Record(transaction(first, "expires.example"))
+			end := c.step(time.Microsecond)
+			run.checkpointAt(end, stats)
+			require.Equal(t, StateVerified, store.Coverage(t.Context(), first, end).State)
+
+			// Successive rotations evict the first row and then extend the expired interval.
+			for range 3 {
+				at := c.step(2 * time.Second)
+				run.Record(transaction(at, "retained.example"))
+				run.checkpointAt(c.step(time.Microsecond), stats)
+				require.Equal(t, StateVerified, store.Coverage(t.Context(), at, at+1).State)
+			}
+			expired := store.Coverage(t.Context(), first, end)
+			require.Equal(t, StateExpired, expired.State)
+			require.Greater(t, expired.Retained.FirstObservedUsec, first)
+			for _, before := range []int64{gapEnd, end} {
+				result := store.Coverage(t.Context(), gapStart, before)
+				require.Equal(t, StateUnknown, result.State)
+				require.NotEqual(t, ReasonExpired, result.Reason)
+			}
+		})
 	}
 }
 

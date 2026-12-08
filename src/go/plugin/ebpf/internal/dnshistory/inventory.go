@@ -41,9 +41,9 @@ func (w *worker) trimWindow(before int64) {
 	if before <= w.safeAfter {
 		return
 	}
-	// A sweep can extend a retention interval. It cannot explain an earlier
-	// capture or storage gap, even if all rows from that gap have disappeared.
-	if w.gapReason != ReasonNoCheckpoint && w.gapReason != ReasonExpired {
+	// The first sweep starts at the recording's safe boundary, including any
+	// gap inherited at startup. Consecutive sweeps extend the same interval.
+	if w.gapReason != ReasonExpired {
 		w.gapAfter = w.safeAfter
 	}
 	w.gapReason, w.safeAfter = ReasonExpired, before

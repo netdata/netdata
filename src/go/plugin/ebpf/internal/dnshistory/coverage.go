@@ -103,7 +103,7 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 	case ReasonKnownLoss, ReasonCaptureLossTail:
 		r.State = StatePartial
 	case ReasonExpired:
-		if q.after < max(w.gapAfter, active.start) {
+		if q.after < w.gapAfter {
 			return r
 		}
 		if q.before <= w.safeAfter && r.Retained != nil &&
