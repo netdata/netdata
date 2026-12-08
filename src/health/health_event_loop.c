@@ -252,7 +252,7 @@ static void health_initialize_rrdhost(RRDHOST *host) {
     rw_spinlock_write_lock(&host->health_log.spinlock);
     for(ALARM_ENTRY *t = host->health_log.alarms ; t ; t = t->next) {
         if(t->new_status != RRDCALC_STATUS_REMOVED)
-            t->flags |= HEALTH_ENTRY_FLAG_UPDATED;
+            atomic_flags_set(&t->flags, HEALTH_ENTRY_FLAG_UPDATED); // other threads change flags without this lock
     }
     rw_spinlock_write_unlock(&host->health_log.spinlock);
 

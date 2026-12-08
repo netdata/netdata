@@ -766,11 +766,16 @@ bool rrdcalc_rematch_keep(RRDSET *st, STRING *alert_name, RRD_ALERT_PROTOTYPE *w
     char key[RRDCALC_MAX_KEY_SIZE + 1];
     size_t key_len = rrdcalc_key(key, RRDCALC_MAX_KEY_SIZE, string2str(st->id), string2str(alert_name));
 
+    // archiving the host destroys this index and leaves NULL behind: nothing is left to keep
+    DICTIONARY *dict = host->rrdcalc_root_index;
+    if(unlikely(!dict))
+        return false;
+
     bool kept = false;
 
-    dictionary_write_lock(host->rrdcalc_root_index);
+    dictionary_write_lock(dict);
 
-    RRDCALC *rc = dictionary_get_advanced(host->rrdcalc_root_index, key, (ssize_t)key_len);
+    RRDCALC *rc = dictionary_get_advanced(dict, key, (ssize_t)key_len);
 
     // keys are truncated, so a chart whose id differs from another's only past the key length shares its key:
     // that alert belongs to the other chart and is not this re-match's to keep or delete
@@ -802,7 +807,7 @@ bool rrdcalc_rematch_keep(RRDSET *st, STRING *alert_name, RRD_ALERT_PROTOTYPE *w
             rrdcalc_unlink_and_delete(host, rc, false);
     }
 
-    dictionary_write_unlock(host->rrdcalc_root_index);
+    dictionary_write_unlock(dict);
 
     return kept;
 }
@@ -825,11 +830,16 @@ bool rrdcalc_rrdset_has_alert(RRDSET *st, STRING *alert_name) {
 void rrdcalc_rematch_sweep_rrdset(RRDSET *st, uint64_t seq) {
     RRDHOST *host = st->rrdhost;
 
-    dictionary_write_lock(host->rrdcalc_root_index);
+    // archiving the host destroys this index and leaves NULL behind, after every alert was already deleted
+    DICTIONARY *dict = host->rrdcalc_root_index;
+    if(unlikely(!dict))
+        return;
+
+    dictionary_write_lock(dict);
     rw_spinlock_write_lock(&st->alerts.spinlock);
 
     // a chart cannot link more alerts than the host has: walking further means the list is malformed (a cycle)
-    size_t budget = dictionary_entries(host->rrdcalc_root_index) + 1;
+    size_t budget = dictionary_entries(dict) + 1;
 
     RRDCALC *rc = st->alerts.base;
     while(rc) {
@@ -846,7 +856,7 @@ void rrdcalc_rematch_sweep_rrdset(RRDSET *st, uint64_t seq) {
     }
 
     rw_spinlock_write_unlock(&st->alerts.spinlock);
-    dictionary_write_unlock(host->rrdcalc_root_index);
+    dictionary_write_unlock(dict);
 }
 
 // ----------------------------------------------------------------------------
