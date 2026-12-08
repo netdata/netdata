@@ -408,24 +408,23 @@ LOOP:
 			break LOOP
 		case <-run.Context().Done():
 			break LOOP
-		case t := <-j.tick:
-			if !j.functionOnly && j.shouldCollect(t.clock) {
-				if j.collectionOffset > 0 {
-					if lastRunStopped.After(t.at) {
-						logSkippedCollection(&j.skipTracker, j.Logger, j.updateEvery, t.at)
-						continue
-					}
-					if !delay.wait(run.Context(), j.stopCtrl.stopCh, t.at) {
-						return
-					}
-				}
-				markRunStartWithResumeLog(&j.skipTracker, j.Logger)
-
-				j.runOnce()
-
-				lastRunStopped = time.Now()
-				j.skipTracker.MarkRunStop(lastRunStopped)
+		case tick := <-j.tick:
+			if j.functionOnly {
+				continue
 			}
+			if j.collectionOffset > 0 && skipOverlappingCollection(tick, lastRunStopped, j.updateEvery, &j.skipTracker, j.Logger) {
+				continue
+			}
+			if !j.shouldCollect(tick.clock) {
+				continue
+			}
+			if j.collectionOffset > 0 && !delay.wait(run.Context(), j.stopCtrl.stopCh, tick.at) {
+				return
+			}
+			markRunStartWithResumeLog(&j.skipTracker, j.Logger)
+			j.runOnce()
+			lastRunStopped = time.Now()
+			j.skipTracker.MarkRunStop(lastRunStopped)
 		}
 	}
 }

@@ -104,8 +104,9 @@ retirements are never sent to the new host. Function-only jobs do not require a 
 The job manager sends the same tick timestamp to its scheduled jobs. A plugin can supply a fixed offset for each
 job when it is constructed. V1 and V2 apply the offset to eligible ticks before starting collection. The job loop
 owns the cancellable timer, so waiting does not block the scheduler or keep a retired job alive. A job with an offset
-retains its newest eligible tick while busy. It skips that collection if the preceding run ends after the scheduled
-start. Only a collection that starts can produce a sample timestamp.
+retains ticks across the offset window while busy. When the run finishes, the job drops any overlapping deadlines
+and checks subsequent ticks using the updated retry cadence. Only a collection that starts can produce a sample
+timestamp.
 
 ## Chart Sample Times
 

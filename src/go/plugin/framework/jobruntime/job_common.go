@@ -152,8 +152,9 @@ func penaltyFromRetries(retries, updateEvery int) int {
 }
 
 type collectionTick struct {
-	clock int
-	at    time.Time
+	clock   int
+	at      time.Time
+	retries int // retry state when broadcast, used only to report missed ticks
 }
 
 // collectionDelay is owned by a single job loop and allocates its timer on demand.
@@ -196,7 +197,9 @@ func (d *collectionDelay) stop() {
 
 func newCollectionTicks(offset time.Duration) chan collectionTick {
 	if offset > 0 {
-		return make(chan collectionTick, 1)
+		// Retain the one-second heartbeats whose offset deadlines may still
+		// be ahead. A late broadcast can be close to the next aligned tick.
+		return make(chan collectionTick, int(offset/time.Second)+2)
 	}
 	return make(chan collectionTick)
 }
@@ -212,13 +215,14 @@ func enqueueTickWithSkipLog(
 	log *logger.Logger,
 ) {
 	if offset > 0 {
-		if functionOnly || !shouldCollectWithPenalty(next.clock, updateEvery, retries) {
+		if functionOnly {
 			return
 		}
 		next.at = next.at.Add(offset)
+		next.retries = retries
 
-		// Keep the newest due tick while the loop is busy. It may become free
-		// after the base tick and still make the offset deadline.
+		// The collection in progress can change the retry cadence. Retain
+		// raw ticks and let the job check eligibility after that run settles.
 		select {
 		case tick <- next:
 			return
@@ -226,7 +230,9 @@ func enqueueTickWithSkipLog(
 		}
 		select {
 		case previous := <-tick:
-			logSkippedCollection(skipTracker, log, updateEvery, previous.at)
+			if shouldCollectWithPenalty(previous.clock, updateEvery, previous.retries) {
+				logSkippedCollection(skipTracker, log, updateEvery, previous.at)
+			}
 		default:
 		}
 	}
@@ -237,6 +243,18 @@ func enqueueTickWithSkipLog(
 			logSkippedCollection(skipTracker, log, updateEvery, next.at)
 		}
 	}
+}
+
+// skipOverlappingCollection drops a tick if the preceding run was still active
+// at its scheduled start. Report the skip using the retry cadence at broadcast.
+func skipOverlappingCollection(tick collectionTick, finished time.Time, updateEvery int, tracker *tickstate.SkipTracker, log *logger.Logger) bool {
+	if !finished.After(tick.at) {
+		return false
+	}
+	if shouldCollectWithPenalty(tick.clock, updateEvery, tick.retries) {
+		logSkippedCollection(tracker, log, updateEvery, tick.at)
+	}
+	return true
 }
 
 func logSkippedCollection(skipTracker *tickstate.SkipTracker, log *logger.Logger, updateEvery int, at time.Time) {

@@ -433,25 +433,28 @@ func (j *JobV2) StartManaged(run *ManagedRun) {
 			return
 		case <-runCtx.Done():
 			return
-		case t := <-j.tick:
-			if run.Running() && !j.functionOnly && j.shouldCollect(t.clock) {
-				if j.collectionOffset > 0 {
-					if lastRunStopped.After(t.at) {
-						logSkippedCollection(&j.skipTracker, j.Logger, j.updateEvery, t.at)
-						continue
-					}
-					if !delay.wait(runCtx, j.stopCtrl.stopCh, t.at) {
-						return
-					}
-					if !run.Running() {
-						continue
-					}
-				}
-				markRunStartWithResumeLog(&j.skipTracker, j.Logger)
-				j.runOnce()
-				lastRunStopped = time.Now()
-				j.skipTracker.MarkRunStop(lastRunStopped)
+		case tick := <-j.tick:
+			if j.functionOnly || !run.Running() {
+				continue
 			}
+			if j.collectionOffset > 0 && skipOverlappingCollection(tick, lastRunStopped, j.updateEvery, &j.skipTracker, j.Logger) {
+				continue
+			}
+			if !j.shouldCollect(tick.clock) {
+				continue
+			}
+			if j.collectionOffset > 0 {
+				if !delay.wait(runCtx, j.stopCtrl.stopCh, tick.at) {
+					return
+				}
+				if !run.Running() {
+					continue
+				}
+			}
+			markRunStartWithResumeLog(&j.skipTracker, j.Logger)
+			j.runOnce()
+			lastRunStopped = time.Now()
+			j.skipTracker.MarkRunStop(lastRunStopped)
 		}
 	}
 }

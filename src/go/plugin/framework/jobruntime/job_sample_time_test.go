@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -303,50 +304,10 @@ func TestJobCollectionOffset(t *testing.T) {
 					}
 				}
 
-				var job interface {
-					AutoDetectionManaged(context.Context) error
-					StartManaged(*ManagedRun)
-					TickAt(int, time.Time)
-				}
-				if version == "v1" {
-					charts := v1SampleTimeCharts()
-					job = NewJob(JobConfig{
-						PluginName:       "go.d",
-						ModuleName:       "test",
-						Name:             "job",
-						FullName:         "test_job",
-						UpdateEvery:      1,
-						CollectionOffset: offset,
-						Out:              out,
-						Module: &collectorapi.MockCollectorV1{
-							ChartsFunc: func() *collectorapi.Charts { return &charts },
-							CollectFunc: func(context.Context) map[string]int64 {
-								collect()
-								return map[string]int64{"value": 7, "sparse": 1}
-							},
-						},
-					})
-				} else {
-					store := metrix.NewCollectorStore()
-					job = NewJobV2(JobV2Config{
-						PluginName:       "go.d",
-						ModuleName:       "test",
-						Name:             "job",
-						FullName:         "test_job",
-						UpdateEvery:      1,
-						CollectionOffset: offset,
-						Out:              out,
-						Module: &mockModuleV2{
-							store:    store,
-							template: chartTemplateV2BusyIdle(),
-							collectFunc: func(context.Context) error {
-								collect()
-								store.Write().SnapshotMeter("apache").Gauge("workers_busy").Observe(7)
-								return nil
-							},
-						},
-					})
-				}
+				job := newOffsetTestJob(version, 1, offset, out, func() bool {
+					collect()
+					return true
+				})
 
 				require.NoError(t, job.AutoDetectionManaged(context.Background()))
 				run := NewManagedRun(context.Background(), nil)
@@ -391,8 +352,8 @@ func TestJobCollectionOffset(t *testing.T) {
 				synctest.Wait()
 				checkStart(3*time.Second + offset)
 
-				// Replace the missed tick with the newest due tick while the third run
-				// is still busy. The next collection starts at that tick's deadline.
+				// Two ticks arrive while the third run is busy. The first deadline is
+				// missed, and collection resumes at the second deadline.
 				time.Sleep(time.Second - offset)
 				job.TickAt(4, time.Now())
 				time.Sleep(time.Second)
@@ -415,6 +376,127 @@ func TestJobCollectionOffset(t *testing.T) {
 			})
 		})
 	}
+}
+
+func TestJobCollectionOffsetAfterRetryRecovery(t *testing.T) {
+	tests := map[string]struct {
+		interval  int
+		offset    time.Duration
+		firstTick int
+		lastTick  int
+		recovery  time.Duration
+		wantTicks []int
+	}{
+		"recovery between base tick and deadline": {
+			interval:  1,
+			offset:    150 * time.Millisecond,
+			firstTick: 0,
+			lastTick:  7,
+			recovery:  900 * time.Millisecond,
+			wantTicks: []int{0, 1, 2, 3, 4, 6, 7},
+		},
+		"normal and retry ticks both arrive during recovery": {
+			interval:  11,
+			offset:    2 * time.Second,
+			firstTick: 253,
+			lastTick:  344,
+			recovery:  36500 * time.Millisecond,
+			// Five failures make the retry period 38 ticks. Tick 341 is
+			// due at normal cadence. Tick 342 is due only at retry cadence.
+			wantTicks: []int{253, 264, 275, 286, 297, 304, 341},
+		},
+	}
+	for name, test := range tests {
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(name+"/"+version, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					start := time.Now()
+					calls := make(chan time.Duration, 8)
+					attempt := 0
+					job := newOffsetTestJob(version, test.interval, test.offset, io.Discard, func() bool {
+						attempt++
+						calls <- time.Since(start)
+						if attempt == 6 {
+							time.Sleep(test.recovery)
+						}
+						return attempt >= 6
+					})
+					require.NoError(t, job.AutoDetectionManaged(context.Background()))
+					run := NewManagedRun(context.Background(), nil)
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						job.StartManaged(run)
+					}()
+					defer func() { run.Stop(nil); <-done }()
+					synctest.Wait()
+
+					for clock := test.firstTick; clock <= test.lastTick; clock++ {
+						job.TickAt(clock, time.Now())
+						time.Sleep(time.Second)
+						synctest.Wait()
+					}
+
+					require.Len(t, calls, len(test.wantTicks))
+					for _, tick := range test.wantTicks {
+						require.Equal(t, time.Duration(tick-test.firstTick)*time.Second+test.offset, <-calls)
+					}
+				})
+			})
+		}
+	}
+}
+
+type offsetTestJob interface {
+	AutoDetectionManaged(context.Context) error
+	StartManaged(*ManagedRun)
+	TickAt(int, time.Time)
+}
+
+func newOffsetTestJob(version string, interval int, offset time.Duration, out io.Writer, collect func() bool) offsetTestJob {
+	if version == "v1" {
+		charts := v1SampleTimeCharts()
+		return NewJob(JobConfig{
+			PluginName:       "go.d",
+			ModuleName:       "test",
+			Name:             "job",
+			FullName:         "test_job",
+			UpdateEvery:      interval,
+			CollectionOffset: offset,
+			Out:              out,
+			Module: &collectorapi.MockCollectorV1{
+				ChartsFunc: func() *collectorapi.Charts { return &charts },
+				CollectFunc: func(context.Context) map[string]int64 {
+					if !collect() {
+						return nil
+					}
+					return map[string]int64{"value": 7, "sparse": 1}
+				},
+			},
+		})
+	}
+
+	store := metrix.NewCollectorStore()
+	return NewJobV2(JobV2Config{
+		PluginName:       "go.d",
+		ModuleName:       "test",
+		Name:             "job",
+		FullName:         "test_job",
+		UpdateEvery:      interval,
+		CollectionOffset: offset,
+		Out:              out,
+		Module: &mockModuleV2{
+			store:    store,
+			template: chartTemplateV2BusyIdle(),
+			collectFunc: func(context.Context) error {
+				if !collect() {
+					return errors.New("scrape failed")
+				}
+				store.Write().SnapshotMeter("apache").Gauge("workers_busy").Observe(7)
+				return nil
+			},
+		},
+	})
 }
 
 func chartTemplateV2BusyIdle() string {
