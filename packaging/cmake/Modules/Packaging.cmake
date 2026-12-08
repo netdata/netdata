@@ -847,7 +847,7 @@ set(CPACK_COMPONENT_PLUGIN-OTELCOL_DESCRIPTION
 
 set(CPACK_DEBIAN_PLUGIN-OTELCOL_PACKAGE_NAME "netdata-plugin-otelcol")
 set(CPACK_DEBIAN_PLUGIN-OTELCOL_PACKAGE_SECTION "net")
-set(CPACK_DEBIAN_PLUGIN-OTELCOL_PACKAGE_PREDEPENDS "netdata-user")
+set(CPACK_DEBIAN_PLUGIN-OTELCOL_PACKAGE_PREDEPENDS "netdata-user, libcap2-bin")
 set(CPACK_DEBIAN_PLUGIN-OTELCOL_PACKAGE_CONTROL_EXTRA
     "${PKG_FILES_PATH}/deb/plugin-otelcol/postinst")
 set(CPACK_DEBIAN_PLUGIN-OTELCOL_DEBUGINFO_PACKAGE Off)
@@ -862,7 +862,7 @@ set(CPACK_RPM_PLUGIN-OTELCOL_DEFAULT_USER "root")
 set(CPACK_RPM_PLUGIN-OTELCOL_DEFAULT_GROUP "netdata")
 set(CPACK_RPM_PLUGIN-OTELCOL_USER_FILELIST
     "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/otelcol.plugin"
-    "%attr(0750,root,netdata) /usr/libexec/netdata/plugins.d/netdata-otelcol")
+    "%attr(0750,root,netdata) %caps(cap_net_bind_service=p) /usr/libexec/netdata/plugins.d/netdata-otelcol")
 
 #
 # scripts.d.plugin

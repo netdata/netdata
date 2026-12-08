@@ -1058,6 +1058,9 @@ jobs:
           check_plugin_permissions wmi.plugin 750
           check_plugin_permissions otelcol.plugin 750
           check_plugin_permissions netdata-otelcol 750
+          if [[ -f netdata-otelcol ]]; then
+            setcap -v cap_net_bind_service=p netdata-otelcol
+          fi
           CHECK
       - name: Failure Notification
         uses: rtCamp/action-slack-notify@06cc13f74fa8d4d2296c09455d91e9453e4025f4 # v2.4.1

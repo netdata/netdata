@@ -35,7 +35,10 @@ func TestPipelineLifecycle(t *testing.T) {
 	const dynamic = pipeline + ":dynamic"
 	const conflict = pipeline + ":conflict"
 
-	a := f.syslogEndpoint()
+	a := os.Getenv("NETDATA_TEST_OTEL_SYSLOG_ADDRESS")
+	if a == "" {
+		a = f.syslogEndpoint()
+	}
 	b := f.syslogEndpoint()
 	input := filepath.Join(f.configDir, "input.log")
 	f.write(input, "file-pipeline-initial\n")

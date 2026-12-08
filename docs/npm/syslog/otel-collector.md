@@ -56,6 +56,8 @@ service:
 
 Start it with `otelcol-contrib --config ./otelcol.yaml`, then point your devices' syslog at the collector's host on UDP `53514`.
 
+For devices that send to the standard syslog port, set `listen_address` to `"0.0.0.0:514"`. The bundled Linux worker, `netdata-otelcol`, receives `CAP_NET_BIND_SERVICE` at installation so it can bind privileged TCP and UDP ports as the `netdata` user. If your container or service policy blocks that capability and reserves port 514, forward port 514 to the worker's port 53514 using the same transport.
+
 To receive over **TCP** instead (common for RFC 5424), replace the `udp:` block with `tcp:`:
 
 ```yaml

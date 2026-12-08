@@ -1202,8 +1202,11 @@ if [ "$(id -u)" -eq 0 ]; then
   fi
 
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/netdata-otelcol" ]; then
-    run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/netdata-otelcol"
-    run chmod 0750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/netdata-otelcol"
+    run chown "root:${NETDATA_GROUP}" "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/netdata-otelcol" || exit 1
+    run chmod 0750 "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/netdata-otelcol" || exit 1
+    if [ "$(uname -s)" = "Linux" ] && ! run setcap cap_net_bind_service=p "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/netdata-otelcol"; then
+      warning "Could not grant netdata-otelcol permission to bind privileged ports."
+    fi
   fi
 
   if [ -f "${NETDATA_PREFIX}/usr/libexec/netdata/plugins.d/otel-plugin" ]; then

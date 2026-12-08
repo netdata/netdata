@@ -208,6 +208,9 @@ for path in /usr/libexec/netdata/plugins.d/otelcol.plugin /usr/libexec/netdata/p
             /etc/netdata/otelcol/pipelines; do
   check_package_owner "${path}" netdata-plugin-otelcol
 done
+if command -v setcap >/dev/null 2>&1; then
+  setcap -v cap_net_bind_service=p /usr/libexec/netdata/plugins.d/netdata-otelcol || exit 1
+fi
 
 trap dump_log EXIT
 

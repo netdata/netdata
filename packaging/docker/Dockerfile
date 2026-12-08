@@ -218,6 +218,11 @@ RUN addgroup --gid ${NETDATA_GID} --system "${DOCKER_GRP}" && \
         chmod u=rwx,g=rx,o=,u+s /usr/libexec/netdata/plugins.d/ipmi.plugin && \
         test $(stat -c %a /usr/libexec/netdata/plugins.d/ipmi.plugin) = "4750"; \
     fi && \
+    if [ -f /usr/libexec/netdata/plugins.d/netdata-otelcol ]; then \
+        chown "root:${NETDATA_GID}" /usr/libexec/netdata/plugins.d/netdata-otelcol && \
+        chmod 0750 /usr/libexec/netdata/plugins.d/netdata-otelcol && \
+        setcap cap_net_bind_service=p /usr/libexec/netdata/plugins.d/netdata-otelcol; \
+    fi && \
     cp -va /etc/netdata /etc/netdata.stock
 
 ENTRYPOINT ["/usr/sbin/run.sh"]
