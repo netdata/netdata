@@ -1003,6 +1003,11 @@ static inline PARSER_RC pluginsd_overwrite(char **words __maybe_unused, size_t n
 
     if (info_changed)
         rrdhost_flag_set(host, RRDHOST_FLAG_METADATA_INFO | RRDHOST_FLAG_METADATA_UPDATE);
+
+    // set before rrdhost_labels_changed() arms the node info send below, so the ACLK scan never
+    // sees that request without this mark
+    if (SERVING_STREAMING(parser))
+        __atomic_store_n(&host->aclk_streamed_labels_state, ACLK_STREAMED_LABELS_ATTACHED, __ATOMIC_RELEASE);
     spinlock_unlock(&host->rrdhost_update_lock);
 
     // Reconnects can restore old handshake metadata while retaining identical labels.
