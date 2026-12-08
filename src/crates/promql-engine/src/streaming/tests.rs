@@ -763,12 +763,18 @@ fn downstream_error_stops_upstream_production_and_releases_computed_state() {
         Ok(())
     })
     .unwrap();
-    let result = reader.advance_to(9, &control, &account, |s, _| {
-        if s.time_ms == 2 {
-            return Err(EvaluationError::Invalid("failed consumer").into());
+    let mut result = Ok(());
+    for tick in 0..=9 {
+        result = reader.advance_to(tick, &control, &account, |s, _| {
+            if s.time_ms == 2 {
+                return Err(EvaluationError::Invalid("failed consumer").into());
+            }
+            Ok(())
+        });
+        if result.is_err() {
+            break;
         }
-        Ok(())
-    });
+    }
     assert!(matches!(
         result,
         Err(ExecutionError::Evaluation(EvaluationError::Invalid(
