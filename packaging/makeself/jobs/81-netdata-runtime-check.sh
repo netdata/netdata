@@ -188,7 +188,7 @@ export NETDATA_SKIP_LIBEXEC_PARTS="freeipmi|xenstat|cups"
 
 case "${BUILDARCH}" in
     x86_64) ;;
-    armv6l) NETDATA_SKIP_LIBEXEC_PARTS="${NETDATA_SKIP_LIBEXEC_PARTS}|ebpf|otel|systemd-journal" ;;
+    armv6l) NETDATA_SKIP_LIBEXEC_PARTS="${NETDATA_SKIP_LIBEXEC_PARTS}|ebpf|otel-plugin|systemd-journal" ;;
     *) NETDATA_SKIP_LIBEXEC_PARTS="${NETDATA_SKIP_LIBEXEC_PARTS}|ebpf" ;;
 esac
 

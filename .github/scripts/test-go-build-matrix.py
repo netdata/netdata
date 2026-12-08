@@ -13,8 +13,10 @@ from pathlib import Path
 
 SCRIPT = Path(__file__).resolve().parent / 'get-go-version.py'
 BRIDGE = 'src/web/mcp/bridges/stdio-golang'
+WORKER = 'src/go/otel-collector'
 MODULE_VERSIONS = {
     'src/go': '1.27.0',
+    WORKER: '1.27.0',
     BRIDGE: '1.24.0',
     'src/collectors/cgroups.plugin/cgroup-name': '1.26.0',
     'src/collectors/ebpf.plugin/ebpfgo.plugin': '1.25.0',
@@ -26,7 +28,8 @@ PLATFORMS = {
 }
 GO_TARGETS = {
     './cmd/ebpfplugin',
-    './cmd/godplugin', './cmd/ipmiplugin', './tools/topology-ip-intel-downloader', './tools/synthetic',
+    './cmd/godplugin', './cmd/ipmiplugin', './cmd/otelcolplugin', './tools/topology-ip-intel-downloader',
+    './tools/synthetic',
 }
 
 
@@ -44,7 +47,8 @@ class GoBuildMatrixTest(unittest.TestCase):
             path.mkdir(parents=True)
             (path / 'go.mod').write_text(f'module example.invalid/{path.name}\n\ngo {version}\n', encoding='utf-8')
             if module != 'src/go':
-                (path / 'bridge.go').write_text('package main\nfunc main() {}\n', encoding='utf-8')
+                filename = 'main.go' if module == WORKER else 'bridge.go'
+                (path / filename).write_text('package main\nfunc main() {}\n', encoding='utf-8')
 
         for target in GO_TARGETS | {'./examples/demo', './cmd/ibmdplugin'}:
             path = root / 'src/go' / target
@@ -76,6 +80,7 @@ class GoBuildMatrixTest(unittest.TestCase):
     def test_cross_builds_cover_each_module_and_platform_once(self):
         entries = self.matrices['build_matrix']
         expected_keys = [(module, platform) for module in ('src/go', BRIDGE) for platform in PLATFORMS]
+        expected_keys.extend((WORKER, platform) for platform in PLATFORMS if platform.startswith('linux/'))
         self.assertCountEqual([(entry['module'], entry['platform']) for entry in entries], expected_keys)
 
         for entry in entries:
@@ -96,12 +101,12 @@ class GoBuildMatrixTest(unittest.TestCase):
     def test_cross_build_targets_match_supported_platforms(self):
         for entry in self.matrices['build_matrix']:
             with self.subTest(module=entry['module'], platform=entry['platform']):
-                if entry['module'] == BRIDGE:
+                if entry['module'] in {BRIDGE, WORKER}:
                     expected = {'.'}
                 else:
                     expected = {'./cmd/godplugin', './tools/synthetic'}
                     if entry['goos'] == 'linux':
-                        expected.add('./cmd/ipmiplugin')
+                        expected.update({'./cmd/ipmiplugin', './cmd/otelcolplugin'})
                         if entry['goarch'] not in {'386', 'arm'}:
                             expected.add('./cmd/ebpfplugin')
                     if entry['platform'] not in {'linux/386', 'linux/arm', 'windows/amd64'}:

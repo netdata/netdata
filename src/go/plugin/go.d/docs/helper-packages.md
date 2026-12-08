@@ -441,11 +441,12 @@ prevent overlap across plugin restarts after supervisor loss, separate named job
 arbitrary escaped-descendant termination. See [the restricted helper contract](/src/collectors/utils/README.md#restricted-privileged-tegrastats-supervision).
 
 On Unix, `nd-run` uses a minimal environment by default. Passing `Env` to a Run API changes the helper's input
-but does not enable preservation. Use `UnprivilegedCommandContextWithPreservedEnv` when the target requires inherited
-application variables, such as authentication tokens or explicit tool configuration. It invokes
-`nd-run --preserve-env -- command [args...]`; a missing helper or one without this option fails without direct fallback.
-Both constructors leave `Cmd.Env` unset to inherit the caller's environment; callers may set it explicitly before
-`StartCommand`.
+but does not enable preservation. When a trusted binary and its administrator-controlled configuration require
+application variables, such as Kubernetes service discovery settings, use `UnprivilegedCommandContextWithPreservedEnv`
+for a caller-configured command or `StartUnprivilegedProcessWithPreservedEnv` for an owned process. Both invoke
+`nd-run --preserve-env -- command [args...]` with the usual privilege dropping. A missing or incompatible helper
+fails without direct fallback. Both command constructors leave `Cmd.Env` unset to inherit the caller's environment;
+callers may set it explicitly before `StartCommand`.
 
 Both modes replace USER, LOGNAME and HOME with the selected account's values, SHELL with `/bin/sh`, and LC_ALL with `C`.
 The helper selects the configured Netdata user (fallback `nobody`); an unprivileged caller that cannot switch users

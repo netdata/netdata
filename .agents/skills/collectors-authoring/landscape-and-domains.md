@@ -26,6 +26,7 @@ which data type it produces, or how the closest existing collectors in its domai
 | `statsd.plugin` (Go) | Go (no CGO) | All | `src/go/plugin/statsd/` | **Experimental**, opt-in (`ENABLE_PLUGIN_STATSD`): StatsD UDP/TCP ingestion (`listen` module) |
 | `ha.plugin` | Go (no CGO) | All | `src/go/plugin/ha/` | **Experimental**, opt-in (`ENABLE_PLUGIN_HA`): high availability groups (`group` module); not a collector |
 | `netflow-plugin` | Rust | Linux | `src/crates/netflow-plugin/` | NetFlow v5/v9, IPFIX, sFlow |
+| `otelcol.plugin` | Go (no CGO) | Linux | `src/go/plugin/otelcol/`, `src/go/otel-collector/` | Opt-in (`[plugins] otelcol` in `netdata.conf`): runs one bundled OpenTelemetry Collector per enabled `pipeline` job, using the native pipeline file that job selects |
 | `otel-plugin` | Rust | Linux | `src/crates/otel-plugin/` | OpenTelemetry metrics + logs ingestion (logs queryable via the `otel-logs` Function) |
 | `charts.d.plugin` / `python.d.plugin` | Bash / Python | All but Windows | `src/collectors/{charts,python}.d.plugin/` | **Legacy** — do not add new modules |
 

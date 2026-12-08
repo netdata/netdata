@@ -273,6 +273,8 @@ plugins.d/ndsudo
 plugins.d/network-viewer.plugin
 plugins.d/nfacct.plugin
 plugins.d/otel-plugin
+plugins.d/otelcol.plugin
+plugins.d/netdata-otelcol
 plugins.d/perf.plugin
 plugins.d/python.d.plugin
 plugins.d/slabinfo.plugin

@@ -68,7 +68,13 @@ jobs:
             src/health/notifications/alarm-notify/**
             src/collectors/cgroups.plugin/cgroup-name/**
             src/collectors/ebpf.plugin/ebpfgo.plugin/**
+            src/collectors/utils/exec-signals.h
+            src/collectors/utils/nd-file-reader.*
+            src/collectors/utils/nd-process-tree.*
+            src/collectors/utils/nd-run.c
+            src/collectors/utils/supervisor-pipes.h
             src/web/mcp/bridges/stdio-golang/**
+            tests/otelcol/**
           files_ignore: |
             **/*.md
             src/go/**/metadata.yaml
@@ -211,6 +217,22 @@ jobs:
             | "$GITHUB_WORKSPACE/.github/scripts/normalize-go-test-json.py" \
             | gotestfmt -hide all
         working-directory: ${{ matrix.module }}
+      - name: Test OpenTelemetry worker lifecycle
+        if: matrix.module == 'src/go/otel-collector'
+        run: |
+          set -euo pipefail
+          test_bin_dir="$(mktemp -d "${RUNNER_TEMP}/otelcol.XXXXXXXX")"
+          cp "${RUNNER_TEMP}/go-test-build/otel-collector" "${test_bin_dir}/netdata-otelcol"
+          printf '%s\n' '#define _GNU_SOURCE 1' '#define HAVE_SETRESUID 1' '#define HAVE_SETRESGID 1' \
+            "#define NETDATA_USER \"$(id -un)\"" > "${test_bin_dir}/config.h"
+          cc -std=gnu11 -I "${test_bin_dir}" \
+            src/collectors/utils/nd-run.c src/collectors/utils/nd-file-reader.c \
+            src/collectors/utils/nd-process-tree.c -o "${test_bin_dir}/nd-run"
+          CGO_ENABLED=0 go -C src/go build -buildvcs=false \
+            -ldflags "-X github.com/netdata/netdata/go/plugins/pkg/buildinfo.NetdataBinDir=${test_bin_dir}" \
+            -o "${test_bin_dir}/otelcol.plugin" ./cmd/otelcolplugin
+          NETDATA_OTELCOL_PLUGIN_BIN="${test_bin_dir}/otelcol.plugin" \
+            go -C tests/otelcol test -v -count=1
       - name: Summarize Go test timings
         if: ${{ !cancelled() && (steps.go-test.outcome == 'success' || steps.go-test.outcome == 'failure') }}
         env:

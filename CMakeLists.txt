@@ -304,11 +304,13 @@ include(NetdataWindowsDriver)
 include(NetdataMSI)
 
 # The developer-only Go notifier, then the Go and Rust plugins: go.d (with the
-# snmp trap profile generator and the nd-mcp bridge), scripts.d, statsd, ha,
-# ipmi, dem, ibm.d, the OTel collector, and the NetFlow/IPFIX/sFlow analyser
-# with the topology-ip-intel downloader that ships beside it.
+# snmp trap profile generator and the nd-mcp bridge), otelcol with its bundled
+# OpenTelemetry Collector, scripts.d, statsd, ha, wmi, ipmi, dem, ibm.d, the
+# OTLP ingestion plugin, and the NetFlow/IPFIX/sFlow analyser with the
+# topology-ip-intel downloader that ships beside it.
 include(NetdataAlarmNotifyGo)
 include(NetdataPluginGo)
+include(NetdataPluginOtelcol)
 include(NetdataPluginScripts)
 include(NetdataPluginStatsd)
 include(NetdataPluginHA)

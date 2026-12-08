@@ -121,6 +121,20 @@ dump_log() {
   cat ./netdata.log
 }
 
+check_package_owner() {
+  case "${DISTRO}" in
+    debian | ubuntu)
+      owner=$(dpkg-query -S "$1") || exit 1
+      owner=${owner%: *}
+      ;;
+    *) owner=$(rpm -qf --queryformat '%{NAME}\n' "$1") || exit 1 ;;
+  esac
+  if [ "${owner}" != "$2" ]; then
+    printf "ERROR: expected %s to own %s, found %s\n" "$2" "$1" "${owner}" >&2
+    exit 1
+  fi
+}
+
 check_topology_ip_intel_stock() {
   stock_root="/usr/share/netdata/topology-ip-intel"
 
@@ -134,17 +148,7 @@ check_topology_ip_intel_stock() {
       printf "ERROR: missing packaged topology IP intelligence payload file: %s\n" "${path}"
       exit 1
     fi
-    case "${DISTRO}" in
-      debian | ubuntu)
-        owner=$(dpkg-query -S "${path}") || exit 1
-        owner=${owner%: *}
-        ;;
-      *) owner=$(rpm -qf --queryformat '%{NAME}\n' "${path}") || exit 1 ;;
-    esac
-    if [ "${owner}" != netdata-ip-intel-data ]; then
-      printf "ERROR: unexpected stock data owner for %s: %s\n" "${path}" "${owner}"
-      exit 1
-    fi
+    check_package_owner "${path}" netdata-ip-intel-data
   done
 
   case "${DISTRO}" in
@@ -199,6 +203,11 @@ echo "::group::Netdata buildinfo"
 echo "::endgroup::"
 
 check_topology_ip_intel_stock
+for path in /usr/libexec/netdata/plugins.d/otelcol.plugin /usr/libexec/netdata/plugins.d/netdata-otelcol \
+            /usr/lib/netdata/conf.d/otelcol.conf /usr/lib/netdata/conf.d/otelcol/pipeline.conf \
+            /etc/netdata/otelcol/pipelines; do
+  check_package_owner "${path}" netdata-plugin-otelcol
+done
 
 trap dump_log EXIT
 

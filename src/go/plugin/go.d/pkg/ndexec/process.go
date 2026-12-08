@@ -52,6 +52,17 @@ func StartUnprivilegedProcess(
 	return startProcess(ctx, opts, defaultRunner.ndRunPath, append([]string{binPath}, args...), nil)
 }
 
+// StartUnprivilegedProcessWithPreservedEnv runs a trusted binary with the application's
+// environment and the same privilege dropping and ownership as StartUnprivilegedProcess.
+func StartUnprivilegedProcessWithPreservedEnv(
+	ctx context.Context,
+	opts ProcessOptions,
+	binPath string,
+	args ...string,
+) (*Process, error) {
+	return startProcess(ctx, opts, defaultRunner.ndRunPath, preservedEnvArgs(binPath, args), nil)
+}
+
 // StartNDSudoProcess starts a command exposed through ndsudo with the ownership of
 // StartUnprivilegedProcess. ndsudo runs the command as root, and an unprivileged caller
 // cannot signal it; the kernel's denial of termination is not an error. With a pipe as

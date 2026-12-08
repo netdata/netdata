@@ -55,8 +55,11 @@ func UnprivilegedCommandContext(ctx context.Context, binPath string, args ...str
 // application environment preservation enabled. nd-run still resets USER,
 // LOGNAME, HOME, SHELL and LC_ALL. An older or missing helper fails closed.
 func UnprivilegedCommandContextWithPreservedEnv(ctx context.Context, binPath string, args ...string) *exec.Cmd {
-	argv := append([]string{"--preserve-env", "--", binPath}, args...)
-	return commandContext(ctx, defaultRunner.ndRunPath, argv...)
+	return commandContext(ctx, defaultRunner.ndRunPath, preservedEnvArgs(binPath, args)...)
+}
+
+func preservedEnvArgs(binPath string, args []string) []string {
+	return append([]string{"--preserve-env", "--", binPath}, args...)
 }
 
 // StartCommand starts cmd, which must come from exec.CommandContext, so that canceling its context ends the command's

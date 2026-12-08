@@ -11,7 +11,7 @@ GO_SRC = REPO_ROOT / 'src' / 'go'
 GITHUB_OUTPUT = pathlib.Path(os.environ['GITHUB_OUTPUT'])
 
 # Platforms the Go programs are cross-compiled for.
-PLATFORMS = [
+PLATFORMS = (
     'linux/386',
     'linux/amd64',
     'linux/arm',
@@ -21,7 +21,7 @@ PLATFORMS = [
     'darwin/amd64',
     'darwin/arm64',
     'freebsd/amd64',
-]
+)
 
 # Programs (repository-relative directories) skipped on some platforms, mirroring where CMake builds them.
 UNSUPPORTED_PLATFORMS = {
@@ -29,6 +29,8 @@ UNSUPPORTED_PLATFORMS = {
     'src/go/cmd/ebpfplugin': [p for p in PLATFORMS if not p.startswith('linux/') or p in ('linux/386', 'linux/arm')],
     # Linux only: ENABLE_PLUGIN_IPMI requires OS_LINUX (packaging/cmake/Modules/NetdataOptions.cmake).
     'src/go/cmd/ipmiplugin': [platform for platform in PLATFORMS if not platform.startswith('linux/')],
+    # Linux only, like its bundled worker module below (packaging/cmake/Modules/NetdataPluginOtelcol.cmake).
+    'src/go/cmd/otelcolplugin': [platform for platform in PLATFORMS if not platform.startswith('linux/')],
     # Not built on 32-bit targets (packaging/cmake/Modules/NetdataPluginNetflow.cmake), or on Windows where
     # ENABLE_PLUGIN_NETFLOW is disabled (packaging/cmake/Modules/NetdataOptions.cmake).
     'src/go/tools/topology-ip-intel-downloader': ['linux/386', 'linux/arm', 'windows/amd64'],
@@ -65,7 +67,7 @@ matrix = []
 build_matrix = []
 
 
-def add_module(moddir, version, targets):
+def add_module(moddir, version, targets, platforms=PLATFORMS):
     """Add the native test entry and the per-platform build entries of a module; targets are go build packages."""
     modpath = moddir.relative_to(REPO_ROOT).as_posix()
 
@@ -75,7 +77,7 @@ def add_module(moddir, version, targets):
         'targets': ' '.join(targets),
     })
 
-    for platform in PLATFORMS:
+    for platform in platforms:
         goos, goarch = platform.split('/')
         # pathlib maps the root package "." to the module directory itself.
         supported = [
@@ -94,11 +96,16 @@ def add_module(moddir, version, targets):
         })
 
 
-for modfile in sorted(GO_SRC.glob('**/go.mod')):
+modfiles = sorted(GO_SRC.glob('**/go.mod'))
+module_dirs = {modfile.parent for modfile in modfiles}
+for modfile in modfiles:
     moddir = modfile.parent
     targets = []
 
     for main in moddir.glob('**/main.go'):
+        # A nested module owns its own commands.
+        if next(parent for parent in main.parents if parent in module_dirs) != moddir:
+            continue
         mainpath = main.relative_to(moddir).parent
 
         if 'examples' in mainpath.parts:
@@ -108,10 +115,14 @@ for modfile in sorted(GO_SRC.glob('**/go.mod')):
         if 'ibmdplugin' in mainpath.parts:
             continue
 
-        targets.append(f'./{mainpath.as_posix()}')
+        targets.append(f'./{mainpath.as_posix()}' if mainpath.parts else '.')
 
     targets.sort()
-    add_module(moddir, go_version(modfile), targets)
+    if moddir == GO_SRC / 'otel-collector':
+        # The bundled worker is shipped on Linux only.
+        add_module(moddir, go_version(modfile), targets, [p for p in PLATFORMS if p.startswith('linux/')])
+    else:
+        add_module(moddir, go_version(modfile), targets)
 
 for moddir in CROSS_BUILD_MODULES:
     modfile = moddir / 'go.mod'
