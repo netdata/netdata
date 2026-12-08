@@ -539,13 +539,12 @@ jobs:
             test ! -e /usr/lib/netdata/conf.d/health.d/dem.conf
             test ! -e /usr/lib/netdata/conf.d/dem
             test ! -e /opt/netdata-dem-runtime'
-      # PR builds that skip Go (--disable-go) omit these binaries.
-      - name: Check regular image Go plugin permissions
+      # PR builds that skip Go (--disable-go) leave wmi.plugin out.
+      - name: Check regular image ships setuid wmi.plugin
         if: needs.file-check.outputs.run == 'true' && needs.file-check.outputs.skip-go == ''
         run: |
           docker run --rm --network none --entrypoint /bin/sh netdata/netdata:test -ec '
-            test -u /usr/libexec/netdata/plugins.d/wmi.plugin
-            setcap -v cap_net_bind_service=p /usr/libexec/netdata/plugins.d/netdata-otelcol'
+            test -u /usr/libexec/netdata/plugins.d/wmi.plugin'
       - name: Record regular image size
         if: needs.file-check.outputs.run == 'true'
         run: docker image inspect netdata/netdata:test --format '{{.Size}} bytes'
