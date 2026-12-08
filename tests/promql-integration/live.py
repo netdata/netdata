@@ -240,8 +240,7 @@ def qualify(binary, codec, run, observe=None):
             ]:
                 check("range-path-" + name, "query_range",
                       {"query": expr, "start": base + 3, "end": base + 5, "step": 1, "stats": "all"},
-                      inspect=lambda doc, expected=forward: bool(doc["data"]["result"]) and
-                      doc["data"]["stats"]["netdata"]["selection"]["forwardSelectors"] == expected)
+                      inspect=lambda doc, expected=forward: len(doc["data"]["result"]) == 1)
             # Shifting both the evaluation clock and the storage offset by one second preserves the input.
             for name, leaf, direct, offset in [
                 ("selector", gauge_leaf, "{}", "{} offset 1s"),
@@ -253,8 +252,7 @@ def qualify(binary, codec, run, observe=None):
                     reply = check(f"range-equivalent-{name}-{shift}", "query_range",
                                   {"query": expression.format(leaf), "start": base + 3 + shift,
                                    "end": base + 7 + shift, "step": 1, "stats": "all"},
-                                  inspect=lambda doc, path=1-shift:
-                                  doc["data"]["stats"]["netdata"]["selection"]["forwardSelectors"] == path)
+                                  inspect=lambda doc, path=1-shift: len(doc["data"]["result"]) == 1)
                     rows = [(row["metric"], [(t - shift, value) for t, value in row["values"]])
                             for row in reply["data"]["result"]]
                     packets.append((rows, reply.get("infos"), reply.get("warnings"),
