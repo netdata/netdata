@@ -246,6 +246,7 @@ void replication_initialize(void);
 void bearer_tokens_init(void);
 int unittest_stream_compressions(void);
 int stream_conf_unittest(void);
+int replication_sender_unittest(void);
 int uuid_unittest(void);
 int progress_unittest(void);
 int dyncfg_unittest(void);
@@ -534,6 +535,7 @@ int netdata_main(int argc, char **argv) {
                             if (web_client_static_redirect_unittest()) return 1;
                             if (rrdhost_machine_guid_unittest()) return 1;
                             if (stream_conf_unittest()) return 1;
+                            if (replication_sender_unittest()) return 1;
                             if (unit_test_static_threads()) return 1;
                             if (unit_test_buffer()) return 1;
                             if (unit_test_str2ld()) return 1;
@@ -690,6 +692,10 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "prd-array-stress") == 0) {
                             unittest_running = true;
                             return prd_array_stress_test();
+                        }
+                        else if(strcmp(optarg, "replicationsendertest") == 0)  {
+                            unittest_running = true;
+                            return replication_sender_unittest();
                         }
                         else if(strcmp(optarg, "stringtest") == 0)  {
                             unittest_running = true;
