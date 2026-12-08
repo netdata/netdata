@@ -134,3 +134,44 @@ func TestOlderLossSummariesBoundExceptionalClockSpans(t *testing.T) {
 	require.Equal(t, start+width-1, s.OlderLosses[0].AfterUsec)
 	require.Equal(t, start+count*width, s.OlderLosses[len(s.OlderLosses)-1].BeforeUsec)
 }
+
+func TestLossCountersSurviveByteEvictionUntilTheyAgeOut(t *testing.T) {
+	state := ledger{Version: stateVersion, Policy: defaultPolicy()}
+	state.add(Interval{AfterUsec: 100, BeforeUsec: 110, State: StatePartial, Reason: ReasonKnownLoss, Losses: Losses{SocketDrops: 2}})
+	state.add(Interval{AfterUsec: 110, BeforeUsec: 120, State: StatePartial, Reason: ReasonKnownLoss, Losses: Losses{QueueRejected: 3}})
+	state.add(Interval{AfterUsec: 103, BeforeUsec: 105, State: StatePartial, Reason: ReasonKnownLoss, Losses: Losses{PendingSkips: 1}})
+	state.ExpiredBefore = 115
+	state.prune(90)
+
+	dir := t.TempDir()
+	require.NoError(t, state.save(dir))
+	state, err := readLedger(dir)
+	require.NoError(t, err)
+	query := func(after, before int64) (Coverage, Losses) {
+		t.Helper()
+		result := Coverage{Retained: &Retained{Rows: 1, FirstObservedUsec: 115}}
+		state.projectCoverage(&result, coverageQuery{after: after, before: before, proof: 120}, 0, 0, false)
+		var total Losses
+		for _, i := range result.Intervals {
+			total.add(i.Losses)
+		}
+		for _, i := range result.OverlappingLosses {
+			total.add(i.Losses)
+		}
+		for _, bucket := range result.OlderLossSummaries {
+			total.add(bucket.Losses)
+		}
+		return result, total
+	}
+	expired, total := query(103, 105)
+	require.Equal(t, StateExpired, expired.State)
+	require.Equal(t, Losses{SocketDrops: 2, PendingSkips: 1}, total)
+	expired, total = query(110, 115)
+	require.Equal(t, StateExpired, expired.State)
+	require.Equal(t, Losses{QueueRejected: 3}, total)
+	_, total = query(100, 120)
+	require.Equal(t, Losses{SocketDrops: 2, QueueRejected: 3, PendingSkips: 1}, total)
+	state.prune(120)
+	_, total = query(100, 120)
+	require.Zero(t, total)
+}

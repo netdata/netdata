@@ -370,3 +370,49 @@ func TestHistoryFunctionWaitsForInitialPagingInventory(t *testing.T) {
 	require.Equal(t, 200, retry["status"])
 	require.Len(t, retry["data"], 2)
 }
+
+func TestHistoryFunctionWithholdsUnconfirmedPagingCursor(t *testing.T) {
+	historyTestEnvironment(t)
+	store, stop := startHistoryStore(t)
+	t.Cleanup(stop)
+	policy, err := (HistoryConfig{}).policy()
+	require.NoError(t, err)
+	run := beginHistoryCapture(t, store, policy)
+	now := time.Now().UnixMicro()
+	event := func(at int64) native.Event {
+		return native.Event{StartUsec: at - 5, TimestampUsec: at, MonotonicUsec: 10,
+			Domain: "paging.example", IPVersion: 4, Protocol: 17, QueryType: 1}
+	}
+	request := func(at int64, extra string) funcapi.RawMethodRequest {
+		return funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013",
+			Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d%s}`, at, at, extra))}
+	}
+	run.Record(event(now))
+	require.NotNil(t, store.Coverage(t.Context(), now, now+1).Retained)
+	handler := newHistoryHandler(store)
+	run.Record(event(now + 1))
+	// The separate SDK reader can see an append before the recorder confirms a flush.
+	newPage := request(now+1, `,"data_only":true`)
+	require.Eventually(t, func() bool {
+		resp, _ := handler.HandleRawWithFiles(t.Context(), newPage)
+		rows, _ := resp.RawResponse["data"].([]any)
+		return len(rows) == 1
+	}, 3*time.Second, time.Millisecond)
+	withoutConfirmation := func(req funcapi.RawMethodRequest) map[string]any {
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		interrupted := &historyHandler{store: store, historyLogsHandler: afterJournalRead{handler.historyLogsHandler, cancel}}
+		return interrupted.HandleRaw(ctx, req).RawResponse
+	}
+	blocked := withoutConfirmation(newPage)
+	require.EqualValues(t, 503, blocked["status"])
+	require.NotContains(t, blocked, "data")
+	require.NotContains(t, blocked, "last_modified")
+	old := withoutConfirmation(request(now, ""))
+	require.EqualValues(t, 200, old["status"])
+	require.Len(t, old["data"], 1)
+	require.Equal(t, dnshistory.ReasonRecorderBusy, old["dns_coverage"].(dnshistory.Coverage).Reason)
+	retry := handler.HandleRaw(t.Context(), newPage).RawResponse
+	require.EqualValues(t, 200, retry["status"])
+	require.Len(t, retry["data"], 1)
+}

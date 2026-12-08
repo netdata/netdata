@@ -8,6 +8,8 @@ import (
 	"math"
 	"strconv"
 
+	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
+
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dnshistory"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
@@ -112,6 +114,18 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 			"status": 503, "errorMessage": "DNS history could not verify the retained journal files. Retry the query.",
 			"dns_coverage": dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: dnshistory.ReasonStorage, Recording: coverage.Recording},
 		})
+	}
+	if echo["info"] != true && coverage.Reason == dnshistory.ReasonRecorderBusy {
+		// The SDK can read an append before it is durable. Even data-only
+		// pages without a last_modified value can expose a new row cursor.
+		stats, _ := raw["_stats"].(map[string]any)
+		scan, ok := stats["sdk_explorer"].(sdkjournal.ExplorerStats)
+		if !ok || scan.LastRealtimeUsec > h.store.DurableCursor() {
+			return funcapi.RawResponse(map[string]any{
+				"status": 503, "errorMessage": "DNS history could not confirm the journal cursor. Retry the query.",
+				"dns_coverage": coverage,
+			})
+		}
 	}
 	if echo["info"] != true && (view.PagingAmbiguous(after) || refreshedView.PagingAmbiguous(after)) {
 		return funcapi.RawResponse(map[string]any{

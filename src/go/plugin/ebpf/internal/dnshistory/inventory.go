@@ -25,13 +25,14 @@ func (w *worker) refresh() {
 
 	now := w.store.now().UnixMicro()
 	sample := sampleInventory(inventory, now)
-	w.reconcileInventory(sample, now)
+	w.reconcileInventory(sample)
+	w.store.confirmJournalCursor(uint64(sample.retained.LastJournalUsec))
 }
 
-func (w *worker) reconcileInventory(sample inventorySample, now int64) {
+func (w *worker) reconcileInventory(sample inventorySample) {
 	retained := sample.retained
 	var previouslyRetained, removed, appended uint64
-	usec := int64(0)
+	var usec, uncertainUsec int64
 	for id, previous := range w.state.Files {
 		previouslyRetained += previous.Rows
 		current := sample.marks[id]
@@ -40,14 +41,11 @@ func (w *worker) reconcileInventory(sample inventorySample, now int64) {
 			appended += current.Rows - previous.Rows
 		case !sample.incomplete && current.Rows < previous.Rows:
 			removed += previous.Rows - current.Rows
-			end := previous.ObservedMax
-			if end == 0 {
-				// An old physical cursor cannot expire observations captured
-				// after this deletion was detected. Clock overlap is tracked
-				// independently using the earlier capture evidence.
-				end = min(previous.TailUsec, now-1)
+			if previous.ObservedMax > 0 {
+				usec = max(usec, previous.ObservedMax)
+			} else {
+				uncertainUsec = max(uncertainUsec, previous.TailUsec)
 			}
-			usec = max(usec, end)
 		}
 	}
 	previousTotalKnown := !w.state.InventoryIncomplete
@@ -60,38 +58,57 @@ func (w *worker) reconcileInventory(sample inventorySample, now int64) {
 	}
 	expected := previouslyRetained + w.synced
 	accounted := retained.Rows + removed
+	orderingUnverified := expected < accounted || appended > w.synced || newTailWithoutWrites
 	if previousTotalKnown && expected > accounted {
-		// The remaining missing rows can come from the previously unmarked
-		// files and from writes that were evicted before this sample.
-		upper := int64(0)
-		if !sample.incomplete {
-			switch {
-			case !w.state.InventoryIncomplete:
-				upper = w.batchLatest
-			case w.state.Inventory != nil && w.state.Inventory.UnmarkedObservedMax > 0:
-				// When even the future group exceeds the mark cap, its
-				// newest unmarked observation can belong to a survivor.
-				upper = max(min(w.state.Inventory.UnmarkedObservedMax, now-1), w.batchLatest)
-			}
-		}
+		previous := w.state.Inventory
 		switch {
-		case upper > 0:
-			if retained.Rows > 0 && !w.state.UnverifiedOrdering && w.state.OrderingUncertainThrough == 0 {
-				// Ordered size and age evictions remove a prefix of the stream.
+		case !sample.incomplete && !w.state.InventoryIncomplete:
+			// With every prior file accounted for, only writes in this batch
+			// can be missing. Ordered evictions remove a prefix of the stream.
+			upper := w.batchLatest
+			if retained.Rows > 0 && !orderingUnverified && !w.state.UnverifiedOrdering && w.state.OrderingUncertainThrough == 0 {
 				upper = min(upper, retained.FirstJournalUsec-1)
 			}
-		case retained.Rows > 0:
-			upper = min(retained.FirstJournalUsec-1, now-1)
+			usec = max(usec, upper)
+		case !sample.incomplete && previous != nil && previous.UnmarkedObservedMax > 0:
+			upper := previous.UnmarkedObservedMax
+			if retained.Rows == 0 || retained.FirstObservedUsec > upper ||
+				(retained.LastObservedUsec > 0 && retained.LastObservedUsec < upper) {
+				// The saved maximum is outside the surviving observations, so
+				// we know it was evicted even if the wall clock has stepped back.
+				usec = max(usec, upper)
+				uncertainUsec = max(uncertainUsec, w.batchLatest)
+			} else {
+				// An unmarked survivor may have contributed the saved maximum.
+				uncertainUsec = max(uncertainUsec, upper, w.batchLatest)
+			}
 		default:
-			upper = w.lastEvent
+			// Journal time bounds observations in older ledgers and in files
+			// without a mark, but cannot identify which observations were lost.
+			uncertainUsec = max(uncertainUsec, w.batchLatest)
+			if previous != nil {
+				uncertainUsec = max(uncertainUsec, previous.TailUsec)
+			} else {
+				for _, mark := range w.state.Files {
+					uncertainUsec = max(uncertainUsec, mark.TailUsec)
+				}
+			}
 		}
-		usec = max(usec, upper)
 	}
 	if usec > 0 {
 		w.state.ExpiredBefore = max(w.state.ExpiredBefore, usec+1)
 	}
+	if uncertainUsec >= w.state.ExpiredBefore && uncertainUsec > 0 {
+		// Only invalidate existing coverage. Physical cursors can run ahead
+		// of the clock and must not extend uncertainty into fresh captures.
+		before := latestEvidence(w.state.Intervals)
+		if uncertainUsec < before {
+			before = uncertainUsec + 1
+		}
+		w.state.RetentionUncertainBefore = max(w.state.RetentionUncertainBefore, before)
+	}
 	w.state.InventoryIncomplete = sample.incomplete
-	if expected < accounted || appended > w.synced || newTailWithoutWrites {
+	if orderingUnverified {
 		// A crash can leave rows beyond the last durable recorder checkpoint;
 		// their source ordering has not been verified by this owner. An older
 		// ledger without an inventory total only supplies its marked row count.
@@ -111,8 +128,6 @@ func (w *worker) reconcileInventory(sample inventorySample, now int64) {
 			w.state.OrderingUncertainThrough = 0
 		}
 	}
-	// With verified ordering, the extremes of the head and tail files
-	// describe the stream's observed edges.
 	if sample.incomplete || w.state.UnverifiedOrdering || w.state.OrderingUncertainThrough != 0 {
 		retained.FirstObservedUsec, retained.LastObservedUsec = 0, 0
 	}
@@ -128,9 +143,8 @@ type inventorySample struct {
 
 func sampleInventory(inventory eventjournal.RetentionInventory, now int64) inventorySample {
 	sample := inventorySample{
-		retained:   Retained{Bytes: inventory.Bytes},
-		marks:      make(map[string]retentionMark, min(maxFileMarks, len(inventory.Files))),
-		incomplete: len(inventory.Files) > maxFileMarks,
+		retained: Retained{Bytes: inventory.Bytes},
+		marks:    make(map[string]retentionMark, min(maxFileMarks, len(inventory.Files))),
 	}
 	mark := func(file sdkjournal.RootRetentionFile, observed int64) {
 		key := fmt.Sprintf("%s:%d", file.SeqnumID, file.HeadSeqnum)
@@ -139,7 +153,7 @@ func sampleInventory(inventory eventjournal.RetentionInventory, now int64) inven
 	// A future-dated observation can survive after later physical files
 	// expire. Mark these survivors first to keep them out of the unmarked bound.
 	var futureMarked int
-	if sample.incomplete && len(inventory.Observed) != 0 {
+	if len(inventory.Files) > maxFileMarks && len(inventory.Observed) != 0 {
 		for _, file := range inventory.Files {
 			if len(sample.marks) == maxFileMarks {
 				break
@@ -152,7 +166,7 @@ func sampleInventory(inventory eventjournal.RetentionInventory, now int64) inven
 	}
 
 	var head, tail sdkjournal.RootRetentionFile
-	unmarkedKnown := true
+	observedKnown, unmarkedKnown := true, true
 	for _, file := range inventory.Files {
 		if file.Entries == 0 {
 			continue
@@ -164,22 +178,31 @@ func sampleInventory(inventory eventjournal.RetentionInventory, now int64) inven
 		if tail.Entries == 0 || file.TailRealtime > tail.TailRealtime {
 			tail = file
 		}
-		observed := int64(inventory.Observed[file.Path].LatestUsec)
+		observations := inventory.Observed[file.Path]
+		earliest, observed := int64(observations.EarliestUsec), int64(observations.LatestUsec)
+		if earliest <= 0 || observed < earliest {
+			observedKnown = false
+		} else {
+			if sample.retained.FirstObservedUsec == 0 || earliest < sample.retained.FirstObservedUsec {
+				sample.retained.FirstObservedUsec = earliest
+			}
+			sample.retained.LastObservedUsec = max(sample.retained.LastObservedUsec, observed)
+		}
 		switch {
 		case futureMarked > 0 && observed > now:
 			futureMarked--
 		case len(sample.marks) < maxFileMarks:
 			mark(file, observed)
 		default:
+			sample.incomplete = true
 			unmarkedKnown = unmarkedKnown && observed > 0
 			sample.unmarkedObservedMax = max(sample.unmarkedObservedMax, observed)
 		}
 	}
 	sample.retained.FirstJournalUsec = int64(head.HeadRealtime)
 	sample.retained.LastJournalUsec = int64(tail.TailRealtime)
-	first, last := inventory.Observed[head.Path].EarliestUsec, inventory.Observed[tail.Path].LatestUsec
-	if first > 0 && last > 0 {
-		sample.retained.FirstObservedUsec, sample.retained.LastObservedUsec = int64(first), int64(last)
+	if !observedKnown {
+		sample.retained.FirstObservedUsec, sample.retained.LastObservedUsec = 0, 0
 	}
 	if !unmarkedKnown {
 		sample.unmarkedObservedMax = 0

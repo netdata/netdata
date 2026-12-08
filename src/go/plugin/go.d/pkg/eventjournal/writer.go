@@ -45,9 +45,10 @@ type WriterConfig[T any] struct {
 	Policy Policy
 	// RetentionScope selects an on-disk mode. The zero value is owner-wide.
 	RetentionScope RetentionScope
-	// UniqueOwnerRealtime keeps new journal timestamps above all issued
-	// timestamps, including across restart, retention, and machine ID changes.
-	// Requires OwnerRetention and maintains a durable cursor checkpoint.
+	// UniqueOwnerRealtime keeps new journal timestamps above recovered entries
+	// and durable cursor checkpoints across restarts, retention and machine ID
+	// changes. Readers must confirm a flush before issuing a paging cursor.
+	// Requires OwnerRetention.
 	// The encoder must also store its SetTimestamp realtime as
 	// _SOURCE_REALTIME_TIMESTAMP. With MaxDuration, age and time-based rotation
 	// use this source time.

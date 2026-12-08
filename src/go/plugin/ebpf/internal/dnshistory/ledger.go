@@ -36,6 +36,7 @@ type ledger struct {
 	Files                    map[string]retentionMark `json:"files,omitempty"`
 	Inventory                *retentionMark           `json:"inventory,omitempty"`
 	ExpiredBefore            int64                    `json:"expired_before_usec,omitempty"`
+	RetentionUncertainBefore int64                    `json:"retention_uncertain_before_usec,omitempty"`
 	ClockAfter               int64                    `json:"clock_after_usec,omitempty"`
 	OrderingUncertainThrough int64                    `json:"ordering_uncertain_through_usec,omitempty"`
 	UnverifiedOrdering       bool                     `json:"unverified_ordering,omitempty"`
@@ -216,14 +217,12 @@ func (s *ledger) appendRecent(recent []Interval, i Interval) []Interval {
 }
 
 func (s *ledger) prune(ageBefore int64) {
-	before := max(ageBefore, s.ExpiredBefore)
-	drop := 0
-	for drop < len(s.Intervals) && s.Intervals[drop].BeforeUsec <= before {
-		drop++
-	}
-	s.Intervals = slices.Delete(s.Intervals, 0, drop)
-	s.OverlappingLosses = slices.DeleteFunc(s.OverlappingLosses, func(i Interval) bool { return i.BeforeUsec <= before })
-	// Physical journal deletion can precede a still-retained observation range.
+	// Row eviction ends coverage. A measured loss still describes its original
+	// interval until that observation ages out or the exact history fills.
+	s.Intervals = slices.DeleteFunc(s.Intervals, func(i Interval) bool {
+		return i.BeforeUsec <= ageBefore || (i.BeforeUsec <= s.ExpiredBefore && i.Losses == (Losses{}))
+	})
+	s.OverlappingLosses = slices.DeleteFunc(s.OverlappingLosses, func(i Interval) bool { return i.BeforeUsec <= ageBefore })
 	s.OlderLosses = slices.DeleteFunc(s.OlderLosses, func(i lossSummaryBucket) bool { return i.BeforeUsec <= ageBefore })
 }
 

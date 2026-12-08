@@ -661,11 +661,13 @@ between failed startup attempts, the recorder cannot observe when the job was di
 for that gap stays unknown. When older loss checkpoints exceed the recorder’s bounded history,
 `dns_coverage.older_loss_summaries` reports their totals and time ranges. A search that overlaps
 a summary returns the counts for its whole range. Recent checkpoints keep their exact intervals.
+When the size limit removes query rows, their known loss counts remain available until the age limit.
 
 New journal entries keep distinct page cursors when the node's machine ID changes. Older development
 builds could leave overlapping journal timestamps across machine IDs. If a search could include those
 timestamps, the Function reports that paging is unavailable. A window starting after the overlap can
-still be searched.
+still be searched. If a query sees new rows while the recorder is too busy to confirm their paging
+cursors, the Function returns a retryable 503.
 
 The recording worker reports queue and storage losses separately from packet drops, pending
 limit skips and TCP reassembly discards. A full history queue or a failed journal open allows capture and

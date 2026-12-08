@@ -188,8 +188,17 @@ func TestStoreCaptureLossHorizonUsesFinalRejectedCheckpoint(t *testing.T) {
 	at := c.step(time.Second)
 	first.Record(transaction(at, "queued.example"))
 	lossAt := c.step(time.Second)
-	first.checkpointAt(lossAt, dns.Stats{ReassemblyDiscards: 3})
-	retiredAt := c.step(time.Second)
+	statsThrough := c.step(2 * time.Second)
+	stats := dns.Stats{ReassemblyDiscards: 3, SocketDrops: 2}
+	first.Checkpoint(dns.HistoryCheckpoint{
+		AtUsec: lossAt, VerifiedThroughUsec: lossAt, SocketStatsThroughUsec: statsThrough, Stats: stats,
+	})
+	// Neither checkpoint fits the queue. The final cumulative sample is
+	// earlier than the first statistics read after the wall clock rolls back.
+	retiredAt := c.step(-time.Second)
+	first.Checkpoint(dns.HistoryCheckpoint{
+		AtUsec: retiredAt, VerifiedThroughUsec: retiredAt, SocketStatsThroughUsec: retiredAt, Stats: stats,
+	})
 	first.End()
 	replacedAt := c.step(time.Second)
 	next := s.Begin(defaultPolicy())
@@ -197,8 +206,8 @@ func TestStoreCaptureLossHorizonUsesFinalRejectedCheckpoint(t *testing.T) {
 	before := s.Coverage(t.Context(), begin, retiredAt)
 	require.Equal(t, StatePartial, before.State)
 	require.Len(t, before.Intervals, 1)
-	assert.Equal(t, Losses{ReassemblyDiscards: 3}, before.Intervals[0].Losses)
-	verifyCarryoverHorizon(t, s, next, c, replacedAt, lossAt)
+	assert.Equal(t, Losses{ReassemblyDiscards: 3, SocketDrops: 2}, before.Intervals[0].Losses)
+	verifyCarryoverHorizon(t, s, next, c, replacedAt, statsThrough)
 }
 
 func verifyCarryoverHorizon(t *testing.T, s *Store, run *Run, c *clock, began, lossAt int64) {

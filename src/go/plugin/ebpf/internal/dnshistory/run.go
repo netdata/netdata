@@ -32,12 +32,12 @@ type Run struct {
 // bounded aggregate. It belongs to the next claimed run, or to the off
 // transition if the worker catches up before any new run starts.
 type skippedRuns struct {
-	generation    uint64
-	after, before int64
-	earliestDrop  int64
-	losses        Losses
-	captureLoss   captureLossHorizon
-	policy        eventjournal.Policy
+	generation      uint64
+	after, before   int64
+	earliestOverlap int64
+	losses          Losses
+	captureLoss     captureLossHorizon
+	policy          eventjournal.Policy
 }
 
 type message struct {
@@ -47,11 +47,20 @@ type message struct {
 }
 
 type checkpoint struct {
-	at              int64
-	verifiedThrough int64
-	stats           dns.Stats
-	dropped         uint64
-	droppedEarliest int64
+	queued             bool
+	at                 int64
+	verifiedThrough    int64
+	socketStatsThrough int64
+	stats              dns.Stats
+	dropped            uint64
+	droppedEarliest    int64
+}
+
+func (p *checkpoint) unqueuedPendingDeadline() int64 {
+	if p == nil || p.queued || p.verifiedThrough >= p.at {
+		return 0
+	}
+	return p.verifiedThrough
 }
 
 // BeginStartup records a gap until capture starts, history is turned off,
@@ -103,9 +112,10 @@ func (r *Run) Checkpoint(sample dns.HistoryCheckpoint) {
 	r.offer(message{
 		run: r,
 		checkpoint: &checkpoint{
-			at:              sample.AtUsec,
-			verifiedThrough: sample.VerifiedThroughUsec,
-			stats:           sample.Stats,
+			at:                 sample.AtUsec,
+			verifiedThrough:    sample.VerifiedThroughUsec,
+			socketStatsThrough: sample.SocketStatsThroughUsec,
+			stats:              sample.Stats,
 		},
 	})
 }
@@ -120,16 +130,22 @@ func (r *Run) offer(m message) {
 	if m.checkpoint != nil {
 		m.checkpoint.dropped = r.dropped
 		m.checkpoint.droppedEarliest = r.droppedEarliest
+		if previous := r.lastSample; previous != nil && !previous.queued {
+			// Its cumulative socket losses remain outstanding, even if the wall
+			// clock has moved back since the rejected statistics sample.
+			m.checkpoint.socketStatsThrough = max(m.checkpoint.socketStatsThrough, previous.socketStatsThrough)
+		}
 		r.lastSample = m.checkpoint
 	}
 	// All producers hold gate. The worker can only make more space, so
 	// publishing a new run's control evidence before the send is safe.
 	if len(s.queue) < cap(s.queue) {
 		s.claim(r)
-		s.queue <- m
 		if m.checkpoint != nil {
+			m.checkpoint.queued = true
 			r.droppedEarliest = 0
 		}
+		s.queue <- m
 	} else if m.checkpoint == nil {
 		r.dropped++
 		old := r.droppedEarliest
@@ -163,8 +179,12 @@ func (s *Store) retire(r *Run, end int64) {
 	missed.before = max(missed.before, before)
 	missed.generation, missed.policy = r.generation, r.policy
 	missed.losses.QueueRejected += r.dropped
-	if oldest := r.droppedEarliest; oldest > 0 && (missed.earliestDrop == 0 || oldest < missed.earliestDrop) {
-		missed.earliestDrop = oldest
+	earliest := r.droppedEarliest
+	if deadline := r.lastSample.unqueuedPendingDeadline(); deadline > 0 && (earliest == 0 || deadline < earliest) {
+		earliest = deadline
+	}
+	if earliest > 0 && (missed.earliestOverlap == 0 || earliest < missed.earliestOverlap) {
+		missed.earliestOverlap = earliest
 	}
 	if sample := r.lastSample; sample != nil {
 		missed.captureLoss.merge(missed.losses.addCapture(*sample, dns.Stats{}))

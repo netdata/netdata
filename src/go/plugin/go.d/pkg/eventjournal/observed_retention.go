@@ -17,6 +17,8 @@ import (
 
 const sourceRealtimeField = "_SOURCE_REALTIME_TIMESTAMP"
 
+var errUnreadableObservedArchive = errors.New("cannot establish journal archive age")
+
 type observedRange struct {
 	ObservedRange
 	valid bool
@@ -87,6 +89,19 @@ func (s *sdkSink) reopenAfterArchiving() error {
 }
 
 func (s *sdkSink) maintainObservedAge(now time.Time) error {
+	err := s.pruneObservedAge(now)
+	if s.ownerMaxSize == 0 || !errors.Is(err, errUnreadableObservedArchive) {
+		return err
+	}
+	// Byte pruning uses journal headers and protects the cursor before
+	// eviction. If the unreadable archive survives, age still fails.
+	if sizeErr := s.enforceOwnerSize(); sizeErr != nil {
+		return errors.Join(err, sizeErr)
+	}
+	return s.pruneObservedAge(now)
+}
+
+func (s *sdkSink) pruneObservedAge(now time.Time) error {
 	r := s.observedAge
 	inventory, err := s.log.InspectRootRetention()
 	if err != nil {
@@ -101,7 +116,7 @@ func (s *sdkSink) maintainObservedAge(now time.Time) error {
 			return errors.Join(err, r.syncRemoved())
 		}
 		// The SDK names the archive. Resample before selecting paths to unlink.
-		return s.maintainObservedAge(now)
+		return s.pruneObservedAge(now)
 	}
 	return s.removeAgeExpired(expired)
 }
@@ -160,7 +175,7 @@ func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionIn
 			}
 			bounds, err := r.archiveRange(file)
 			if err != nil {
-				return nil, false, err
+				return nil, false, fmt.Errorf("%w: %w", errUnreadableObservedArchive, err)
 			}
 			if bounds.LatestUsec <= cutoff {
 				expired = append(expired, file.Path)

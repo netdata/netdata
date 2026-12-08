@@ -4,6 +4,7 @@ package dnshistory
 
 import (
 	"errors"
+	"math"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
@@ -36,12 +37,13 @@ type worker struct {
 	state                  ledger
 	retained               *Retained
 
-	last        checkpoint
-	lastEvent   int64
-	losses      Losses
-	pending     uint64
-	synced      uint64
-	batchLatest int64 // newest observation accepted since the last inventory
+	last                 checkpoint
+	lastEvent            int64
+	losses               Losses
+	oldestQueueRejection int64
+	pending              uint64
+	synced               uint64
+	batchLatest          int64 // newest observation accepted since the last inventory
 }
 
 func (s *Store) work(startedAt int64) {
@@ -87,12 +89,14 @@ func (w *worker) reconcile() {
 	count, desired := len(s.queue), s.current.Load()
 	w.offCut = 0
 	var skipped skippedRuns
+	var sample *checkpoint
 	if desired == nil {
 		w.offCut = s.now().UnixMicro()
 		skipped = s.skipped
 		s.skipped = skippedRuns{}
 	} else {
 		s.claim(desired)
+		sample = desired.lastSample
 	}
 	s.gate.Unlock()
 	for range count {
@@ -100,6 +104,9 @@ func (w *worker) reconcile() {
 	}
 	if w.run != desired || skipped.generation != 0 {
 		w.transition(desired, skipped)
+	}
+	if w.revokeUnqueuedProof(sample) {
+		w.persist()
 	}
 	// Time can repeat after the run has already stopped. Earlier proof
 	// for that wall range cannot describe the subsequent off period.
@@ -125,13 +132,23 @@ func (w *worker) transition(next *Run, skipped skippedRuns) {
 		end := w.run.end
 		w.noteDrops(w.run.dropped, w.run.droppedEarliest)
 		if sample := w.run.lastSample; sample != nil {
+			w.revokeUnqueuedProof(sample)
 			w.state.CaptureLoss.merge(w.losses.addCapture(*sample, w.last.stats))
 		}
-		if end < w.last.at {
+		switch {
+		case end < w.last.at:
 			w.state.clockOverlap(end, w.last.at)
 			w.state.add(w.window(end, w.last.at, ReasonClockOverlap))
-		} else {
+		case end > w.last.at:
 			w.addWindow(end, end, ReasonNoCheckpoint)
+		case w.losses != (Losses{}):
+			// There is no new wall interval for the final counters. Keep
+			// them as separate evidence without moving the off boundary.
+			after := min(end, math.MaxInt64-1)
+			if w.oldestQueueRejection > 0 {
+				after = min(after, w.oldestQueueRejection)
+			}
+			w.state.addOverlappingLoss(w.window(after, max(after+1, end), ReasonNoCheckpoint))
 		}
 		w.offSince = max(w.last.at, end)
 		w.persist()
@@ -156,6 +173,7 @@ func (w *worker) transition(next *Run, skipped skippedRuns) {
 	w.offSince = 0
 	w.last = checkpoint{at: next.start}
 	w.losses = Losses{}
+	w.oldestQueueRejection = 0
 	w.checkpointStorageFault = false
 
 	w.setPolicy(next.policy)
@@ -174,8 +192,8 @@ func (w *worker) recordSkipped(r skippedRuns) {
 	w.recordOffUntil(r.after)
 	w.generation = r.generation
 	w.offSince = max(w.offSince, r.before)
-	if r.earliestDrop > 0 && r.earliestDrop < r.after {
-		w.state.clockOverlap(r.earliestDrop, r.after)
+	if r.earliestOverlap > 0 {
+		w.state.clockOverlap(r.earliestOverlap, r.after)
 	}
 	state, reason := StateUnknown, ReasonNoCheckpoint
 	if r.losses != (Losses{}) {
@@ -200,7 +218,13 @@ func (w *worker) checkpoint(p checkpoint) {
 	if w.writer == nil || w.storageFailed || w.checkpointStorageFault {
 		reason = ReasonStorage
 	}
-	w.state.clockOverlap(p.at, w.last.at)
+	// A pending timeout whose wall deadline predates the last sample
+	// can invalidate proof even when the new wall sample has advanced.
+	overlap := p.at
+	if p.verifiedThrough > 0 {
+		overlap = min(overlap, p.verifiedThrough)
+	}
+	w.state.clockOverlap(overlap, w.last.at)
 	w.addWindow(p.at, p.verifiedThrough, reason)
 	w.state.CaptureLoss.merge(captureLoss)
 	w.last.stats, w.last.dropped = p.stats, p.dropped
@@ -209,10 +233,20 @@ func (w *worker) checkpoint(p checkpoint) {
 	}
 }
 
+// A full queue can prevent extending proof, but a pending timeout in that
+// sample can still contradict earlier proof for a repeated wall range.
+func (w *worker) revokeUnqueuedProof(sample *checkpoint) bool {
+	deadline := sample.unqueuedPendingDeadline()
+	return deadline > 0 && w.state.clockOverlap(deadline, min(sample.at, latestEvidence(w.state.Intervals)))
+}
+
 func (w *worker) noteDrops(total uint64, oldest int64) {
 	dropped := total - w.last.dropped
 	w.losses.QueueRejected += dropped
-	if dropped != 0 && oldest > 0 && oldest < w.last.at {
+	if dropped != 0 && oldest > 0 {
+		if w.oldestQueueRejection == 0 || oldest < w.oldestQueueRejection {
+			w.oldestQueueRejection = oldest
+		}
 		w.state.clockOverlap(oldest, w.last.at)
 	}
 }
@@ -240,6 +274,7 @@ func (w *worker) addWindow(before, verifiedThrough int64, reason string) {
 	w.state.addCheckpoint(window)
 	w.last.at = before
 	w.losses = Losses{}
+	w.oldestQueueRejection = 0
 }
 
 func (w *worker) window(after, before int64, reason string) Interval {

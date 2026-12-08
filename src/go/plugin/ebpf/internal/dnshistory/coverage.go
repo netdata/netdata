@@ -14,6 +14,7 @@ const (
 	ReasonVerified        = "capture_checkpoint_synced"
 	ReasonDisabled        = "recording_off"
 	ReasonExpired         = "retention_evicted"
+	ReasonEvictionUnknown = "retention_eviction_uncertain"
 	ReasonKnownLoss       = "known_loss"
 	ReasonCaptureLossTail = "capture_loss_pending_horizon"
 	ReasonIncomplete      = "mixed_coverage"
@@ -65,7 +66,8 @@ type Losses struct {
 
 // Retained is the actual stream inventory, before applying query filters.
 // Journal timestamps are the physical commit ordering. Observed bounds are
-// supplied separately when every retained file's source ordering is known.
+// supplied separately when all files have source timestamps and the
+// inventory's ordering is verified.
 type Retained struct {
 	Rows              uint64 `json:"rows"`
 	Bytes             uint64 `json:"bytes"`
@@ -153,10 +155,18 @@ func (s *ledger) projectCoverage(r *Coverage, q coverageQuery, offSince, offCut 
 		preceding = until
 	}
 	for _, evidence := range s.Intervals {
-		if preceding >= q.before {
+		if evidence.AfterUsec >= q.before {
 			break
 		}
-		if evidence.BeforeUsec <= preceding || evidence.AfterUsec >= q.before {
+		if evidence.BeforeUsec <= q.after {
+			continue
+		}
+		if min(evidence.BeforeUsec, q.before) <= preceding {
+			// Expiration already describes this entire intersection. Report its
+			// original loss separately. A surviving suffix carries it below.
+			if evidence.Losses != (Losses{}) {
+				r.OverlappingLosses = append(r.OverlappingLosses, evidence)
+			}
 			continue
 		}
 		if evidence.AfterUsec > preceding {
@@ -195,6 +205,17 @@ func (s *ledger) appendCoverage(intervals []Interval, i Interval, proof int64) [
 	appendPart := func(before int64, state, reason string) {
 		if before <= i.AfterUsec {
 			return
+		}
+		if state == StateVerified && i.AfterUsec < s.RetentionUncertainBefore {
+			part := i
+			part.BeforeUsec = min(before, s.RetentionUncertainBefore)
+			part.State, part.Reason = StateUnknown, ReasonEvictionUnknown
+			intervals = append(intervals, part)
+			i.AfterUsec = part.BeforeUsec
+			i.clearLosses()
+			if before <= i.AfterUsec {
+				return
+			}
 		}
 		part := i
 		part.BeforeUsec, part.State, part.Reason = before, state, reason

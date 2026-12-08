@@ -55,6 +55,7 @@ type Store struct {
 	done            chan struct{}
 	queries         chan coverageQuery
 	verifiedThrough atomic.Int64
+	durableCursor   atomic.Uint64
 	queryFiles      atomic.Pointer[queryView]
 }
 
@@ -136,10 +137,24 @@ func (s *Store) Coverage(ctx context.Context, afterUsec, beforeUsec int64) Cover
 // with the rows that the query could see.
 func (s *Store) VerifiedThrough() int64 { return s.verifiedThrough.Load() }
 
+// DurableCursor is the highest journal realtime confirmed by the writer.
+// It remains safe as a paging anchor after eviction and clock rollback.
+func (s *Store) DurableCursor() uint64 { return s.durableCursor.Load() }
+
+func (s *Store) confirmJournalCursor(tail uint64) {
+	// Only the recorder worker publishes flushed inventories.
+	if tail > s.durableCursor.Load() {
+		s.durableCursor.Store(tail)
+	}
+}
+
 // CoverageAt only certifies checkpoints already durable at the beginning of
 // the query. A checkpoint that catches up while the query is running can
 // certify future queries, and may contain rows the current query never saw.
 func (s *Store) CoverageAt(ctx context.Context, afterUsec, beforeUsec, proofUsec int64) Coverage {
+	if ctx.Err() != nil {
+		return s.unconfirmedCoverage()
+	}
 	query := coverageQuery{
 		after:  afterUsec,
 		before: beforeUsec,
@@ -158,6 +173,10 @@ func (s *Store) CoverageAt(ctx context.Context, afterUsec, beforeUsec, proofUsec
 	case <-s.done:
 	case <-ctx.Done():
 	}
+	return s.unconfirmedCoverage()
+}
+
+func (s *Store) unconfirmedCoverage() Coverage {
 	return Coverage{
 		State:     StateUnknown,
 		Reason:    ReasonRecorderBusy,

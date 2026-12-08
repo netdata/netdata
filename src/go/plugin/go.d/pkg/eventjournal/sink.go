@@ -12,6 +12,7 @@ import (
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 
+	"github.com/netdata/netdata/go/plugins/pkg/safefile"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
 )
 
@@ -23,6 +24,7 @@ type sdkSink struct {
 	log                 *sdkjournal.Log
 	lease               *filelock.Locker
 	checkRetention      bool // set synchronously by the SDK lifecycle observer
+	syncActiveDirectory bool // set on SDK creation or rotation until the directory barriers succeed
 	host                Host
 	ownerCursor         *ownerCursorState
 	ownerMaxSize        uint64
@@ -85,8 +87,16 @@ func openSDKSink(
 					tail = max(tail, file.TailRealtime)
 				}
 			}
+			if tail > maxJournalRealtime {
+				return nil, fmt.Errorf("invalid recovered journal cursor %d in %s", tail, dir)
+			}
 			sink.ownerCursor, err = restoreOwnerCursor(dir, tail)
 			if err != nil {
+				return nil, err
+			}
+			// A process can leave readable entries whose last sync is unknown.
+			// Protect their cursor before the first inventory can expose it.
+			if err := sink.ownerCursor.checkpoint(); err != nil {
 				return nil, err
 			}
 		}
@@ -205,11 +215,14 @@ func (s *sdkSink) inspectRetention() (RetentionInventory, error) {
 // result on every append would copy the previous inventory, even between sweeps.
 func (s *sdkSink) observeLifecycle(event sdkjournal.LogLifecycleEvent) {
 	switch event.Type {
-	case sdkjournal.LogLifecycleCreated, sdkjournal.LogLifecycleRotated, sdkjournal.LogLifecycleArchived:
+	case sdkjournal.LogLifecycleCreated, sdkjournal.LogLifecycleRotated:
 		s.checkRetention = true
-	}
-	if s.observedAge != nil && (event.Type == sdkjournal.LogLifecycleCreated || event.Type == sdkjournal.LogLifecycleRotated) {
-		s.observedAge.active = observedRange{}
+		s.syncActiveDirectory = s.ownerCursor != nil
+		if s.observedAge != nil {
+			s.observedAge.active = observedRange{}
+		}
+	case sdkjournal.LogLifecycleArchived:
+		s.checkRetention = true
 	}
 }
 
@@ -326,7 +339,18 @@ func (s *sdkSink) sweepRetention() error {
 }
 
 func (s *sdkSink) sync() error {
-	return s.log.Sync()
+	if err := s.log.Sync(); err != nil || !s.syncActiveDirectory {
+		return err
+	}
+	// The SDK syncs the journal file. Also make a newly created active
+	// filename and its machine directory durable before publishing its tail.
+	for _, dir := range []string{s.log.JournalDirectory(), s.log.ConfiguredDirectory()} {
+		if err := safefile.SyncDir(dir); err != nil {
+			return fmt.Errorf("sync journal directory %s: %w", dir, err)
+		}
+	}
+	s.syncActiveDirectory = false
+	return nil
 }
 
 func (s *sdkSink) close() error {

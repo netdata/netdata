@@ -232,14 +232,18 @@ func TestHistoryCheckpointExcludesPendingWallDeadlines(t *testing.T) {
 	wall = deadline + 1
 	flows.snapshot(firstMono + QueryTimeoutUsec - 1)
 	require.Empty(t, events)
-	require.Equal(t, HistoryCheckpoint{AtUsec: wall, VerifiedThroughUsec: deadline, Stats: flows.stats}, flows.historyCheckpoint(wall))
+	require.Equal(t, HistoryCheckpoint{
+		AtUsec: wall, VerifiedThroughUsec: deadline, SocketStatsThroughUsec: wall + 2, Stats: flows.stats,
+	}, flows.historyCheckpoint(wall, wall+2))
 
 	// A forward wall step does not extend proof past the pending timeout.
 	wall += 60_000_000
-	require.Equal(t, deadline, flows.historyCheckpoint(wall).VerifiedThroughUsec)
+	require.Equal(t, deadline, flows.historyCheckpoint(wall, wall).VerifiedThroughUsec)
 	flows.snapshot(firstMono + QueryTimeoutUsec)
 	require.Len(t, events, 1)
 	require.True(t, events[0].TimedOut)
 	require.Equal(t, deadline, events[0].TimestampUsec)
-	require.Equal(t, HistoryCheckpoint{AtUsec: wall, VerifiedThroughUsec: wall, Stats: flows.stats}, flows.historyCheckpoint(wall))
+	require.Equal(t, HistoryCheckpoint{
+		AtUsec: wall, VerifiedThroughUsec: wall, SocketStatsThroughUsec: wall, Stats: flows.stats,
+	}, flows.historyCheckpoint(wall, wall))
 }

@@ -34,7 +34,16 @@ func (l *Losses) addCapture(sample checkpoint, previous dns.Stats) captureLossHo
 		ReassemblyDiscards: sample.stats.ReassemblyDiscards - previous.ReassemblyDiscards,
 	}
 	l.add(loss)
-	return loss.missedStartHorizon(sample.at)
+	through := sample.at
+	if loss.SocketDrops != 0 {
+		through = max(through, sample.socketStatsThrough)
+	}
+	horizon := loss.missedStartHorizon(through)
+	if horizon != (captureLossHorizon{}) {
+		// Drops sampled after the wall checkpoint can also extend into the next window.
+		horizon.AfterUsec = sample.at
+	}
+	return horizon
 }
 
 func (l Losses) missedStartHorizon(at int64) captureLossHorizon {

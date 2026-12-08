@@ -41,15 +41,16 @@ type HistorySink interface {
 	Checkpoint(HistoryCheckpoint)
 }
 
-// HistoryCheckpoint carries the wall sample for loss accounting and the
-// exclusive upper bound through which all due history events were emitted.
+// HistoryCheckpoint separates the wall sample and exclusive expiry proof
+// from the upper wall bound of the socket drop counters.
 type HistoryCheckpoint struct {
-	AtUsec              int64
-	VerifiedThroughUsec int64
-	Stats               Stats
+	AtUsec                 int64
+	VerifiedThroughUsec    int64
+	SocketStatsThroughUsec int64
+	Stats                  Stats
 }
 
-func (t *tracker) historyCheckpoint(wall int64) HistoryCheckpoint {
+func (t *tracker) historyCheckpoint(wall, socketStatsThrough int64) HistoryCheckpoint {
 	through := wall
 	if t.history != nil {
 		// After expiry, the remaining starts can still produce timeouts.
@@ -58,7 +59,9 @@ func (t *tracker) historyCheckpoint(wall int64) HistoryCheckpoint {
 			through = min(through, start+QueryTimeoutUsec)
 		}
 	}
-	return HistoryCheckpoint{AtUsec: wall, VerifiedThroughUsec: through, Stats: t.stats}
+	return HistoryCheckpoint{
+		AtUsec: wall, VerifiedThroughUsec: through, SocketStatsThroughUsec: socketStatsThrough, Stats: t.stats,
+	}
 }
 
 // Keep history starts separate so a disabled tracker stores only monotonic times.

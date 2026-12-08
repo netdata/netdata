@@ -146,10 +146,15 @@ func (r *Reader) Snapshot() (Snapshot, error) {
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("read DNS packet socket statistics: %w", err)
 	}
+	socketStatsThrough := timestamp
+	if history != nil && packetStats.Drops != 0 {
+		// The kernel can report drops that occurred after the expiry sample.
+		socketStatsThrough = max(socketStatsThrough, history.clock())
+	}
 	r.flows.stats.SocketDrops += uint64(packetStats.Drops)
 	rows := r.flows.snapshot(now)
 	if history != nil {
-		history.sink.Checkpoint(r.flows.historyCheckpoint(timestamp))
+		history.sink.Checkpoint(r.flows.historyCheckpoint(timestamp, socketStatsThrough))
 	}
 	return Snapshot{Flows: rows, Stats: r.flows.stats}, nil
 }

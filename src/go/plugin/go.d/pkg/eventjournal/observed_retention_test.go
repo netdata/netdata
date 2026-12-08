@@ -3,8 +3,12 @@
 package eventjournal
 
 import (
+	"bytes"
+	"encoding/binary"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"testing"
 	"time"
@@ -79,7 +83,13 @@ func TestObservedRetentionAfterClockCorrection(t *testing.T) {
 			require.Equal(t, uint64(now.Add(48*time.Hour).UnixMicro()), before)
 			require.Equal(t, before+1, after, "a corrected observation gets a unique cursor without a restart gap")
 			cursorPath := filepath.Join(dir, cursorStateName)
-			require.NoFileExists(t, cursorPath, "appends and ordinary restarts do not checkpoint the cursor")
+			if changeMachine {
+				checkpoint, err := os.ReadFile(cursorPath)
+				require.NoError(t, err)
+				require.Equal(t, strconv.FormatUint(before, 10)+"\n", string(checkpoint), "restart checkpoints only the recovered tail")
+			} else {
+				require.NoFileExists(t, cursorPath, "ordinary appends do not checkpoint the cursor")
+			}
 
 			require.NoError(t, sink.maintainObservedAge(now.Add(23*time.Hour)))
 			inventory, err = sink.inspectRetention()
@@ -191,6 +201,65 @@ func TestObservedRetentionPreservesSDKSizeLimit(t *testing.T) {
 	require.NoFileExists(t, files[0], "the SDK evicts by size even within the age limit")
 }
 
+func TestObservedRetentionPrunesUnreadableArchiveOnlyBySize(t *testing.T) {
+	dir := t.TempDir()
+	future := time.Now().Add(time.Hour)
+	host := newTestHost()
+	seed, err := openSDKSink(t.Context(), dir, testSource, testPolicy, OwnerRetention, host, true)
+	require.NoError(t, err)
+	writeObservedTestRow(t, seed, future, "archived row")
+	require.NoError(t, seed.close())
+
+	inventory, err := sdkjournal.InspectRootRetention(dir, testSource)
+	require.NoError(t, err)
+	require.Len(t, inventory.Files, 1)
+	archive := inventory.Files[0].Path
+	require.False(t, inventory.Files[0].Active)
+
+	// Link the compact DATA object's next_field_offset back to itself.
+	// The journal header stays readable, but the indexed source time cannot
+	// establish that the archive has expired.
+	raw, err := os.ReadFile(archive)
+	require.NoError(t, err)
+	const compactDataHeaderSize, nextFieldOffset = 72, 32
+	payload := sourceRealtimeField + "=" + strconv.FormatInt(future.UnixMicro(), 10)
+	objectOffset := bytes.Index(raw, []byte(payload)) - compactDataHeaderSize
+	require.Positive(t, objectOffset)
+	var link [8]byte
+	binary.LittleEndian.PutUint64(link[:], uint64(objectOffset))
+	fp, err := os.OpenFile(archive, os.O_WRONLY, 0)
+	require.NoError(t, err)
+	_, writeErr := fp.WriteAt(link[:], int64(objectOffset+nextFieldOffset))
+	require.NoError(t, fp.Close())
+	require.NoError(t, writeErr)
+	_, err = readObservedRange(archive)
+	require.ErrorContains(t, err, "cyclic FIELD DATA chain")
+
+	host.machineID[0] ^= 0x80
+	policy := testPolicy
+	policy.MaxDuration = 24 * time.Hour
+	policy.MaxSize = bytesPerGB
+	sink, err := openSDKSink(t.Context(), dir, testSource, policy, OwnerRetention, host, true)
+	require.ErrorContains(t, err, "cyclic FIELD DATA chain")
+	require.Nil(t, sink)
+	require.FileExists(t, archive)
+
+	policy.MaxSize = 1 // Only the protected active file may exceed the size budget.
+	sink, err = openSDKSink(t.Context(), dir, testSource, policy, OwnerRetention, host, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sink.close()) })
+	require.NoFileExists(t, archive)
+	checkpoint, err := os.ReadFile(filepath.Join(dir, cursorStateName))
+	require.NoError(t, err)
+	require.Equal(t, strconv.FormatInt(future.UnixMicro(), 10)+"\n", string(checkpoint))
+
+	writeObservedTestRow(t, sink, time.Now(), "new row after size eviction")
+	current, err := sink.inspectRetention()
+	require.NoError(t, err)
+	require.Len(t, current.Files, 1)
+	require.Equal(t, uint64(future.UnixMicro())+1, current.Files[0].HeadRealtime)
+}
+
 func TestOwnerCursorSurvivesLegacySizeEvictionOnOpen(t *testing.T) {
 	dir := t.TempDir()
 	now := time.Now()
@@ -246,6 +315,114 @@ func TestOwnerCursorSurvivesSizeEvictionOnClose(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, current.Files, 1)
 	require.Equal(t, uint64(future.UnixMicro())+1, current.Files[0].HeadRealtime)
+}
+
+func TestOwnerCursorSurvivesRecoveredTailLoss(t *testing.T) {
+	const childDir = "NETDATA_TEST_EVENTJOURNAL_CURSOR_CRASH_DIR"
+	observed := time.Unix(1_900_000_000, 0)
+	host := newTestHost()
+	if dir := os.Getenv(childDir); dir != "" {
+		sink, err := openSDKSink(t.Context(), dir, testSource, testPolicy, OwnerRetention, host, true)
+		require.NoError(t, err)
+		writeObservedTestRow(t, sink, observed, "unsynced row")
+		require.NoFileExists(t, filepath.Join(dir, cursorStateName))
+		os.Exit(0) // Leave the active file visible without syncing or closing it.
+	}
+
+	dir := t.TempDir()
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), exe, "-test.run=^TestOwnerCursorSurvivesRecoveredTailLoss$")
+	cmd.Env = append(os.Environ(), childDir+"="+dir)
+	output, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", output)
+
+	before, err := sdkjournal.InspectRootRetention(dir, testSource)
+	require.NoError(t, err)
+	require.Len(t, before.Files, 1)
+	require.True(t, before.Files[0].Active)
+
+	recovered, err := openSDKSink(t.Context(), dir, testSource, testPolicy, OwnerRetention, host, true)
+	require.NoError(t, err)
+	t.Cleanup(func() {
+		if recovered.log != nil {
+			require.NoError(t, recovered.close())
+		}
+	})
+	inventory, err := recovered.inspectRetention()
+	require.NoError(t, err)
+	var cursor uint64
+	for _, file := range inventory.Files {
+		if file.Entries > 0 {
+			cursor = max(cursor, file.TailRealtime)
+		}
+	}
+	require.Equal(t, uint64(observed.UnixMicro()), cursor, "the recovered row is visible before a writer flush")
+	checkpoint, checkpointErr := os.ReadFile(filepath.Join(dir, cursorStateName))
+	require.NoError(t, recovered.close())
+
+	// Simulate recovering only the stream directory and its cursor checkpoint
+	// after losing the journal backing the previously visible row.
+	inventoryAfterClose, err := sdkjournal.InspectRootRetention(dir, testSource)
+	require.NoError(t, err)
+	require.Len(t, inventoryAfterClose.Files, 1)
+	require.NoError(t, os.Remove(inventoryAfterClose.Files[0].Path))
+
+	replacement, err := openSDKSink(t.Context(), dir, testSource, testPolicy, OwnerRetention, host, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, replacement.close()) })
+	writeObservedTestRow(t, replacement, observed.Add(-time.Hour), "replacement after clock correction")
+	inventory, err = replacement.inspectRetention()
+	require.NoError(t, err)
+	require.Len(t, inventory.Files, 1)
+	require.Equal(t, cursor+1, inventory.Files[0].HeadRealtime, "an exclusive anchor at the recovered cursor must include the replacement")
+	require.NoError(t, checkpointErr)
+	require.Equal(t, strconv.FormatUint(cursor, 10)+"\n", string(checkpoint))
+}
+
+func TestOwnerCursorSyncRetriesNewJournalDirectory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("renaming a directory with an open journal requires Unix semantics")
+	}
+	for _, unique := range []bool{false, true} {
+		name := "ordinary owner"
+		if unique {
+			name = "unique cursor"
+		}
+		t.Run(name, func(t *testing.T) {
+			policy := testPolicy
+			policy.RotationDuration = time.Minute
+			sink, err := openSDKSink(t.Context(), t.TempDir(), testSource, policy, OwnerRetention, newTestHost(), unique)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, sink.close()) })
+
+			syncWithoutDirectory := func() error {
+				t.Helper()
+				dir := sink.log.JournalDirectory()
+				moved := dir + "-moved"
+				require.NoError(t, os.Rename(dir, moved))
+				defer func() { require.NoError(t, os.Rename(moved, dir)) }()
+				return sink.sync()
+			}
+
+			now := time.Now()
+			writeObservedTestRow(t, sink, now, "first active row")
+			if !unique {
+				require.NoError(t, syncWithoutDirectory())
+				return
+			}
+
+			writeObservedTestRow(t, sink, now.Add(2*time.Minute), "rotate before the first sync")
+			require.ErrorContains(t, syncWithoutDirectory(), "sync journal directory")
+			require.ErrorContains(t, syncWithoutDirectory(), "sync journal directory", "a failed directory barrier is retried")
+			require.NoError(t, sink.sync())
+			require.NoError(t, syncWithoutDirectory(), "subsequent flushes only sync the file")
+
+			writeObservedTestRow(t, sink, now.Add(4*time.Minute), "row in a rotated active file")
+			require.ErrorContains(t, syncWithoutDirectory(), "sync journal directory", "rotation creates a new active filename")
+			require.NoError(t, sink.sync())
+		})
+	}
 }
 
 func TestObservedRetentionLeavesExpiredFileWhenCursorCheckpointFails(t *testing.T) {

@@ -106,21 +106,34 @@ func TestStoreByteRetentionPrecedesConfiguredAge(t *testing.T) {
 	require.NotNil(t, initial.Retained)
 	require.Equal(t, uint64(1), initial.Retained.Rows)
 
+	lossAt := c.step(time.Second)
+	run.Record(transaction(lossAt, "loss-window.example"))
+	lossEnd := c.step(time.Microsecond)
+	stats := dns.Stats{PendingSkips: 2}
+	run.checkpointAt(lossEnd, stats)
+	lossWindow := s.Coverage(t.Context(), lossAt, lossEnd)
+	require.Equal(t, StatePartial, lossWindow.State)
+	require.EqualValues(t, 2, lossWindow.Intervals[0].Losses.PendingSkips)
+
 	for i := range 12 {
 		at := c.step(time.Second)
 		run.Record(transaction(at, fmt.Sprintf("rotation-%d.example", i)))
 	}
 	last := c.now().UnixMicro()
 	end := c.step(time.Microsecond)
-	run.checkpointAt(end, dns.Stats{})
+	run.checkpointAt(end, stats)
 
 	expired := s.Coverage(t.Context(), first, first+1)
 	assert.Equal(t, StateExpired, expired.State)
+	expiredLoss := s.Coverage(t.Context(), lossAt, lossEnd)
+	require.Equal(t, StateExpired, expiredLoss.State)
+	require.Len(t, expiredLoss.OverlappingLosses, 1)
+	require.Equal(t, Losses{PendingSkips: 2}, expiredLoss.OverlappingLosses[0].Losses)
 	current := s.Coverage(t.Context(), last, end)
 	require.Equal(t, StateVerified, current.State)
 	require.NotNil(t, current.Retained)
 	assert.Equal(t, last, current.Retained.LastObservedUsec)
-	assert.Less(t, current.Retained.Rows, uint64(13))
+	assert.Less(t, current.Retained.Rows, uint64(14))
 	assert.LessOrEqual(t, current.Retained.Bytes, sizePolicy.MaxSize)
 }
 

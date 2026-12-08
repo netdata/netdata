@@ -111,6 +111,7 @@ func TestStoreObservedBoundsWhenInventoryFitsFileMarksAgain(t *testing.T) {
 			dir := testDir(t)
 			c := newClock()
 			var archives []sdkjournal.RootRetentionFile
+			observations := make(map[string]uint64)
 			openWorker := func(create bool) (*worker, func()) {
 				store := storeWithJournal(dir, c, 8)
 				open := store.open
@@ -119,7 +120,7 @@ func TestStoreObservedBoundsWhenInventoryFitsFileMarksAgain(t *testing.T) {
 					if err != nil {
 						return nil, err
 					}
-					return inventoryTestWriter{streamWriter: writer, archives: &archives}, nil
+					return inventoryTestWriter{streamWriter: writer, archives: &archives, observations: observations}, nil
 				}
 				w := &worker{store: store, start: c.now().UnixMicro()}
 				w.policy = defaultPolicy()
@@ -147,6 +148,7 @@ func TestStoreObservedBoundsWhenInventoryFitsFileMarksAgain(t *testing.T) {
 					HeadSeqnum: sequence, TailSeqnum: sequence + rows - 1,
 					HeadRealtime: uint64(at), TailRealtime: uint64(at) + rows - 1,
 				})
+				observations[archives[len(archives)-1].Path] = uint64(at)
 				sequence += rows
 				for range rows {
 					w.write(transaction(at, inventoryTestArchive))
@@ -185,7 +187,7 @@ func TestStoreObservedBoundsWhenInventoryFitsFileMarksAgain(t *testing.T) {
 			}
 			require.NotEmpty(t, oldestPath)
 
-			expiredBefore := int64(archives[0].TailRealtime) + 1
+			expiredBefore := int64(observations[archives[0].Path]) + 1
 			archives = archives[1:]
 			rows := uint64(maxFileMarks + 1)
 			if tc.uncheckpointed {
