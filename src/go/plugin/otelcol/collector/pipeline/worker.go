@@ -92,16 +92,19 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	}
 }
 
-func waitReady(ctx context.Context, status *os.File) error {
-	ctx, cancel := context.WithTimeout(ctx, startupTimeout)
+func waitReady(parent context.Context, status *os.File) error {
+	ctx, cancel := context.WithTimeout(parent, startupTimeout)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { status.Close() })
 	defer stop()
 	const ready = "READY\n"
 	var buf [len(ready)]byte
 	_, err := io.ReadFull(status, buf[:])
-	if ctx.Err() != nil {
-		return ctx.Err()
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		if parent.Err() == nil {
+			return fmt.Errorf("Collector did not report running pipelines within %s: %w", startupTimeout, ctxErr)
+		}
+		return ctxErr
 	}
 	if err != nil || string(buf[:]) != ready {
 		return errors.New("Collector failed to start its pipelines")

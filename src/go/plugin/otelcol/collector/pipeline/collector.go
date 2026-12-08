@@ -107,8 +107,8 @@ func validateConfigFile(name string) error {
 }
 
 // Check can run alongside the current worker. Native validation does not start the pipelines.
-func (c *Collector) Check(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, validateTimeout)
+func (c *Collector) Check(parent context.Context) error {
+	ctx, cancel := context.WithTimeout(parent, validateTimeout)
 	defer cancel()
 	p, lifetime, err := c.startWorker(ctx, "managed-validate", nil)
 	if err != nil {
@@ -116,11 +116,14 @@ func (c *Collector) Check(ctx context.Context) error {
 	}
 	defer lifetime.Close()
 	if err := p.Wait(); err != nil {
-		if ctx.Err() != nil {
-			return ctx.Err()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if parent.Err() == nil {
+				return fmt.Errorf("Collector validation did not finish within %s: %w", validateTimeout, ctxErr)
+			}
+			return ctxErr
 		}
 		// Native diagnostics can contain values from the pipeline file.
-		return fmt.Errorf("Collector validation failed for %q: %w (run netdata-otelcol validate locally for details)", c.ConfigFile, err)
+		return fmt.Errorf("Collector validation failed for %q: %w (run netdata-otelcol validate as the netdata user for details)", c.ConfigFile, err)
 	}
 	return nil
 }

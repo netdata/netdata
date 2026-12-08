@@ -445,8 +445,8 @@ but does not enable preservation. When a trusted binary and its administrator-co
 application variables, such as Kubernetes service discovery settings, use `UnprivilegedCommandContextWithPreservedEnv`
 for a caller-configured command or `StartUnprivilegedProcessWithPreservedEnv` for an owned process. Both invoke
 `nd-run --preserve-env -- command [args...]` with the usual privilege dropping. A missing or incompatible helper
-fails without direct fallback. The command constructor leaves `Cmd.Env` unset and lets callers set it before
-`StartCommand`.
+fails without direct fallback. Both command constructors leave `Cmd.Env` unset to inherit the caller's environment;
+callers may set it explicitly before `StartCommand`.
 
 Both modes replace USER, LOGNAME and HOME with the selected account's values, SHELL with `/bin/sh`, and LC_ALL with `C`.
 The helper selects the configured Netdata user (fallback `nobody`); an unprivileged caller that cannot switch users
