@@ -78,9 +78,12 @@ func main() {
 	}
 }
 
+// jobFiles reads pipeline.conf like the standard file provider. Discovery needs
+// at least one enabled provider, and other plugins add the dummy provider for a
+// missing config file, which would start a default job. A pipeline job has no
+// usable default, so an empty reader keeps the DynCfg template without a job.
 func jobFiles(ctx discovery.BuildContext) (discovery.Discoverer, bool, error) {
 	if len(ctx.ReadPaths)+len(ctx.Paths.CollectorsConfigWatchPath) == 0 {
-		// With no provisioned jobs, register the DynCfg template without starting a default worker.
 		return file.NewReader(ctx.Registry, nil), true, nil
 	}
 	return discoveryproviders.File().Build(ctx)

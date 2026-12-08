@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Go binaries and configuration gated on ENABLE_PLUGIN_GO.
+# go.d.plugin, the snmp trap profile generator, and the nd-mcp bridge, gated on ENABLE_PLUGIN_GO.
+# NetdataPluginOtelcol.cmake builds otelcol.plugin under the same gate.
 #
 # include()d from the root file, so paths resolve against the repository and
 # build roots; nothing here may use CMAKE_CURRENT_LIST_DIR.
@@ -30,25 +31,6 @@ if(ENABLE_PLUGIN_GO)
     install(PROGRAMS ${CMAKE_BINARY_DIR}/${SNMP_TRAP_PROFILE_GEN_BIN}
             COMPONENT plugin-go
             DESTINATION ${PLUGINS_DEST})
-
-    if(OS_LINUX)
-        add_go_target(otelcol-plugin otelcol.plugin src/go cmd/otelcolplugin)
-        add_custom_command(OUTPUT otelcol.plugin APPEND DEPENDS
-                           src/go/plugin/otelcol/collector/pipeline/charts.yaml
-                           src/go/plugin/otelcol/collector/pipeline/config_schema.json)
-        add_go_target(netdata-otelcol-worker netdata-otelcol src/go/otel-collector .)
-
-        install(PROGRAMS
-                ${CMAKE_BINARY_DIR}/otelcol.plugin
-                ${CMAKE_BINARY_DIR}/netdata-otelcol
-                COMPONENT plugin-otelcol
-                DESTINATION ${PLUGINS_DEST})
-        install(DIRECTORY COMPONENT plugin-otelcol DESTINATION ${CONFIG_DEST}/otelcol/pipelines)
-        install(FILES src/go/plugin/otelcol/config/otelcol/pipeline.conf
-                COMPONENT plugin-otelcol
-                DESTINATION ${LIBCONFIG_DEST}/otelcol)
-        netdata_add_deb_copyright(plugin-otelcol netdata-plugin-otelcol)
-    endif()
 
     # Build and install nd-mcp (stdio-golang bridge) exactly like go.d.plugin
     if(ENABLE_ND_MCP)

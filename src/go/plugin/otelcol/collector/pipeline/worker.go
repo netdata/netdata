@@ -13,6 +13,17 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/ndexec"
 )
 
+const (
+	// validateTimeout bounds native validation of the selected pipeline file.
+	validateTimeout = 15 * time.Second
+	// startupTimeout bounds the wait for the worker to report running pipelines.
+	startupTimeout = time.Minute
+	// stopTimeout bounds orderly shutdown after the job closes the worker's
+	// lifetime pipe. When the manager itself is lost, the worker applies its
+	// own bound (managedShutdownGrace in src/go/otel-collector).
+	stopTimeout = 5 * time.Second
+)
+
 func (c *Collector) startWorker(ctx context.Context, mode string, stdout *os.File) (*ndexec.Process, *os.File, error) {
 	childInput, lifetime, err := os.Pipe()
 	if err != nil {
@@ -57,7 +68,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		lifetime.Close()
 		select {
 		case <-done:
-		case <-time.After(5 * time.Second):
+		case <-time.After(stopTimeout):
 			_ = p.Close()
 		}
 	}()
@@ -82,7 +93,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 }
 
 func waitReady(ctx context.Context, status *os.File) error {
-	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, startupTimeout)
 	defer cancel()
 	stop := context.AfterFunc(ctx, func() { status.Close() })
 	defer stop()

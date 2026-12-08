@@ -25,10 +25,15 @@ var configSchema string
 //go:embed charts.yaml
 var charts string
 
+// Config is the configuration of a pipeline job.
 type Config struct {
+	// ConfigFile names a native Collector YAML file in the pipelines directory.
 	ConfigFile string `yaml:"config_file" json:"config_file"`
 }
 
+// Register adds the pipeline job to registry. worker is the bundled Collector
+// executable; userDirs are the plugin's user configuration directories, whose
+// pipelines subdirectories hold the files that jobs can select.
 func Register(registry collectorapi.Registry, worker string, userDirs multipath.MultiPath) {
 	registry.Register("pipeline", collectorapi.Creator{
 		JobConfigSchema: configSchema,
@@ -45,6 +50,8 @@ func Register(registry collectorapi.Registry, worker string, userDirs multipath.
 	})
 }
 
+// Collector runs one Collector worker with the selected pipeline file and
+// reports the worker's uptime.
 type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
@@ -65,14 +72,8 @@ func (*Collector) ChartTemplateYAML() string            { return charts }
 func (*Collector) Cleanup(context.Context)              {}
 
 func (c *Collector) Init(context.Context) error {
-	// Only files provisioned in the administrator's pipeline directory can be selected by DynCfg.
-	if !filepath.IsLocal(c.ConfigFile) || filepath.Base(c.ConfigFile) != c.ConfigFile || strings.ContainsAny(c.ConfigFile, "\\\r\n") {
-		return errors.New("config_file must be a YAML filename in the otelcol/pipelines directory")
-	}
-	switch filepath.Ext(c.ConfigFile) {
-	case ".yaml", ".yml":
-	default:
-		return errors.New("config_file must end in .yaml or .yml")
+	if err := validateConfigFile(c.ConfigFile); err != nil {
+		return err
 	}
 	path, err := c.userDirs.Find(filepath.Join("pipelines", c.ConfigFile))
 	if err != nil {
@@ -89,9 +90,25 @@ func (c *Collector) Init(context.Context) error {
 	return err
 }
 
+// validateConfigFile accepts only a plain YAML file name, so that a job,
+// including one created through DynCfg, can select only files that an
+// administrator provisioned in a pipelines directory.
+func validateConfigFile(name string) error {
+	isPlainName := filepath.IsLocal(name) && filepath.Base(name) == name && !strings.ContainsAny(name, "\\\r\n")
+	if !isPlainName {
+		return errors.New("config_file must be a YAML filename in the otelcol/pipelines directory")
+	}
+	switch filepath.Ext(name) {
+	case ".yaml", ".yml":
+		return nil
+	default:
+		return errors.New("config_file must end in .yaml or .yml")
+	}
+}
+
 // Check can run alongside the current worker. Native validation does not start the pipelines.
 func (c *Collector) Check(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, validateTimeout)
 	defer cancel()
 	p, lifetime, err := c.startWorker(ctx, "managed-validate", nil)
 	if err != nil {

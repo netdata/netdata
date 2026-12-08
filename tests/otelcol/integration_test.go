@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -41,8 +42,9 @@ func TestPipelineLifecycle(t *testing.T) {
 	f.pipeline("updated.yaml", b, "updated", "")
 	f.pipeline("conflict.yaml", a, "conflict", "")
 	const privateValue = "private_validation_fixture_7d2c19"
-	f.write(filepath.Join(f.configDir, "otelcol", "pipelines", "invalid.yaml"),
-		fmt.Sprintf("receivers: {%s: {}}\nservice: {pipelines: {logs: {receivers: [%s]}}}\n", privateValue, privateValue))
+	invalidPipeline := fmt.Sprintf("receivers: {%s: {}}\nservice: {pipelines: {logs: {receivers: [%s]}}}\n",
+		privateValue, privateValue)
+	f.write(filepath.Join(f.configDir, "otelcol", "pipelines", "invalid.yaml"), invalidPipeline)
 	f.write(filepath.Join(f.configDir, "otelcol", "pipeline.conf"),
 		"jobs:\n  - name: discovered\n    config_file: discovered.yaml\n")
 	p := f.start()
@@ -94,6 +96,13 @@ func TestPipelineLifecycle(t *testing.T) {
 	updatedPID := p.workerExcept(discoveredPID)
 	f.sendSyslog(b, "after-valid-update")
 	f.sink.requireLog(t, "updated", "after-valid-update")
+
+	// A restart validates the edited file before replacing the running worker.
+	f.write(filepath.Join(f.configDir, "otelcol", "pipelines", "updated.yaml"), invalidPipeline)
+	p.call(dynamic+" restart", "", 422)
+	p.requireWorkers(discoveredPID, updatedPID)
+	f.sendSyslog(b, "after-invalid-restart")
+	f.sink.requireLog(t, "updated", "after-invalid-restart")
 
 	// Restart a job after changing its native YAML in place.
 	f.pipeline("updated.yaml", b, "restarted", "")
@@ -318,10 +327,8 @@ func (s *logSink) Export(ctx context.Context, req *logsv1.ExportLogsServiceReque
 func (s *logSink) requireLog(t *testing.T, job, body string) {
 	t.Helper()
 	want := deliveredLog{job: job, body: body}
-	for _, prior := range s.seen {
-		if prior == want {
-			return
-		}
+	if slices.Contains(s.seen, want) {
+		return
 	}
 	timer := time.NewTimer(15 * time.Second)
 	defer timer.Stop()
