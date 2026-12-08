@@ -24,43 +24,58 @@ func (w *worker) refresh() {
 	w.pending = 0
 
 	now := w.store.now().UnixMicro()
-	sample := sampleInventory(inventory, now)
+	sample := sampleInventory(inventory, now, &w.state)
 	w.reconcileInventory(sample)
 	w.store.confirmJournalCursor(uint64(sample.retained.LastJournalUsec))
 }
 
 func (w *worker) reconcileInventory(sample inventorySample) {
 	retained := sample.retained
-	var previouslyRetained, removed, appended uint64
+	previous := w.state.Inventory
+	var previouslyRetained, removed uint64
+	appended := sample.appended
 	var usec, uncertainUsec int64
-	for id, previous := range w.state.Files {
-		previouslyRetained += previous.Rows
+	for id, mark := range w.state.Files {
+		previouslyRetained += mark.Rows
 		current := sample.marks[id]
 		switch {
-		case current.Rows > previous.Rows:
-			appended += current.Rows - previous.Rows
-		case !sample.incomplete && current.Rows < previous.Rows:
-			removed += previous.Rows - current.Rows
-			if previous.ObservedMax > 0 {
-				usec = max(usec, previous.ObservedMax)
+		case current.Rows > mark.Rows:
+			// The sample already counted growth beyond the saved journal tail.
+			if previous == nil || previous.TailUsec <= 0 || current.TailUsec <= previous.TailUsec {
+				appended += current.Rows - mark.Rows
+			}
+		case !sample.incomplete && current.Rows < mark.Rows:
+			removed += mark.Rows - current.Rows
+			if mark.ObservedMax > 0 {
+				usec = max(usec, mark.ObservedMax)
 			} else {
-				uncertainUsec = max(uncertainUsec, previous.TailUsec)
+				uncertainUsec = max(uncertainUsec, mark.TailUsec)
 			}
 		}
 	}
 	previousTotalKnown := !w.state.InventoryIncomplete
-	newTailWithoutWrites := false
-	if previous := w.state.Inventory; previous != nil {
+	if previous != nil {
 		previousTotalKnown = true
 		previouslyRetained = previous.Rows
-		// An eviction can hide an uncheckpointed append in the row total.
-		newTailWithoutWrites = w.synced == 0 && retained.LastJournalUsec > previous.TailUsec
+		if retained.LastJournalUsec > previous.TailUsec {
+			// The new tail proves at least one append, even if its file
+			// was unmarked and it only replaced a row that was deleted.
+			appended = max(appended, 1)
+		}
+	} else if !previousTotalKnown {
+		// Old incomplete ledgers have no total or bounds for unmarked
+		// files. A complete sample cannot restore their prior proof.
+		uncertainUsec = max(uncertainUsec, latestEvidence(w.state.Intervals)-1)
 	}
 	expected := previouslyRetained + w.synced
 	accounted := retained.Rows + removed
-	orderingUnverified := expected < accounted || appended > w.synced || newTailWithoutWrites
-	if previousTotalKnown && expected > accounted {
-		previous := w.state.Inventory
+	orderingUnverified := expected < accounted || appended > w.synced
+	// Observed appends may be among the synced writes. Count the larger
+	// lower bound so a recovered append cannot conceal a missing row.
+	missingRows := previousTotalKnown && previouslyRetained+max(w.synced, appended) > accounted
+	// A spanning file with no prior mark has an unknown append count.
+	// Even balanced totals cannot verify the other unmarked files.
+	if missingRows || sample.unmarkedGrowth {
 		switch {
 		case !sample.incomplete && !w.state.InventoryIncomplete:
 			// With every prior file accounted for, only writes in this batch
@@ -138,17 +153,21 @@ type inventorySample struct {
 	retained            Retained
 	marks               map[string]retentionMark
 	unmarkedObservedMax int64
+	appended            uint64
+	unmarkedGrowth      bool
 	incomplete          bool
 }
 
-func sampleInventory(inventory eventjournal.RetentionInventory, now int64) inventorySample {
+func sampleInventory(inventory eventjournal.RetentionInventory, now int64, previous *ledger) inventorySample {
 	sample := inventorySample{
 		retained: Retained{Bytes: inventory.Bytes},
 		marks:    make(map[string]retentionMark, min(maxFileMarks, len(inventory.Files))),
 	}
+	fileKey := func(file sdkjournal.RootRetentionFile) string {
+		return fmt.Sprintf("%s:%d", file.SeqnumID, file.HeadSeqnum)
+	}
 	mark := func(file sdkjournal.RootRetentionFile, observed int64) {
-		key := fmt.Sprintf("%s:%d", file.SeqnumID, file.HeadSeqnum)
-		sample.marks[key] = retentionMark{TailUsec: int64(file.TailRealtime), Rows: file.Entries, ObservedMax: observed}
+		sample.marks[fileKey(file)] = retentionMark{TailUsec: int64(file.TailRealtime), Rows: file.Entries, ObservedMax: observed}
 	}
 	// A future-dated observation can survive after later physical files
 	// expire. Mark these survivors first to keep them out of the unmarked bound.
@@ -165,6 +184,10 @@ func sampleInventory(inventory eventjournal.RetentionInventory, now int64) inven
 		}
 	}
 
+	var previousTail uint64
+	if previous.Inventory != nil && previous.Inventory.TailUsec > 0 {
+		previousTail = uint64(previous.Inventory.TailUsec)
+	}
 	var head, tail sdkjournal.RootRetentionFile
 	observedKnown, unmarkedKnown := true, true
 	for _, file := range inventory.Files {
@@ -172,6 +195,20 @@ func sampleInventory(inventory eventjournal.RetentionInventory, now int64) inven
 			continue
 		}
 		sample.retained.Rows += file.Entries
+		if previousTail > 0 && file.TailRealtime > previousTail {
+			if file.HeadRealtime > previousTail {
+				// Every row is new, even if the earlier inventory was incomplete.
+				sample.appended += file.Entries
+			} else if mark, marked := previous.Files[fileKey(file)]; marked {
+				if file.Entries > mark.Rows {
+					sample.appended += file.Entries - mark.Rows
+				}
+			} else if previous.InventoryIncomplete {
+				// A new tail proves at least one append into this unmarked file.
+				sample.appended++
+				sample.unmarkedGrowth = true
+			}
+		}
 		if head.Entries == 0 || file.HeadRealtime < head.HeadRealtime {
 			head = file
 		}
