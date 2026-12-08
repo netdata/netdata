@@ -177,6 +177,7 @@ class PrepareFleetTests(unittest.TestCase):
     def test_otelcol_follows_go_selection(self):
         paths = ('usr/libexec/netdata/plugins.d/otelcol.plugin',
                  'usr/libexec/netdata/plugins.d/netdata-otelcol',
+                 'usr/lib/netdata/conf.d/otelcol.conf',
                  'usr/lib/netdata/conf.d/otelcol/pipeline.conf')
         for path in paths:
             self.put(path, 'stock otelcol plugin')

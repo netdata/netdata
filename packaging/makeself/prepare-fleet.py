@@ -34,7 +34,7 @@ CAPS = {
                     PLUGIN + 'cgroup-network-helper.sh', PLUGIN + 'get-kubernetes-labels.sh'], []),
     'go': ([PLUGIN + 'go.d.plugin', PLUGIN + 'snmp-trap-profile-gen',
             PLUGIN + 'otelcol.plugin', PLUGIN + 'netdata-otelcol',
-            CONF + 'otelcol',
+            CONF + 'otelcol.conf', CONF + 'otelcol',
             PLUGIN + 'local-listeners', CONF + 'go.d.conf', CONF + 'go.d'], []),
     'mcp': (['bin/nd-mcp'], []),
     'journal': ([PLUGIN + 'systemd-journal.plugin',

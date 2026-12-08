@@ -315,13 +315,11 @@ class IPMIPermissionTests(unittest.TestCase):
 
     def test_runtime_check_requires_ipmi_plugin(self):
         source = (ROOT / 'packaging/runtime-check.sh').read_text()
-        functions = source[:source.index('\nwait_for localhost 19999 netdata\n')]
-        checks = source[source.index('NETDATA_LIBEXEC_PARTS="$(libexec_parts)"'):]
-        parts = subprocess.check_output(['sh', '-c', functions + '\nlibexec_parts'], text=True,
-                                        env=dict(os.environ, NETDATA_SKIP_LIBEXEC_PARTS='')).split()
+        checks = source[source.index('NETDATA_LIBEXEC_PARTS="'):]
+        parts = checks.split('"', 2)[1].splitlines()
         with tempfile.TemporaryDirectory(prefix='netdata-ipmi-runtime-check-') as temporary:
             root = Path(temporary)
-            for part in parts:
+            for part in filter(None, parts):
                 # wmi.plugin has its own mode check, covered by the WMI delivery tests.
                 if part in ('plugins.d/ipmi.plugin', 'plugins.d/wmi.plugin'):
                     continue
@@ -329,7 +327,7 @@ class IPMIPermissionTests(unittest.TestCase):
                 binary.parent.mkdir(parents=True, exist_ok=True)
                 binary.touch()
                 binary.chmod(0o755)
-            script = functions + '\ncheck_systemd_capability_bounding_set() { return 0; }\n' + checks
+            script = 'check_systemd_capability_bounding_set() { return 0; }\n' + checks
             for skip, expected in (('freeipmi|xenstat|cups|wmi', 1), ('freeipmi|xenstat|cups|ipmi|wmi', 0)):
                 with self.subTest(skip=skip):
                     result = subprocess.run(['sh', '-c', script], capture_output=True, text=True,

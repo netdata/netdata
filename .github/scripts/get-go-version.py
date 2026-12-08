@@ -29,6 +29,8 @@ UNSUPPORTED_PLATFORMS = {
     'src/go/cmd/ebpfplugin': [p for p in PLATFORMS if not p.startswith('linux/') or p in ('linux/386', 'linux/arm')],
     # Linux only: ENABLE_PLUGIN_IPMI requires OS_LINUX (packaging/cmake/Modules/NetdataOptions.cmake).
     'src/go/cmd/ipmiplugin': [platform for platform in PLATFORMS if not platform.startswith('linux/')],
+    # Linux only, like its bundled worker module below (packaging/cmake/Modules/NetdataPluginOtelcol.cmake).
+    'src/go/cmd/otelcolplugin': [platform for platform in PLATFORMS if not platform.startswith('linux/')],
     # Not built on 32-bit targets (packaging/cmake/Modules/NetdataPluginNetflow.cmake), or on Windows where
     # ENABLE_PLUGIN_NETFLOW is disabled (packaging/cmake/Modules/NetdataOptions.cmake).
     'src/go/tools/topology-ip-intel-downloader': ['linux/386', 'linux/arm', 'windows/amd64'],

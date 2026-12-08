@@ -204,7 +204,8 @@ echo "::endgroup::"
 
 check_topology_ip_intel_stock
 for path in /usr/libexec/netdata/plugins.d/otelcol.plugin /usr/libexec/netdata/plugins.d/netdata-otelcol \
-            /usr/lib/netdata/conf.d/otelcol/pipeline.conf /etc/netdata/otelcol/pipelines; do
+            /usr/lib/netdata/conf.d/otelcol.conf /usr/lib/netdata/conf.d/otelcol/pipeline.conf \
+            /etc/netdata/otelcol/pipelines; do
   check_package_owner "${path}" netdata-plugin-otelcol
 done
 

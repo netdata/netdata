@@ -28,7 +28,8 @@ PLATFORMS = {
 }
 GO_TARGETS = {
     './cmd/ebpfplugin',
-    './cmd/godplugin', './cmd/ipmiplugin', './tools/topology-ip-intel-downloader', './tools/synthetic',
+    './cmd/godplugin', './cmd/ipmiplugin', './cmd/otelcolplugin', './tools/topology-ip-intel-downloader',
+    './tools/synthetic',
 }
 
 
@@ -105,7 +106,7 @@ class GoBuildMatrixTest(unittest.TestCase):
                 else:
                     expected = {'./cmd/godplugin', './tools/synthetic'}
                     if entry['goos'] == 'linux':
-                        expected.add('./cmd/ipmiplugin')
+                        expected.update({'./cmd/ipmiplugin', './cmd/otelcolplugin'})
                         if entry['goarch'] not in {'386', 'arm'}:
                             expected.add('./cmd/ebpfplugin')
                     if entry['platform'] not in {'linux/386', 'linux/arm', 'windows/amd64'}:

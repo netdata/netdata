@@ -25,6 +25,10 @@ if(ENABLE_PLUGIN_GO AND OS_LINUX)
 
     install(DIRECTORY COMPONENT plugin-otelcol DESTINATION ${CONFIG_DEST}/otelcol/pipelines)
 
+    install(FILES src/go/plugin/otelcol/config/otelcol.conf
+            COMPONENT plugin-otelcol
+            DESTINATION ${LIBCONFIG_DEST})
+
     install(FILES src/go/plugin/otelcol/config/otelcol/pipeline.conf
             COMPONENT plugin-otelcol
             DESTINATION ${LIBCONFIG_DEST}/otelcol)
