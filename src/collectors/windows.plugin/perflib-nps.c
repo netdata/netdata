@@ -187,19 +187,20 @@ static void nps_chart_update(
 {
     const char *family = nps_objects[o].family;
     bool read[NPS_MAX_DIMS] = {false};
-    bool all_read = true, any_read = false;
+    bool all_read = true;
 
+    // pObjectType is NULL when the object query failed: then every dimension is unread.
     for (size_t i = 0; def->dims[i].id; i++) {
         if (!def->dims[i].key[o])
             continue;
 
-        read[i] = perflibGetObjectCounter(pDataBlock, pObjectType, &ch->dims[i].cd);
+        read[i] = pObjectType && perflibGetObjectCounter(pDataBlock, pObjectType, &ch->dims[i].cd);
         all_read = all_read && read[i];
-        any_read = any_read || read[i];
     }
 
-    // Create a chart only from a complete sample; afterwards, unread dimensions become gaps.
-    if (!any_read || (!ch->st && !all_read))
+    // Create a chart only from a complete sample. Afterwards commit every sample, even an empty one: unread
+    // dimensions are stored as gaps, while skipping rrdset_done() would let RRD interpolate over a short outage.
+    if (!ch->st && !all_read)
         return;
 
     if (unlikely(!ch->st)) {
@@ -268,18 +269,16 @@ static void nps_object_collect(size_t o, int update_every)
     // Absent while the NPS role is not installed. A role installed later needs a Netdata restart:
     // PerflibNamesRegistryUpdate() refreshes the name table only when the last-write time of Perflib\009 moves,
     // and Windows does not move it when a provider registers.
+    PERF_DATA_BLOCK *pDataBlock = NULL;
+    PERF_OBJECT_TYPE *pObjectType = NULL;
+
     DWORD id = RegistryFindIDByName(obj->name);
-    if (id == PERFLIB_REGISTRY_NAME_NOT_FOUND)
-        return;
+    if (id != PERFLIB_REGISTRY_NAME_NOT_FOUND)
+        pDataBlock = perflibGetPerformanceData(id);
+    if (pDataBlock)
+        pObjectType = perflibFindObjectTypeByName(pDataBlock, obj->name);
 
-    PERF_DATA_BLOCK *pDataBlock = perflibGetPerformanceData(id);
-    if (!pDataBlock)
-        return;
-
-    PERF_OBJECT_TYPE *pObjectType = perflibFindObjectTypeByName(pDataBlock, obj->name);
-    if (!pObjectType)
-        return;
-
+    // On a failed query, existing charts still commit an empty sample; charts not created yet stay absent.
     for (size_t c = 0; c < NPS_CHARTS; c++)
         nps_chart_update(pDataBlock, pObjectType, o, &nps_chart_defs[c], &obj->charts[c], update_every);
 }

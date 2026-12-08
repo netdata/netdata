@@ -6540,8 +6540,8 @@ modules:
         title: Metrics
         enabled: false
       description: |
-        - Charts ending in `_total` show cumulative counts since the NPS service started; they restart from zero when
-          the service restarts.
+        - Charts ending in `_total` show cumulative counts since the NPS service started. They are 32-bit counters: they
+          restart from zero when the service restarts, and wrap to zero after 4,294,967,295.
         - In the error charts, `invalid` counts packets from unknown RADIUS clients, and `no_record` (accounting only)
           counts requests that were not written to the accounting log.
       availability: []
