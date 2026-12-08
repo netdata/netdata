@@ -62,6 +62,84 @@ unsafe extern "C" fn observed_page_close(
     unsafe { cursor_close(context, handle, account) };
 }
 
+unsafe extern "C" fn invalid_shape_point_next(
+    context: *mut c_void,
+    handle: *mut c_void,
+    until_ms: i64,
+    control: *const types::CallbackControl,
+    out: *mut types::Point,
+    error: *mut types::Bytes,
+) -> u32 {
+    let status = unsafe { cursor_next(context, handle, until_ms, control, out, error) };
+    if status == types::OK {
+        // A nonzero reserved field is a shape violation; the same callback also cancels.
+        unsafe { (*out).reserved = 1 };
+        unsafe { fixture(context) }.cancel(6);
+    }
+    status
+}
+
+#[test]
+fn foreign_point_shapes_precede_cancellation() {
+    unsafe {
+        let engine = engine();
+        let query = compiled(engine, b"m");
+        let mut token = ptr::null_mut();
+        assert_eq!(
+            netdata_promql_control_create(engine, ptr::null(), &mut token),
+            types::OK
+        );
+        let mut fixture = Fixture::new(1);
+        fixture.cancel_stage = 6;
+        fixture.cancellation = token;
+        let mut table = fixture.table();
+        table.cursor_next = Some(invalid_shape_point_next);
+        let mut result = ptr::null_mut();
+        let mut report = ptr::null_mut();
+        let status = netdata_promql_collect(
+            query,
+            &table,
+            &instant(1000),
+            token,
+            &mut result,
+            &mut report,
+        );
+        // The invalid point shape is reported before the cancellation raised by the same callback.
+        assert_ne!(status, types::CANCELLED);
+        assert!(result.is_null());
+    }
+}
+
+#[test]
+fn returned_c_points_are_counted_before_conversion_cancellation() {
+    unsafe {
+        let engine = engine();
+        let query = compiled(engine, b"m");
+        let mut token = ptr::null_mut();
+        assert_eq!(
+            netdata_promql_control_create(engine, ptr::null(), &mut token),
+            types::OK
+        );
+        let mut fixture = Fixture::new(1);
+        fixture.cancel_stage = 6;
+        fixture.cancellation = token;
+        let mut table = fixture.table();
+        let mut result = ptr::null_mut();
+        let mut report = ptr::null_mut();
+        let status = netdata_promql_collect(
+            query,
+            &table,
+            &instant(1000),
+            token,
+            &mut result,
+            &mut report,
+        );
+        // The returned point is delivered and counted before the cancellation it raised is observed.
+        assert!(fixture.samples_returned.get() >= 1);
+        assert_eq!(status, types::CANCELLED);
+    }
+}
+
 #[test]
 fn foreign_page_borrows_end_before_mutation_end_failure_and_unwind_close() {
     use crate::storage::{Provider, QueryProvider, SampleCursor, Series, SeriesSelection};
