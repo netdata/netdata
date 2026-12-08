@@ -89,14 +89,14 @@ func (w *worker) reconcile() {
 	count, desired := len(s.queue), s.current.Load()
 	w.offCut = 0
 	var skipped skippedRuns
-	var sample *checkpoint
+	var unqueuedOverlap int64
 	if desired == nil {
 		w.offCut = s.now().UnixMicro()
 		skipped = s.skipped
 		s.skipped = skippedRuns{}
 	} else {
 		s.claim(desired)
-		sample = desired.lastSample
+		unqueuedOverlap = desired.earliestUnqueuedOverlap()
 	}
 	s.gate.Unlock()
 	for range count {
@@ -105,7 +105,7 @@ func (w *worker) reconcile() {
 	if w.run != desired || skipped.generation != 0 {
 		w.transition(desired, skipped)
 	}
-	if w.revokeUnqueuedProof(sample) {
+	if w.revokeUnqueuedProof(unqueuedOverlap) {
 		w.persist()
 	}
 	// Time can repeat after the run has already stopped. Earlier proof
@@ -131,8 +131,8 @@ func (w *worker) transition(next *Run, skipped skippedRuns) {
 		w.refresh()
 		end := w.run.end
 		w.noteDrops(w.run.dropped, w.run.droppedEarliest)
+		w.revokeUnqueuedProof(w.run.earliestUnqueuedOverlap())
 		if sample := w.run.lastSample; sample != nil {
-			w.revokeUnqueuedProof(sample)
 			w.state.CaptureLoss.merge(w.losses.addCapture(*sample, w.last.stats))
 		}
 		switch {
@@ -220,11 +220,8 @@ func (w *worker) checkpoint(p checkpoint) {
 	}
 	// A pending timeout whose wall deadline predates the last sample
 	// can invalidate proof even when the new wall sample has advanced.
-	overlap := p.at
-	if p.verifiedThrough > 0 {
-		overlap = min(overlap, p.verifiedThrough)
-	}
-	w.state.clockOverlap(overlap, w.last.at)
+	w.state.clockOverlap(p.overlapStart(), w.last.at)
+	w.revokeUnqueuedProof(p.unqueuedOverlap)
 	w.addWindow(p.at, p.verifiedThrough, reason)
 	w.state.CaptureLoss.merge(captureLoss)
 	w.last.stats, w.last.dropped = p.stats, p.dropped
@@ -233,11 +230,10 @@ func (w *worker) checkpoint(p checkpoint) {
 	}
 }
 
-// A full queue can prevent extending proof, but a pending timeout in that
-// sample can still contradict earlier proof for a repeated wall range.
-func (w *worker) revokeUnqueuedProof(sample *checkpoint) bool {
-	deadline := sample.unqueuedPendingDeadline()
-	return deadline > 0 && w.state.clockOverlap(deadline, min(sample.at, latestEvidence(w.state.Intervals)))
+// A rejected sample or row can contradict earlier wall proof without creating
+// a checkpoint. Only the overlap with existing evidence needs to be revoked.
+func (w *worker) revokeUnqueuedProof(after int64) bool {
+	return after > 0 && w.state.clockOverlap(after, latestEvidence(w.state.Intervals))
 }
 
 func (w *worker) noteDrops(total uint64, oldest int64) {
@@ -247,7 +243,6 @@ func (w *worker) noteDrops(total uint64, oldest int64) {
 		if w.oldestQueueRejection == 0 || oldest < w.oldestQueueRejection {
 			w.oldestQueueRejection = oldest
 		}
-		w.state.clockOverlap(oldest, w.last.at)
 	}
 }
 

@@ -18,14 +18,15 @@ type Run struct {
 	policy     eventjournal.Policy
 	startup    bool
 
-	// Admission and retirement hold Store.gate. The worker reads these fields
-	// only after a later generation or stop is handed off through the queue or gate.
-	dropped         uint64
-	droppedEarliest int64
-	end             int64
-	lastSample      *checkpoint
-	tracked         bool        // protected by Store.gate
-	preceding       skippedRuns // immutable after the first queued message or worker claim
+	// Admission and retirement hold Store.gate. The worker reads active
+	// admission state under that gate or after the retired run is handed off.
+	dropped                   uint64
+	droppedEarliest           int64
+	rejectedCheckpointOverlap int64 // earliest wall sample or pending deadline from a rejected checkpoint
+	end                       int64
+	lastSample                *checkpoint
+	tracked                   bool        // protected by Store.gate
+	preceding                 skippedRuns // immutable after the first queued message or worker claim
 }
 
 // Consecutive runs that ended without the worker seeing them share one
@@ -54,13 +55,23 @@ type checkpoint struct {
 	stats              dns.Stats
 	dropped            uint64
 	droppedEarliest    int64
+	unqueuedOverlap    int64
 }
 
-func (p *checkpoint) unqueuedPendingDeadline() int64 {
-	if p == nil || p.queued || p.verifiedThrough >= p.at {
-		return 0
+func (p checkpoint) overlapStart() int64 {
+	if p.verifiedThrough > 0 {
+		return min(p.at, p.verifiedThrough)
 	}
-	return p.verifiedThrough
+	return p.at
+}
+
+// Called under the admission gate or after retirement.
+func (r *Run) earliestUnqueuedOverlap() int64 {
+	earliest := r.rejectedCheckpointOverlap
+	if r.droppedEarliest > 0 && (earliest == 0 || r.droppedEarliest < earliest) {
+		return r.droppedEarliest
+	}
+	return earliest
 }
 
 // BeginStartup records a gap until capture starts, history is turned off,
@@ -143,10 +154,17 @@ func (r *Run) offer(m message) {
 		s.claim(r)
 		if m.checkpoint != nil {
 			m.checkpoint.queued = true
+			m.checkpoint.unqueuedOverlap = r.earliestUnqueuedOverlap()
 			r.droppedEarliest = 0
+			r.rejectedCheckpointOverlap = 0
 		}
 		s.queue <- m
-	} else if m.checkpoint == nil {
+	} else if m.checkpoint != nil {
+		boundary := m.checkpoint.overlapStart()
+		if boundary > 0 && (r.rejectedCheckpointOverlap == 0 || boundary < r.rejectedCheckpointOverlap) {
+			r.rejectedCheckpointOverlap = boundary
+		}
+	} else {
 		r.dropped++
 		old := r.droppedEarliest
 		if m.event.TimestampUsec > 0 && (old == 0 || m.event.TimestampUsec < old) {
@@ -179,11 +197,7 @@ func (s *Store) retire(r *Run, end int64) {
 	missed.before = max(missed.before, before)
 	missed.generation, missed.policy = r.generation, r.policy
 	missed.losses.QueueRejected += r.dropped
-	earliest := r.droppedEarliest
-	if deadline := r.lastSample.unqueuedPendingDeadline(); deadline > 0 && (earliest == 0 || deadline < earliest) {
-		earliest = deadline
-	}
-	if earliest > 0 && (missed.earliestOverlap == 0 || earliest < missed.earliestOverlap) {
+	if earliest := r.earliestUnqueuedOverlap(); earliest > 0 && (missed.earliestOverlap == 0 || earliest < missed.earliestOverlap) {
 		missed.earliestOverlap = earliest
 	}
 	if sample := r.lastSample; sample != nil {

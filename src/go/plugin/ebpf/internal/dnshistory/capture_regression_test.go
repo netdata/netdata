@@ -207,3 +207,95 @@ func testStoreEqualRetirementPreservesQueueRejections(t *testing.T, checkpoint b
 	startStore(t, restarted)
 	check(restarted)
 }
+
+func TestStoreFullQueuePreservesEarlierProofInvalidation(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		pending  bool
+		drop     bool
+		accepted bool
+		retire   bool
+	}{
+		{name: "superseded pending checkpoint", pending: true, drop: true},
+		{name: "rejected timeout without checkpoint", drop: true},
+		{name: "rejected rollback checkpoint"},
+		{name: "rejected rollback followed by acceptance", accepted: true},
+		{name: "rejected rollback followed by retirement", retire: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			dir := testDir(t)
+			c := newClock()
+			store := storeWithJournal(dir, c, 1)
+			pause := pauseFirstCaptureWrite(store)
+			defer pause.resume()
+			stop := startStore(t, store)
+			run := store.Begin(defaultPolicy())
+			previous := c.step(20 * time.Second)
+			run.checkpointAt(previous, dns.Stats{})
+			require.Equal(t, StateVerified, store.Coverage(t.Context(), run.start, previous).State)
+			run.Record(transaction(previous, "in-flight.example"))
+			pause.wait(t)
+			run.Record(transaction(previous, "queued.example"))
+
+			affected := previous - 5*time.Second.Microseconds()
+			switch {
+			case test.pending:
+				wall := c.step(time.Second)
+				run.Checkpoint(dns.HistoryCheckpoint{AtUsec: wall, VerifiedThroughUsec: affected})
+			case !test.drop:
+				run.checkpointAt(c.step(-5*time.Second), dns.Stats{})
+				c.step(6 * time.Second)
+			}
+			if test.drop {
+				timeout := transaction(affected, "rejected-timeout.example")
+				timeout.StartUsec = affected - dns.QueryTimeoutUsec
+				timeout.TimedOut = true
+				run.Record(timeout)
+			}
+			wall := c.step(time.Second)
+			if test.pending {
+				// This snapshot has no pending deadline and still cannot enter the queue.
+				run.checkpointAt(wall, dns.Stats{})
+			}
+			if test.retire {
+				run.End()
+			}
+			pause.resume()
+			if test.accepted {
+				// The next accepted checkpoint covers later wall time. It must
+				// carry invalidation even before Coverage runs reconciliation.
+				require.Eventually(t, func() bool { return len(store.queue) == 0 }, time.Second, time.Millisecond)
+				wall = c.step(time.Second)
+				run.checkpointAt(wall, dns.Stats{})
+			}
+
+			check := func(store *Store) {
+				t.Helper()
+				require.Equal(t, StateVerified, store.Coverage(t.Context(), affected-1, affected).State)
+				result := store.Coverage(t.Context(), affected, affected+1)
+				require.Equal(t, StateUnknown, result.State)
+				require.Equal(t, ReasonClockOverlap, result.Reason)
+			}
+			check(store)
+			if test.drop {
+				wall = c.step(time.Second)
+				run.checkpointAt(wall, dns.Stats{})
+				run.End()
+				losses := store.Coverage(t.Context(), run.start, wall)
+				var rejected uint64
+				for _, intervals := range [][]Interval{losses.Intervals, losses.OverlappingLosses} {
+					for _, interval := range intervals {
+						rejected += interval.Losses.QueueRejected
+					}
+				}
+				require.EqualValues(t, 1, rejected)
+			}
+			stop()
+
+			c.step(time.Second)
+			restarted := storeWithJournal(dir, c, 1)
+			startStore(t, restarted)
+			check(restarted)
+		})
+	}
+}
