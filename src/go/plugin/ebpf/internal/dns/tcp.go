@@ -200,7 +200,9 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 			oldest := streams.closed.Front()
 			if oldest == nil {
 				// Packet-aligned DNS remains observable even when all slots are active.
-				t.observeAlignedTCP(packet, seq, payload, now)
+				if t.observeAlignedTCP(packet, seq, payload, now) {
+					t.stats.ReassemblyDiscards++
+				}
 				return
 			}
 			streams.remove(oldest.Value.(*tcpStream))
@@ -236,7 +238,9 @@ func (t *tracker) observeTCP(packet *transport, payload []byte, now uint64) {
 	before := s.next
 	if len(payload) > 0 {
 		if int32(seq-s.next) > 0 {
-			streams.queue(s, seq, payload)
+			if !streams.queue(s, seq, payload) {
+				t.stats.ReassemblyDiscards++
+			}
 		} else {
 			t.consumeSegment(s, packet, seq, payload, now)
 			for len(s.queued) > 0 && int32(s.queued[0].seq-s.next) <= 0 {
@@ -318,6 +322,7 @@ func (t *tracker) consumeSegment(s *tcpStream, packet *transport, seq uint32, da
 			t.observeMessage(packet, data[:length], now, s.connection)
 			data = data[length:]
 		case length > tcpBufferBudget-t.tcp.buffered:
+			t.stats.ReassemblyDiscards++
 			// Its length still gives us the boundary of the next message.
 			s.skip = length - len(data)
 			return

@@ -29,6 +29,7 @@ type questionKey struct {
 
 type tracker struct {
 	tcp        tcpStreams
+	stats      Stats
 	pending    map[questionKey]uint64
 	nextExpiry uint64
 	records    [flowLimit]Flow
@@ -37,7 +38,11 @@ type tracker struct {
 }
 
 func (t *tracker) query(key questionKey, now uint64) {
-	if _, exists := t.pending[key]; exists || len(t.pending) == pendingLimit {
+	if _, exists := t.pending[key]; exists {
+		return
+	}
+	if len(t.pending) == pendingLimit {
+		t.stats.PendingSkips++
 		return
 	}
 	if t.pending == nil {
@@ -52,7 +57,7 @@ func (t *tracker) query(key questionKey, now uint64) {
 	}
 }
 
-func (t *tracker) respond(key questionKey, now uint64, rcode uint16) {
+func (t *tracker) respond(key questionKey, now uint64, headerCode uint16, message []byte, questionEnd int) {
 	start, exists := t.pending[key]
 	if !exists {
 		return
@@ -61,7 +66,10 @@ func (t *tracker) respond(key questionKey, now uint64, rcode uint16) {
 		t.tcp.rememberAlignedReply(c, now)
 	}
 	t.removeQuestion(key)
-	t.record(key, now, now-start, rcode, false)
+	elapsed := now - start
+	t.stats.recordReply(responseCode(message, questionEnd, headerCode), elapsed)
+	// The live table retains its header-code encoding.
+	t.record(key, now, elapsed, headerCode, false)
 }
 
 func (t *tracker) removeQuestion(key questionKey) {
@@ -87,6 +95,7 @@ func (t *tracker) expire(now uint64) {
 		deadline := timestamp + queryTimeoutUsec
 		if now >= deadline {
 			t.removeQuestion(key)
+			t.stats.Expirations++
 			if now-deadline <= flowTTLUsec {
 				expired = append(expired, expiration{key: key, deadline: deadline})
 			}

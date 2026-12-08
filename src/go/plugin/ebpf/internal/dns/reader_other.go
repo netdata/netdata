@@ -22,8 +22,8 @@ func (*Reader) Pump() error {
 	return errors.New("DNS reader is unavailable")
 }
 
-func (*Reader) Snapshot() ([]Flow, error) {
-	return nil, errors.New("DNS reader is unavailable")
+func (*Reader) Snapshot() (Snapshot, error) {
+	return Snapshot{}, errors.New("DNS reader is unavailable")
 }
 
 func (*Reader) Close() {}

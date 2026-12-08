@@ -114,18 +114,25 @@ func (r *Reader) advance(frame []byte) error {
 	return nil
 }
 
-// Snapshot returns a detached copy of completed flows within the live window.
-func (r *Reader) Snapshot() ([]Flow, error) {
+// Snapshot advances pending deadlines even when the capture socket is idle.
+func (r *Reader) Snapshot() (Snapshot, error) {
 	if r.frame == nil {
-		return nil, errors.New("DNS reader is closed")
+		return Snapshot{}, errors.New("DNS reader is closed")
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	now, err := monotonicUsec()
 	if err != nil {
-		return nil, err
+		return Snapshot{}, err
 	}
-	return r.flows.snapshot(now), nil
+	// Reading PACKET_STATISTICS resets the socket counters.
+	packetStats, err := unix.GetsockoptTpacketStats(r.fd, unix.SOL_PACKET, unix.PACKET_STATISTICS)
+	if err != nil {
+		return Snapshot{}, fmt.Errorf("read DNS packet socket statistics: %w", err)
+	}
+	r.flows.stats.SocketDrops += uint64(packetStats.Drops)
+	rows := r.flows.snapshot(now)
+	return Snapshot{Flows: rows, Stats: r.flows.stats}, nil
 }
 
 // Close releases capture after the last Pump and Snapshot have finished.

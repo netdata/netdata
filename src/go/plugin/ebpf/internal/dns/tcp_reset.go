@@ -27,20 +27,22 @@ func (p *tcpResetPosition) observe(next uint32, packet *transport) {
 	}
 }
 
-func (t *tracker) observeAlignedTCP(packet *transport, seq uint32, payload []byte, now uint64) {
+// observeAlignedTCP reports a nonempty tail that required a reassembly slot.
+func (t *tracker) observeAlignedTCP(packet *transport, seq uint32, payload []byte, now uint64) bool {
 	tail := t.completeTCPMessages(packet, payload, now, nil)
 	if len(tail) == len(payload) && packet.flags&(tcpSYN|tcpFIN) == 0 {
-		return
+		return len(tail) != 0
 	}
 	c := t.tcp.lookupConnection(packet.endpoints)
 	if c == nil {
-		return
+		return len(tail) != 0
 	}
 	next := seq + uint32(len(payload))
 	if packet.flags&tcpFIN != 0 {
 		next++
 	}
 	c.resetPosition(packet.endpoints).observe(next, packet)
+	return len(tail) != 0
 }
 
 func (streams *tcpStreams) reset(packet *transport) {

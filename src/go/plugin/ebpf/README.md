@@ -27,6 +27,13 @@ An enabled job reports a startup error if it cannot use kernel BTF. The shipped
 | `filesystem.read_latency`, `filesystem.write_latency`, `filesystem.open_latency` | Inclusive latency bounds in microseconds, one heatmap per filesystem type | `calls/s` |
 | `filesystem.sync_latency` (ext4, XFS, Btrfs, ZFS), `filesystem.getattr_latency` (NFS) | Inclusive latency bounds in microseconds, one heatmap per filesystem type | `calls/s` |
 | `disk.io_request_latency` | Inclusive latency bounds in microseconds, one heatmap per disk | `requests/s` |
+| `dns.questions` | `observed` | `questions/s` |
+| `dns.replies` | `NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, `other`, `unknown` | `replies/s` |
+| `dns.expirations` | `expired` | `expirations/s` |
+| `dns.reply_latency` | Inclusive latency bounds in microseconds | `replies/s` |
+| `dns.pending_skips` | `skipped` | `questions/s` |
+| `dns.socket_drops` | `dropped` | `packets/s` |
+| `dns.reassembly_discards` | `discarded` | `discards/s` |
 | `md.flush_requests` | `flushes`, one chart per MD array | `flushes/s` |
 | `mount_points.call` | `mount`, `umount` | `calls/s` |
 | `mount_points.error` | `mount`, `umount` | `calls/s` |
@@ -530,10 +537,36 @@ per-connection kernel TCP statistics have their own source.
 
 ## DNS queries
 
-On Linux amd64 and arm64, the `dns` job supplies the installed network viewer’s
-`dns-queries` table. It observes plain DNS on TCP and UDP port 53 in the plugin’s
-network namespace. The table shows the domain, query type, transport, IP family,
-server address, latency and result. An idle job publishes an empty table.
+On Linux amd64 and arm64, enabling the `dns` job charts DNS observed on the node
+and supplies the installed network viewer’s `dns-queries` table. Capture covers
+plain DNS on TCP and UDP port 53 in the plugin’s network namespace. A local
+stub, cache or proxy can appear as an endpoint.
+
+The questions chart counts each supported decoded request, including repeats
+of a pending question. The replies chart counts each matched response once.
+Its response-code groups include EDNS extended codes under `other` and use
+`unknown` when the response code cannot be determined. `NOERROR` describes
+the DNS response code and can accompany an empty answer. The latency heatmap
+measures time from reading the first admitted request to reading its matched
+reply, including error replies. The expiration chart counts admitted questions
+that reached the five-second deadline without an observed reply. These questions
+have no measured reply latency.
+
+Three charts help explain gaps in these observations:
+
+- **Socket drops** count packets the kernel dropped at the capture socket.
+- **Pending skips** count new questions refused while all tracking slots were
+  occupied. A repeat of a pending key uses its existing slot.
+- **TCP reassembly discards** count refused out-of-order ranges, partial messages
+  refused by the buffer budget, and undecoded packet tails when all stream
+  directions are active. A retransmission can recover a refused range.
+
+Each rate uses capture-lifetime counters, independent of how often the live table
+is read and how many rows it can hold. The live table shows the domain, query
+type, transport, IP family, server address, latency and result. An idle job
+publishes an empty table and zero chart rates. Once the job owns the live feed,
+a busy viewer or an exhausted shared-memory volume can delay the next live
+snapshot. The node charts continue to use valid capture measurements.
 
 The job reads packets continuously. Its `update_every` setting controls how
 often it publishes the most recent 20 seconds of completed queries. The default is
