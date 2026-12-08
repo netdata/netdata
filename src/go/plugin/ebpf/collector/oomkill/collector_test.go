@@ -67,8 +67,6 @@ func TestManagedVictimCounts(t *testing.T) {
 	wire = job.Collect(r, ebpftest.ReadResult[uint64]{Err: errors.New("map read failed")})
 	assert.NotContains(t, wire, "BEGIN '"+chart+"'")
 	wire = job.Collect(r, ebpftest.ReadResult[uint64]{Snapshot: 2})
-	assert.Contains(t, wire, "BEGIN '"+chart+"'\nSET 'victims' = 0\n")
-	wire = job.Collect(r, ebpftest.ReadResult[uint64]{Snapshot: 2})
 	assert.Contains(t, wire, "BEGIN '"+chart+"'\nSET 'victims' = 2\n")
 	wire = job.Collect(r, ebpftest.ReadResult[uint64]{Err: errors.New("map read failed")})
 	assert.NotContains(t, wire, "BEGIN '"+chart+"'")

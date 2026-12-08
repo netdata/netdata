@@ -26,14 +26,14 @@ func TestCounterBaselineAcrossWorkloadActivations(t *testing.T) {
 	}
 
 	// All members can die before the first sample. Failed reads must not
-	// consume either zero or the final unchanged sample.
+	// consume the baseline, the pending marks, or the final unchanged sample.
 	counts.setCgroups(group)
 	counts.receive(mark)
 	counts.receive(mark)
 	counts.setCgroups(nil)
-	collect(nil, 0)
 	collect(errors.New("host read failed"))
 	collect(nil, 0)
+	collect(errors.New("host read failed"))
 	collect(nil, 2)
 	collect(errors.New("host read failed"))
 	collect(nil, 2)
@@ -44,7 +44,6 @@ func TestCounterBaselineAcrossWorkloadActivations(t *testing.T) {
 	counts.setCgroups(group)
 	counts.receive(mark)
 	counts.receive(mark)
-	collect(nil, 0)
 	collect(nil, 0)
 	collect(nil, 2)
 	counts.setCgroups(nil)
