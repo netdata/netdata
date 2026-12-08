@@ -99,9 +99,8 @@ type Config struct {
 	// provider of the Agent run (see package netipcenv).
 	Ownership *ownershipgate.Gate
 
-	ShutdownTimeout  time.Duration                                       // per-run shutdown budget
-	CollectionOffset func(jobName string, updateEvery int) time.Duration // optional periodic start offset
-	KeepAlive        bool                                                // emit keepalive frames (long-lived agent mode)
+	ShutdownTimeout time.Duration // per-run shutdown budget
+	KeepAlive       bool          // emit keepalive frames (long-lived agent mode)
 }
 
 // SecretsConfig groups enabled providers with their initial Store configurations.
@@ -182,7 +181,9 @@ func NewProcess(config Config) (*Process, error) {
 		return nil, errors.New("jobmgr composition: discovery identity differs from plugin")
 	}
 	if len(modules) == 0 {
-		build = agentdiscovery.BuildContext{Identity: build.Identity}
+		build = agentdiscovery.BuildContext{
+			Identity: build.Identity,
+		}
 	}
 	build.Registry = defaults
 	build.DyncfgOutput = nil
@@ -226,7 +227,6 @@ func NewProcess(config Config) (*Process, error) {
 		ProcessFunctions: slices.Clone(config.ProcessFunctions),
 		Jobs: runJobServices{
 			PluginName:        config.PluginName,
-			CollectionOffset:  config.CollectionOffset,
 			Defaults:          defaults,
 			Runtime:           config.Runtime,
 			InitialVnodes:     initialVnodes,

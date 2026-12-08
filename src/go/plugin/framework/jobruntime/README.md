@@ -101,12 +101,23 @@ retirements are never sent to the new host. Function-only jobs do not require a 
 
 ## Periodic Collection Offsets
 
-The job manager sends the same tick timestamp to its scheduled jobs. A plugin can supply a fixed offset for each
-job when it is constructed. V1 and V2 apply the offset to eligible ticks before starting collection. The job loop
-owns the cancellable timer, so waiting does not block the scheduler or keep a retired job alive. A job with an offset
-retains ticks across the offset window while busy. New ticks can expire queued deadlines that already passed, even
-if broadcasts bunch up after a scheduler pause. When a run finishes, the job drops overlapping deadlines and checks
-subsequent ticks using the updated retry cadence. Only a collection that starts can produce a sample timestamp.
+The job manager sends the same tick to its scheduled jobs and gives each job a fixed offset, so jobs with one interval
+do not all collect at the same second.
+
+- Policy: `CollectionOffset` hashes the job's full name below `min(update_every, 1 minute)`. Composition passes it to
+  the job factory for every Go plugin; function-only jobs get no offset. The offset changes only with the name or the
+  interval.
+- Phase: the whole seconds of the offset select the ticks a job collects on, those where
+  `(clock - phase) % period == 0`; the period is `update_every` plus any retry penalty. The scheduler clock starts at
+  zero, so a job ready at plugin start collects within `min(update_every, 1 minute)`.
+- Delay: the sub-second rest of the offset delays the run after its tick. The job loop owns the cancellable timer, so
+  waiting does not block the scheduler or keep a retired job alive.
+- Busy jobs: a job with an offset retains ticks while busy until their deadlines pass. New ticks expire passed
+  deadlines, even if broadcasts bunch up after a scheduler pause. When a run finishes, the job drops ticks whose
+  deadline the run overlapped and checks later ticks with the updated retry cadence. Only a collection that starts can
+  produce a sample timestamp.
+- Agent storage: the Agent stores samples in `update_every`-aligned slots whatever the phase (counters are
+  interpolated, gauges keep the newest value), so the phase changes when a value is read, not where it is stored.
 
 ## Chart Sample Times
 

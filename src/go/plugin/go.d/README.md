@@ -201,9 +201,16 @@ modules:
 
 Then [restart netdata](/docs/netdata-agent/start-stop-restart.md) for the change to take effect.
 
-go.d spreads scheduled collection starts across the first 20% of each job's `update_every` interval, up to 10 seconds.
-The offset is fixed for a given job name and collection interval. For HTTP endpoint checks, the first automatic
-request runs at the first scheduled collection. The DynCfg Test action runs an HTTP request on demand.
+### Collection schedule
+
+Each job collects once per `update_every` interval at a fixed point inside it, so jobs with the same interval do not
+all start at the same second. The point depends on the job name and interval, lies within the first minute of longer
+intervals, and stays the same across restarts. When the plugin starts, each job collects for the first time within its
+interval, or within one minute when the interval is longer. All Go plugins, including go.d, scripts.d and ibm.d,
+schedule their jobs this way.
+
+For HTTP endpoint checks, the first automatic request runs at the first scheduled collection. The DynCfg Test action
+runs an HTTP request on demand.
 
 ## Troubleshooting
 

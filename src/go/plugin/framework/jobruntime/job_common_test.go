@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/tickstate"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -126,4 +128,104 @@ func TestLifecycleLogMessageSanitizerHandsLineToLifecyclePolicy(t *testing.T) {
 	assert.Equal(t, 2, strings.Count(buf.String(), "redacted"))
 	assert.NotContains(t, buf.String(), "public text")
 	assert.Nil(t, LifecycleLogMessageSanitizer(nil))
+}
+
+func TestCollectionOffset(t *testing.T) {
+	tests := map[string]struct {
+		updateEvery int
+		window      time.Duration
+	}{
+		"no interval":          {updateEvery: 0, window: 0},
+		"one second":           {updateEvery: 1, window: time.Second},
+		"ten seconds":          {updateEvery: 10, window: 10 * time.Second},
+		"one minute":           {updateEvery: 60, window: time.Minute},
+		"longer than a minute": {updateEvery: 300, window: time.Minute},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			low, high := test.window, time.Duration(0)
+			for i := range 256 {
+				jobName := fmt.Sprintf("module_job%d", i)
+				offset := CollectionOffset(jobName, test.updateEvery)
+				require.Equal(t, offset, CollectionOffset(jobName, test.updateEvery), "offset of %s changed", jobName)
+				require.GreaterOrEqual(t, offset, time.Duration(0))
+				if test.window == 0 {
+					require.Zero(t, offset)
+					continue
+				}
+				require.Less(t, offset, test.window)
+				low, high = min(low, offset), max(high, offset)
+			}
+			assert.GreaterOrEqual(t, high-low, test.window*9/10, "offsets do not spread across the window")
+		})
+	}
+}
+
+func TestCollectionTicksDue(t *testing.T) {
+	tests := map[string]struct {
+		offset      time.Duration
+		updateEvery int
+		retries     int
+		want        []int
+	}{
+		"no offset": {
+			updateEvery: 5,
+			want:        []int{0, 5, 10, 15, 20},
+		},
+		"sub-second offset keeps the interval ticks": {
+			offset:      700 * time.Millisecond,
+			updateEvery: 5,
+			want:        []int{0, 5, 10, 15, 20},
+		},
+		"whole seconds shift the ticks": {
+			offset:      2300 * time.Millisecond,
+			updateEvery: 5,
+			want:        []int{2, 7, 12, 17},
+		},
+		"retry penalty lengthens the shifted period": {
+			offset:      3 * time.Second,
+			updateEvery: 4,
+			retries:     5,
+			want:        []int{3, 17},
+		},
+	}
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			ticks := newCollectionTicks(test.offset)
+			var got []int
+			for clock := range 21 {
+				if ticks.due(clock, test.updateEvery, test.retries) {
+					got = append(got, clock)
+				}
+			}
+			assert.Equal(t, test.want, got)
+		})
+	}
+}
+
+// Every scheduled job with an offset queues each scheduler tick. Expired ticks
+// are removed in place, so steady-state ticks allocate nothing (O(live ticks)
+// per send, at most a few). Timing is a local trend, not a CI gate.
+func BenchmarkCollectionTicksSend(b *testing.B) {
+	ticks := newCollectionTicks(1500 * time.Millisecond)
+	var tracker tickstate.SkipTracker
+	log := logger.NewWithWriter(io.Discard)
+	start := time.Now()
+	clock := 0
+	send := func() {
+		clock++
+		tick := collectionTick{
+			clock: clock,
+			at:    start.Add(time.Duration(clock) * time.Second),
+		}
+		ticks.send(tick, false, 1<<20, 0, &tracker, log)
+	}
+	for range 4 {
+		send()
+	}
+	require.Zero(b, testing.AllocsPerRun(100, send))
+	b.ReportAllocs()
+	for b.Loop() {
+		send()
+	}
 }

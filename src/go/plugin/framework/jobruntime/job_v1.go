@@ -355,7 +355,10 @@ func (j *Job) Tick(clock int) {
 
 func (j *Job) TickAt(clock int, at time.Time) {
 	j.ticks.send(
-		collectionTick{clock: clock, at: at},
+		collectionTick{
+			clock: clock,
+			at:    at,
+		},
 		j.functionOnly,
 		j.updateEvery,
 		int(j.retries.Load()),
@@ -405,13 +408,13 @@ func (j *Job) StartManaged(run *ManagedRun) {
 		if j.functionOnly {
 			continue
 		}
-		if j.ticks.offset > 0 && skipOverlappingCollection(tick, lastRunStopped, j.updateEvery, &j.skipTracker, j.Logger) {
+		if j.ticks.hasOffset() && j.ticks.skipOverlapping(tick, lastRunStopped, j.updateEvery, &j.skipTracker, j.Logger) {
 			continue
 		}
 		if !j.shouldCollect(tick.clock) {
 			continue
 		}
-		if j.ticks.offset > 0 && !delay.wait(runCtx, j.stopCtrl.stopCh, tick.at) {
+		if j.ticks.hasOffset() && !delay.wait(runCtx, j.stopCtrl.stopCh, tick.at) {
 			return
 		}
 		markRunStartWithResumeLog(&j.skipTracker, j.Logger)
@@ -427,7 +430,7 @@ func (j *Job) Stop() {
 }
 
 func (j *Job) shouldCollect(clock int) bool {
-	return shouldCollectWithPenalty(clock, j.updateEvery, int(j.retries.Load()))
+	return j.ticks.due(clock, j.updateEvery, int(j.retries.Load()))
 }
 
 func (j *Job) disableAutoDetection() {

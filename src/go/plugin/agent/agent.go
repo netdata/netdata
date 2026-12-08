@@ -49,7 +49,6 @@ type Config struct {
 	RunJob           []string
 	MinUpdateEvery   int
 	ShutdownTimeout  time.Duration
-	CollectionOffset func(jobName string, updateEvery int) time.Duration
 
 	DisableServiceDiscovery bool
 
@@ -84,8 +83,7 @@ type Agent struct {
 
 	IsInsideK8s bool
 
-	runModePolicy    policy.RunModePolicy
-	collectionOffset func(jobName string, updateEvery int) time.Duration
+	runModePolicy policy.RunModePolicy
 
 	DiscoveryProviders []discovery.ProviderFactory
 	Secrets            *secrets.Config // nil disables secret loading, resolution and SecretStore DynCfg
@@ -123,7 +121,6 @@ func New(cfg Config) *Agent {
 		ShutdownTimeout:           cfg.ShutdownTimeout,
 		IsInsideK8s:               cfg.IsInsideK8s,
 		runModePolicy:             cfg.RunModePolicy,
-		collectionOffset:          cfg.CollectionOffset,
 		ModuleRegistry:            cfg.ModuleRegistry,
 		Services:                  cfg.Services,
 		ProcessFunctions:          cfg.ProcessFunctions,
@@ -226,7 +223,6 @@ func (a *Agent) run(ctx context.Context) error {
 		Services:              a.Services,
 		KeepAlive:             !a.runModePolicy.IsTerminal,
 		ShutdownTimeout:       a.ShutdownTimeout,
-		CollectionOffset:      a.collectionOffset,
 	})
 	if err != nil {
 		return err

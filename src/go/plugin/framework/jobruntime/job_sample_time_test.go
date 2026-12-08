@@ -378,6 +378,43 @@ func TestJobCollectionOffset(t *testing.T) {
 	}
 }
 
+func TestJobCollectionPhase(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				calls := make(chan time.Duration, 4)
+				// The whole seconds of the offset select the ticks; the rest
+				// delays the collection after each selected tick.
+				job := newOffsetTestJob(version, 5, 2250*time.Millisecond, io.Discard, func() bool {
+					calls <- time.Since(start)
+					return true
+				})
+				require.NoError(t, job.AutoDetectionManaged(context.Background()))
+				run := NewManagedRun(context.Background(), nil)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					job.StartManaged(run)
+				}()
+				defer func() { run.Stop(nil); <-done }()
+				synctest.Wait()
+
+				for clock := range 13 {
+					job.TickAt(clock, time.Now())
+					time.Sleep(time.Second)
+					synctest.Wait()
+				}
+
+				require.Len(t, calls, 3)
+				for _, want := range []time.Duration{2250 * time.Millisecond, 7250 * time.Millisecond, 12250 * time.Millisecond} {
+					require.Equal(t, want, <-calls)
+				}
+			})
+		})
+	}
+}
+
 func TestJobCollectionOffsetAfterRetryRecovery(t *testing.T) {
 	tests := map[string]struct {
 		interval  int
@@ -395,15 +432,17 @@ func TestJobCollectionOffsetAfterRetryRecovery(t *testing.T) {
 			recovery:  900 * time.Millisecond,
 			wantTicks: []int{0, 1, 2, 3, 4, 6, 7},
 		},
-		"normal and retry ticks both arrive during recovery": {
+		"recovery before the deadline of a phase-shifted tick": {
 			interval:  11,
-			offset:    2 * time.Second,
-			firstTick: 253,
+			offset:    2500 * time.Millisecond,
+			firstTick: 255,
 			lastTick:  344,
-			recovery:  36500 * time.Millisecond,
-			// Five failures make the retry period 38 ticks. Tick 341 is
-			// due at normal cadence. Tick 342 is due only at retry cadence.
-			wantTicks: []int{253, 264, 275, 286, 297, 304, 341},
+			recovery:  36700 * time.Millisecond,
+			// The phase is 2 ticks. Five failures make the retry period 38
+			// ticks, so the sixth attempt waits for tick 306. The run recovers
+			// after tick 343 arrives and before its deadline, and that tick is
+			// due at normal cadence. Tick 344 is due only at retry cadence.
+			wantTicks: []int{255, 266, 277, 288, 299, 306, 343},
 		},
 	}
 	for name, test := range tests {
@@ -439,7 +478,7 @@ func TestJobCollectionOffsetAfterRetryRecovery(t *testing.T) {
 
 					require.Len(t, calls, len(test.wantTicks))
 					for _, tick := range test.wantTicks {
-						require.Equal(t, time.Duration(tick-test.firstTick)*time.Second+test.offset, <-calls)
+						require.Equal(t, time.Duration(tick-test.firstTick)*time.Second+test.offset%time.Second, <-calls)
 					}
 				})
 			})

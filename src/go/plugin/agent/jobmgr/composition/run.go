@@ -22,6 +22,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/runtimecomp"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
@@ -33,9 +34,6 @@ type runJobServices struct {
 	Runtime           runtimecomp.Service       // runtime service dependency
 	InitialVnodes     map[string]*vnodes.Config // file-configured vnodes
 	Ownership         *ownershipgate.Gate       // high availability gate (optional)
-
-	CollectionOffset func(jobName string, updateEvery int) time.Duration
-
 	// wrapOwnership decorates the run's gate; tests use it to check the
 	// gate against the job records.
 	wrapOwnership func(joboutput.OwnershipGate) joboutput.OwnershipGate
@@ -283,7 +281,7 @@ func newRunGeneration(
 	jobs, err := joboutput.NewFactory(joboutput.FactoryConfig{
 		Epoch:            config.Generation,
 		PluginName:       config.Jobs.PluginName,
-		CollectionOffset: config.Jobs.CollectionOffset,
+		CollectionOffset: jobruntime.CollectionOffset,
 		Attempts:         config.Attempts,
 		Modules:          config.Modules,
 		Frames:           config.Frames,

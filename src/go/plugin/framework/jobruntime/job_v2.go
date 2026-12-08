@@ -432,13 +432,13 @@ func (j *JobV2) StartManaged(run *ManagedRun) {
 		if j.functionOnly || !run.Running() {
 			continue
 		}
-		if j.ticks.offset > 0 && skipOverlappingCollection(tick, lastRunStopped, j.updateEvery, &j.skipTracker, j.Logger) {
+		if j.ticks.hasOffset() && j.ticks.skipOverlapping(tick, lastRunStopped, j.updateEvery, &j.skipTracker, j.Logger) {
 			continue
 		}
 		if !j.shouldCollect(tick.clock) {
 			continue
 		}
-		if j.ticks.offset > 0 {
+		if j.ticks.hasOffset() {
 			if !delay.wait(runCtx, j.stopCtrl.stopCh, tick.at) {
 				return
 			}
@@ -492,7 +492,10 @@ func (j *JobV2) Tick(clock int) {
 
 func (j *JobV2) TickAt(clock int, at time.Time) {
 	j.ticks.send(
-		collectionTick{clock: clock, at: at},
+		collectionTick{
+			clock: clock,
+			at:    at,
+		},
 		j.functionOnly,
 		j.updateEvery,
 		int(j.retries.Load()),
@@ -502,7 +505,7 @@ func (j *JobV2) TickAt(clock int, at time.Time) {
 }
 
 func (j *JobV2) shouldCollect(clock int) bool {
-	return shouldCollectWithPenalty(clock, j.updateEvery, int(j.retries.Load()))
+	return j.ticks.due(clock, j.updateEvery, int(j.retries.Load()))
 }
 
 func (j *JobV2) init(ctx context.Context) error {

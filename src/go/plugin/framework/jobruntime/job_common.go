@@ -10,6 +10,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/cespare/xxhash/v2"
+
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
@@ -140,8 +142,19 @@ func consumeAutoDetectTry(autoDetectTries *int) {
 	}
 }
 
-func shouldCollectWithPenalty(clock, updateEvery, retries int) bool {
-	return clock%(updateEvery+penaltyFromRetries(retries, updateEvery)) == 0
+// maxCollectionSpread caps the window a job's start offset falls in. It bounds
+// how long a job with a long interval waits for its first collection.
+const maxCollectionSpread = time.Minute
+
+// CollectionOffset returns the fixed start offset the job manager assigns to a
+// scheduled job: a hash of its full name below min(updateEvery, 1 minute). The
+// offset stays the same while the name and the interval do.
+func CollectionOffset(fullName string, updateEvery int) time.Duration {
+	if updateEvery <= 0 {
+		return 0
+	}
+	window := min(time.Duration(updateEvery)*time.Second, maxCollectionSpread)
+	return time.Duration(xxhash.Sum64String(fullName) % uint64(window))
 }
 
 func penaltyFromRetries(retries, updateEvery int) int {
@@ -196,10 +209,13 @@ func (d *collectionDelay) stop() {
 	}
 }
 
-// collectionTicks retains pending heartbeats only while their offset deadlines
-// are live. Zero-offset jobs use the original unbuffered delivery path.
+// collectionTicks delivers scheduler ticks to one job loop. A job's offset
+// splits into whole ticks (phase), which select the ticks it collects on, and a
+// sub-second delay after such a tick. Jobs with an offset retain each tick only
+// while its deadline is live; zero-offset jobs use unbuffered delivery.
 type collectionTicks struct {
-	offset time.Duration
+	phase  int
+	delay  time.Duration
 	direct chan collectionTick
 
 	wake    chan struct{}
@@ -209,13 +225,28 @@ type collectionTicks struct {
 
 func newCollectionTicks(offset time.Duration) collectionTicks {
 	if offset <= 0 {
-		return collectionTicks{direct: make(chan collectionTick)}
+		return collectionTicks{
+			direct: make(chan collectionTick),
+		}
 	}
 	return collectionTicks{
-		offset:  offset,
-		wake:    make(chan struct{}, 1),
-		pending: make([]collectionTick, 0, int(offset/time.Second)+3),
+		phase: int(offset / time.Second),
+		delay: offset % time.Second,
+		wake:  make(chan struct{}, 1),
+		// A deadline is less than one tick away: the queue holds the current
+		// tick, the next one, and one more when broadcasts bunch up.
+		pending: make([]collectionTick, 0, 3),
 	}
+}
+
+func (q *collectionTicks) hasOffset() bool {
+	return q.direct == nil
+}
+
+// due reports whether the job collects on clock. The phase moves the job's
+// ticks within the period; the retry penalty lengthens the period.
+func (q *collectionTicks) due(clock, updateEvery, retries int) bool {
+	return (clock-q.phase)%(updateEvery+penaltyFromRetries(retries, updateEvery)) == 0
 }
 
 func (q *collectionTicks) send(
@@ -229,11 +260,11 @@ func (q *collectionTicks) send(
 	if functionOnly {
 		return
 	}
-	if q.offset == 0 {
+	if !q.hasOffset() {
 		select {
 		case q.direct <- tick:
 		default:
-			if shouldCollectWithPenalty(tick.clock, updateEvery, retries) {
+			if q.due(tick.clock, updateEvery, retries) {
 				logSkippedCollection(tracker.MarkSkipped(), log, updateEvery, tick.at)
 			}
 		}
@@ -243,7 +274,7 @@ func (q *collectionTicks) send(
 	// A running collection can change the retry cadence. Keep all live
 	// heartbeats and let the job choose its next eligible tick when free.
 	broadcastAt := tick.at
-	tick.at = broadcastAt.Add(q.offset)
+	tick.at = broadcastAt.Add(q.delay)
 	tick.retries = retries
 	var skipped tickstate.SkipSnapshot
 	var skippedAt time.Time
@@ -253,7 +284,7 @@ func (q *collectionTicks) send(
 		if !previous.at.Before(broadcastAt) {
 			break
 		}
-		if shouldCollectWithPenalty(previous.clock, updateEvery, previous.retries) {
+		if q.due(previous.clock, updateEvery, previous.retries) {
 			skipped = tracker.MarkSkipped()
 			skippedAt = previous.at
 		}
@@ -301,13 +332,19 @@ func (q *collectionTicks) notify() {
 	}
 }
 
-// skipOverlappingCollection drops a tick if the preceding run was still active
-// at its scheduled start. Report the skip using the retry cadence at broadcast.
-func skipOverlappingCollection(tick collectionTick, finished time.Time, updateEvery int, tracker *tickstate.SkipTracker, log *logger.Logger) bool {
+// skipOverlapping drops a tick if the preceding run was still active at its
+// scheduled start. Report the skip using the retry cadence at broadcast.
+func (q *collectionTicks) skipOverlapping(
+	tick collectionTick,
+	finished time.Time,
+	updateEvery int,
+	tracker *tickstate.SkipTracker,
+	log *logger.Logger,
+) bool {
 	if !finished.After(tick.at) {
 		return false
 	}
-	if shouldCollectWithPenalty(tick.clock, updateEvery, tick.retries) {
+	if q.due(tick.clock, updateEvery, tick.retries) {
 		logSkippedCollection(tracker.MarkSkipped(), log, updateEvery, tick.at)
 	}
 	return true
