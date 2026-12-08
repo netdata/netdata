@@ -296,10 +296,24 @@ func TestSocketStatsWallBounds(t *testing.T) {
 			wantFrom: 10 * sec, wantThrough: 20 * sec,
 		},
 		{
-			name:     "wall sample skew",
+			name:     "delayed socket read with small wall sample skew",
 			before:   sample(10*sec, 10*sec-us, 10*sec+us),
-			after:    sample(13*sec-us, 13*sec-2*us, 13*sec),
-			wantFrom: 10 * sec, wantThrough: 13*sec + us,
+			after:    sample(20*sec-us, 20*sec-2*us, 20*sec),
+			wantFrom: 10 * sec, wantThrough: 20*sec + us,
+		},
+		{
+			// A wall reading near the end of the bracket can conceal a
+			// step from 10s to 2s just after the earlier wall sample.
+			name:     "long wall sample bracket can conceal an earlier timeout",
+			before:   sample(10*sec, 10*sec, 10*sec),
+			after:    sample(13*sec, 13*sec, 21*sec),
+			wantFrom: 7 * sec, wantThrough: 21 * sec,
+		},
+		{
+			name:     "possible timeout at the existing exclusive checkpoint",
+			before:   sample(10*sec, 10*sec, 10*sec),
+			after:    sample(13*sec, 13*sec, 18*sec),
+			wantFrom: 10 * sec, wantThrough: 18 * sec,
 		},
 	} {
 		t.Run(test.name, func(t *testing.T) {

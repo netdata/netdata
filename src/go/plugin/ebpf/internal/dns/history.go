@@ -58,24 +58,31 @@ type socketStatsClockSample struct {
 }
 
 // The previous sample precedes the last counter reset (or the initial bind).
-// The two elapsed intervals bound a single wall step in either interval.
+// Across a single clock step, return the cut for earlier proof and the
+// latest possible drop time for calculating the timeout horizon.
 func socketStatsWallBounds(previous, before, after socketStatsClockSample) (int64, int64) {
-	previousFloor, previousCeiling := previous.wallBoundsTo(before)
-	readFloor, readCeiling := before.wallBoundsTo(after)
-	return min(previousFloor, readFloor), max(previousCeiling, readCeiling)
+	previousCut, previousCeiling := previous.wallBoundsTo(before)
+	readCut, readCeiling := before.wallBoundsTo(after)
+	return min(previousCut, readCut), max(previousCeiling, readCeiling)
 }
 
 func (start socketStatsClockSample) wallBoundsTo(finish socketStatsClockSample) (int64, int64) {
 	maxElapsed := finish.end.Sub(start.begin)
 	minElapsed := finish.begin.Sub(start.end)
-	floor := finish.wall.UnixMicro()
-	ceiling := max(floor, start.wall.Add(maxElapsed).UnixMicro())
+	finishWall := finish.wall.UnixMicro()
+	ceiling := max(finishWall, start.wall.Add(maxElapsed).UnixMicro())
+	earliestStart := finish.wall.Add(-maxElapsed)
 	// A backwards correction can occur even when the sampled wall time
 	// advances. Use the minimum elapsed time to rule out sampling skew.
-	if start.wall.Add(minElapsed).UnixMicro() > floor {
-		floor = finish.wall.Add(-maxElapsed).UnixMicro()
+	if start.wall.Add(minElapsed).UnixMicro() > finishWall {
+		return earliestStart.UnixMicro(), ceiling
 	}
-	return floor, ceiling
+	// A long sampling bracket can conceal a rollback. A missed query's
+	// timeout can invalidate earlier proof if it precedes the starting sample.
+	if deadline := earliestStart.Add(QueryTimeoutUsec * time.Microsecond).UnixMicro(); deadline < start.wall.UnixMicro() {
+		return deadline, ceiling
+	}
+	return finishWall, ceiling
 }
 
 func (t *tracker) historyCheckpoint(wall, socketStatsThrough int64) HistoryCheckpoint {

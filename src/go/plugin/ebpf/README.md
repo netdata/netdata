@@ -670,10 +670,16 @@ still be searched. If a query sees new rows while the recorder is too busy to co
 cursors, the Function returns a retryable 503.
 
 The recording worker reports queue and storage losses separately from packet drops, pending
-limit skips and TCP reassembly discards. A full history queue or a failed journal open allows capture and
-node charts to continue. A hard filesystem stall, such as a guest filesystem freeze during a snapshot,
-can pause the entire development eBPF plugin while it accesses the journal. In the Debian test the same
-plugin resumed after thaw, reported the affected window as partial and counted fresh traffic normally.
+limit skips and TCP reassembly discards. Linux reports a count of socket drops between reads. DNS
+history estimates the range of possible timeout times from those counts and the five-second DNS
+timeout. The kernel supplies no timestamp for an individual dropped reply. If scheduling delays
+hide a clock correction, or the clock jumps forward and back between reads, a lost reply can fall
+outside the reported loss window.
+
+A full history queue or a failed journal open allows capture and node charts to continue. A hard
+filesystem stall, such as a guest filesystem freeze during a snapshot, can pause the entire
+development eBPF plugin while it accesses the journal. In the Debian test the same plugin resumed
+after thaw, reported the affected window as partial and counted fresh traffic normally.
 [Storage isolation follow-up](https://github.com/netdata/netdata/issues/25302)
 
 ## Arena drop charts
