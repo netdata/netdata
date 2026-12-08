@@ -540,15 +540,16 @@ static int stream_path_parent_disconnected_unittest(void) {
     struct {
         const char *name;
         const char *json;
+        uint16_t stored;
         uint16_t expected_used;
     } tests[] = {
         {"stored path has our entry",
          "{\"streaming_path\":[" STREAM_PATH_UNITTEST_ENTRY(STREAM_PATH_UNITTEST_SELF, "0") ","
          STREAM_PATH_UNITTEST_ENTRY(STREAM_PATH_UNITTEST_PARENT, "1") "]}",
-         1},
+         2, 1},
         {"parent sent its chain before ours",
          "{\"streaming_path\":[" STREAM_PATH_UNITTEST_ENTRY(STREAM_PATH_UNITTEST_PARENT, "1") "]}",
-         0},
+         1, 0},
     };
 
     int failed = 0;
@@ -561,6 +562,14 @@ static int stream_path_parent_disconnected_unittest(void) {
     for (size_t i = 0; i < _countof(tests); i++) {
         // from_parent = true: as stored from our parent's echo, nothing is sent upstream
         stream_path_set_from_json(&host, tests[i].json, true);
+        if (host.stream.path.used != tests[i].stored) {
+            fprintf(stderr, "FAILED: parent disconnected, %s: fixture stored %u entries, expected %u\n",
+                    tests[i].name, (unsigned)host.stream.path.used, (unsigned)tests[i].stored);
+            failed++;
+            rrdhost_stream_path_clear(&host, true);
+            continue;
+        }
+
         stream_path_parent_disconnected(&host);
 
         bool ok = host.stream.path.used == tests[i].expected_used;
