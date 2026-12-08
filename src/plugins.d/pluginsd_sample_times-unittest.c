@@ -43,6 +43,7 @@ struct sample_times_case {
     const struct sample_times_point *late_points;   // 'late', when the case adds it
     size_t late_points_count;
     bool late_float;            // 'late' is a `type=float` dimension
+    const char *algorithm;      // of both dimensions; NULL for incremental
     bool ahead_of_wall_clock;   // the times are after the Agent's own clock
     const struct sample_times_point *control_points;    // 'events' of the control chart, when they differ
     size_t control_points_count;
@@ -92,10 +93,11 @@ static bool sample_times_command(struct sample_times_plugin *p, const char *fmt,
 
 static RRDSET *sample_times_define(struct sample_times_plugin *p, const char *id, const struct sample_times_case *tc,
                                    bool with_late) {
+    const char *algorithm = tc->algorithm ? tc->algorithm : "incremental";
     if(!sample_times_command(p, "CHART sample_times.%s '' 'Sample times' events/s sample_times sample_times.events "
                                 "line 1000 %d '%s'", id, tc->update_every, tc->store_first ? "store_first" : "") ||
-       !sample_times_command(p, "DIMENSION events '' incremental 1 1") ||
-       (with_late && !sample_times_command(p, "DIMENSION late '' incremental 1 1 '%s'",
+       !sample_times_command(p, "DIMENSION events '' %s 1 1", algorithm) ||
+       (with_late && !sample_times_command(p, "DIMENSION late '' %s 1 1 '%s'", algorithm,
                                            tc->late_float ? "type=float" : "")))
         return NULL;
 
@@ -348,6 +350,207 @@ static int sample_times_receipt_time_behind_clock(void) {
 
 #define S(seconds) ((int64_t)((seconds) * 1000000.0 + ((seconds) < 0 ? -0.5 : 0.5)))
 
+// A chart silent for longer than the Agent keeps a collection going: rrdset_timed_done() resets it, the long-gap
+// branch when it was not updated for more than MAX(entries, 60) iterations, the "too old data" branch when its clock
+// is more than `entries` iterations past its last stored point. The first sample after the gap is the new baseline
+// and stores no rate; the next one measures its increase from it. Nothing is estimated for the silent interval and
+// nothing collected before the gap leaks after it.
+#define SAMPLE_TIMES_GAP_UPDATE_EVERY 2
+#define SAMPLE_TIMES_GAP_POST 4
+
+struct sample_times_gap_case {
+    const char *name;
+    bool store_first;
+    bool too_old;               // return at exactly `entries` iterations: the "too old data" branch
+    const char *algorithm;      // of both dimensions; NULL for incremental
+    collected_number pre[3];    // 'events' at +0.2, +2.2 and +4.2 s
+    collected_number post[SAMPLE_TIMES_GAP_POST];   // 'events' after the gap, one per update_every
+    bool late;                  // 'late' is set before the gap, omitted from the returning sample, set after it
+    collected_number late_post[SAMPLE_TIMES_GAP_POST];  // 'late' after the gap (the first one is not sent)
+    NETDATA_DOUBLE events;      // increase the post-gap samples of 'events' must store
+    NETDATA_DOUBLE late_events; // increase the post-gap samples of 'late' must store
+    bool percentages;           // events/late_events are the value of every point stored, not their sum
+};
+
+// Reads the points stored for the dimension after the gap: none may be stored at or before baseline_s (the slot of
+// the dimension's first value after the gap), every slot after it up to last_s must hold a rate, and those rates must
+// sum to the increase measured from that baseline (or, for percentages, each be that value).
+static int sample_times_gap_check(const char *id, RRDSET *st, const char *dimension, time_t baseline_s, time_t last_s,
+                                  NETDATA_DOUBLE want, bool percentages) {
+    RRDDIM *rd = rrddim_find(st, dimension, false);
+    if(!rd) {
+        fprintf(stderr, "SAMPLE TIMES unittest '%s': no dimension '%s'\n", id, dimension);
+        return 1;
+    }
+
+    int errors = 0;
+    struct storage_engine_query_handle seqh;
+    unittest_storage_engine_query_init(rd->tiers[0].seb, rd->tiers[0].smh, &seqh,
+                                       baseline_s - 2 * st->update_every, last_s, STORAGE_PRIORITY_SYNCHRONOUS);
+
+    size_t rates = 0;
+    NETDATA_DOUBLE sum = 0;
+    while(!unittest_storage_engine_query_is_finished(&seqh)) {
+        STORAGE_POINT sp = unittest_storage_engine_query_next_metric(&seqh);
+        if(isnan(sp.sum))
+            continue;
+
+        const char *wrong = NULL;
+        if(sp.end_time_s <= baseline_s)
+            wrong = "at or before its baseline";
+        else if(sp.end_time_s > last_s || (sp.end_time_s - baseline_s) % st->update_every)
+            wrong = "not at a slot of the samples after the gap";
+        else if(percentages && fabsndd(sp.sum - want) >= 0.0005)
+            wrong = "expected the same as the others";
+
+        if(wrong) {
+            fprintf(stderr, "SAMPLE TIMES unittest '%s': '%s' stored " NETDATA_DOUBLE_FORMAT " at %+lld s, %s\n",
+                    id, dimension, sp.sum, (long long)(sp.end_time_s - sample_times_base_s), wrong);
+            errors++;
+        }
+
+        sum += sp.sum * st->update_every;
+        rates++;
+    }
+    unittest_storage_engine_query_finalize(&seqh);
+
+    // the points are distinct slots, so with none misplaced this count means none is missing
+    size_t slots = (size_t)((last_s - baseline_s) / st->update_every);
+    if(rates != slots || (!percentages && fabsndd(sum - want) >= 0.0005)) {
+        fprintf(stderr, "SAMPLE TIMES unittest '%s': '%s' stored " NETDATA_DOUBLE_FORMAT " events in %zu points after "
+                "its baseline, expected " NETDATA_DOUBLE_FORMAT " in %zu\n", id, dimension, sum, rates, want, slots);
+        errors++;
+    }
+
+    return errors;
+}
+
+static int sample_times_gap_run(const struct sample_times_gap_case *gc) {
+    fprintf(stderr, "SAMPLE TIMES unittest: %s\n", gc->name);
+
+    const struct sample_times_case tc = {
+        .name = gc->name, .update_every = SAMPLE_TIMES_GAP_UPDATE_EVERY, .store_first = gc->store_first,
+        .algorithm = gc->algorithm };
+    struct sample_times_plugin p;
+    sample_times_plugin_start(&p, tc.update_every);
+
+    RRDSET *st = sample_times_define(&p, gc->name, &tc, gc->late);
+    if(!st) {
+        sample_times_plugin_stop(&p, NULL);
+        return 1;
+    }
+
+    int errors = 0;
+    bool sent = true;
+    const int64_t ue = tc.update_every;
+    for(size_t i = 0; i < _countof(gc->pre) && sent; i++) {
+        const struct sample_times_sample s = {
+            .at_us = S(0.2) + (int64_t)i * ue * USEC_PER_SEC, .value = gc->pre[i],
+            .set_late = gc->late, .late_value = 100 + (i ? 1 : 0) };
+        sent = sample_times_send(&p, gc->name, &s);
+    }
+
+    // the last pre-gap sample is at +4.2 s, the chart's last point at +4 s
+    int64_t gap_s = gc->too_old ? (int64_t)st->db.entries * ue : (int64_t)(MAX(st->db.entries, 60) + 10) * ue;
+    int64_t returned_s = 4 + gap_s;
+    time_t returned_abs_s = (time_t)(sample_times_base_s + returned_s);
+
+    RRDDIM *events = rrddim_find(st, "events", false);
+    RRDDIM *late = gc->late ? rrddim_find(st, "late", false) : NULL;
+    for(size_t i = 0; i < SAMPLE_TIMES_GAP_POST && sent; i++) {
+        const struct sample_times_sample s = {
+            .at_us = (returned_s + (int64_t)i * ue) * (int64_t)USEC_PER_SEC + S(0.2), .value = gc->post[i],
+            .set_late = gc->late && i > 0, .late_value = gc->late_post[i] };
+        usec_t set_after_ut = now_realtime_usec();  // SET stamps a dimension with the Agent's own clock
+        if(!(sent = sample_times_send(&p, gc->name, &s)))
+            break;
+
+        if(i == 0) {
+            // the chart was reset by this sample, which stays its first: the value /api/v1/allmetrics serves is not
+            // one from before the gap, and exporters see when this sample was set
+            if(st->counter_done != 1) {
+                fprintf(stderr, "SAMPLE TIMES unittest '%s': the returning sample did not reset the chart "
+                        "(%u collections)\n", gc->name, st->counter_done);
+                errors++;
+            }
+            if(events->collector.counter != 1 || !isnan(events->collector.last_stored_value) ||
+               timeval_usec(&events->collector.last_collected_time) < set_after_ut) {
+                fprintf(stderr, "SAMPLE TIMES unittest '%s': after the returning sample 'events' has %u "
+                        "collections, last stored value " NETDATA_DOUBLE_FORMAT " and set time %llu us, "
+                        "expected 1, nan and at least %llu us\n",
+                        gc->name, (unsigned)events->collector.counter, events->collector.last_stored_value,
+                        (unsigned long long)timeval_usec(&events->collector.last_collected_time),
+                        (unsigned long long)set_after_ut);
+                errors++;
+            }
+            if(late && late->collector.counter != 0) {
+                fprintf(stderr, "SAMPLE TIMES unittest '%s': 'late', omitted from the returning sample, has %u "
+                        "collections, expected 0\n", gc->name, (unsigned)late->collector.counter);
+                errors++;
+            }
+        }
+        else if(i == 1 && !netdata_double_isnumber(events->collector.last_stored_value)) {
+            fprintf(stderr, "SAMPLE TIMES unittest '%s': the sample after the returning one stored no value\n",
+                    gc->name);
+            errors++;
+        }
+    }
+
+    if(!sent)
+        errors++;
+    else {
+        // one slot per sample after the returning one, the chart's last point at the last of them
+        time_t last_s = returned_abs_s + (time_t)((SAMPLE_TIMES_GAP_POST - 1) * ue);
+        if(st->last_updated.tv_sec != last_s) {
+            fprintf(stderr, "SAMPLE TIMES unittest '%s': last point at %+lld s, expected %+lld s\n", gc->name,
+                    (long long)(st->last_updated.tv_sec - sample_times_base_s),
+                    (long long)(last_s - sample_times_base_s));
+            errors++;
+        }
+
+        errors += sample_times_gap_check(gc->name, st, "events", returned_abs_s, last_s, gc->events,
+                                         gc->percentages);
+        if(gc->late)
+            errors += sample_times_gap_check(gc->name, st, "late", returned_abs_s + (time_t)ue, last_s,
+                                             gc->late_events, gc->percentages);
+    }
+
+    sample_times_plugin_stop(&p, NULL);
+    rrdset_free(st);
+    return errors;
+}
+
+static int sample_times_gap_cases(void) {
+    static const struct sample_times_gap_case cases[] = {
+        // the returning counter is not zero: 5000 is the baseline, 5001 one event (issue #25215 returned 0, 1, 1)
+        { .name = "gap", .pre = { 0, 1, 1 }, .post = { 5000, 5001, 5001, 5001 }, .events = 1 },
+        { .name = "gap_store_first", .store_first = true,
+          .pre = { 0, 1, 1 }, .post = { 5000, 5001, 5001, 5001 }, .events = 1 },
+        { .name = "gap_too_old", .too_old = true,
+          .pre = { 0, 1, 1 }, .post = { 5000, 5001, 5001, 5001 }, .events = 1 },
+        { .name = "gap_too_old_store_first", .too_old = true, .store_first = true,
+          .pre = { 0, 1, 1 }, .post = { 5000, 5001, 5001, 5001 }, .events = 1 },
+        // the increase up to +4.2 s is not all stored by the slot of +4 s: the remainder belongs before the gap, and
+        // the flat counter after it stores nothing
+        { .name = "gap_remainder", .pre = { 0, 0, 10 }, .post = { 7000, 7000, 7000, 7000 }, .events = 0 },
+        // 'late' misses the returning sample: its first value after the gap is its baseline, the next one an event
+        { .name = "gap_late_dimension", .late = true,
+          .pre = { 0, 1, 1 }, .post = { 5000, 5001, 5001, 5001 }, .late_post = { 0, 300, 301, 301 },
+          .events = 1, .late_events = 1 },
+        // percentages of the row's increase: 'late' rejoins 199 above its value before the gap, while only 'events'
+        // grows; that jump is no increase, so 'events' is 100% of every increase after the gap
+        { .name = "gap_pcent_late_dimension", .algorithm = "percentage-of-incremental-row", .late = true,
+          .pre = { 0, 1, 2 }, .post = { 5000, 5001, 5002, 5003 }, .late_post = { 0, 300, 300, 300 },
+          .events = 100, .late_events = 0, .percentages = true },
+    };
+
+    int errors = 0;
+    for(size_t i = 0; i < _countof(cases); i++)
+        errors += sample_times_gap_run(&cases[i]);
+
+    return errors;
+}
+
 int pluginsd_sample_times_unittest(void) {
     int saved_gap = gap_when_lost_iterations_above;
     // the Agent's effective default: the configured 1 plus the 2 it always adds
@@ -475,6 +678,7 @@ int pluginsd_sample_times_unittest(void) {
         errors += sample_times_run_case(&cases[i]);
 
     errors += sample_times_receipt_time_behind_clock();
+    errors += sample_times_gap_cases();
 
     gap_when_lost_iterations_above = saved_gap;
 
