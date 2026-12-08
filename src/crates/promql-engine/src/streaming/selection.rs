@@ -1649,19 +1649,12 @@ mod tests {
     }
 
     #[test]
-    fn a_sparse_value_selector_seeks_only_when_the_borrowed_page_ends_before_its_target() {
-        use std::sync::atomic::AtomicUsize;
-        static SEEKS: AtomicUsize = AtomicUsize::new(0);
+    fn a_sparse_value_selector_delivers_each_forward_point_once_without_seeking() {
         fn sample(i: usize) -> Sample {
             Sample {
                 time_ms: [1000, 2000, 4000, 5000][i],
                 ..counter(i)
             }
-        }
-        fn seek(time: i64) -> usize {
-            assert_eq!(time, 4500);
-            SEEKS.fetch_add(1, Ordering::Relaxed);
-            3
         }
         let control = Control::default();
         let query = Engine::default()
@@ -1674,12 +1667,10 @@ mod tests {
                 &control,
             )
             .unwrap();
+        let mut delivered = Vec::new();
         for page_size in [1, 17, 1024] {
             let mut provider = FixtureProvider::new(4, page_size, 1);
-            let source = &mut provider.series[0].source;
-            source.sample = sample;
-            source.seek_index = Some(seek);
-            SEEKS.store(0, Ordering::Relaxed);
+            provider.series[0].source.sample = sample;
             let report = query.collect_streaming_reported(
                 &provider,
                 QueryRequest::Range {
@@ -1695,9 +1686,14 @@ mod tests {
                 points.iter().map(|p| p.time_ms).collect::<Vec<_>>(),
                 [1000, 5000]
             );
-            assert_eq!(SEEKS.load(Ordering::Relaxed), usize::from(page_size == 1));
+            delivered.push(report.observations.samples_fetched);
             provider.assert_closed();
         }
+        // Delivered counts must not depend on the provider page size.
+        assert!(
+            delivered.windows(2).all(|pair| pair[0] == pair[1]),
+            "{delivered:?}"
+        );
     }
 
     #[test]

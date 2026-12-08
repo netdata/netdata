@@ -525,8 +525,9 @@ where
         members: &mut [Member<'_, RawSelector>],
     ) {
         for sample in &mut output.samples {
+            // Only a selected point carries resume state; empty and absent members restore nothing.
             let super::graph::TickValue::Selected(point) = &mut sample.value else {
-                unreachable!("selector output")
+                continue;
             };
             if let Some(point) = point.take() {
                 members[sample.ordinal]

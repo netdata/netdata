@@ -711,8 +711,16 @@ pub enum CursorNext<'a> {
 #[doc(hidden)]
 pub struct PageVector<C> {
     cursor: C,
+    forward: PageView,
+    replay: PageView,
+    replay_touched: bool,
+}
+
+#[derive(Default)]
+struct PageView {
     from_ms: i64,
     next_at: Option<i64>,
+    last: Option<i64>,
     position: usize,
     acquired: bool,
 }
@@ -721,10 +729,15 @@ impl<C: SampleCursor> PageVector<C> {
     fn new(cursor: C, bounds: TimeBounds) -> Self {
         Self {
             cursor,
-            from_ms: bounds.start_ms,
-            next_at: Some(bounds.start_ms),
-            position: 0,
-            acquired: false,
+            forward: PageView {
+                from_ms: bounds.start_ms,
+                next_at: Some(bounds.start_ms),
+                last: None,
+                position: 0,
+                acquired: false,
+            },
+            replay: PageView::default(),
+            replay_touched: false,
         }
     }
 
@@ -746,40 +759,81 @@ impl<C: SampleCursor> PageVector<C> {
         control: &Control,
         replay: bool,
     ) -> Result<CursorNext<'_>, StorageError> {
-        let index = loop {
-            if self.acquired
-                && self
-                    .cursor
-                    .current_page()
-                    .is_none_or(|page| self.position >= page.len())
-            {
-                self.acquired = false;
+        loop {
+            let position = if replay { self.replay.position } else { self.forward.position };
+            let acquired = if replay { self.replay.acquired } else { self.forward.acquired };
+            if acquired && self.cursor.current_page().is_none_or(|page| position >= page.len()) {
+                if replay {
+                    self.replay.acquired = false;
+                } else {
+                    self.forward.acquired = false;
+                }
             }
-            if !self.acquired {
-                let target = self.next_at.unwrap_or(self.from_ms);
+            let acquired = if replay { self.replay.acquired } else { self.forward.acquired };
+            if !acquired {
+                let from_ms = if replay { self.replay.from_ms } else { self.forward.from_ms };
+                let last = if replay { self.replay.last } else { self.forward.last };
+                let next_at = if replay { self.replay.next_at } else { self.forward.next_at };
+                // Resume after the last delivered time; the bound alone would rewind forward.
+                let target = match last {
+                    Some(delivered) => delivered.saturating_add(1).max(from_ms),
+                    None => next_at.unwrap_or(from_ms).max(from_ms),
+                };
                 self.cursor.seek(target, control)?;
-                self.position = 0;
+                if replay {
+                    self.replay.position = 0;
+                    self.replay_touched = true;
+                } else {
+                    self.forward.position = 0;
+                    self.replay_touched = false;
+                }
                 let Some(page) = self.page(control)? else {
-                    self.acquired = false;
-                    self.next_at = None;
+                    if replay {
+                        self.replay.acquired = false;
+                        self.replay.next_at = None;
+                    } else {
+                        self.forward.acquired = false;
+                        self.forward.next_at = None;
+                    }
                     return Ok(CursorNext::End);
                 };
-                let last = page.sample(page.len() - 1).time_ms;
-                self.next_at = last.checked_add(1);
-                self.acquired = true;
+                let page_last = page.sample(page.len() - 1).time_ms;
+                if replay {
+                    self.replay.next_at = page_last.checked_add(1);
+                    self.replay.acquired = true;
+                } else {
+                    self.forward.next_at = page_last.checked_add(1);
+                    self.forward.acquired = true;
+                }
             }
-            let Some(page) = self.cursor.current_page() else {
-                return Err(StorageError::Invalid(
-                    "legacy cursor cannot reborrow its current page",
-                ));
+            let position = if replay { self.replay.position } else { self.forward.position };
+            let (time_ms, page_len, rollup_interval_ms) = {
+                let Some(page) = self.cursor.current_page() else {
+                    return Err(StorageError::Invalid(
+                        "legacy cursor cannot reborrow its current page",
+                    ));
+                };
+                (
+                    page.sample(position).time_ms,
+                    page.len(),
+                    page.rollup_interval_ms(),
+                )
             };
-            if self.position >= page.len() {
-                self.acquired = false;
+            if position >= page_len {
+                if replay {
+                    self.replay.acquired = false;
+                } else {
+                    self.forward.acquired = false;
+                }
                 continue;
             }
-            let time_ms = page.sample(self.position).time_ms;
-            if time_ms < self.from_ms {
-                self.position += 1;
+            let from_ms = if replay { self.replay.from_ms } else { self.forward.from_ms };
+            if time_ms < from_ms {
+                if replay {
+                    self.replay.position += 1;
+                } else {
+                    self.forward.position += 1;
+                }
                 continue;
             }
             if time_ms > until_ms {
@@ -789,18 +843,24 @@ impl<C: SampleCursor> PageVector<C> {
                     CursorNext::BeforeNext
                 });
             }
-            break self.position;
-        };
-        self.position = index + 1;
-        let page = self
-            .cursor
-            .current_page()
-            .ok_or(StorageError::Invalid("missing current cursor page"))?;
-        Ok(CursorNext::Point(crate::point::Point {
-            sample: page.sample(index),
-            rollup_interval_s: u32::try_from(page.rollup_interval_ms() / 1000)
-                .map_err(|_| StorageError::Invalid("invalid cursor rollup interval"))?,
-        }))
+            if replay {
+                self.replay.position = position + 1;
+                self.replay.last = Some(time_ms);
+            } else {
+                self.forward.position = position + 1;
+                self.forward.last = Some(time_ms);
+            }
+            let sample = self
+                .cursor
+                .current_page()
+                .ok_or(StorageError::Invalid("missing current cursor page"))?
+                .sample(position);
+            return Ok(CursorNext::Point(crate::point::Point {
+                sample,
+                rollup_interval_s: u32::try_from(rollup_interval_ms / 1000)
+                    .map_err(|_| StorageError::Invalid("invalid cursor rollup interval"))?,
+            }));
+        }
     }
 }
 
@@ -816,23 +876,44 @@ impl<C: SampleCursor> VectorCursor for PageVector<C> {
         until_ms: i64,
         control: &Control,
     ) -> Result<CursorNext<'_>, StorageError> {
+        if self.replay_touched {
+            self.forward.acquired = false;
+        }
         self.point(until_ms, control, false)
     }
 
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
-        self.from_ms = from_ms;
-        self.next_at = Some(from_ms);
-        self.position = 0;
-        self.acquired = false;
-        self.cursor.seek(from_ms, control)
+        self.forward.from_ms = from_ms;
+        // A release behind the forward position only lowers the retained bound; it never rewinds
+        // the forward decoder. Re-acquire only when the retained page cannot reach the new bound.
+        let covered = !self.replay_touched
+            && self.forward.acquired
+            && self
+                .cursor
+                .current_page()
+                .is_some_and(|page| page.sample(page.len() - 1).time_ms >= from_ms);
+        if covered {
+            return Ok(());
+        }
+        let resume = match self.forward.last {
+            Some(delivered) => delivered.saturating_add(1).max(from_ms),
+            None => from_ms,
+        };
+        self.forward.next_at = Some(resume);
+        self.forward.position = 0;
+        self.forward.acquired = false;
+        self.cursor.seek(resume, control)
     }
 
-    fn window(&mut self, first_ms: i64, control: &Control) -> Result<(), StorageError> {
-        self.from_ms = first_ms;
-        self.next_at = Some(first_ms);
-        self.position = 0;
-        self.acquired = false;
-        self.cursor.seek(first_ms, control)
+    fn window(&mut self, first_ms: i64, _control: &Control) -> Result<(), StorageError> {
+        self.replay = PageView {
+            from_ms: first_ms,
+            next_at: Some(first_ms),
+            last: None,
+            position: 0,
+            acquired: false,
+        };
+        Ok(())
     }
 
     fn window_next(
