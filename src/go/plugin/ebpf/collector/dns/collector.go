@@ -49,7 +49,7 @@ func Register(reg collectorapi.Registry, history *dnshistory.Store) {
 }
 
 type packetReader interface {
-	SetHistorySink(func(native.Event), func(int64, native.Stats))
+	SetHistorySink(func(native.Event), func(native.HistoryCheckpoint))
 	Pump() error
 	Snapshot() (native.Snapshot, error)
 	Close()
@@ -124,7 +124,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 				return
 			}
 			// A retryable startup timeout also cancels the runtime context.
-			if failure, ok := errors.AsType[*jobruntime.RunFailure](context.Cause(ctx)); ok && failure.Retryable() {
+			if retryableStartupTimeout(ctx) {
 				return
 			}
 			startup.End()
@@ -157,7 +157,14 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 			return err
 		}
 		startup = nil
-		defer func() { reader.SetHistorySink(nil, nil); run.End() }()
+		defer func() {
+			reader.SetHistorySink(nil, nil)
+			if retryableStartupTimeout(ctx) {
+				run.AwaitRetry()
+			} else {
+				run.End()
+			}
+		}()
 	}
 	ready()
 	for ctx.Err() == nil {
@@ -166,6 +173,11 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		}
 	}
 	return ctx.Err()
+}
+
+func retryableStartupTimeout(ctx context.Context) bool {
+	failure, ok := errors.AsType[*jobruntime.RunFailure](context.Cause(ctx))
+	return ok && failure.Retryable() && !failure.AfterReady()
 }
 
 func (c *Collector) Collect(ctx context.Context) error {

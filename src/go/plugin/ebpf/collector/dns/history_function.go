@@ -43,7 +43,8 @@ type historyHandler struct {
 func newHistoryHandler(store *dnshistory.Store) *historyHandler {
 	logs := eventjournal.NewLogsHandler(eventjournal.LogsConfig{
 		Dir: store.Dir(), Method: historyMethod, FunctionName: historyFunction, ObservedTimePaging: true,
-		Subject: "DNS query history", Help: historyHelp,
+		ValidateFile: store.IsQueryFile,
+		Subject:      "DNS query history", Help: historyHelp,
 		SourceSelectorName: "DNS recorders", SourceSelectorHelp: "Select the local DNS recorder.",
 		DefaultFacets:    []string{dnshistory.FieldOutcome, dnshistory.FieldRCode, dnshistory.FieldLatencyBand, dnshistory.FieldResolver, dnshistory.FieldClient, dnshistory.FieldTransport, dnshistory.FieldQueryType},
 		DefaultHistogram: dnshistory.FieldOutcome,
@@ -72,13 +73,16 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 	}
 
 	view := h.store.QueryView()
+	if view == nil && !req.Info {
+		// The initial writer open can sweep overlapping legacy files. Wait
+		// for its inventory before accepting any page from the SDK.
+		h.store.Coverage(ctx, 0, 0)
+		view = h.store.QueryView()
+	}
 	proof := h.store.VerifiedThrough()
 	response := h.readHistory(ctx, req)
 	raw := response.RawResponse
-	if raw == nil {
-		if response.Status != 503 {
-			return response
-		}
+	if response.Status == 503 || (raw["status"] == uint64(503) && raw["dns_coverage"] == nil) {
 		// The SDK has no normalized query window when the stream is unavailable.
 		coverage := h.store.Coverage(ctx, 0, 0)
 		if coverage.StreamAbsent {
@@ -86,7 +90,11 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 		} else {
 			coverage = dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: dnshistory.ReasonStorage, Recording: coverage.Recording}
 		}
-		return funcapi.RawResponse(map[string]any{"status": 503, "errorMessage": coverageText(coverage), "dns_coverage": coverage})
+		message, _ := raw["errorMessage"].(string)
+		if message == "" {
+			message = coverageText(coverage)
+		}
+		return funcapi.RawResponse(map[string]any{"status": 503, "errorMessage": message, "dns_coverage": coverage})
 	}
 	echo, ok := raw["_request"].(map[string]any)
 	if !ok {
@@ -102,9 +110,8 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 	coverage := h.store.CoverageAt(ctx, int64(after), int64(end), proof)
 	refreshedView := h.store.QueryView()
 	if echo["info"] != true {
-		if refreshedView == nil && coverage.Retained == nil {
-			// With neither a file view nor an inventory, the recorder has never
-			// established that these readable files have unique page cursors.
+		if view == nil {
+			// A post-scan inventory cannot verify files removed while opening.
 			return funcapi.RawResponse(map[string]any{
 				"status": 503, "errorMessage": "DNS history could not verify the retained journal files. Retry the query.",
 				"dns_coverage": coverage,
@@ -161,26 +168,31 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 // Keep the SDK's tail direction and exclusive anchor when rerunning a tail query.
 func (h *historyHandler) readHistory(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	read := h.RawMethodHandler.HandleRaw
+	var fields map[string]any
+	if err := json.Unmarshal(req.Payload, &fields); err != nil {
+		return read(ctx, req)
+	}
+	since := historyQueryUint64(fields["if_modified_since"])
+	tail := since != 0 && fields["data_only"] == true && fields["tail"] == true
+	if tail && historyQueryUint64(fields["anchor"]) == 0 {
+		// Use the original watermark as the exclusive bound even when the
+		// SDK considers an empty active file newer because of its mtime.
+		fields["anchor"] = since
+		req.Payload, _ = json.Marshal(fields)
+	}
 	response := read(ctx, req)
 	if response.RawResponse["status"] != uint64(304) {
 		echo, _ := response.RawResponse["_request"].(map[string]any)
 		if echo["tail"] == true {
-			since, _ := echo["if_modified_since"].(uint64)
 			preserveTail(response.RawResponse, echo, since)
 		}
 		return response
 	}
 
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(req.Payload, &fields); err != nil {
-		return response
-	}
-	since, _ := strconv.ParseUint(string(fields["if_modified_since"]), 10, 64)
-	tail := string(fields["data_only"]) == "true" && string(fields["tail"]) == "true"
 	if tail {
 		// In the SDK a nonzero watermark selects tail paging. The first
 		// microsecond of the Unix epoch predates every DNS history file.
-		fields["if_modified_since"] = json.RawMessage("1")
+		fields["if_modified_since"] = 1
 		req.Payload, _ = json.Marshal(fields)
 		response = read(ctx, req)
 	}
@@ -205,6 +217,14 @@ func (h *historyHandler) readHistory(ctx context.Context, req funcapi.RawMethodR
 		}
 	}
 	return response
+}
+
+// The journal SDK decodes JSON numbers as float64 before converting to uint64.
+func historyQueryUint64(value any) uint64 {
+	if number, ok := value.(float64); ok && number >= 0 && number <= float64(math.MaxUint64) {
+		return uint64(number)
+	}
+	return 0
 }
 
 // The dashboard continues polling after the last row it received. Without

@@ -34,6 +34,26 @@ type Event struct {
 	Truncated     bool
 }
 
+// HistoryCheckpoint carries the wall sample for loss accounting and the
+// exclusive upper bound through which all due history events were emitted.
+type HistoryCheckpoint struct {
+	AtUsec              int64
+	VerifiedThroughUsec int64
+	Stats               Stats
+}
+
+func (t *tracker) historyCheckpoint(wall int64) HistoryCheckpoint {
+	through := wall
+	if t.history != nil {
+		// After expiry, the remaining starts can still produce timeouts.
+		// A forward wall step can put their terminal times before this sample.
+		for _, start := range t.history.starts {
+			through = min(through, start+QueryTimeoutUsec)
+		}
+	}
+	return HistoryCheckpoint{AtUsec: wall, VerifiedThroughUsec: through, Stats: t.stats}
+}
+
 // Keep history starts separate so a disabled tracker stores only monotonic times.
 type historyCapture struct {
 	record   func(Event)

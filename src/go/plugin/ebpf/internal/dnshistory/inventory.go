@@ -5,6 +5,8 @@ package dnshistory
 import (
 	"errors"
 	"fmt"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"strconv"
 
@@ -169,17 +171,38 @@ func observedEdge(file sdkjournal.RootRetentionFile, tail bool, cached observedE
 	return observedEdges{path: file.Path, physical: realtime, usec: usec}, err
 }
 
-func createStreamDir(dir string) error {
+func prepareStreamDir(dir string, create bool, syncDir func(string) error) (bool, error) {
 	parent := filepath.Dir(dir)
-	mode := safefile.Mode{Perm: 0o750}
-	if err := safefile.EnsureDir(parent, mode); err != nil {
-		return err
+	root := filepath.Dir(parent)
+	info, err := os.Lstat(dir)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		// A missing log root is a storage error, even with recording off.
+		if _, err := os.Stat(root); err != nil {
+			return false, err
+		}
+		if !create {
+			return false, nil
+		}
+		mode := safefile.Mode{Perm: 0o750}
+		if err := safefile.EnsureDir(parent, mode); err != nil {
+			return false, err
+		}
+		if err := safefile.EnsureDir(dir, mode); err != nil {
+			return false, err
+		}
+	case err != nil:
+		return false, err
+	case !info.IsDir():
+		return false, errors.New("invalid DNS history stream directory")
 	}
-	if err := safefile.SyncDir(filepath.Dir(parent)); err != nil {
-		return err
+	// A previous attempt can leave both directories visible after a failed
+	// namespace sync. Complete both barriers before taking the writer lease.
+	if err := syncDir(root); err != nil {
+		return false, err
 	}
-	if err := safefile.EnsureDir(dir, mode); err != nil {
-		return err
+	if err := syncDir(parent); err != nil {
+		return false, err
 	}
-	return safefile.SyncDir(parent)
+	return true, nil
 }

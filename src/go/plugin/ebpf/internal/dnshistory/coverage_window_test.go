@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
 )
 
 func TestStoreOffCoverageEndsAtCurrentTime(t *testing.T) {
@@ -20,7 +22,7 @@ func TestStoreOffCoverageEndsAtCurrentTime(t *testing.T) {
 			store := storeWithJournal(testDir(t), clock, 4)
 			startStore(t, store)
 			// Start the worker before advancing the store clock.
-			store.Coverage(t.Context(), 0, 0)
+			require.True(t, store.Coverage(t.Context(), 0, 0).StreamAbsent)
 			if previouslyRecording {
 				run := store.Begin(defaultPolicy())
 				clock.step(time.Second)
@@ -55,4 +57,156 @@ func TestStoreOffCoverageEndsAtCurrentTime(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStoreClockOverlapKeepsClaimedRunLossAcrossRestart(t *testing.T) {
+	dir := testDir(t)
+	c := newClock()
+	store := storeWithJournal(dir, c, 4)
+	stop := startStore(t, store)
+	first := store.Begin(defaultPolicy())
+	verifiedThrough := c.step(10 * time.Second)
+	first.Checkpoint(verifiedThrough, dns.Stats{})
+	require.Equal(t, StateVerified, store.Coverage(t.Context(), first.start, verifiedThrough).State)
+	first.End()
+	// Reconcile the end before admitting the claimed run at a repeated time.
+	require.False(t, store.Coverage(t.Context(), first.start, verifiedThrough).Recording)
+	lossStart := c.step(-5 * time.Second)
+	second := store.Begin(defaultPolicy())
+	lossEnd := c.step(time.Second)
+	second.Checkpoint(lossEnd, dns.Stats{SocketDrops: 1})
+
+	check := func(store *Store) {
+		t.Helper()
+		result := store.Coverage(t.Context(), first.start, verifiedThrough)
+		require.Equal(t, []Interval{
+			{AfterUsec: first.start, BeforeUsec: lossStart, State: StateVerified, Reason: ReasonVerified},
+			{AfterUsec: lossStart, BeforeUsec: lossEnd, State: StateUnknown, Reason: ReasonClockOverlap},
+			{AfterUsec: lossEnd, BeforeUsec: verifiedThrough, State: StateVerified, Reason: ReasonVerified},
+		}, result.Intervals)
+		require.Equal(t, []Interval{
+			{AfterUsec: lossStart, BeforeUsec: lossEnd, State: StatePartial, Reason: ReasonKnownLoss, Losses: Losses{SocketDrops: 1}},
+		}, result.OverlappingLosses)
+	}
+	check(store)
+	second.End()
+	stop()
+	c.step(10 * time.Second)
+
+	restarted := storeWithJournal(dir, c, 4)
+	startStore(t, restarted)
+	check(restarted)
+}
+
+func TestStoreClockRollbackAtEndDowngradesPriorCoverage(t *testing.T) {
+	c := newClock()
+	store := storeWithJournal(testDir(t), c, 4)
+	startStore(t, store)
+	run := store.Begin(defaultPolicy())
+	verifiedThrough := c.step(10 * time.Second)
+	run.Checkpoint(verifiedThrough, dns.Stats{})
+	require.Equal(t, StateVerified, store.Coverage(t.Context(), run.start, verifiedThrough).State)
+
+	end := c.step(-3 * time.Second)
+	run.End()
+	result := store.Coverage(t.Context(), run.start, verifiedThrough)
+	require.Equal(t, []Interval{
+		{AfterUsec: run.start, BeforeUsec: end, State: StateVerified, Reason: ReasonVerified},
+		{AfterUsec: end, BeforeUsec: verifiedThrough, State: StateUnknown, Reason: ReasonClockOverlap},
+	}, result.Intervals)
+}
+
+func TestStoreClockOverlapDowngradesDisabledEvidenceAfterRestart(t *testing.T) {
+	dir := testDir(t)
+	c := newClock()
+	store := storeWithJournal(dir, c, 4)
+	stop := startStore(t, store)
+	run := store.Begin(defaultPolicy())
+	offStart := c.step(time.Second)
+	run.End()
+	require.False(t, store.Coverage(t.Context(), run.start, offStart).Recording)
+	offEnd := c.step(10 * time.Second)
+	stop()
+
+	rollback := c.step(-5 * time.Second)
+	restarted := storeWithJournal(dir, c, 4)
+	startStore(t, restarted)
+	result := restarted.Coverage(t.Context(), offStart, offEnd)
+	require.Equal(t, []Interval{
+		{AfterUsec: offStart, BeforeUsec: rollback, State: StateDisabled, Reason: ReasonDisabled},
+		{AfterUsec: rollback, BeforeUsec: offEnd, State: StateUnknown, Reason: ReasonClockOverlap},
+	}, result.Intervals)
+}
+
+func TestStoreCoverageExcludesPendingWallDeadline(t *testing.T) {
+	c := newClock()
+	store := storeWithJournal(testDir(t), c, 4)
+	startStore(t, store)
+	var checkpoint func(dns.HistoryCheckpoint)
+	run, err := store.BeginCapture(t.Context(), defaultPolicy(), func(_ func(dns.Event), sample func(dns.HistoryCheckpoint)) {
+		checkpoint = sample
+	})
+	require.NoError(t, err)
+	require.NotNil(t, checkpoint)
+	deadline := c.step(time.Duration(dns.QueryTimeoutUsec) * time.Microsecond)
+	wall := c.step(time.Minute)
+	checkpoint(dns.HistoryCheckpoint{AtUsec: wall, VerifiedThroughUsec: deadline})
+
+	result := store.Coverage(t.Context(), run.start, wall)
+	require.Equal(t, []Interval{
+		{AfterUsec: run.start, BeforeUsec: deadline, State: StateVerified, Reason: ReasonVerified},
+		{AfterUsec: deadline, BeforeUsec: wall, State: StateUnknown, Reason: ReasonNoCheckpoint},
+	}, result.Intervals)
+	require.Equal(t, deadline, store.VerifiedThrough())
+
+	event := transaction(deadline, "late-timeout.example")
+	event.StartUsec = run.start
+	event.TimedOut = true
+	run.Record(event)
+	next := c.step(time.Second)
+	checkpoint(dns.HistoryCheckpoint{AtUsec: next, VerifiedThroughUsec: next})
+	result = store.Coverage(t.Context(), deadline, next)
+	require.Equal(t, StatePartial, result.State)
+	require.Equal(t, StateUnknown, result.Intervals[0].State)
+	require.Equal(t, StateVerified, result.Intervals[1].State)
+	require.Equal(t, next, store.VerifiedThrough())
+}
+
+func TestIdleCheckpointOnlyCoversTimeBeforeUnclaimedRun(t *testing.T) {
+	c := newClock()
+	store := storeWithJournal(testDir(t), c, 4)
+	start := c.now().UnixMicro()
+	w := worker{store: store, start: start, offSince: start}
+	w.ensureWriter(true)
+	t.Cleanup(func() {
+		w.closeWriter()
+		if w.lease != nil {
+			require.NoError(t, w.lease.Unlock(ownerLockName))
+		}
+	})
+	require.NotNil(t, w.writer)
+
+	cut := c.step(time.Second)
+	w.reconcile()
+	// This run starts and stops while the worker is still handling the cut.
+	runStart := c.step(time.Second)
+	run := store.Begin(defaultPolicy())
+	runEnd := c.step(time.Second)
+	run.End()
+	query := coverageQuery{after: start, before: runEnd, proof: runEnd}
+	require.Equal(t, []Interval{
+		{AfterUsec: start, BeforeUsec: cut, State: StateDisabled, Reason: ReasonDisabled},
+		{AfterUsec: cut, BeforeUsec: runEnd, State: StateUnknown, Reason: ReasonNoCheckpoint},
+	}, w.coverage(query).Intervals)
+	w.idleCheckpoint()
+	require.Equal(t, []Interval{
+		{AfterUsec: start, BeforeUsec: cut, State: StateDisabled, Reason: ReasonDisabled},
+	}, w.state.Intervals)
+
+	w.reconcile()
+	result := w.coverage(query)
+	require.Equal(t, []Interval{
+		{AfterUsec: start, BeforeUsec: runStart, State: StateDisabled, Reason: ReasonDisabled},
+		{AfterUsec: runStart, BeforeUsec: runEnd, State: StateUnknown, Reason: ReasonNoCheckpoint},
+	}, result.Intervals)
 }

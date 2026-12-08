@@ -48,6 +48,9 @@ type retentionMark struct {
 
 func readLedger(dir string) (ledger, error) {
 	file, err := safefile.ReadNoFollow(filepath.Join(dir, stateName), maxStateSize)
+	if errors.Is(err, safefile.ErrTooLarge) {
+		return ledger{}, fmt.Errorf("%w: %w", errInvalidLedger, err)
+	}
 	if err != nil {
 		return ledger{}, err
 	}

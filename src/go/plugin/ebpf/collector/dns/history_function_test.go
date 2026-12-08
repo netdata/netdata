@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 
+	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 	"github.com/stretchr/testify/require"
 	"gopkg.in/yaml.v2"
 
@@ -155,17 +157,36 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 	require.Len(t, tail["data"], 1)
 	require.Greater(t, tail["data"].([]any)[0].([]any)[index].(uint64), anchor)
 
+	req.Payload = []byte(fmt.Sprintf(`{"after":%d,"before":%d,"if_modified_since":%d,"tail":true,"data_only":true}`, now, now, anchor))
+	unanchored := handler.HandleRaw(t.Context(), req).RawResponse
+	require.Equal(t, 200, unanchored["status"])
+	require.Equal(t, tail["data"], unanchored["data"])
+
 	// The dashboard carries this watermark into the next tail poll during idle.
 	latest := tail["data"].([]any)[0].([]any)[index].(uint64)
-	for _, selection := range []string{"", `,"selections":{"__logs_sources":["missing-source"]}`} {
-		req.Payload = []byte(fmt.Sprintf(`{"after":%d,"before":%d,"if_modified_since":%d,"data_only":true,"delta":true,"tail":true,"anchor":%d%s}`, now, now, latest, latest, selection))
-		idle := handler.HandleRaw(t.Context(), req).RawResponse
-		require.Equal(t, 200, idle["status"])
-		require.Empty(t, idle["data"])
-		require.Equal(t, latest, idle["last_modified"])
-		echo := idle["_request"].(map[string]any)
-		require.Equal(t, true, echo["tail"])
-		require.Equal(t, latest, echo["if_modified_since"])
+	future := latest + uint64(time.Hour.Microseconds())
+	for _, tc := range []struct {
+		name      string
+		watermark string
+		want      uint64
+		anchor    string
+		selection string
+	}{
+		{name: "anchored integer", watermark: fmt.Sprint(future), want: future, anchor: fmt.Sprintf(`,"anchor":%d`, latest)},
+		{name: "anchored exponent", watermark: fmt.Sprintf("%de0", future), want: future, anchor: fmt.Sprintf(`,"anchor":%d`, latest)},
+		{name: "unanchored", watermark: fmt.Sprint(latest), want: latest},
+		{name: "no matching source", watermark: fmt.Sprint(latest), want: latest, anchor: fmt.Sprintf(`,"anchor":%d`, latest), selection: `,"selections":{"__logs_sources":["missing-source"]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req.Payload = []byte(fmt.Sprintf(`{"after":%d,"before":%d,"if_modified_since":%s,"data_only":true,"delta":true,"tail":true%s%s}`, now, now, tc.watermark, tc.anchor, tc.selection))
+			idle := handler.HandleRaw(t.Context(), req).RawResponse
+			require.Equal(t, 200, idle["status"])
+			require.Empty(t, idle["data"])
+			require.Equal(t, tc.want, idle["last_modified"])
+			echo := idle["_request"].(map[string]any)
+			require.Equal(t, true, echo["tail"])
+			require.Equal(t, tc.want, echo["if_modified_since"])
+		})
 	}
 }
 
@@ -208,9 +229,103 @@ func TestHistoryFunctionReportsIncompleteScan(t *testing.T) {
 	require.Equal(t, dnshistory.StateVerified, retry["dns_coverage"].(dnshistory.Coverage).State)
 	require.Len(t, retry["data"], 1)
 
-	// A file the SDK enumerates but cannot read is also an incomplete scan.
-	require.NoError(t, os.WriteFile(filepath.Join(store.Dir(), "unreadable.journal"), []byte("invalid journal"), 0600))
-	skipped := stable.HandleRaw(t.Context(), req).RawResponse
+	// A failed SDK file open remains partial even if the invalid file is
+	// gone by the recorder's post-scan inventory.
+	files, err := filepath.Glob(filepath.Join(store.Dir(), "*", "*.journal"))
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	bad := filepath.Join(filepath.Dir(files[0]), "dns@05000000000000000000000000000000-0000000000000001-0000000000000001.journal")
+	require.NoError(t, os.WriteFile(bad, []byte("invalid journal"), 0600))
+	duringRemoval := &historyHandler{store: store, RawMethodHandler: afterJournalRead{stable.RawMethodHandler, func() {
+		require.NoError(t, os.Remove(bad))
+	}}}
+	skipped := duringRemoval.HandleRaw(t.Context(), req).RawResponse
 	require.Equal(t, reasonIncompleteQuery, skipped["dns_coverage"].(dnshistory.Coverage).Reason)
 	require.Equal(t, true, skipped["partial"])
+}
+
+func writeHistoryArchive(t *testing.T, dir, source string, machine sdkjournal.UUID, timestamps ...int64) {
+	t.Helper()
+	journal, err := sdkjournal.NewLog(dir, sdkjournal.LogConfig{
+		Source:              source,
+		StrictSystemdNaming: true,
+		Options:             sdkjournal.Options{MachineID: machine, BootID: sdkjournal.UUID{5}},
+	})
+	require.NoError(t, err)
+	for i, at := range timestamps {
+		require.NoError(t, journal.AppendMapWithOptions(map[string]string{
+			dnshistory.FieldObserved: fmt.Sprint(at), dnshistory.FieldQueryName: source + ".example",
+		}, sdkjournal.EntryOptions{
+			RealtimeUsec: uint64(at), RealtimeUsecSet: true, MonotonicUsec: uint64(i + 1), MonotonicUsecSet: true,
+		}))
+	}
+	require.NoError(t, journal.Close())
+}
+
+func TestHistoryFunctionRejectsFilesOutsideRecorderInventory(t *testing.T) {
+	historyTestEnvironment(t)
+	store, stop := startHistoryStore(t)
+	defer stop()
+	policy, err := (HistoryConfig{}).policy()
+	require.NoError(t, err)
+	run := store.Begin(policy)
+	defer run.End()
+	now := time.Now().UnixMicro()
+	for i := int64(0); i < 2; i++ {
+		at := now + i
+		run.Record(native.Event{StartUsec: at - 50, TimestampUsec: at, MonotonicUsec: 500, Domain: "owned.example", IPVersion: 4, Protocol: 17, QueryType: 1})
+	}
+	run.Checkpoint(now+2, native.Stats{})
+	require.Equal(t, dnshistory.StateVerified, store.Coverage(t.Context(), now, now+2).State)
+	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d,"last":2,"selections":{"__logs_sources":["all"]}}`, now, now+1))}
+	handler := newHistoryHandler(store)
+	owned := handler.HandleRaw(t.Context(), req).RawResponse
+	require.Equal(t, 200, owned["status"])
+	require.Len(t, owned["data"], 2)
+
+	files, err := filepath.Glob(filepath.Join(store.Dir(), "*", "*.journal"))
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	machine, err := sdkjournal.ParseUUID(filepath.Base(filepath.Dir(files[0])))
+	require.NoError(t, err)
+	writeHistoryArchive(t, store.Dir(), "extra", machine, now)
+	foreign := handler.HandleRaw(t.Context(), req).RawResponse
+	require.Equal(t, 503, foreign["status"])
+	require.NotContains(t, foreign, "data")
+}
+
+func TestHistoryFunctionWaitsForInitialPagingInventory(t *testing.T) {
+	historyTestEnvironment(t)
+	store := NewHistory()
+	now := time.Now().UnixMicro()
+	old := now - (48 * time.Hour).Microseconds()
+	writeHistoryArchive(t, store.Dir(), dnshistory.Source, sdkjournal.UUID{1}, old)
+	writeHistoryArchive(t, store.Dir(), dnshistory.Source, sdkjournal.UUID{2}, old, now-1)
+	inventory, err := sdkjournal.InspectRootRetention(store.Dir(), dnshistory.Source)
+	require.NoError(t, err)
+	require.Len(t, inventory.Files, 2)
+	require.Equal(t, uint64(old), inventory.Files[0].HeadRealtime)
+	require.Equal(t, uint64(old), inventory.Files[1].HeadRealtime)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	start := sync.OnceFunc(func() { go store.Run(ctx) })
+	t.Cleanup(func() {
+		start()
+		cancel()
+		ctx, stop := context.WithTimeout(context.Background(), 5*time.Second)
+		defer stop()
+		require.NoError(t, store.Finalize(ctx))
+	})
+	stable := newHistoryHandler(store)
+	// Let the startup sweep remove one of the overlapping legacy files only
+	// after the SDK reads both of them.
+	duringOpen := &historyHandler{store: store, RawMethodHandler: afterJournalRead{stable.RawMethodHandler, start}}
+	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d,"last":2}`, old, now))}
+	first := duringOpen.HandleRaw(t.Context(), req).RawResponse
+	require.Equal(t, 503, first["status"])
+	require.NotContains(t, first, "data")
+
+	retry := stable.HandleRaw(t.Context(), req).RawResponse
+	require.Equal(t, 200, retry["status"])
+	require.Len(t, retry["data"], 2)
 }

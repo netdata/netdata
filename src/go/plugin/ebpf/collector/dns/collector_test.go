@@ -265,7 +265,7 @@ type testReader struct {
 	closes      int
 }
 
-func (r *testReader) SetHistorySink(func(native.Event), func(int64, native.Stats)) {}
+func (r *testReader) SetHistorySink(func(native.Event), func(native.HistoryCheckpoint)) {}
 
 func (r *testReader) Pump() error {
 	select {

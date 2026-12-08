@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"sync/atomic"
+	"time"
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 
@@ -23,7 +24,9 @@ type sdkSink struct {
 	lease               *filelock.Locker
 	checkRetention      bool // set synchronously by the SDK lifecycle observer
 	host                Host
+	uniqueOwnerRealtime bool
 	minRealtimeUsec     uint64
+	observedAge         *observedAgeRetention
 	binaryEncodedFields atomic.Uint64
 }
 
@@ -69,7 +72,7 @@ func openSDKSink(
 	}()
 
 	ownerRetention := scope == OwnerRetention
-	sink := &sdkSink{lease: lease, host: host}
+	sink := &sdkSink{lease: lease, host: host, uniqueOwnerRealtime: uniqueOwnerRealtime}
 	if ownerRetention {
 		inventory, err := inspectRecoveredStream(ctx, dir, source)
 		if err != nil {
@@ -78,6 +81,7 @@ func openSDKSink(
 		if uniqueOwnerRealtime {
 			// The SDK resumes one machine's clock. A restored machine ID can
 			// resume an older chain, so seed the first append from the owner.
+			sink.minRealtimeUsec = 1
 			for _, file := range inventory.Files {
 				if file.Entries > 0 {
 					sink.minRealtimeUsec = max(sink.minRealtimeUsec, file.TailRealtime+1)
@@ -109,6 +113,13 @@ func openSDKSink(
 	if ownerRetention {
 		logCfg.Lifecycle = sdkjournal.LogLifecycleObserverFunc(sink.observeLifecycle)
 	}
+	if uniqueOwnerRealtime && policy.MaxDuration > 0 {
+		sink.observedAge = newObservedAgeRetention(policy)
+		// Let the SDK handle regular rotations and size retention. An owner
+		// cursor can run ahead of the clock, so age uses observations.
+		logCfg.RetentionPolicy.MaxAge = nil
+		logCfg.RotationPolicy = logCfg.RotationPolicy.WithMaxDuration(time.Duration(sink.observedAge.rotation) * time.Microsecond)
+	}
 	log, err := sdkjournal.NewLog(dir, logCfg)
 	if err != nil {
 		return nil, fmt.Errorf("open journal log %s: %w", dir, err)
@@ -121,9 +132,15 @@ func openSDKSink(
 			return nil, errors.Join(err, log.CloseWithoutRetention())
 		}
 	}
+	if sink.observedAge != nil {
+		sink.observedAge.logConfig = logCfg
+		if err := sink.maintainObservedAge(time.Now()); err != nil {
+			return nil, errors.Join(err, sink.log.CloseWithoutRetention())
+		}
+	}
 
 	if err := ctx.Err(); err != nil {
-		return nil, errors.Join(err, log.CloseWithoutRetention())
+		return nil, errors.Join(err, sink.log.CloseWithoutRetention())
 	}
 
 	opened = true
@@ -140,6 +157,9 @@ func (s *sdkSink) observeLifecycle(event sdkjournal.LogLifecycleEvent) {
 	switch event.Type {
 	case sdkjournal.LogLifecycleCreated, sdkjournal.LogLifecycleRotated, sdkjournal.LogLifecycleArchived:
 		s.checkRetention = true
+	}
+	if s.observedAge != nil && (event.Type == sdkjournal.LogLifecycleCreated || event.Type == sdkjournal.LogLifecycleRotated) {
+		s.observedAge.active = observedRange{}
 	}
 }
 
@@ -195,16 +215,34 @@ func (s *sdkSink) writeRaw(payloads [][]byte, binaryFields int, realtimeUsec, mo
 	if realtimeUsec < 0 || monotonicUsec < 0 {
 		return errNegativeTimestamp
 	}
+	observedUsec := uint64(realtimeUsec)
+	realtime := max(observedUsec, s.minRealtimeUsec)
+	if r := s.observedAge; r != nil && r.needsObservedRotation(observedUsec, realtime) {
+		if err := s.reopenAfterArchiving(); err != nil {
+			return err
+		}
+	}
 
 	err := s.log.AppendRaw(payloads, sdkjournal.EntryOptions{
-		RealtimeUsec:     max(uint64(realtimeUsec), s.minRealtimeUsec),
+		RealtimeUsec:     realtime,
 		RealtimeUsecSet:  true,
 		MonotonicUsec:    uint64(monotonicUsec),
 		MonotonicUsecSet: true,
 		BootID:           s.host.BootID(),
 	})
-	if err == nil && binaryFields > 0 {
-		s.binaryEncodedFields.Add(uint64(binaryFields))
+	if err == nil {
+		if s.uniqueOwnerRealtime {
+			s.minRealtimeUsec = realtime + 1
+		}
+		if r := s.observedAge; r != nil {
+			if !r.active.valid {
+				r.activeHead = realtime
+			}
+			r.active.add(observedUsec)
+		}
+		if binaryFields > 0 {
+			s.binaryEncodedFields.Add(uint64(binaryFields))
+		}
 	}
 	if retentionErr := s.implicitRetentionError(); retentionErr != nil {
 		return errors.Join(err, retentionErr)
@@ -217,6 +255,11 @@ func (s *sdkSink) binaryFieldCount() uint64 {
 }
 
 func (s *sdkSink) sweepRetention() error {
+	if s.observedAge != nil {
+		if err := s.maintainObservedAge(time.Now()); err != nil {
+			return err
+		}
+	}
 	err := s.log.EnforceRetention()
 	s.checkRetention = false // Explicit retention already returns its result.
 	return err
@@ -227,9 +270,16 @@ func (s *sdkSink) sync() error {
 }
 
 func (s *sdkSink) close() error {
+	dir, source := s.log.ConfiguredDirectory(), s.log.Source()
 	err := s.log.Close()
 	if retentionErr := s.implicitRetentionError(); retentionErr != nil {
 		err = errors.Join(err, retentionErr)
+	}
+	if r := s.observedAge; r != nil {
+		if err == nil {
+			err = r.pruneClosed(dir, source, time.Now())
+		}
+		err = errors.Join(err, r.syncRemoved())
 	}
 	s.log = nil
 	if releaseErr := s.lease.Unlock(streamLockName); releaseErr != nil {

@@ -49,7 +49,8 @@ func TestQueryViewChecksPagingPastFileMarkLimit(t *testing.T) {
 	last := &files[maxFileMarks]
 	last.MachineID, last.SeqnumID = sdkjournal.UUID{3}, sdkjournal.UUID{4}
 	store.observeQueryFiles(files)
-	require.Nil(t, store.QueryView(), "disjoint files can page when there are too many file marks")
+	require.NotNil(t, store.QueryView(), "initial inventory remains available past the file mark limit")
+	require.False(t, store.QueryView().PagingAmbiguous(0))
 
 	boundary := files[maxFileMarks-1].TailRealtime
 	last.HeadRealtime = boundary

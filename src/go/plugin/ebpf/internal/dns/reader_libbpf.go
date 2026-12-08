@@ -32,7 +32,7 @@ type Reader struct {
 
 	mu                sync.Mutex
 	flows             tracker
-	historyCheckpoint func(timestampUsec int64, stats Stats)
+	historyCheckpoint func(HistoryCheckpoint)
 }
 
 // Open creates one capture socket. The socket receives no traffic until the
@@ -119,7 +119,7 @@ func (r *Reader) advance(frame []byte) error {
 // SetHistorySink installs the optional history callbacks for future questions.
 // Checkpoints follow all events due at the sampled Snapshot time. Callbacks run
 // with the reader lock held and must return without blocking or calling Reader.
-func (r *Reader) SetHistorySink(record func(Event), checkpoint func(timestampUsec int64, stats Stats)) {
+func (r *Reader) SetHistorySink(record func(Event), checkpoint func(HistoryCheckpoint)) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.flows.setHistorySink(record, wallUsec)
@@ -133,13 +133,14 @@ func (r *Reader) Snapshot() (Snapshot, error) {
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	var timestamp int64
+	if r.historyCheckpoint != nil {
+		// The expiry cutoff must be sampled after the wall checkpoint.
+		timestamp = wallUsec()
+	}
 	now, err := monotonicUsec()
 	if err != nil {
 		return Snapshot{}, err
-	}
-	var timestamp int64
-	if r.historyCheckpoint != nil {
-		timestamp = wallUsec()
 	}
 	// Reading PACKET_STATISTICS resets the socket counters.
 	packetStats, err := unix.GetsockoptTpacketStats(r.fd, unix.SOL_PACKET, unix.PACKET_STATISTICS)
@@ -149,7 +150,7 @@ func (r *Reader) Snapshot() (Snapshot, error) {
 	r.flows.stats.SocketDrops += uint64(packetStats.Drops)
 	rows := r.flows.snapshot(now)
 	if r.historyCheckpoint != nil {
-		r.historyCheckpoint(timestamp, r.flows.stats)
+		r.historyCheckpoint(r.flows.historyCheckpoint(timestamp))
 	}
 	return Snapshot{Flows: rows, Stats: r.flows.stats}, nil
 }

@@ -4,7 +4,9 @@ package dnshistory
 
 import (
 	"cmp"
+	"path/filepath"
 	"slices"
+	"strings"
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 )
@@ -20,8 +22,8 @@ type queryView struct {
 	pagingAmbiguousThrough uint64
 }
 
-// QueryView identifies the files available to a Logs scan. CoverageAt refreshes
-// the view on the writer after the scan, including any intervening rotation.
+// QueryView identifies the recorder files available to a Logs scan. It is nil
+// until the writer has opened the stream and inspected the retained files.
 func (s *Store) QueryView() *queryView { return s.queryFiles.Load() }
 
 // PagingAmbiguous reports whether a window could include duplicate journal
@@ -34,9 +36,7 @@ func (s *Store) observeQueryFiles(files []sdkjournal.RootRetentionFile) {
 	ambiguousThrough := pagingAmbiguousThrough(files)
 	current := s.QueryView()
 	if len(files) > maxFileMarks {
-		if ambiguousThrough == 0 {
-			s.queryFiles.Store(nil)
-		} else if current == nil || current.files != nil || current.pagingAmbiguousThrough != ambiguousThrough {
+		if current == nil || current.files != nil || current.pagingAmbiguousThrough != ambiguousThrough {
 			s.queryFiles.Store(&queryView{pagingAmbiguousThrough: ambiguousThrough})
 		}
 		return
@@ -64,6 +64,22 @@ func (s *Store) observeQueryFiles(files []sdkjournal.RootRetentionFile) {
 		next.files[i] = identity(file)
 	}
 	s.queryFiles.Store(next)
+}
+
+// IsQueryFile reports whether a path enumerated by the SDK is in the
+// recorder's machine directories and follows its active or archive naming.
+func (s *Store) IsQueryFile(path string) bool {
+	machineDir := filepath.Dir(path)
+	if filepath.Dir(machineDir) != s.dir {
+		return false
+	}
+	base := filepath.Base(path)
+	if base != Source+".journal" && !(strings.HasPrefix(base, Source+"@") && strings.HasSuffix(base, ".journal")) {
+		return false
+	}
+	name := filepath.Base(machineDir)
+	machine, err := sdkjournal.ParseUUID(name)
+	return err == nil && machine != (sdkjournal.UUID{}) && machine.String() == name
 }
 
 func pagingAmbiguousThrough(files []sdkjournal.RootRetentionFile) uint64 {

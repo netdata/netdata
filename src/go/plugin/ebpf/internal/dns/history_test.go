@@ -210,3 +210,31 @@ func TestHistoryLiveRingOverwriteAndDisabledCapture(t *testing.T) {
 	require.Len(t, flows.snapshot(104+2*exchanges), flowLimit)
 	require.EqualValues(t, exchanges+2, flows.stats.Replies[RCodeSuccess])
 }
+
+func TestHistoryCheckpointExcludesPendingWallDeadlines(t *testing.T) {
+	const firstWall = 1730000000123456
+	const firstMono = 100
+	link := testLink{client: clientIPv4, server: serverIPv4, ipVersion: 4, protocol: protocolUDP}
+	query := link.frame(dnsMessage(t, 12, "pending.example.", dnsmessage.TypeA, false, 0), false)
+	var flows tracker
+	var events []Event
+	wall := int64(firstWall)
+	flows.setHistorySink(func(event Event) { events = append(events, event) }, func() int64 { return wall })
+	flows.observeFrame(query, firstMono)
+
+	deadline := int64(firstWall + QueryTimeoutUsec)
+	// The wall sample crossed the deadline while the monotonic expiry is still pending.
+	wall = deadline + 1
+	flows.snapshot(firstMono + QueryTimeoutUsec - 1)
+	require.Empty(t, events)
+	require.Equal(t, HistoryCheckpoint{AtUsec: wall, VerifiedThroughUsec: deadline, Stats: flows.stats}, flows.historyCheckpoint(wall))
+
+	// A forward wall step does not extend proof past the pending timeout.
+	wall += 60_000_000
+	require.Equal(t, deadline, flows.historyCheckpoint(wall).VerifiedThroughUsec)
+	flows.snapshot(firstMono + QueryTimeoutUsec)
+	require.Len(t, events, 1)
+	require.True(t, events[0].TimedOut)
+	require.Equal(t, deadline, events[0].TimestampUsec)
+	require.Equal(t, HistoryCheckpoint{AtUsec: wall, VerifiedThroughUsec: wall, Stats: flows.stats}, flows.historyCheckpoint(wall))
+}

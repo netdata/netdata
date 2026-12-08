@@ -6,12 +6,11 @@ import (
 	"context"
 	"errors"
 	"io/fs"
-	"os"
-	"path/filepath"
 	"time"
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 
+	"github.com/netdata/netdata/go/plugins/pkg/safefile"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
@@ -30,6 +29,7 @@ type worker struct {
 	generation uint64
 	start      int64
 	offSince   int64
+	offCut     int64
 	policy     eventjournal.Policy
 
 	absent                     bool
@@ -87,14 +87,16 @@ func (s *Store) work(startedAt int64) {
 	}
 }
 
-// Snapshot the number of admitted messages and the desired generation together.
-// The worker is the sole receiver. Later admissions follow this cut in the queue.
+// Snapshot the admitted messages, desired generation and end of any off period.
+// Later admissions follow this cut. Release the gate before processing or doing I/O.
 func (w *worker) reconcile() {
 	s := w.store
 	s.gate.Lock()
 	count, desired := len(s.queue), s.current.Load()
+	w.offCut = 0
 	var skipped skippedRuns
 	if desired == nil {
+		w.offCut = s.now().UnixMicro()
 		skipped = s.skipped
 		s.skipped = skippedRuns{}
 	} else {
@@ -128,7 +130,12 @@ func (w *worker) transition(next *Run, skipped skippedRuns) {
 		if sample := w.run.lastSample.Load(); sample != nil {
 			w.state.CaptureLoss.merge(w.losses.addCapture(*sample, w.last.stats))
 		}
-		w.addWindow(end, ReasonNoCheckpoint)
+		if end < w.last.at {
+			w.state.clockOverlap(end, w.last.at)
+			w.state.add(w.window(end, w.last.at, ReasonClockOverlap))
+		} else {
+			w.addWindow(end, end, ReasonNoCheckpoint)
+		}
 		w.offSince = max(w.last.at, end)
 		w.persist()
 	}
@@ -178,17 +185,7 @@ func (w *worker) recordSkipped(r skippedRuns) {
 	if r.losses != (Losses{}) {
 		state, reason = StatePartial, ReasonKnownLoss
 	}
-	evidence := Interval{AfterUsec: r.after, BeforeUsec: r.before, State: state, Reason: reason, Losses: r.losses}
-	if priorEnd := latestEvidence(w.state.Intervals); r.after < priorEnd {
-		w.state.clockOverlap(r.after, min(r.before, priorEnd))
-		if evidence.Losses != (Losses{}) {
-			// The chronological ledger clips the overlap. Keep this run's
-			// counters once, with its original time bounds.
-			w.state.addOverlappingLoss(evidence)
-			evidence.Losses = Losses{}
-		}
-	}
-	w.state.add(evidence)
+	w.state.add(Interval{AfterUsec: r.after, BeforeUsec: r.before, State: state, Reason: reason, Losses: r.losses})
 	w.state.CaptureLoss.merge(r.captureLoss)
 }
 
@@ -204,14 +201,11 @@ func (w *worker) checkpoint(p checkpoint) {
 	w.ensureWriter(true)
 	w.refresh()
 	reason := ReasonVerified
-	switch {
-	case w.writer == nil || w.storageFailed || w.checkpointStorageFault:
+	if w.writer == nil || w.storageFailed || w.checkpointStorageFault {
 		reason = ReasonStorage
-	case p.at <= w.last.at:
-		w.state.clockOverlap(p.at, w.last.at)
-		reason = ReasonClockOverlap
 	}
-	w.addWindow(p.at, reason)
+	w.state.clockOverlap(p.at, w.last.at)
+	w.addWindow(p.at, p.verifiedThrough, reason)
 	w.state.CaptureLoss.merge(captureLoss)
 	w.last.stats, w.last.dropped = p.stats, p.dropped
 	if w.persist() && !w.storageFailed {
@@ -227,10 +221,32 @@ func (w *worker) noteDrops(total uint64, oldest int64) {
 	}
 }
 
-func (w *worker) addWindow(before int64, reason string) {
+func (w *worker) addWindow(before, verifiedThrough int64, reason string) {
 	if before <= w.last.at {
 		return
 	}
+	window := w.window(w.last.at, before, reason)
+	if window.State == StateVerified && verifiedThrough < before {
+		// Account for observed loss and progress through the actual wall sample.
+		// Only the prefix can certify that all due timeout rows reached storage.
+		if verifiedThrough > window.AfterUsec {
+			prefix := window
+			prefix.BeforeUsec = verifiedThrough
+			if prefix.SyncedRows != 0 {
+				prefix.LossAfterUsec, prefix.LossBeforeUsec = window.AfterUsec, before
+			}
+			w.state.addCheckpoint(prefix)
+			window.AfterUsec, window.SyncedRows = verifiedThrough, 0
+		}
+		window.State, window.Reason = StateUnknown, ReasonNoCheckpoint
+	}
+	w.state.addCheckpoint(window)
+	w.last.at = before
+	w.losses = Losses{}
+	w.confirmed = 0
+}
+
+func (w *worker) window(after, before int64, reason string) Interval {
 	state := StateUnknown
 	switch {
 	case w.losses.UncertainWrites > 0:
@@ -240,18 +256,14 @@ func (w *worker) addWindow(before int64, reason string) {
 	case reason == ReasonVerified:
 		state = StateVerified
 	}
-	evidence := Interval{
-		AfterUsec:  w.last.at,
+	return Interval{
+		AfterUsec:  after,
 		BeforeUsec: before,
 		State:      state,
 		Reason:     reason,
 		Losses:     w.losses,
 		SyncedRows: w.confirmed,
 	}
-	w.state.addCheckpoint(evidence)
-	w.last.at = before
-	w.losses = Losses{}
-	w.confirmed = 0
 }
 
 func (w *worker) write(e dns.Event) {
@@ -291,12 +303,11 @@ func (w *worker) write(e dns.Event) {
 
 func (w *worker) idleCheckpoint() {
 	w.ensureWriter(w.run != nil)
-	now := w.store.now().UnixMicro()
 	if w.lease != nil {
 		w.refresh()
 		if w.run == nil {
-			w.recordOffUntil(now)
-			w.offSince = max(w.offSince, now)
+			w.recordOffUntil(w.offCut)
+			w.offSince = max(w.offSince, w.offCut)
 		}
 		w.persist()
 	}
@@ -347,24 +358,13 @@ func (w *worker) ensureWriter(create bool) {
 
 func (w *worker) load(create bool) error {
 	dir := w.store.dir
-	if info, err := os.Lstat(dir); errors.Is(err, fs.ErrNotExist) {
-		// A missing Netdata log directory is an unavailable store, not evidence
-		// that this node has never written DNS history.
-		logRoot := filepath.Dir(filepath.Dir(dir))
-		if _, rootErr := os.Stat(logRoot); rootErr != nil {
-			return rootErr
-		}
-		w.absent = true
-		if !create {
-			return nil
-		}
-		if err := createStreamDir(dir); err != nil {
-			return err
-		}
-	} else if err != nil {
+	exists, err := prepareStreamDir(dir, create, safefile.SyncDir)
+	if err != nil {
 		return err
-	} else if !info.IsDir() {
-		return errors.New("invalid DNS history stream directory")
+	}
+	if !exists {
+		w.absent = true
+		return nil
 	}
 	locker := filelock.New(dir)
 	locked, err := locker.Lock(ownerLockName)
@@ -379,6 +379,10 @@ func (w *worker) load(create bool) error {
 		_ = locker.Unlock(ownerLockName)
 		return err
 	}
+	if err := pruneLedgerTemps(dir); err != nil {
+		_ = locker.Unlock(ownerLockName)
+		return err
+	}
 	if err == nil {
 		last := latestEvidence(state.Intervals)
 		w.lastEvent = max(w.lastEvent, last)
@@ -388,18 +392,14 @@ func (w *worker) load(create bool) error {
 		for _, evidence := range w.state.OverlappingLosses {
 			state.addOverlappingLoss(evidence)
 		}
-		// Preserve in-process evidence from an initial failed open only when it
-		// does not overlap the previous owner's durable evidence.
+		// The ledger clips intervals against the previous owner's durable evidence
+		// and preserves the original ranges of overlapping loss counters.
 		for _, evidence := range w.state.Intervals {
 			state.add(evidence)
 		}
 		w.state = state
 	}
 	w.state.Version = stateVersion
-	if err := pruneLedgerTemps(dir); err != nil {
-		_ = locker.Unlock(ownerLockName)
-		return err
-	}
 	w.absent = false
 	w.lease = locker
 	w.storageFailed = false

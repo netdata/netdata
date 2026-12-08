@@ -634,8 +634,9 @@ query_history:
 Recording defaults off. The DNS job continues to produce its node charts and live table when recording is off.
 Enabling recording writes sensitive DNS names, client addresses and ports, and resolver addresses under
 `$NETDATA_LOG_DIR/ebpf-dns/node`. The time and size settings above are the defaults. The minimum size is 8 MiB
-for an active journal. Retention removes whole files. Busy nodes can exhaust the size budget before reaching
-the configured age. The process continues enforcing retention after the DNS job stops.
+for an active journal. Retention removes a whole file when its newest DNS observation reaches the
+configured age. A clock correction can advance page cursors without extending that age. Busy nodes
+can exhaust the size budget sooner. The process continues enforcing retention after the DNS job stops.
 
 In a Debian test, 40,800 UDP transactions occupied about 22 MiB of allocated journal blocks
 (567 bytes per transaction). At that density, 30 minutes at 100 transactions/s needs about
@@ -655,7 +656,9 @@ Results include recording coverage for the requested interval. A verified empty 
 covered the interval and no retained rows matched. Other results identify disabled recording, expiration,
 known loss or a gap that the recorder cannot verify. Queries can still return retained rows from a partial
 interval. If capture fails to start, coverage stays unknown through the retry. Verification begins
-once the collector attaches the recorder to a working capture.
+once the collector attaches the recorder to a working capture. If you disable or remove the job
+between failed startup attempts, the recorder cannot observe when the job was disabled. Coverage
+for that gap stays unknown.
 
 New journal entries keep distinct page cursors when the node's machine ID changes. Older development
 builds could leave overlapping journal timestamps across machine IDs. If a search could include those

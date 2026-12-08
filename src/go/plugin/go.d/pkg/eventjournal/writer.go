@@ -49,6 +49,9 @@ type WriterConfig[T any] struct {
 	RetentionScope RetentionScope
 	// UniqueOwnerRealtime keeps new journal timestamps above all retained
 	// timestamps, including those from previous machine IDs. Requires OwnerRetention.
+	// The encoder must also store its SetTimestamp realtime as
+	// _SOURCE_REALTIME_TIMESTAMP. With MaxDuration, age and time-based rotation
+	// use this source time.
 	UniqueOwnerRealtime bool
 	// Host supplies the machine and boot IDs. Required.
 	Host Host

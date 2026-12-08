@@ -106,6 +106,53 @@ func transaction(at int64, name string) dns.Event {
 	}
 }
 
+func TestStreamDirectoryRetriesFailedNamespaceSync(t *testing.T) {
+	dir := testDir(t)
+	parent := filepath.Dir(dir)
+	root := filepath.Dir(parent)
+	failure := errors.New("namespace sync failed")
+	ready, err := prepareStreamDir(dir, true, func(name string) error {
+		if name == parent {
+			return failure
+		}
+		return nil
+	})
+	require.ErrorIs(t, err, failure)
+	require.False(t, ready)
+	require.DirExists(t, dir)
+
+	var synced []string
+	ready, err = prepareStreamDir(dir, false, func(name string) error {
+		synced = append(synced, name)
+		return nil
+	})
+	require.NoError(t, err)
+	require.True(t, ready)
+	require.Equal(t, []string{root, parent}, synced)
+}
+
+func TestStoreReplacesOversizedLedgerAndResumesRecording(t *testing.T) {
+	dir := testDir(t)
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, stateName), make([]byte, maxStateSize+1), 0o600))
+	c := newClock()
+	store := storeWithJournal(dir, c, 8)
+	startStore(t, store)
+	start := c.now().UnixMicro()
+	run := store.Begin(defaultPolicy())
+	observed := c.step(time.Second)
+	run.Record(transaction(observed, "recovered.example"))
+	finish := c.step(time.Second)
+	run.Checkpoint(finish, dns.Stats{})
+	result := store.Coverage(t.Context(), start, finish)
+	require.Equal(t, StateVerified, result.State)
+	require.NotNil(t, result.Retained)
+	require.EqualValues(t, 1, result.Retained.Rows)
+	require.Equal(t, StateUnknown, store.Coverage(t.Context(), start-2, start-1).State)
+	_, err := readLedger(dir)
+	require.NoError(t, err)
+}
+
 func TestStoreOffDoesNotCreateHistory(t *testing.T) {
 	dir := testDir(t)
 	c := newClock()
@@ -297,8 +344,13 @@ func TestStoreClockOverlapDoesNotClaimExactObservedBounds(t *testing.T) {
 	finish := c.step(time.Second)
 	run.Checkpoint(finish, dns.Stats{})
 	result := s.Coverage(t.Context(), start, checkedAt)
-	assert.Equal(t, StateUnknown, result.State)
-	assert.Equal(t, ReasonClockOverlap, result.Reason)
+	assert.Equal(t, StatePartial, result.State)
+	assert.Equal(t, ReasonIncomplete, result.Reason)
+	require.Len(t, result.Intervals, 2)
+	assert.Equal(t, StateVerified, result.Intervals[0].State)
+	assert.Equal(t, older, result.Intervals[0].BeforeUsec)
+	assert.Equal(t, StateUnknown, result.Intervals[1].State)
+	assert.Equal(t, ReasonClockOverlap, result.Intervals[1].Reason)
 	require.NotNil(t, result.Retained)
 	assert.Equal(t, uint64(2), result.Retained.Rows)
 	assert.Zero(t, result.Retained.FirstObservedUsec)

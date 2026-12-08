@@ -94,6 +94,7 @@ type message struct {
 
 type checkpoint struct {
 	at              int64
+	verifiedThrough int64
 	stats           dns.Stats
 	dropped         uint64
 	droppedEarliest int64
@@ -188,9 +189,9 @@ func (s *Store) BeginStartup(policy eventjournal.Policy) *Run {
 
 // BeginCapture installs the callbacks before establishing the checkpoint baseline.
 // The caller keeps packet reads and snapshots stopped until it returns.
-func (s *Store) BeginCapture(ctx context.Context, policy eventjournal.Policy, attach func(func(dns.Event), func(int64, dns.Stats))) (*Run, error) {
+func (s *Store) BeginCapture(ctx context.Context, policy eventjournal.Policy, attach func(func(dns.Event), func(dns.HistoryCheckpoint))) (*Run, error) {
 	run := &Run{store: s, policy: policy}
-	attach(run.Record, run.Checkpoint)
+	attach(run.Record, run.captureCheckpoint)
 	if err := ctx.Err(); err != nil {
 		attach(nil, nil)
 		return nil, err
@@ -201,6 +202,10 @@ func (s *Store) BeginCapture(ctx context.Context, policy eventjournal.Policy, at
 func (s *Store) begin(run *Run) *Run {
 	s.gate.Lock()
 	defer s.gate.Unlock()
+	return s.beginLocked(run)
+}
+
+func (s *Store) beginLocked(run *Run) *Run {
 	if s.closed {
 		return run
 	}
@@ -223,11 +228,16 @@ func (r *Run) Record(e dns.Event) {
 // Checkpoint runs in capture order after expirations and socket loss sampling.
 // If busy, the next checkpoint still carries all cumulative loss counters.
 func (r *Run) Checkpoint(usec int64, stats dns.Stats) {
+	r.captureCheckpoint(dns.HistoryCheckpoint{AtUsec: usec, VerifiedThroughUsec: usec, Stats: stats})
+}
+
+func (r *Run) captureCheckpoint(sample dns.HistoryCheckpoint) {
 	r.offer(message{
 		run: r,
 		checkpoint: &checkpoint{
-			at:              usec,
-			stats:           stats,
+			at:              sample.AtUsec,
+			verifiedThrough: sample.VerifiedThroughUsec,
+			stats:           sample.Stats,
 			dropped:         r.dropped.Load(),
 			droppedEarliest: r.droppedEarliest.Load(),
 		},
@@ -299,6 +309,17 @@ func (r *Run) recording() bool { return r != nil && !r.startup }
 func (s *Store) EndStartup() {
 	if run := s.current.Load(); run != nil && run.startup {
 		run.End()
+	}
+}
+
+// AwaitRetry keeps coverage unknown if capture attached but startup timed out.
+// The failed attempt can only replace its own generation.
+func (r *Run) AwaitRetry() {
+	s := r.store
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.current.Load() == r {
+		s.beginLocked(&Run{store: s, policy: r.policy, startup: true})
 	}
 }
 

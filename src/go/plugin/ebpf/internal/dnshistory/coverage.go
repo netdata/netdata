@@ -117,7 +117,6 @@ type Retained struct {
 }
 
 func (w *worker) coverage(q coverageQuery) Coverage {
-	now := w.store.now().UnixMicro()
 	if w.writer != nil {
 		w.refresh()
 		w.readObservedEdges()
@@ -147,7 +146,8 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 	preceding := q.after
 	covered := func(after, before int64, state, reason string) {
 		if after < before {
-			r.Intervals = append(r.Intervals, Interval{AfterUsec: after, BeforeUsec: before, State: state, Reason: reason})
+			i := Interval{AfterUsec: after, BeforeUsec: before, State: state, Reason: reason}
+			r.Intervals = w.state.appendCoverage(r.Intervals, i, q.proof)
 		}
 	}
 	uncertain := func(after, before int64) {
@@ -157,10 +157,10 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 		switch {
 		case w.storageFailed:
 			covered(after, before, StateUnknown, ReasonStorage)
-		case w.run == nil && active == nil && offSince != 0 && min(now, before) > offSince:
+		case w.run == nil && active == nil && offSince != 0 && min(w.offCut, before) > offSince:
 			covered(after, offSince, StateUnknown, ReasonNoCheckpoint)
-			covered(max(after, offSince), min(now, before), StateDisabled, ReasonDisabled)
-			covered(max(after, now), before, StateUnknown, ReasonNoCheckpoint)
+			covered(max(after, offSince), min(w.offCut, before), StateDisabled, ReasonDisabled)
+			covered(max(after, w.offCut), before, StateUnknown, ReasonNoCheckpoint)
 		default:
 			covered(after, before, StateUnknown, ReasonNoCheckpoint)
 		}
@@ -207,19 +207,7 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 		evidence.AfterUsec = max(evidence.AfterUsec, preceding)
 		evidence.BeforeUsec = min(evidence.BeforeUsec, q.before)
 		preceding = evidence.BeforeUsec
-		if evidence.State == StateVerified && evidence.AfterUsec < w.state.ClockBefore && evidence.BeforeUsec > w.state.ClockAfter {
-			evidence.State, evidence.Reason = StateUnknown, ReasonClockOverlap
-		}
-		if evidence.State == StateVerified && evidence.BeforeUsec > q.proof {
-			if evidence.AfterUsec < q.proof {
-				prefix := evidence
-				prefix.BeforeUsec = q.proof
-				r.Intervals = append(r.Intervals, prefix)
-			}
-			covered(max(evidence.AfterUsec, q.proof), evidence.BeforeUsec, StateUnknown, ReasonNoCheckpoint)
-		} else {
-			r.Intervals = append(r.Intervals, evidence)
-		}
+		r.Intervals = w.state.appendCoverage(r.Intervals, evidence, q.proof)
 	}
 	uncertain(preceding, q.before)
 	if len(r.Intervals) == 0 {
@@ -238,6 +226,39 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 	return r
 }
 
+// Keep evidence on either side of the repeated wall times. Checkpoint
+// counters describe their original interval and appear once in the result.
+func (s *ledger) appendCoverage(intervals []Interval, i Interval, proof int64) []Interval {
+	appendPart := func(before int64, state, reason string) {
+		if before <= i.AfterUsec {
+			return
+		}
+		part := i
+		part.BeforeUsec, part.State, part.Reason = before, state, reason
+		if state == StateVerified && before > proof {
+			if i.AfterUsec < proof {
+				part.BeforeUsec = proof
+				intervals = append(intervals, part)
+			}
+			intervals = append(intervals, Interval{AfterUsec: max(i.AfterUsec, proof), BeforeUsec: before, State: StateUnknown, Reason: ReasonNoCheckpoint})
+		} else {
+			intervals = append(intervals, part)
+		}
+		i.AfterUsec = before
+		i.Losses, i.SyncedRows, i.LossAfterUsec, i.LossBeforeUsec = Losses{}, 0, 0, 0
+	}
+	if i.State == StateVerified || i.State == StateDisabled {
+		after := max(i.AfterUsec, s.ClockAfter)
+		before := min(i.BeforeUsec, s.ClockBefore)
+		if after < before {
+			appendPart(after, i.State, i.Reason)
+			appendPart(before, StateUnknown, ReasonClockOverlap)
+		}
+	}
+	appendPart(i.BeforeUsec, i.State, i.Reason)
+	return intervals
+}
+
 // addCheckpoint splits a verified interval at the carried-forward loss
 // horizon. Its synced-row count still describes the original full interval.
 func (s *ledger) addCheckpoint(i Interval) {
@@ -247,7 +268,7 @@ func (s *ledger) addCheckpoint(i Interval) {
 		s.add(i)
 		return
 	}
-	if i.SyncedRows != 0 {
+	if i.SyncedRows != 0 && i.LossBeforeUsec == 0 {
 		i.LossAfterUsec, i.LossBeforeUsec = i.AfterUsec, i.BeforeUsec
 	}
 	if i.AfterUsec < after {
@@ -273,12 +294,28 @@ func (s *ledger) addOverlappingLoss(i Interval) {
 }
 
 func (s *ledger) add(i Interval) {
+	if i.AfterUsec >= i.BeforeUsec {
+		return
+	}
 	n := len(s.Intervals)
 	if n > 0 {
 		last := &s.Intervals[n-1]
-		i.AfterUsec = max(i.AfterUsec, last.BeforeUsec)
-		if i.BeforeUsec <= i.AfterUsec {
-			return
+		if i.AfterUsec < last.BeforeUsec {
+			s.clockOverlap(i.AfterUsec, min(i.BeforeUsec, last.BeforeUsec))
+			if i.Losses != (Losses{}) {
+				// Keep the full checkpoint counters once before clipping.
+				loss := i
+				loss.SyncedRows = 0
+				s.addOverlappingLoss(loss)
+				i.Losses = Losses{}
+			}
+			if i.BeforeUsec <= last.BeforeUsec {
+				return
+			}
+			if i.SyncedRows != 0 && i.LossBeforeUsec == 0 {
+				i.LossAfterUsec, i.LossBeforeUsec = i.AfterUsec, i.BeforeUsec
+			}
+			i.AfterUsec = last.BeforeUsec
 		}
 		if i.AfterUsec == last.BeforeUsec && i.State == last.State && i.Reason == last.Reason &&
 			i.Losses == (Losses{}) && last.Losses == (Losses{}) &&
@@ -288,9 +325,7 @@ func (s *ledger) add(i Interval) {
 			return
 		}
 	}
-	if i.AfterUsec < i.BeforeUsec {
-		s.Intervals = append(s.Intervals, i)
-	}
+	s.Intervals = append(s.Intervals, i)
 	if len(s.Intervals) > maxIntervals {
 		copy(s.Intervals, s.Intervals[len(s.Intervals)-maxIntervals:])
 		s.Intervals = s.Intervals[:maxIntervals]
