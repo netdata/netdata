@@ -46,14 +46,15 @@ type historyHandler struct {
 }
 
 func newHistoryHandler(store *dnshistory.Store) *historyHandler {
+	columns := []string{dnshistory.FieldQueryName, dnshistory.FieldQueryType, dnshistory.FieldClient, dnshistory.FieldResolver, dnshistory.FieldOutcome, dnshistory.FieldRCode, dnshistory.FieldLatency}
 	logs := eventjournal.NewLogsHandler(eventjournal.LogsConfig{
 		Dir: store.Dir(), Method: historyMethod, FunctionName: historyFunction, ObservedTimePaging: true,
 		Subject: "DNS query history", Help: historyHelp,
 		SourceSelectorName: "DNS recorders", SourceSelectorHelp: "Select the local DNS recorder.",
 		DefaultFacets:    []string{dnshistory.FieldOutcome, dnshistory.FieldRCode, dnshistory.FieldLatencyBand, dnshistory.FieldResolver, dnshistory.FieldClient, dnshistory.FieldTransport, dnshistory.FieldQueryType},
 		DefaultHistogram: dnshistory.FieldOutcome,
-		DefaultViewKeys:  []string{dnshistory.FieldQueryName, dnshistory.FieldQueryType, dnshistory.FieldClient, dnshistory.FieldResolver, dnshistory.FieldOutcome, dnshistory.FieldRCode, dnshistory.FieldLatency},
-		VisibleColumns:   []string{dnshistory.FieldQueryName, dnshistory.FieldQueryType, dnshistory.FieldClient, dnshistory.FieldResolver, dnshistory.FieldOutcome, dnshistory.FieldRCode, dnshistory.FieldLatency},
+		DefaultViewKeys:  columns,
+		VisibleColumns:   columns,
 		FieldNames: map[string]string{
 			dnshistory.FieldQueryName: "Query name", dnshistory.FieldQueryType: "Query type", dnshistory.FieldClient: "Client", dnshistory.FieldClientPort: "Client port",
 			dnshistory.FieldResolver: "Resolver", dnshistory.FieldOutcome: "Outcome", dnshistory.FieldRCode: "Response code", dnshistory.FieldLatency: "Reply latency (µs)",
@@ -85,17 +86,11 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 	}
 	proof := h.store.VerifiedThrough()
 	response, paths := h.readHistory(ctx, req)
-	raw := response.RawResponse
 	if response.Status == 503 {
 		// The SDK has no normalized query window when the stream is unavailable.
-		coverage := h.store.Coverage(ctx, 0, 0)
-		if coverage.StreamAbsent {
-			coverage.State, coverage.Reason = dnshistory.StateDisabled, dnshistory.ReasonDisabled
-		} else {
-			coverage = dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: dnshistory.ReasonStorage, Recording: coverage.Recording}
-		}
-		return funcapi.RawResponse(map[string]any{"status": 503, "errorMessage": coverageText(coverage), "dns_coverage": coverage})
+		return unavailableHistory(h.store.Coverage(ctx, 0, 0))
 	}
+	raw := response.RawResponse
 	echo, ok := raw["_request"].(map[string]any)
 	if !ok {
 		return response
@@ -118,19 +113,31 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 			"dns_coverage": dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: dnshistory.ReasonStorage, Recording: coverage.Recording},
 		})
 	}
-	if echo["info"] != true {
-		if view.PagingAmbiguous(after) || refreshedView.PagingAmbiguous(after) {
-			return funcapi.RawResponse(map[string]any{
-				"status":       503,
-				"errorMessage": "DNS query history cannot be paged safely. The retained files may have overlapping journal times.",
-				"dns_coverage": dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: reasonAmbiguousPaging, Recording: coverage.Recording},
-			})
-		}
+	if echo["info"] != true && (view.PagingAmbiguous(after) || refreshedView.PagingAmbiguous(after)) {
+		return funcapi.RawResponse(map[string]any{
+			"status":       503,
+			"errorMessage": "DNS query history cannot be paged safely. The retained files may have overlapping journal times.",
+			"dns_coverage": dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: reasonAmbiguousPaging, Recording: coverage.Recording},
+		})
 	}
+	describeHistoryCoverage(raw, echo, coverage, view != refreshedView)
+	return response
+}
+
+func unavailableHistory(coverage dnshistory.Coverage) *funcapi.FunctionResponse {
+	if coverage.StreamAbsent {
+		coverage.State, coverage.Reason = dnshistory.StateDisabled, dnshistory.ReasonDisabled
+	} else {
+		coverage = dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: dnshistory.ReasonStorage, Recording: coverage.Recording}
+	}
+	return funcapi.RawResponse(map[string]any{"status": 503, "errorMessage": coverageText(coverage), "dns_coverage": coverage})
+}
+
+func describeHistoryCoverage(raw, echo map[string]any, coverage dnshistory.Coverage, filesChanged bool) {
 	files, _ := raw["_journal_files"].(map[string]any)
 	skipped, _ := files["skipped"].(uint64)
 	fileErrors, _ := files["errors"].([]string)
-	if raw["partial"] == true || skipped > 0 || len(fileErrors) > 0 || view != refreshedView {
+	if raw["partial"] == true || skipped > 0 || len(fileErrors) > 0 || filesChanged {
 		raw["partial"] = true
 		if coverage.State == dnshistory.StateVerified {
 			coverage.State, coverage.Reason = dnshistory.StatePartial, reasonIncompleteQuery
@@ -139,73 +146,67 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 	// Recording evidence and retention can change without another journal row.
 	raw["expires"] = 0
 	raw["dns_coverage"] = coverage
-	rows, hasRows := raw["data"].([]any)
-	fullTable := hasRows && echo["info"] != true && echo["data_only"] != true
-	if fullTable && len(rows) == 0 && coverage.State == dnshistory.StateVerified && (raw["message"] == nil || raw["message"] == "OK") {
-		raw["message"] = map[string]any{"title": "No matching DNS queries", "description": "The recorder covered the selected interval. No retained transactions match these filters.", "status": "info"}
+	if coverage.State == dnshistory.StateVerified {
+		rows, hasRows := raw["data"].([]any)
+		if hasRows && len(rows) == 0 && echo["info"] != true && echo["data_only"] != true && (raw["message"] == nil || raw["message"] == "OK") {
+			raw["message"] = map[string]any{"title": "No matching DNS queries", "description": "The recorder covered the selected interval. No retained transactions match these filters.", "status": "info"}
+		}
+		return
 	}
-	if coverage.State != dnshistory.StateVerified {
-		message, _ := raw["message"].(map[string]any)
-		if message == nil {
-			message = map[string]any{}
-			raw["message"] = message
-		}
-		description, _ := message["description"].(string)
-		if description != "" {
-			description += " "
-		}
-		message["description"] = description + coverageText(coverage)
-		if message["title"] == nil || message["title"] == "" {
-			message["title"] = "DNS recording coverage"
-		}
-		if message["status"] == nil || message["status"] == "" {
-			message["status"] = "warning"
-		}
-		raw["partial"] = true
+
+	message, _ := raw["message"].(map[string]any)
+	if message == nil {
+		message = map[string]any{}
+		raw["message"] = message
 	}
-	return response
+	description, _ := message["description"].(string)
+	if description != "" {
+		description += " "
+	}
+	message["description"] = description + coverageText(coverage)
+	if message["title"] == nil || message["title"] == "" {
+		message["title"] = "DNS recording coverage"
+	}
+	if message["status"] == nil || message["status"] == "" {
+		message["status"] = "warning"
+	}
+	raw["partial"] = true
 }
 
-// A journal-only 304 cannot vouch for a recorder checkpoint or idle retention.
-// Keep the SDK's tail direction and exclusive anchor when rerunning a tail query.
+// Checkpoints and retention can change without a new row. Bypass the SDK's
+// journal-only freshness check while preserving its exclusive tail anchor.
 func (h *historyHandler) readHistory(ctx context.Context, req funcapi.RawMethodRequest) (*funcapi.FunctionResponse, []string) {
 	read := h.HandleRawWithFiles
 	var fields map[string]any
-	if err := json.Unmarshal(req.Payload, &fields); err != nil {
+	if req.Info || json.Unmarshal(req.Payload, &fields) != nil {
 		return read(ctx, req)
 	}
 	since := historyQueryUint64(fields["if_modified_since"])
-	tail := since != 0 && fields["data_only"] == true && fields["tail"] == true
-	if tail && historyQueryUint64(fields["anchor"]) == 0 {
-		// Use the original watermark as the exclusive bound even when the
-		// SDK considers an empty active file newer because of its mtime.
-		fields["anchor"] = since
-		req.Payload, _ = json.Marshal(fields)
-	}
-	response, paths := read(ctx, req)
-	if response.RawResponse["status"] != uint64(304) {
-		echo, _ := response.RawResponse["_request"].(map[string]any)
-		if echo["tail"] == true {
-			preserveTail(response.RawResponse, echo, since)
-		}
-		return response, paths
+	if since == 0 {
+		return read(ctx, req)
 	}
 
+	tail := fields["data_only"] == true && fields["tail"] == true
 	if tail {
 		// In the SDK a nonzero watermark selects tail paging. The first
 		// microsecond of the Unix epoch predates every DNS history file.
+		if historyQueryUint64(fields["anchor"]) == 0 {
+			fields["anchor"] = since
+		}
 		fields["if_modified_since"] = 1
-		req.Payload, _ = json.Marshal(fields)
-		response, paths = read(ctx, req)
+	} else {
+		delete(fields, "if_modified_since")
 	}
+	req.Payload, _ = json.Marshal(fields)
+	response, paths := read(ctx, req)
 
-	if response.RawResponse["status"] == uint64(304) {
+	if tail && response.RawResponse["status"] == uint64(304) {
 		delete(fields, "if_modified_since")
 		req.Payload, _ = json.Marshal(fields)
 		response, paths = read(ctx, req)
 		// No file matched the tail scan. If one appeared during this fallback
 		// its ordinary page has different anchor semantics. Ask for a retry.
-		if rows, _ := response.RawResponse["data"].([]any); tail && len(rows) > 0 {
+		if rows, _ := response.RawResponse["data"].([]any); len(rows) > 0 {
 			return funcapi.RawResponse(map[string]any{
 				"status": 503, "errorMessage": "DNS history changed during the query. Retry the selected window.",
 				"dns_coverage": dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: reasonIncompleteQuery},

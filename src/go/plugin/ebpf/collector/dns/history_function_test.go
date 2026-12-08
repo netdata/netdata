@@ -119,17 +119,17 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 	require.ErrorIs(t, err, os.ErrNotExist)
 	pol, err := (HistoryConfig{}).policy()
 	require.NoError(t, err)
-	run := store.Begin(pol)
+	run := beginHistoryCapture(t, store, pol)
 	now := time.Now().UnixMicro()
 	for i := range 3 {
 		run.Record(native.Event{StartUsec: now - 50, TimestampUsec: now, MonotonicUsec: 500, LatencyUsec: 50, Domain: fmt.Sprintf("reply-%d.example", i), IPVersion: 4, Protocol: 17, QueryType: 1})
 	}
-	run.Checkpoint(now+1, native.Stats{})
+	run.Checkpoint(native.HistoryCheckpoint{AtUsec: now + 1, VerifiedThroughUsec: now + 1})
 	run.End()
 	stop()
 	reopened, stopAgain := startHistoryStore(t)
 	defer stopAgain()
-	handler := HistoryProvider(reopened).NewHandler().(funcapi.RawMethodHandler)
+	handler := HistoryProvider(reopened).NewHandler().(*historyHandler)
 	req.Permissions = "0x0003"
 	require.Equal(t, 403, handler.HandleRaw(t.Context(), req).Status)
 	req.Permissions = "0x0013"
@@ -144,13 +144,19 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 	second := handler.HandleRaw(t.Context(), req).RawResponse
 	require.Len(t, second["data"], 1)
 
+	var reads int
+	counted := &historyHandler{
+		store:              reopened,
+		historyLogsHandler: afterJournalRead{handler.historyLogsHandler, func() { reads++ }},
+	}
 	// Coverage checkpoints and retention can change while the journal tail is idle.
 	req.Payload = []byte(fmt.Sprintf(`{"after":%d,"before":%d,"if_modified_since":%d,"query":"never-matches.example"}`, now, now, now+time.Hour.Microseconds()))
-	quiet := handler.HandleRaw(t.Context(), req).RawResponse
+	quiet := counted.HandleRaw(t.Context(), req).RawResponse
 	require.Equal(t, 200, quiet["status"])
 	require.Empty(t, quiet["data"])
 	require.Equal(t, dnshistory.StateVerified, quiet["dns_coverage"].(dnshistory.Coverage).State)
 	require.Equal(t, "No matching DNS queries", quiet["message"].(map[string]any)["title"])
+	require.Equal(t, 1, reads)
 
 	req.Payload = []byte(fmt.Sprintf(`{"after":%d,"before":%d,"if_modified_since":%d,"tail":true,"data_only":true,"anchor":%d}`, now, now, now+time.Hour.Microseconds(), anchor))
 	tail := handler.HandleRaw(t.Context(), req).RawResponse
@@ -173,21 +179,26 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 		want      uint64
 		anchor    string
 		selection string
+		wantReads int
 	}{
-		{name: "anchored integer", watermark: fmt.Sprint(future), want: future, anchor: fmt.Sprintf(`,"anchor":%d`, latest)},
-		{name: "anchored exponent", watermark: fmt.Sprintf("%de0", future), want: future, anchor: fmt.Sprintf(`,"anchor":%d`, latest)},
-		{name: "unanchored", watermark: fmt.Sprint(latest), want: latest},
-		{name: "no matching source", watermark: fmt.Sprint(latest), want: latest, anchor: fmt.Sprintf(`,"anchor":%d`, latest), selection: `,"selections":{"__logs_sources":["missing-source"]}`},
+		{name: "anchored integer", watermark: fmt.Sprint(future), want: future, anchor: fmt.Sprintf(`,"anchor":%d`, latest), wantReads: 1},
+		{name: "anchored exponent", watermark: fmt.Sprintf("%de0", future), want: future, anchor: fmt.Sprintf(`,"anchor":%d`, latest), wantReads: 1},
+		{name: "unanchored", watermark: fmt.Sprint(latest), want: latest, wantReads: 1},
+		{name: "no matching source", watermark: fmt.Sprint(latest), want: latest, anchor: fmt.Sprintf(`,"anchor":%d`, latest), selection: `,"selections":{"__logs_sources":["missing-source"]}`, wantReads: 2},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req.Payload = []byte(fmt.Sprintf(`{"after":%d,"before":%d,"if_modified_since":%s,"data_only":true,"delta":true,"tail":true%s%s}`, now, now, tc.watermark, tc.anchor, tc.selection))
-			idle := handler.HandleRaw(t.Context(), req).RawResponse
+			reads = 0
+			idle := counted.HandleRaw(t.Context(), req).RawResponse
 			require.Equal(t, 200, idle["status"])
 			require.Empty(t, idle["data"])
 			require.Equal(t, tc.want, idle["last_modified"])
 			echo := idle["_request"].(map[string]any)
 			require.Equal(t, true, echo["tail"])
+			require.Equal(t, "backward", echo["direction"])
 			require.Equal(t, tc.want, echo["if_modified_since"])
+			require.Contains(t, idle, "facets_delta")
+			require.Equal(t, tc.wantReads, reads)
 		})
 	}
 }
@@ -210,12 +221,12 @@ func TestHistoryFunctionReportsIncompleteScan(t *testing.T) {
 	policy, err := (HistoryConfig{}).policy()
 	require.NoError(t, err)
 	policy.RotationDuration = time.Second
-	run := store.Begin(policy)
+	run := beginHistoryCapture(t, store, policy)
 	defer run.End()
 	first := time.Now().UnixMicro()
 	write := func(at int64) {
 		run.Record(native.Event{StartUsec: at - 50, TimestampUsec: at, MonotonicUsec: 500, Domain: "rotation.example", IPVersion: 4, Protocol: 17, QueryType: 1})
-		run.Checkpoint(at+1, native.Stats{})
+		run.Checkpoint(native.HistoryCheckpoint{AtUsec: at + 1, VerifiedThroughUsec: at + 1})
 		require.Equal(t, dnshistory.StateVerified, store.Coverage(t.Context(), first, at+1).State)
 	}
 	write(first)
@@ -270,14 +281,14 @@ func TestHistoryFunctionRejectsFilesOutsideRecorderInventory(t *testing.T) {
 	defer stop()
 	policy, err := (HistoryConfig{}).policy()
 	require.NoError(t, err)
-	run := store.Begin(policy)
+	run := beginHistoryCapture(t, store, policy)
 	defer run.End()
 	now := time.Now().UnixMicro()
 	for i := int64(0); i < 2; i++ {
 		at := now + i
 		run.Record(native.Event{StartUsec: at - 50, TimestampUsec: at, MonotonicUsec: 500, Domain: "owned.example", IPVersion: 4, Protocol: 17, QueryType: 1})
 	}
-	run.Checkpoint(now+2, native.Stats{})
+	run.Checkpoint(native.HistoryCheckpoint{AtUsec: now + 2, VerifiedThroughUsec: now + 2})
 	require.Equal(t, dnshistory.StateVerified, store.Coverage(t.Context(), now, now+2).State)
 	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d,"last":2,"selections":{"__logs_sources":["all"]}}`, now, now+1))}
 	handler := newHistoryHandler(store)

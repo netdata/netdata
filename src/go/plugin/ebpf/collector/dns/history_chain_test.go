@@ -19,7 +19,15 @@ import (
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dnshistory"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
 )
+
+func beginHistoryCapture(t *testing.T, store *dnshistory.Store, policy eventjournal.Policy) *dnshistory.Run {
+	t.Helper()
+	run, err := store.BeginCapture(t.Context(), policy, func(native.HistorySink) {})
+	require.NoError(t, err)
+	return run
+}
 
 func TestHistoryFunctionPagesAcrossMachineIDChanges(t *testing.T) {
 	if runtime.GOOS != "linux" {
@@ -35,7 +43,7 @@ func TestHistoryFunctionPagesAcrossMachineIDChanges(t *testing.T) {
 		observed, err := strconv.ParseInt(value, 10, 64)
 		require.NoError(t, err)
 		store, _ := startHistoryStore(t)
-		store.Begin(policy).Record(transaction(0, observed))
+		beginHistoryCapture(t, store, policy).Record(transaction(0, observed))
 		coverage := store.Coverage(t.Context(), observed, observed+1)
 		require.NotNil(t, coverage.Retained)
 		require.Equal(t, uint64(1), coverage.Retained.Rows)
@@ -59,7 +67,7 @@ func TestHistoryFunctionPagesAcrossMachineIDChanges(t *testing.T) {
 	for i, machine := range []sdkjournal.UUID{secondMachine, firstMachine} {
 		require.NoError(t, os.WriteFile(machineIDPath, []byte(machine.String()+"\n"), 0600))
 		store, stop := startHistoryStore(t)
-		run := store.Begin(policy)
+		run := beginHistoryCapture(t, store, policy)
 		run.Record(transaction(i+1, observed))
 		run.End()
 		stop()

@@ -34,6 +34,13 @@ type Event struct {
 	Truncated     bool
 }
 
+// HistorySink receives terminal DNS events and capture checkpoints in reader order.
+// Calls run under the capture lock and must not wait for storage.
+type HistorySink interface {
+	Record(Event)
+	Checkpoint(HistoryCheckpoint)
+}
+
 // HistoryCheckpoint carries the wall sample for loss accounting and the
 // exclusive upper bound through which all due history events were emitted.
 type HistoryCheckpoint struct {
@@ -56,19 +63,19 @@ func (t *tracker) historyCheckpoint(wall int64) HistoryCheckpoint {
 
 // Keep history starts separate so a disabled tracker stores only monotonic times.
 type historyCapture struct {
-	record   func(Event)
+	sink     HistorySink
 	clock    func() int64
 	starts   map[questionKey]int64
 	wallUsec int64
 }
 
-func (t *tracker) setHistorySink(record func(Event), clock func() int64) {
-	if record == nil {
+func (t *tracker) setHistorySink(sink HistorySink, clock func() int64) {
+	if sink == nil {
 		t.history = nil
 		return
 	}
 	t.history = &historyCapture{
-		record: record,
+		sink:   sink,
 		clock:  clock,
 		starts: make(map[questionKey]int64, pendingLimit),
 	}
@@ -91,7 +98,7 @@ func (h *historyCapture) reply(key questionKey, now, elapsed uint64, bucket int,
 	event.RCode = code
 	event.AnswerCount = binary.BigEndian.Uint16(message[6:8])
 	event.Truncated = binary.BigEndian.Uint16(message[2:4])&dnsTruncatedBit != 0
-	h.record(event)
+	h.sink.Record(event)
 }
 
 func (h *historyCapture) timeout(key questionKey, deadline uint64) {
@@ -101,7 +108,7 @@ func (h *historyCapture) timeout(key questionKey, deadline uint64) {
 	}
 	event := key.historyEvent(start, start+QueryTimeoutUsec, deadline)
 	event.TimedOut = true
-	h.record(event)
+	h.sink.Record(event)
 }
 
 func (key questionKey) historyEvent(start, terminal int64, monotonic uint64) Event {

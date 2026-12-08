@@ -1,0 +1,203 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package dnshistory
+
+import (
+	"context"
+	"math"
+
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
+	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
+)
+
+// Run owns capture admission for one DNS job generation.
+type Run struct {
+	store      *Store
+	generation uint64
+	start      int64
+	policy     eventjournal.Policy
+	startup    bool
+
+	// Admission and retirement hold Store.gate. The worker reads these fields
+	// only after a later generation or stop is handed off through the queue or gate.
+	dropped         uint64
+	droppedEarliest int64
+	end             int64
+	lastSample      *checkpoint
+	tracked         bool        // protected by Store.gate
+	preceding       skippedRuns // immutable after the first queued message or worker claim
+}
+
+// Consecutive runs that ended without the worker seeing them share one
+// bounded aggregate. It belongs to the next claimed run, or to the off
+// transition if the worker catches up before any new run starts.
+type skippedRuns struct {
+	generation    uint64
+	after, before int64
+	earliestDrop  int64
+	losses        Losses
+	captureLoss   captureLossHorizon
+	policy        eventjournal.Policy
+}
+
+type message struct {
+	run        *Run
+	event      dns.Event
+	checkpoint *checkpoint
+}
+
+type checkpoint struct {
+	at              int64
+	verifiedThrough int64
+	stats           dns.Stats
+	dropped         uint64
+	droppedEarliest int64
+}
+
+// BeginStartup records a gap until capture starts, history is turned off,
+// or the process exits. An operational failure leaves the gap open for retry.
+func (s *Store) BeginStartup(policy eventjournal.Policy) *Run {
+	return s.begin(&Run{store: s, policy: policy, startup: true})
+}
+
+// BeginCapture attaches the recorder before establishing the checkpoint baseline.
+// The caller keeps packet reads and snapshots stopped until it returns.
+func (s *Store) BeginCapture(ctx context.Context, policy eventjournal.Policy, attach func(dns.HistorySink)) (*Run, error) {
+	run := &Run{store: s, policy: policy}
+	attach(run)
+	if err := ctx.Err(); err != nil {
+		attach(nil)
+		return nil, err
+	}
+	return s.begin(run), nil
+}
+
+func (s *Store) begin(run *Run) *Run {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	return s.beginLocked(run)
+}
+
+func (s *Store) beginLocked(run *Run) *Run {
+	if s.closed {
+		return run
+	}
+	now := s.now().UnixMicro()
+	s.generation++
+	run.generation, run.start = s.generation, now
+	if old := s.current.Swap(run); old != nil {
+		s.retire(old, now)
+	}
+	s.notify()
+	return run
+}
+
+// Record runs synchronously under the capture lock. The transaction contains
+// only value fields and an immutable parsed DNS name.
+func (r *Run) Record(e dns.Event) {
+	r.offer(message{run: r, event: e})
+}
+
+// Checkpoint queues the wall sample and the proof boundary supplied by capture.
+func (r *Run) Checkpoint(sample dns.HistoryCheckpoint) {
+	r.offer(message{
+		run: r,
+		checkpoint: &checkpoint{
+			at:              sample.AtUsec,
+			verifiedThrough: sample.VerifiedThroughUsec,
+			stats:           sample.Stats,
+		},
+	})
+}
+
+func (r *Run) offer(m message) {
+	s := r.store
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.current.Load() != r {
+		return
+	}
+	if m.checkpoint != nil {
+		m.checkpoint.dropped = r.dropped
+		m.checkpoint.droppedEarliest = r.droppedEarliest
+		r.lastSample = m.checkpoint
+	}
+	// All producers hold gate. The worker can only make more space, so
+	// publishing a new run's control evidence before the send is safe.
+	if len(s.queue) < cap(s.queue) {
+		s.claim(r)
+		s.queue <- m
+		if m.checkpoint != nil {
+			r.droppedEarliest = 0
+		}
+	} else if m.checkpoint == nil {
+		r.dropped++
+		old := r.droppedEarliest
+		if m.event.TimestampUsec > 0 && (old == 0 || m.event.TimestampUsec < old) {
+			r.droppedEarliest = m.event.TimestampUsec
+		}
+	}
+}
+
+func (s *Store) claim(r *Run) {
+	if !r.tracked {
+		r.tracked = true
+		r.preceding = s.skipped
+		s.skipped = skippedRuns{}
+	}
+}
+
+func (s *Store) retire(r *Run, end int64) {
+	r.end = end
+	if r.tracked {
+		return
+	}
+	missed := &s.skipped
+	after, before := min(r.start, end), max(r.start, end)
+	if before == after && before < math.MaxInt64 {
+		before++
+	}
+	if missed.generation == 0 || after < missed.after {
+		missed.after = after
+	}
+	missed.before = max(missed.before, before)
+	missed.generation, missed.policy = r.generation, r.policy
+	missed.losses.QueueRejected += r.dropped
+	if oldest := r.droppedEarliest; oldest > 0 && (missed.earliestDrop == 0 || oldest < missed.earliestDrop) {
+		missed.earliestDrop = oldest
+	}
+	if sample := r.lastSample; sample != nil {
+		missed.captureLoss.merge(missed.losses.addCapture(*sample, dns.Stats{}))
+	}
+}
+
+func (r *Run) recording() bool { return r != nil && !r.startup }
+
+// EndStartup establishes the off state when the job runs with history disabled.
+func (s *Store) EndStartup() {
+	if run := s.current.Load(); run != nil && run.startup {
+		run.End()
+	}
+}
+
+// AwaitRetry keeps coverage unknown if capture attached but startup timed out.
+// The failed attempt can only replace its own generation.
+func (r *Run) AwaitRetry() {
+	s := r.store
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.current.Load() == r {
+		s.beginLocked(&Run{store: s, policy: r.policy, startup: true})
+	}
+}
+
+// End closes this generation's admission without waiting for storage.
+func (r *Run) End() {
+	s := r.store
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.current.CompareAndSwap(r, nil) {
+		s.retire(r, s.now().UnixMicro())
+		s.notify()
+	}
+}

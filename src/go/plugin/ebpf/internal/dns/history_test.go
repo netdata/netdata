@@ -10,6 +10,11 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
+type recordEvents func(Event)
+
+func (f recordEvents) Record(e Event)             { f(e) }
+func (recordEvents) Checkpoint(HistoryCheckpoint) {}
+
 func TestHistoryReplyDetails(t *testing.T) {
 	// EDNS OPT with extended response code 1 (upper eight bits).
 	opt := []byte{0, 0, 41, 4, 0xd0, 1, 0, 0, 0, 0, 0}
@@ -59,7 +64,7 @@ func TestHistoryReplyDetails(t *testing.T) {
 			var events []Event
 			var flows tracker
 			wall := int64(firstWall)
-			flows.setHistorySink(func(event Event) { events = append(events, event) }, func() int64 { return wall })
+			flows.setHistorySink(recordEvents(func(event Event) { events = append(events, event) }), func() int64 { return wall })
 			flows.observeFrame(link.frame(query, false), 100)
 			wall += 5
 			flows.observeFrame(link.frame(query, false), 105) // Retry keeps the first observation.
@@ -111,7 +116,7 @@ func TestHistoryTCPRepliesSharingObservationTime(t *testing.T) {
 	var events []Event
 	wall := int64(requestWall)
 	clockReads := 0
-	flows.setHistorySink(func(event Event) { events = append(events, event) }, func() int64 {
+	flows.setHistorySink(recordEvents(func(event Event) { events = append(events, event) }), func() int64 {
 		clockReads++
 		return wall
 	})
@@ -137,7 +142,7 @@ func TestHistoryDeadlineAfterLiveWindow(t *testing.T) {
 	var flows tracker
 	var events []Event
 	wall := int64(firstWall)
-	flows.setHistorySink(func(event Event) { events = append(events, event) }, func() int64 { return wall })
+	flows.setHistorySink(recordEvents(func(event Event) { events = append(events, event) }), func() int64 { return wall })
 
 	flows.observeFrame(link.frame(dnsMessage(t, 1, "first.example.", dnsmessage.TypeA, false, 0), false), 100)
 	wall += 10
@@ -197,7 +202,7 @@ func TestHistoryLiveRingOverwriteAndDisabledCapture(t *testing.T) {
 	// A query that was pending before enabling still counts in live and charts.
 	flows.observeFrame(query, 102)
 	eventCount := 0
-	flows.setHistorySink(func(Event) { eventCount++ }, clock)
+	flows.setHistorySink(recordEvents(func(Event) { eventCount++ }), clock)
 	flows.observeFrame(reply, 103)
 	require.Zero(t, eventCount)
 	const exchanges = flowLimit + 10
@@ -219,7 +224,7 @@ func TestHistoryCheckpointExcludesPendingWallDeadlines(t *testing.T) {
 	var flows tracker
 	var events []Event
 	wall := int64(firstWall)
-	flows.setHistorySink(func(event Event) { events = append(events, event) }, func() int64 { return wall })
+	flows.setHistorySink(recordEvents(func(event Event) { events = append(events, event) }), func() int64 { return wall })
 	flows.observeFrame(query, firstMono)
 
 	deadline := int64(firstWall + QueryTimeoutUsec)

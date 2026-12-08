@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/netdata/netdata/go/plugins/pkg/safefile"
@@ -67,7 +68,8 @@ func readLedger(dir string) (ledger, error) {
 		return ledger{}, fmt.Errorf("%w: unsupported format", errInvalidLedger)
 	}
 	var before int64
-	for _, i := range s.Intervals {
+	for n := range s.Intervals {
+		i := &s.Intervals[n]
 		if i.AfterUsec < before || i.BeforeUsec <= i.AfterUsec {
 			return ledger{}, fmt.Errorf("%w: invalid intervals", errInvalidLedger)
 		}
@@ -75,6 +77,10 @@ func readLedger(dir string) (ledger, error) {
 		case StateVerified, StateDisabled, StateUnknown, StatePartial:
 		default:
 			return ledger{}, fmt.Errorf("%w: unsupported interval state", errInvalidLedger)
+		}
+		if i.Losses == (Losses{}) {
+			// Earlier versions also stored bounds for the synced row count.
+			i.clearLosses()
 		}
 		before = i.BeforeUsec
 	}
@@ -150,4 +156,85 @@ func defaultPolicy() eventjournal.Policy {
 	policy, _ := (eventjournal.RetentionConfig{MaxDuration: &age}).Policy(DefaultMaxSize)
 	policy.RotationDuration = DefaultRotationDuration
 	return policy
+}
+
+// addCheckpoint splits verified coverage at the carried-forward loss horizon.
+func (s *ledger) addCheckpoint(i Interval) {
+	after := max(i.AfterUsec, s.CaptureLoss.AfterUsec)
+	before := min(i.BeforeUsec, s.CaptureLoss.BeforeUsec)
+	if i.State != StateVerified || after >= before {
+		s.add(i)
+		return
+	}
+	s.add(Interval{AfterUsec: i.AfterUsec, BeforeUsec: after, State: i.State, Reason: i.Reason})
+	s.add(Interval{AfterUsec: after, BeforeUsec: before, State: StatePartial, Reason: ReasonCaptureLossTail})
+	i.AfterUsec = before
+	s.add(i)
+}
+
+func (s *ledger) addOverlappingLoss(i Interval) {
+	s.OverlappingLosses = s.appendRecent(s.OverlappingLosses, i)
+}
+
+func (s *ledger) add(i Interval) {
+	if i.AfterUsec >= i.BeforeUsec {
+		return
+	}
+	n := len(s.Intervals)
+	if n > 0 {
+		last := &s.Intervals[n-1]
+		if i.AfterUsec < last.BeforeUsec {
+			s.clockOverlap(i.AfterUsec, min(i.BeforeUsec, last.BeforeUsec))
+			if i.Losses != (Losses{}) {
+				// Keep the full checkpoint counters once before clipping.
+				loss := i
+				loss.PendingAfterUsec = 0
+				s.addOverlappingLoss(loss)
+				i.clearLosses()
+			}
+			if i.BeforeUsec <= last.BeforeUsec {
+				return
+			}
+			i.AfterUsec = last.BeforeUsec
+		}
+		if i.AfterUsec == last.BeforeUsec && i.State == last.State && i.Reason == last.Reason &&
+			i.Losses == (Losses{}) && last.Losses == (Losses{}) &&
+			i.PendingAfterUsec == 0 && last.PendingAfterUsec == 0 {
+			last.BeforeUsec = i.BeforeUsec
+			return
+		}
+	}
+	s.Intervals = s.appendRecent(s.Intervals, i)
+}
+
+func (s *ledger) appendRecent(recent []Interval, i Interval) []Interval {
+	if len(recent) == maxIntervals {
+		s.summarizeLoss(recent[0])
+		recent = slices.Delete(recent, 0, 1)
+	}
+	return append(recent, i)
+}
+
+func (s *ledger) prune(ageBefore int64) {
+	before := max(ageBefore, s.ExpiredBefore)
+	drop := 0
+	for drop < len(s.Intervals) && s.Intervals[drop].BeforeUsec <= before {
+		drop++
+	}
+	s.Intervals = slices.Delete(s.Intervals, 0, drop)
+	s.OverlappingLosses = slices.DeleteFunc(s.OverlappingLosses, func(i Interval) bool { return i.BeforeUsec <= before })
+	// Physical journal deletion can precede a still-retained observation range.
+	s.OlderLosses = slices.DeleteFunc(s.OlderLosses, func(i lossSummaryBucket) bool { return i.BeforeUsec <= ageBefore })
+}
+
+func (s *ledger) clockOverlap(after, before int64) bool {
+	if after >= before {
+		return false
+	}
+	oldAfter, oldBefore := s.ClockAfter, s.ClockBefore
+	if s.ClockAfter == 0 || after < s.ClockAfter {
+		s.ClockAfter = after
+	}
+	s.ClockBefore = max(s.ClockBefore, before)
+	return s.ClockAfter != oldAfter || s.ClockBefore != oldBefore
 }

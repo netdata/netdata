@@ -214,13 +214,13 @@ func TestHistoryTimeoutAfterCaptureAttachment(t *testing.T) {
 	}
 
 	err := collector.Run(run.Context(), func() {
-		require.NotNil(t, reader.checkpoint)
+		require.NotNil(t, reader.sink)
 		run.Timeout()
 		run.Ready()
 	})
 	require.ErrorIs(t, err, context.Canceled)
 	require.True(t, run.Failure().Retryable())
-	require.Nil(t, reader.checkpoint)
+	require.Nil(t, reader.sink)
 	after := time.Now().UnixMicro()
 	require.Eventually(t, func() bool { return time.Now().UnixMicro() > after }, time.Second, time.Microsecond)
 	result := store.Coverage(t.Context(), after, time.Now().UnixMicro())
@@ -264,18 +264,18 @@ func startHistoryJob(t *testing.T, collector *Collector, run *jobruntime.Managed
 
 type historyCheckpointReader struct {
 	ctx          context.Context
-	checkpoint   func(native.HistoryCheckpoint)
+	sink         native.HistorySink
 	sampled      chan int64
 	attachedAt   int64
 	beforeAttach func()
 }
 
-func (r *historyCheckpointReader) SetHistorySink(_ func(native.Event), checkpoint func(native.HistoryCheckpoint)) {
-	if checkpoint != nil {
+func (r *historyCheckpointReader) SetHistorySink(sink native.HistorySink) {
+	if sink != nil {
 		r.beforeAttach()
 		r.attachedAt = time.Now().UnixMicro()
 	}
-	r.checkpoint = checkpoint
+	r.sink = sink
 }
 func (r *historyCheckpointReader) Pump() error {
 	<-r.ctx.Done()
@@ -283,7 +283,7 @@ func (r *historyCheckpointReader) Pump() error {
 }
 func (r *historyCheckpointReader) Snapshot() (native.Snapshot, error) {
 	at := time.Now().UnixMicro()
-	r.checkpoint(native.HistoryCheckpoint{AtUsec: at, VerifiedThroughUsec: at})
+	r.sink.Checkpoint(native.HistoryCheckpoint{AtUsec: at, VerifiedThroughUsec: at})
 	r.sampled <- at
 	return native.Snapshot{}, nil
 }

@@ -24,7 +24,7 @@ func TestStoreSummarizesBothEvictedLossListsAcrossRestart(t *testing.T) {
 
 	first := store.Begin(defaultPolicy())
 	for n := 1; n <= checkpoints; n++ {
-		first.Checkpoint(c.step(time.Second), dns.Stats{SocketDrops: uint64(n)})
+		first.checkpointAt(c.step(time.Second), dns.Stats{SocketDrops: uint64(n)})
 	}
 	end := c.now().UnixMicro()
 	// Let the recorder drain and persist the last checkpoint before stepping back.
@@ -36,7 +36,7 @@ func TestStoreSummarizesBothEvictedLossListsAcrossRestart(t *testing.T) {
 	c.usec.Store(start + step)
 	second := store.Begin(defaultPolicy())
 	for n := 1; n < checkpoints; n++ {
-		second.Checkpoint(c.step(time.Second), dns.Stats{PendingSkips: uint64(n)})
+		second.checkpointAt(c.step(time.Second), dns.Stats{PendingSkips: uint64(n)})
 	}
 	second.End()
 
@@ -76,14 +76,14 @@ func TestStoreSummarizesBothEvictedLossListsAcrossRestart(t *testing.T) {
 	c.usec.Store(start + age + 2*step)
 	run := restarted.Begin(defaultPolicy())
 	at := c.step(time.Microsecond)
-	run.Checkpoint(at, dns.Stats{})
+	run.checkpointAt(at, dns.Stats{})
 	require.Equal(t, StateVerified, restarted.Coverage(t.Context(), at-1, at).State)
 	// The off interval and new checkpoint evict two more exact counters.
 	older := restarted.Coverage(t.Context(), start+2*step, start+3*step).OlderLossSummaries
 	require.Equal(t, []LossSummary{{AfterUsec: start, BeforeUsec: start + 5*step, Losses: Losses{SocketDrops: 5, PendingSkips: 2}}}, older)
 
 	c.usec.Store(start + age + 5*step)
-	run.Checkpoint(c.now().UnixMicro(), dns.Stats{})
+	run.checkpointAt(c.now().UnixMicro(), dns.Stats{})
 	require.Empty(t, restarted.Coverage(t.Context(), start+2*step, start+3*step).OlderLossSummaries)
 }
 

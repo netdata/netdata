@@ -64,10 +64,14 @@ func TestObservedRetentionAfterClockCorrection(t *testing.T) {
 				switch string(row.Fields["MESSAGE"]) {
 				case "before clock correction":
 					before = row.Realtime
-					require.Equal(t, strconv.FormatInt(now.Add(48*time.Hour).UnixMicro(), 10), string(row.Fields[sourceRealtimeField]))
+					observed := now.Add(48 * time.Hour).UnixMicro()
+					require.Equal(t, strconv.FormatInt(observed, 10), string(row.Fields[sourceRealtimeField]))
+					require.Equal(t, ObservedRange{EarliestUsec: uint64(observed), LatestUsec: uint64(observed)}, inventory.Observed[file.Path])
 				case "after clock correction":
 					after = row.Realtime
-					require.Equal(t, strconv.FormatInt(now.UnixMicro(), 10), string(row.Fields[sourceRealtimeField]))
+					observed := now.UnixMicro()
+					require.Equal(t, strconv.FormatInt(observed, 10), string(row.Fields[sourceRealtimeField]))
+					require.Equal(t, ObservedRange{EarliestUsec: uint64(observed), LatestUsec: uint64(observed)}, inventory.Observed[file.Path])
 				default:
 					t.Fatalf("unexpected test row: %s", row.Fields["MESSAGE"])
 				}
@@ -144,6 +148,10 @@ func TestObservedRetentionWithMixedLegacyArchive(t *testing.T) {
 		}
 	}
 	require.FileExists(t, legacyPath, "the older final observation cannot expire the younger row")
+	require.Equal(t, ObservedRange{
+		EarliestUsec: uint64(now.Add(-48 * time.Hour).UnixMicro()),
+		LatestUsec:   uint64(now.Add(time.Hour).UnixMicro()),
+	}, inventory.Observed[legacyPath])
 	foreignMachine := host.MachineID()
 	foreignMachine[0] ^= 0x80
 	obstruction := filepath.Join(dir, foreignMachine.String())

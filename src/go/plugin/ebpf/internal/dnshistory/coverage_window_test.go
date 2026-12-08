@@ -3,6 +3,7 @@
 package dnshistory
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -66,7 +67,7 @@ func TestStoreClockOverlapKeepsClaimedRunLossAcrossRestart(t *testing.T) {
 	stop := startStore(t, store)
 	first := store.Begin(defaultPolicy())
 	verifiedThrough := c.step(10 * time.Second)
-	first.Checkpoint(verifiedThrough, dns.Stats{})
+	first.checkpointAt(verifiedThrough, dns.Stats{})
 	require.Equal(t, StateVerified, store.Coverage(t.Context(), first.start, verifiedThrough).State)
 	first.End()
 	// Reconcile the end before admitting the claimed run at a repeated time.
@@ -74,7 +75,7 @@ func TestStoreClockOverlapKeepsClaimedRunLossAcrossRestart(t *testing.T) {
 	lossStart := c.step(-5 * time.Second)
 	second := store.Begin(defaultPolicy())
 	lossEnd := c.step(time.Second)
-	second.Checkpoint(lossEnd, dns.Stats{SocketDrops: 1})
+	second.checkpointAt(lossEnd, dns.Stats{SocketDrops: 1})
 
 	check := func(store *Store) {
 		t.Helper()
@@ -104,7 +105,7 @@ func TestStoreClockRollbackAtEndDowngradesPriorCoverage(t *testing.T) {
 	startStore(t, store)
 	run := store.Begin(defaultPolicy())
 	verifiedThrough := c.step(10 * time.Second)
-	run.Checkpoint(verifiedThrough, dns.Stats{})
+	run.checkpointAt(verifiedThrough, dns.Stats{})
 	require.Equal(t, StateVerified, store.Coverage(t.Context(), run.start, verifiedThrough).State)
 
 	end := c.step(-3 * time.Second)
@@ -143,8 +144,8 @@ func TestStoreCoverageExcludesPendingWallDeadline(t *testing.T) {
 	store := storeWithJournal(testDir(t), c, 4)
 	startStore(t, store)
 	var checkpoint func(dns.HistoryCheckpoint)
-	run, err := store.BeginCapture(t.Context(), defaultPolicy(), func(_ func(dns.Event), sample func(dns.HistoryCheckpoint)) {
-		checkpoint = sample
+	run, err := store.BeginCapture(t.Context(), defaultPolicy(), func(sink dns.HistorySink) {
+		checkpoint = sink.Checkpoint
 	})
 	require.NoError(t, err)
 	require.NotNil(t, checkpoint)
@@ -170,6 +171,11 @@ func TestStoreCoverageExcludesPendingWallDeadline(t *testing.T) {
 	require.Equal(t, StateUnknown, result.Intervals[0].State)
 	require.Equal(t, StateVerified, result.Intervals[1].State)
 	require.Equal(t, next, store.VerifiedThrough())
+	require.NotNil(t, result.Retained)
+	require.EqualValues(t, 1, result.Retained.Rows)
+	body, err := json.Marshal(result)
+	require.NoError(t, err)
+	require.NotContains(t, string(body), `"synced_rows"`)
 }
 
 func TestIdleCheckpointOnlyCoversTimeBeforeUnclaimedRun(t *testing.T) {
@@ -217,7 +223,7 @@ func TestStoreClockRollbackWhileOffDowngradesPriorCoverage(t *testing.T) {
 	startStore(t, store)
 	run := store.Begin(defaultPolicy())
 	verifiedThrough := c.step(10 * time.Second)
-	run.Checkpoint(verifiedThrough, dns.Stats{})
+	run.checkpointAt(verifiedThrough, dns.Stats{})
 	require.Equal(t, StateVerified, store.Coverage(t.Context(), run.start, verifiedThrough).State)
 
 	run.End()
@@ -239,8 +245,8 @@ func TestStorePendingWallDeadlinePreservesCheckpointLoss(t *testing.T) {
 	store := storeWithJournal(dir, c, 4)
 	stop := startStore(t, store)
 	var checkpoint func(dns.HistoryCheckpoint)
-	run, err := store.BeginCapture(t.Context(), defaultPolicy(), func(_ func(dns.Event), sample func(dns.HistoryCheckpoint)) {
-		checkpoint = sample
+	run, err := store.BeginCapture(t.Context(), defaultPolicy(), func(sink dns.HistorySink) {
+		checkpoint = sink.Checkpoint
 	})
 	require.NoError(t, err)
 	require.NotNil(t, checkpoint)

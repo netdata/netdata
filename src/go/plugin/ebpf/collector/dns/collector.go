@@ -49,7 +49,7 @@ func Register(reg collectorapi.Registry, history *dnshistory.Store) {
 }
 
 type packetReader interface {
-	SetHistorySink(func(native.Event), func(native.HistoryCheckpoint))
+	SetHistorySink(native.HistorySink)
 	Pump() error
 	Snapshot() (native.Snapshot, error)
 	Close()
@@ -158,7 +158,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		}
 		startup = nil
 		defer func() {
-			reader.SetHistorySink(nil, nil)
+			reader.SetHistorySink(nil)
 			if retryableStartupTimeout(ctx) {
 				run.AwaitRetry()
 			} else {

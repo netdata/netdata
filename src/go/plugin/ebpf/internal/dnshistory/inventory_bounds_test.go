@@ -47,7 +47,7 @@ func (w inventoryTestWriter) RetentionInventory() (eventjournal.RetentionInvento
 	for _, file := range *w.archives {
 		inventory.Bytes += file.Bytes
 		if at := w.observations[file.Path]; at != 0 {
-			inventory.LatestObserved[file.Path] = at
+			inventory.Observed[file.Path] = eventjournal.ObservedRange{EarliestUsec: at, LatestUsec: at}
 		}
 	}
 	return inventory, nil
@@ -56,16 +56,7 @@ func (w inventoryTestWriter) RetentionInventory() (eventjournal.RetentionInvento
 func TestObservedAgeEvictionPreservesFreshCoverage(t *testing.T) {
 	dir := testDir(t)
 	policy := defaultPolicy()
-	open := func(ctx context.Context, policy eventjournal.Policy) (streamWriter, error) {
-		writer, err := eventjournal.OpenWriter(ctx, eventjournal.WriterConfig[dns.Event]{
-			Dir: dir, Source: Source, Policy: policy, Host: testHost{}, Encoder: encoder{},
-			UniqueOwnerRealtime: true, QueueCapacity: 32,
-		})
-		if err != nil {
-			return nil, err
-		}
-		return writer, writer.Start()
-	}
+	open := openTestJournal(dir)
 	c := newClock()
 	current := c.now()
 	seed, err := open(t.Context(), policy)
@@ -84,7 +75,7 @@ func TestObservedAgeEvictionPreservesFreshCoverage(t *testing.T) {
 	corrected := c.step(time.Second)
 	run.Record(transaction(corrected, "corrected.example"))
 	through := c.step(time.Second)
-	run.Checkpoint(through, dns.Stats{})
+	run.checkpointAt(through, dns.Stats{})
 	require.EqualValues(t, 2, first.Coverage(t.Context(), corrected, through).Retained.Rows)
 	stop() // Closing the actual writer removes the file containing the old corrected row.
 
@@ -99,7 +90,7 @@ func TestObservedAgeEvictionPreservesFreshCoverage(t *testing.T) {
 	fresh := c.step(time.Second)
 	run.Record(transaction(fresh, "fresh.example"))
 	end := c.step(time.Second)
-	run.Checkpoint(end, dns.Stats{})
+	run.checkpointAt(end, dns.Stats{})
 	result := second.Coverage(t.Context(), fresh, end)
 	require.NotNil(t, result.Retained)
 	require.EqualValues(t, 2, result.Retained.Rows)
@@ -183,6 +174,16 @@ func TestStoreObservedBoundsWhenInventoryFitsFileMarksAgain(t *testing.T) {
 				markedRows += mark.Rows
 			}
 			require.Equal(t, uint64(maxFileMarks), markedRows)
+			inventory, err := w.writer.RetentionInventory()
+			require.NoError(t, err)
+			var oldestPath string
+			for _, file := range inventory.Files {
+				if !file.Active && int64(file.HeadRealtime) == first {
+					oldestPath = file.Path
+					break
+				}
+			}
+			require.NotEmpty(t, oldestPath)
 
 			expiredBefore := int64(archives[0].TailRealtime) + 1
 			archives = archives[1:]
@@ -204,10 +205,7 @@ func TestStoreObservedBoundsWhenInventoryFitsFileMarksAgain(t *testing.T) {
 			}
 			stop() // Flush journal writes without producing another worker checkpoint.
 
-			oldest := w.head
-			require.False(t, oldest.Active)
-			require.Equal(t, first, int64(oldest.HeadRealtime))
-			require.NoError(t, os.Remove(oldest.Path))
+			require.NoError(t, os.Remove(oldestPath))
 			c.step(time.Second)
 
 			recovered, _ := openWorker(false)
@@ -247,16 +245,7 @@ func TestIncompleteObservedInventoryAgeEvictionPreservesFreshCoverage(t *testing
 			c := newClock()
 			now := c.now()
 			policy := defaultPolicy()
-			open := func(ctx context.Context, policy eventjournal.Policy) (streamWriter, error) {
-				writer, err := eventjournal.OpenWriter(ctx, eventjournal.WriterConfig[dns.Event]{
-					Dir: dir, Source: Source, Policy: policy, Host: testHost{}, Encoder: encoder{},
-					UniqueOwnerRealtime: true, QueueCapacity: 32,
-				})
-				if err != nil {
-					return nil, err
-				}
-				return writer, writer.Start()
-			}
+			open := openTestJournal(dir)
 			future := now.Add(23 * time.Hour).UnixMicro()
 			seed, err := open(t.Context(), policy)
 			require.NoError(t, err)
@@ -291,7 +280,7 @@ func TestIncompleteObservedInventoryAgeEvictionPreservesFreshCoverage(t *testing
 				run := first.Begin(policy)
 				verified := now.Add(time.Hour).UnixMicro()
 				c.usec.Store(verified)
-				run.Checkpoint(verified, dns.Stats{})
+				run.checkpointAt(verified, dns.Stats{})
 				first.Coverage(t.Context(), 0, 0)
 				require.Equal(t, verified, first.VerifiedThrough())
 			}
@@ -321,7 +310,7 @@ func TestIncompleteObservedInventoryAgeEvictionPreservesFreshCoverage(t *testing
 			fresh := c.step(time.Second)
 			run.Record(transaction(fresh, "fresh.example"))
 			end := c.step(time.Second)
-			run.Checkpoint(end, dns.Stats{})
+			run.checkpointAt(end, dns.Stats{})
 			result := second.Coverage(t.Context(), fresh, end)
 			require.NotNil(t, result.Retained)
 			require.EqualValues(t, 2, result.Retained.Rows)

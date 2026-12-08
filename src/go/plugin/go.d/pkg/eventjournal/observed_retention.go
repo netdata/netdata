@@ -18,17 +18,17 @@ import (
 const sourceRealtimeField = "_SOURCE_REALTIME_TIMESTAMP"
 
 type observedRange struct {
-	first, last uint64
-	valid       bool
+	ObservedRange
+	valid bool
 }
 
 func (r *observedRange) add(usec uint64) {
 	if !r.valid {
-		*r = observedRange{first: usec, last: usec, valid: true}
+		*r = observedRange{ObservedRange: ObservedRange{EarliestUsec: usec, LatestUsec: usec}, valid: true}
 		return
 	}
-	r.first = min(r.first, usec)
-	r.last = max(r.last, usec)
+	r.EarliestUsec = min(r.EarliestUsec, usec)
+	r.LatestUsec = max(r.LatestUsec, usec)
 }
 
 type archivedObservedRange struct {
@@ -64,9 +64,7 @@ func (r *observedAgeRetention) needsObservedRotation(observed, realtime uint64) 
 	if !r.active.valid || realtime-r.activeHead >= r.rotation {
 		return false // The SDK handles normal time-based rotation.
 	}
-	bounds := r.active
-	bounds.add(observed)
-	return bounds.last-bounds.first >= r.rotation
+	return max(r.active.LatestUsec, observed)-min(r.active.EarliestUsec, observed) >= r.rotation
 }
 
 // Reopening preserves the SDK's archive and sequence handling. The sink keeps
@@ -150,7 +148,7 @@ func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionIn
 				}
 				r.activeHead = file.HeadRealtime
 			}
-			expireActive = canExpire && r.active.last <= cutoff
+			expireActive = canExpire && r.active.LatestUsec <= cutoff
 		case !canExpire:
 			continue
 		default:
@@ -164,7 +162,7 @@ func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionIn
 			if err != nil {
 				return nil, false, err
 			}
-			if bounds.last <= cutoff {
+			if bounds.LatestUsec <= cutoff {
 				expired = append(expired, file.Path)
 			} else {
 				archives[file.Path] = bounds

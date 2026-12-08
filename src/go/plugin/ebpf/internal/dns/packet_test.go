@@ -244,7 +244,7 @@ func TestQuestionCorrelationPreservesLiteralLabelBytes(t *testing.T) {
 			}
 			var flows tracker
 			var names []string
-			flows.setHistorySink(func(e Event) { names = append(names, e.Domain) }, func() int64 { return 100 })
+			flows.setHistorySink(recordEvents(func(e Event) { names = append(names, e.Domain) }), func() int64 { return 100 })
 			flows.observeFrame(frame(tc.query, false), 100)
 			flows.observeFrame(frame(tc.other, false), 120)
 			flows.observeFrame(frame(tc.other, true), 180)
@@ -257,7 +257,6 @@ func TestQuestionCorrelationPreservesLiteralLabelBytes(t *testing.T) {
 				require.GreaterOrEqual(t, b, byte(' '))
 				require.LessOrEqual(t, b, byte('~'))
 			}
-
 
 			rows := flows.snapshot(200)
 			require.Len(t, rows, 2)

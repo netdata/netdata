@@ -161,11 +161,16 @@ func openSDKSink(
 	return sink, nil
 }
 
-// RetentionInventory describes the files behind a flushed writer. For observed-time
-// retention, LatestObserved maps each populated file to its newest original timestamp.
+// ObservedRange contains the earliest and latest source times in a journal file.
+type ObservedRange struct {
+	EarliestUsec, LatestUsec uint64
+}
+
+// RetentionInventory describes the files behind a flushed writer. Observed
+// contains the source time range of each populated file with observed-time retention.
 type RetentionInventory struct {
 	sdkjournal.RootRetentionInventory
-	LatestObserved map[string]uint64
+	Observed map[string]ObservedRange
 }
 
 func (s *sdkSink) inspectRetention() (RetentionInventory, error) {
@@ -175,7 +180,7 @@ func (s *sdkSink) inspectRetention() (RetentionInventory, error) {
 	}
 	inventory := RetentionInventory{RootRetentionInventory: root}
 	if r := s.observedAge; r != nil {
-		inventory.LatestObserved = make(map[string]uint64, len(root.Files))
+		inventory.Observed = make(map[string]ObservedRange, len(root.Files))
 		for _, file := range root.Files {
 			if file.Entries == 0 {
 				continue
@@ -189,7 +194,7 @@ func (s *sdkSink) inspectRetention() (RetentionInventory, error) {
 				bounds = archive.observedRange
 			}
 			if bounds.valid {
-				inventory.LatestObserved[file.Path] = bounds.last
+				inventory.Observed[file.Path] = bounds.ObservedRange
 			}
 		}
 	}

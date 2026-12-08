@@ -11,14 +11,7 @@ import (
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 )
 
-type queryFile struct {
-	path  string
-	chain sdkjournal.UUID
-	head  uint64
-}
-
 type queryView struct {
-	files                  []queryFile
 	pathDigest             [sha256.Size]byte
 	identityDigest         [sha256.Size]byte
 	pagingAmbiguousThrough uint64
@@ -35,64 +28,22 @@ func (v *queryView) PagingAmbiguous(after uint64) bool {
 }
 
 func (s *Store) observeQueryFiles(files []sdkjournal.RootRetentionFile) {
-	ambiguousThrough := pagingAmbiguousThrough(files)
-	current := s.QueryView()
-	if len(files) > maxFileMarks {
-		paths := digestFilePaths(len(files), func(i int) string { return files[i].Path })
-		identities := digestFileIdentities(files)
-		if current != nil && current.files == nil && current.pathDigest == paths &&
-			current.identityDigest == identities && current.pagingAmbiguousThrough == ambiguousThrough {
-			return
-		}
-		s.queryFiles.Store(&queryView{
-			pathDigest:             paths,
-			identityDigest:         identities,
-			pagingAmbiguousThrough: ambiguousThrough,
-		})
-		return
+	next := queryView{
+		pathDigest:             digestFilePaths(len(files), func(i int) string { return files[i].Path }),
+		identityDigest:         digestFileIdentities(files),
+		pagingAmbiguousThrough: pagingAmbiguousThrough(files),
 	}
-	// An append preserves the identity of a populated active file. Rotation
-	// changes its name or replaces the chain head at the active pathname.
-	identity := func(file sdkjournal.RootRetentionFile) queryFile {
-		return queryFile{path: file.Path, chain: file.SeqnumID, head: file.HeadSeqnum}
+	// Preserve pointer identity when a scan can still use the same file set.
+	if current := s.QueryView(); current == nil || *current != next {
+		published := next
+		s.queryFiles.Store(&published)
 	}
-	if current != nil && current.files != nil && current.pagingAmbiguousThrough == ambiguousThrough && len(current.files) == len(files) {
-		same := true
-		for i, file := range files {
-			if current.files[i] != identity(file) {
-				same = false
-				break
-			}
-		}
-		if same {
-			return
-		}
-	}
-	next := &queryView{files: make([]queryFile, len(files)), pagingAmbiguousThrough: ambiguousThrough}
-	for i, file := range files {
-		next.files[i] = identity(file)
-	}
-	s.queryFiles.Store(next)
 }
 
 // MatchesFiles checks the paths from the SDK scan against the validated
 // inventory. The SDK supplies both lists in lexical path order.
 func (v *queryView) MatchesFiles(paths []string) bool {
-	if v == nil {
-		return false
-	}
-	if v.files == nil {
-		return v.pathDigest == digestFilePaths(len(paths), func(i int) string { return paths[i] })
-	}
-	if len(v.files) != len(paths) {
-		return false
-	}
-	for i, file := range v.files {
-		if file.path != paths[i] {
-			return false
-		}
-	}
-	return true
+	return v != nil && v.pathDigest == digestFilePaths(len(paths), func(i int) string { return paths[i] })
 }
 
 // The zero byte separates names and cannot occur in a filesystem path.
@@ -107,8 +58,8 @@ func digestFilePaths(count int, path func(int) string) [sha256.Size]byte {
 	return digest
 }
 
-// Combine this digest with the ordered path digest to detect replacement at
-// an active pathname without retaining a file record for every archive.
+// The chain and head stay stable on append and detect replacement at the
+// same active path. Keep them independent of the paths reported by the scan.
 func digestFileIdentities(files []sdkjournal.RootRetentionFile) [sha256.Size]byte {
 	h := sha256.New()
 	var head [8]byte

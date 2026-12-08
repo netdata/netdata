@@ -3,14 +3,9 @@
 package dnshistory
 
 import (
-	"context"
 	"errors"
-	"io/fs"
 	"time"
 
-	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
-
-	"github.com/netdata/netdata/go/plugins/pkg/safefile"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/filelock"
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/eventjournal"
@@ -32,24 +27,20 @@ type worker struct {
 	offCut     int64
 	policy     eventjournal.Policy
 
-	absent                     bool
-	storageFailed              bool
-	checkpointStorageFault     bool
-	lease                      *filelock.Locker
-	retryAt                    time.Time
-	writer                     streamWriter
-	state                      ledger
-	retained                   *Retained
-	head, tail                 sdkjournal.RootRetentionFile
-	observedHead, observedTail observedEdges
+	absent                 bool
+	storageFailed          bool
+	checkpointStorageFault bool
+	lease                  *filelock.Locker
+	retryAt                time.Time
+	writer                 streamWriter
+	state                  ledger
+	retained               *Retained
 
 	last        checkpoint
 	lastEvent   int64
 	losses      Losses
 	pending     uint64
 	synced      uint64
-	confirmed   uint64
-	lastWritten int64
 	batchLatest int64 // newest observation accepted since the last inventory
 }
 
@@ -131,9 +122,9 @@ func (w *worker) handle(m message) {
 func (w *worker) transition(next *Run, skipped skippedRuns) {
 	if w.run != nil {
 		w.refresh()
-		end := w.run.end.Load()
-		w.noteDrops(w.run.dropped.Load(), w.run.droppedEarliest.Load())
-		if sample := w.run.lastSample.Load(); sample != nil {
+		end := w.run.end
+		w.noteDrops(w.run.dropped, w.run.droppedEarliest)
+		if sample := w.run.lastSample; sample != nil {
 			w.state.CaptureLoss.merge(w.losses.addCapture(*sample, w.last.stats))
 		}
 		if end < w.last.at {
@@ -165,7 +156,6 @@ func (w *worker) transition(next *Run, skipped skippedRuns) {
 	w.offSince = 0
 	w.last = checkpoint{at: next.start}
 	w.losses = Losses{}
-	w.confirmed = 0
 	w.checkpointStorageFault = false
 
 	w.setPolicy(next.policy)
@@ -238,11 +228,8 @@ func (w *worker) addWindow(before, verifiedThrough int64, reason string) {
 		if verifiedThrough > window.AfterUsec {
 			prefix := window
 			prefix.BeforeUsec = verifiedThrough
-			if prefix.SyncedRows != 0 {
-				prefix.LossAfterUsec, prefix.LossBeforeUsec = window.AfterUsec, before
-			}
 			w.state.addCheckpoint(prefix)
-			window.AfterUsec, window.SyncedRows = verifiedThrough, 0
+			window.AfterUsec = verifiedThrough
 		}
 		window.State, window.Reason = StateUnknown, ReasonNoCheckpoint
 	} else if window.State == StatePartial && verifiedThrough < before {
@@ -253,7 +240,6 @@ func (w *worker) addWindow(before, verifiedThrough int64, reason string) {
 	w.state.addCheckpoint(window)
 	w.last.at = before
 	w.losses = Losses{}
-	w.confirmed = 0
 }
 
 func (w *worker) window(after, before int64, reason string) Interval {
@@ -272,7 +258,6 @@ func (w *worker) window(after, before int64, reason string) Interval {
 		State:      state,
 		Reason:     reason,
 		Losses:     w.losses,
-		SyncedRows: w.confirmed,
 	}
 }
 
@@ -296,7 +281,6 @@ func (w *worker) write(e dns.Event) {
 		err = w.writer.Flush()
 		if err == nil {
 			w.synced += w.pending
-			w.confirmed += w.pending
 			w.pending = 0
 			err = w.writer.Write(e)
 		}
@@ -309,7 +293,6 @@ func (w *worker) write(e dns.Event) {
 	w.pending++
 	w.batchLatest = max(w.batchLatest, e.TimestampUsec)
 	w.state.UnverifiedOrdering = w.state.UnverifiedOrdering || backward
-	w.lastWritten = e.TimestampUsec
 }
 
 func (w *worker) idleCheckpoint() {
@@ -321,161 +304,5 @@ func (w *worker) idleCheckpoint() {
 			w.offSince = max(w.offSince, w.offCut)
 		}
 		w.persist()
-	}
-}
-
-func (w *worker) ensureWriter(create bool) {
-	if w.writer != nil || w.store.now().Before(w.retryAt) {
-		return
-	}
-	if w.lease == nil {
-		if err := w.load(create); err != nil {
-			w.failedStorage()
-			return
-		}
-		if w.lease == nil {
-			return
-		}
-	}
-
-	policy := w.state.Policy
-	if finitePolicy(w.policy) {
-		policy = w.policy
-	}
-	if !finitePolicy(policy) {
-		policy = defaultPolicy()
-	}
-	w.state.Policy = policy
-	// Persist the policy before opening the stream. A process killed during
-	// first open or reconfiguration still leaves a finite idle retention policy.
-	if !w.persist() {
-		w.failedStorage()
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), openBudget)
-	defer cancel()
-	writer, err := w.store.open(ctx, policy)
-	if err != nil {
-		w.failedStorage()
-		return
-	}
-	w.writer = writer
-	w.absent, w.storageFailed = false, false
-	w.refresh()
-	if w.writer != nil {
-		w.publishProof()
-	}
-}
-
-func (w *worker) load(create bool) error {
-	dir := w.store.dir
-	exists, err := prepareStreamDir(dir, create, safefile.SyncDir)
-	if err != nil {
-		return err
-	}
-	if !exists {
-		w.absent = true
-		return nil
-	}
-	locker := filelock.New(dir)
-	locked, err := locker.Lock(ownerLockName)
-	if err != nil {
-		return err
-	}
-	if !locked {
-		return errors.New("DNS history recorder already owned")
-	}
-	state, err := readLedger(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errInvalidLedger) {
-		_ = locker.Unlock(ownerLockName)
-		return err
-	}
-	if err := pruneLedgerTemps(dir); err != nil {
-		_ = locker.Unlock(ownerLockName)
-		return err
-	}
-	if err == nil {
-		last := latestEvidence(state.Intervals)
-		w.lastEvent = max(w.lastEvent, last)
-		state.clockOverlap(w.start, last)
-		state.clockOverlap(w.state.ClockAfter, w.state.ClockBefore)
-		state.CaptureLoss.merge(w.state.CaptureLoss)
-		for _, bucket := range w.state.OlderLosses {
-			state.addOlderLoss(bucket)
-		}
-		for _, evidence := range w.state.OverlappingLosses {
-			state.addOverlappingLoss(evidence)
-		}
-		// The ledger clips intervals against the previous owner's durable evidence
-		// and preserves the original ranges of overlapping loss counters.
-		for _, evidence := range w.state.Intervals {
-			state.add(evidence)
-		}
-		w.state = state
-	}
-	w.state.Version = stateVersion
-	w.absent = false
-	w.lease = locker
-	w.storageFailed = false
-	return nil
-}
-
-func latestEvidence(intervals []Interval) int64 {
-	if len(intervals) == 0 {
-		return 0
-	}
-	return intervals[len(intervals)-1].BeforeUsec
-}
-
-func (w *worker) persist() bool {
-	if w.lease == nil {
-		return false
-	}
-	before := w.store.now().Add(-w.state.Policy.MaxDuration).UnixMicro()
-	if w.state.Policy.MaxDuration > 0 {
-		w.state.prune(before)
-	}
-	if err := w.state.save(w.store.dir); err != nil {
-		w.storageFailed = true
-		w.checkpointStorageFault = w.run != nil
-		return false
-	}
-	w.storageFailed = w.writer == nil
-	if !w.storageFailed {
-		w.publishProof()
-	}
-	return true
-}
-
-func (w *worker) publishProof() {
-	for i := len(w.state.Intervals) - 1; i >= 0; i-- {
-		if w.state.Intervals[i].State == StateVerified {
-			w.store.verifiedThrough.Store(w.state.Intervals[i].BeforeUsec)
-			return
-		}
-	}
-	w.store.verifiedThrough.Store(0)
-}
-
-func (w *worker) failedStorage() {
-	w.storageFailed = true
-	w.checkpointStorageFault = w.run != nil
-	w.retryAt = w.store.now().Add(retryInterval)
-	w.retained = nil
-}
-
-func (w *worker) writerFailed() {
-	w.failedStorage()
-	w.losses.UncertainWrites += w.pending
-	w.pending = 0
-	w.closeWriter()
-}
-
-func (w *worker) closeWriter() {
-	if w.writer != nil {
-		if err := w.writer.Close(); err != nil {
-			w.failedStorage()
-		}
-		w.writer = nil
 	}
 }
