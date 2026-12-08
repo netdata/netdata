@@ -20,9 +20,10 @@ sudo zypper install netdata-plugin-otelcol # openSUSE
 
 The standard Linux static installer, Docker image, and Go-enabled source build include both binaries.
 
-The bundled Collector uses components from the upstream `0.166.0` release: the `file_log` receiver with its container parser, the `syslog` receiver, the `k8s_attributes` and `transform` processors, the `file_storage` extension, and the `otlp_grpc` exporter. They cover the Kubernetes container-log and network-device syslog workflows. Most recipes further down this page also use components that the bundled Collector does not include, such as the `journald` receiver and the `resource` processor. Run those with a standalone Collector Contrib. To list the components of the installed worker:
+The bundled Collector includes the `file_log` receiver with its container parser, the `syslog` receiver, the `k8s_attributes` and `transform` processors, the `file_storage` extension, and the `otlp_grpc` exporter. They cover the Kubernetes container-log and network-device syslog workflows. Most recipes further down this page also use components that the bundled Collector does not include, such as the `journald` receiver and the `resource` processor. Run those with a standalone Collector Contrib. To check the installed worker's upstream version and components, run both commands.
 
 ```bash
+sudo -u netdata /usr/libexec/netdata/plugins.d/netdata-otelcol --version
 sudo -u netdata /usr/libexec/netdata/plugins.d/netdata-otelcol components
 ```
 
