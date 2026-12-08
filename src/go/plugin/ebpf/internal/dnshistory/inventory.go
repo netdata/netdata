@@ -36,8 +36,31 @@ func (w *worker) refresh() {
 	w.confirmed += w.pending
 	w.pending = 0
 
+	now := w.store.now().UnixMicro()
+	incomplete := len(inventory.Files) > maxFileMarks
 	files := make(map[string]retentionMark, min(maxFileMarks, len(inventory.Files)))
+	mark := func(file sdkjournal.RootRetentionFile, observed int64) {
+		key := fmt.Sprintf("%s:%d", file.SeqnumID, file.HeadSeqnum)
+		files[key] = retentionMark{TailUsec: int64(file.TailRealtime), Rows: file.Entries, ObservedMax: observed}
+	}
+	// Future-dated observations may survive age retention while physically
+	// later files with corrected observation times disappear. Keep exact
+	// identities for these survivors so they stay out of the unmarked bound.
+	var futureMarked int
+	if incomplete && len(inventory.LatestObserved) != 0 {
+		for _, file := range inventory.Files {
+			if len(files) == maxFileMarks {
+				break
+			}
+			if observed := int64(inventory.LatestObserved[file.Path]); file.Entries > 0 && observed > now {
+				mark(file, observed)
+				futureMarked++
+			}
+		}
+	}
 	var head, tail sdkjournal.RootRetentionFile
+	unmarkedObservedMax := int64(0)
+	unmarkedKnown := true
 	retained := &Retained{Bytes: inventory.Bytes}
 	for _, file := range inventory.Files {
 		if file.Entries == 0 {
@@ -50,18 +73,20 @@ func (w *worker) refresh() {
 		if tail.Entries == 0 || file.TailRealtime > tail.TailRealtime {
 			tail = file
 		}
-		if len(files) < maxFileMarks {
-			key := fmt.Sprintf("%s:%d", file.SeqnumID, file.HeadSeqnum)
-			files[key] = retentionMark{
-				TailUsec: int64(file.TailRealtime), Rows: file.Entries,
-				ObservedMax: int64(inventory.LatestObserved[file.Path]),
-			}
+		observed := int64(inventory.LatestObserved[file.Path])
+		switch {
+		case futureMarked > 0 && observed > now:
+			futureMarked--
+		case len(files) < maxFileMarks:
+			mark(file, observed)
+		default:
+			unmarkedKnown = unmarkedKnown && observed > 0
+			unmarkedObservedMax = max(unmarkedObservedMax, observed)
 		}
 	}
 	retained.FirstJournalUsec = int64(head.HeadRealtime)
 	retained.LastJournalUsec = int64(tail.TailRealtime)
 
-	incomplete := len(inventory.Files) > maxFileMarks
 	var previouslyRetained, removed, appended uint64
 	usec := int64(0)
 	for id, previous := range w.state.Files {
@@ -74,8 +99,10 @@ func (w *worker) refresh() {
 			removed += previous.Rows - current.Rows
 			end := previous.ObservedMax
 			if end == 0 {
-				// Old ledgers have only the physical upper bound.
-				end = previous.TailUsec
+				// An old physical cursor cannot expire observations captured
+				// after this deletion was detected. Clock overlap is tracked
+				// independently using the earlier capture evidence.
+				end = min(previous.TailUsec, now-1)
 			}
 			usec = max(usec, end)
 		}
@@ -91,21 +118,31 @@ func (w *worker) refresh() {
 	expected := previouslyRetained + w.synced
 	accounted := retained.Rows + removed
 	if previousTotalKnown && expected > accounted {
-		// With complete inventories on both sides, the remaining missing rows
-		// were written and evicted between samples. Bound them by the observed
-		// times in that batch, including when its physical cursors run ahead.
-		if !incomplete && !w.state.InventoryIncomplete && w.batchLatest > 0 {
-			upper := w.batchLatest
+		// The remaining missing rows can come from the previously unmarked
+		// files and from writes that were evicted before this sample.
+		upper := int64(0)
+		if !incomplete {
+			switch {
+			case !w.state.InventoryIncomplete:
+				upper = w.batchLatest
+			case w.state.Inventory != nil && w.state.Inventory.UnmarkedObservedMax > 0:
+				// When even the future group exceeds the mark cap, its
+				// newest unmarked observation can belong to a survivor.
+				upper = max(min(w.state.Inventory.UnmarkedObservedMax, now-1), w.batchLatest)
+			}
+		}
+		switch {
+		case upper > 0:
 			if head.Entries > 0 && !w.state.UnverifiedOrdering && w.state.OrderingUncertainThrough == 0 {
 				// Ordered size and age evictions remove a prefix of the stream.
 				upper = min(upper, int64(head.HeadRealtime)-1)
 			}
-			usec = max(usec, upper)
-		} else if head.Entries > 0 {
-			usec = max(usec, int64(head.HeadRealtime)-1)
-		} else {
-			usec = max(usec, w.lastEvent)
+		case head.Entries > 0:
+			upper = min(int64(head.HeadRealtime)-1, now-1)
+		default:
+			upper = w.lastEvent
 		}
+		usec = max(usec, upper)
 	}
 	if usec > 0 {
 		w.state.ExpiredBefore = max(w.state.ExpiredBefore, usec+1)
@@ -122,7 +159,12 @@ func (w *worker) refresh() {
 	}
 	w.synced, w.batchLatest = 0, 0
 	w.state.Files = files
-	w.state.Inventory = &retentionMark{Rows: retained.Rows, TailUsec: retained.LastJournalUsec}
+	if !unmarkedKnown {
+		unmarkedObservedMax = 0
+	}
+	w.state.Inventory = &retentionMark{
+		Rows: retained.Rows, TailUsec: retained.LastJournalUsec, UnmarkedObservedMax: unmarkedObservedMax,
+	}
 	if !incomplete {
 		if w.state.UnverifiedOrdering {
 			w.state.OrderingUncertainThrough = max(w.state.OrderingUncertainThrough, retained.LastJournalUsec)

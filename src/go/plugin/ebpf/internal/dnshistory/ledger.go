@@ -43,9 +43,10 @@ type ledger struct {
 }
 
 type retentionMark struct {
-	ObservedMax int64  `json:"observed_max_usec,omitempty"`
-	TailUsec    int64  `json:"tail_usec"`
-	Rows        uint64 `json:"rows"`
+	ObservedMax         int64  `json:"observed_max_usec,omitempty"`
+	UnmarkedObservedMax int64  `json:"unmarked_observed_max_usec,omitempty"`
+	TailUsec            int64  `json:"tail_usec"`
+	Rows                uint64 `json:"rows"`
 }
 
 func readLedger(dir string) (ledger, error) {

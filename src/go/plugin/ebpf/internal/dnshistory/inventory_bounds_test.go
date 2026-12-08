@@ -22,7 +22,9 @@ const inventoryTestArchive = "interior-archive.example"
 
 type inventoryTestWriter struct {
 	streamWriter
-	archives *[]sdkjournal.RootRetentionFile
+	archives      *[]sdkjournal.RootRetentionFile
+	observations  map[string]uint64
+	archivesFirst bool
 }
 
 func (w inventoryTestWriter) Write(e dns.Event) error {
@@ -37,9 +39,16 @@ func (w inventoryTestWriter) RetentionInventory() (eventjournal.RetentionInvento
 	if err != nil {
 		return inventory, err
 	}
-	inventory.Files = append(inventory.Files, (*w.archives)...)
+	if w.archivesFirst {
+		inventory.Files = append(append([]sdkjournal.RootRetentionFile(nil), (*w.archives)...), inventory.Files...)
+	} else {
+		inventory.Files = append(inventory.Files, (*w.archives)...)
+	}
 	for _, file := range *w.archives {
 		inventory.Bytes += file.Bytes
+		if at := w.observations[file.Path]; at != 0 {
+			inventory.LatestObserved[file.Path] = at
+		}
 	}
 	return inventory, nil
 }
@@ -216,6 +225,118 @@ func TestStoreObservedBoundsWhenInventoryFitsFileMarksAgain(t *testing.T) {
 					assert.Equal(t, firstSurviving, current.Retained.FirstObservedUsec)
 					assert.Equal(t, last, current.Retained.LastObservedUsec)
 				}
+			}
+		})
+	}
+}
+
+func TestIncompleteObservedInventoryAgeEvictionPreservesFreshCoverage(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		archivesFirst bool
+		legacy        bool
+		repeated      bool
+	}{
+		{name: "future survivor first"},
+		{name: "future survivor beyond mark cap", archivesFirst: true},
+		{name: "legacy physical marks", archivesFirst: true, legacy: true},
+		{name: "legacy repeated capture time", archivesFirst: true, legacy: true, repeated: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := testDir(t)
+			c := newClock()
+			now := c.now()
+			policy := defaultPolicy()
+			open := func(ctx context.Context, policy eventjournal.Policy) (streamWriter, error) {
+				writer, err := eventjournal.OpenWriter(ctx, eventjournal.WriterConfig[dns.Event]{
+					Dir: dir, Source: Source, Policy: policy, Host: testHost{}, Encoder: encoder{},
+					UniqueOwnerRealtime: true, QueueCapacity: 32,
+				})
+				if err != nil {
+					return nil, err
+				}
+				return writer, writer.Start()
+			}
+			future := now.Add(23 * time.Hour).UnixMicro()
+			seed, err := open(t.Context(), policy)
+			require.NoError(t, err)
+			require.NoError(t, seed.Write(transaction(future, "future.example")))
+			require.NoError(t, seed.Close())
+
+			// Simulate already-rotated files written after correction. Their
+			// physical ordering follows the future row, but they age out earlier.
+			corrected := c.step(-25 * time.Hour)
+			var archives []sdkjournal.RootRetentionFile
+			observations := make(map[string]uint64)
+			for i := 1; i <= maxFileMarks+1; i++ {
+				path := filepath.Join(dir, fmt.Sprintf("corrected-%d.journal", i))
+				physical := uint64(future + int64(i))
+				archives = append(archives, sdkjournal.RootRetentionFile{
+					Path: path, SeqnumID: sdkjournal.UUID{255}, Entries: 1, Bytes: 4096,
+					HeadSeqnum: uint64(i), TailSeqnum: uint64(i), HeadRealtime: physical, TailRealtime: physical,
+				})
+				observations[path] = uint64(corrected + int64(i))
+			}
+			c.step(time.Second)
+			first := newStore(dir, c.now, 8)
+			first.open = func(ctx context.Context, policy eventjournal.Policy) (streamWriter, error) {
+				writer, err := open(ctx, policy)
+				return inventoryTestWriter{streamWriter: writer, archives: &archives, observations: observations, archivesFirst: tc.archivesFirst}, err
+			}
+			stop := startStore(t, first)
+			initial := first.Coverage(t.Context(), 0, 0)
+			require.NotNil(t, initial.Retained)
+			require.EqualValues(t, maxFileMarks+2, initial.Retained.Rows)
+			if tc.repeated {
+				run := first.Begin(policy)
+				verified := now.Add(time.Hour).UnixMicro()
+				c.usec.Store(verified)
+				run.Checkpoint(verified, dns.Stats{})
+				first.Coverage(t.Context(), 0, 0)
+				require.Equal(t, verified, first.VerifiedThrough())
+			}
+			stop()
+			previous, err := readLedger(dir)
+			require.NoError(t, err)
+			require.True(t, previous.InventoryIncomplete)
+			require.Len(t, previous.Files, maxFileMarks)
+			require.Equal(t, corrected+maxFileMarks+1, previous.Inventory.UnmarkedObservedMax)
+			if tc.legacy {
+				for id, mark := range previous.Files {
+					mark.ObservedMax = 0
+					previous.Files[id] = mark
+				}
+				previous.Inventory = &retentionMark{Rows: previous.Inventory.Rows, TailUsec: previous.Inventory.TailUsec}
+				require.NoError(t, previous.save(dir))
+			}
+
+			c.usec.Store(now.UnixMicro())
+			second := newStore(dir, c.now, 8)
+			second.open = open
+			startStore(t, second)
+			reopened := second.Coverage(t.Context(), 0, 0)
+			require.NotNil(t, reopened.Retained)
+			require.EqualValues(t, 1, reopened.Retained.Rows)
+			run := second.Begin(policy)
+			fresh := c.step(time.Second)
+			run.Record(transaction(fresh, "fresh.example"))
+			end := c.step(time.Second)
+			run.Checkpoint(end, dns.Stats{})
+			result := second.Coverage(t.Context(), fresh, end)
+			require.NotNil(t, result.Retained)
+			require.EqualValues(t, 2, result.Retained.Rows)
+			if tc.repeated {
+				require.Equal(t, StateUnknown, result.State, "%+v", result.Intervals)
+				require.Equal(t, ReasonClockOverlap, result.Reason)
+			} else {
+				require.Equal(t, StateVerified, result.State, "%+v", result.Intervals)
+			}
+			retained, err := readLedger(dir)
+			require.NoError(t, err)
+			if !tc.legacy {
+				require.Equal(t, corrected+maxFileMarks+2, retained.ExpiredBefore)
+			} else {
+				require.LessOrEqual(t, retained.ExpiredBefore, now.UnixMicro())
 			}
 		})
 	}
