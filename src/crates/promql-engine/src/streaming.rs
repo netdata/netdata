@@ -160,7 +160,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         account: &QueryAccounting,
         visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        self.advance_to_endpoint(end_ms, control, account, visit)
+        self.advance(end_ms, true, control, account, visit)
             .map(|_| ())
     }
 
@@ -168,6 +168,18 @@ impl<S: SeriesSource> SeriesReader<S> {
     pub(crate) fn advance_to_endpoint(
         &mut self,
         end_ms: i64,
+        control: &Control,
+        account: &QueryAccounting,
+        visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
+    ) -> Result<Endpoint, ExecutionError> {
+        self.advance(end_ms, false, control, account, visit)
+    }
+
+    #[cfg(test)]
+    fn advance(
+        &mut self,
+        end_ms: i64,
+        exhaust: bool,
         control: &Control,
         account: &QueryAccounting,
         mut visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
@@ -181,6 +193,10 @@ impl<S: SeriesSource> SeriesReader<S> {
                 };
                 let interval_ms = i64::from(point.rollup_interval_s) * 1000;
                 visit(point.sample, interval_ms)?;
+            }
+            // An exhaustive read at the opening endpoint still proves terminal exhaustion.
+            if exhaust && end_ms == self.bounds.end_ms && !self.eof {
+                let _ = self.next_until(end_ms, &mut row)?;
             }
             Ok(())
         })();
@@ -197,7 +213,12 @@ impl<S: SeriesSource> SeriesReader<S> {
         visit: impl FnMut(SampleRef<'_>, i64) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         let through = end_ms.max(self.bounds.start_ms).min(self.bounds.end_ms);
-        self.advance_to(through, control, account, visit)
+        if end_ms > self.bounds.end_ms {
+            self.advance_to(through, control, account, visit)
+        } else {
+            self.advance_to_endpoint(through, control, account, visit)
+                .map(|_| ())
+        }
     }
 
     #[cfg(test)]
@@ -252,6 +273,13 @@ impl<S: SeriesSource> SeriesReader<S> {
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         self.check(control, account)?;
+        // Caller validation failures do not close an otherwise usable stream.
+        if time_ms < self.bounds.start_ms
+            || self.scanned_to.is_none_or(|last| time_ms > last)
+            || self.released_through.is_some_and(|old| time_ms < old)
+        {
+            return Err(StorageError::Invalid("release outside examined stream interval").into());
+        }
         let mut row = Row::new(control, account);
         let result = self.release_inclusive_row(time_ms, &mut row);
         self.finish(result, control, account)
@@ -274,6 +302,11 @@ impl<S: SeriesSource> SeriesReader<S> {
             return Err(error);
         }
         self.released_through = Some(time_ms);
+        if time_ms == i64::MAX {
+            // Nothing can be replayed beyond the largest timestamp, so the retained input closes now.
+            self.eof = true;
+            self.source.take();
+        }
         Ok(())
     }
 
@@ -469,9 +502,11 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     pub(crate) fn endpoint(&self) -> Endpoint {
-        let source = self.source.as_ref().expect("checked stream");
         Endpoint {
-            next_sample_ms: source.value.next_sample_ms(),
+            next_sample_ms: self
+                .source
+                .as_ref()
+                .and_then(|source| source.value.next_sample_ms()),
             exhausted: self.eof,
         }
     }
@@ -482,7 +517,7 @@ impl<S: SeriesSource> SeriesReader<S> {
             self.source.take();
             return Err(StorageError::Invalid("stream closed after failure").into());
         }
-        if self.source.is_none() {
+        if self.source.is_none() && !self.eof {
             return Err(StorageError::Invalid("stream closed after failure").into());
         }
         Ok(())
@@ -495,8 +530,9 @@ impl<S: SeriesSource> SeriesReader<S> {
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
         self.check_stream()?;
-        let source = self.source.as_mut().expect("checked stream");
-        source.lease.update(source.value.resources());
+        if let Some(source) = self.source.as_mut() {
+            source.lease.update(source.value.resources());
+        }
         self.finish(Ok(()), control, account)
     }
 

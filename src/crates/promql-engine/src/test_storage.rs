@@ -502,6 +502,8 @@ pub(crate) struct GeneratedSeries {
     pub fail_acquisition: Option<usize>,
     pub failure_message: Option<&'static [u8]>,
     pub fail_open: bool,
+    /// Terminal next fails after the opening interval has been consumed.
+    pub fail_terminal: bool,
 }
 
 impl GeneratedSeries {
@@ -518,6 +520,7 @@ impl GeneratedSeries {
             fail_acquisition: None,
             failure_message: None,
             fail_open: false,
+            fail_terminal: false,
         }
     }
 
@@ -665,6 +668,15 @@ impl GeneratedVector<'_> {
         })
     }
 
+    fn terminal(&self) -> Result<CursorNext<'_>, StorageError> {
+        if self.source.fail_terminal {
+            return Err(StorageError::Provider(
+                self.source.failure_message().to_vec().into(),
+            ));
+        }
+        Ok(CursorNext::End)
+    }
+
     fn next_impl(
         &mut self,
         until_ms: i64,
@@ -672,10 +684,10 @@ impl GeneratedVector<'_> {
         work: &mut dyn FnMut(u64),
     ) -> Result<CursorNext<'_>, StorageError> {
         let Some(time_ms) = self.time_at(self.forward) else {
-            return Ok(CursorNext::End);
+            return self.terminal();
         };
         if time_ms > self.opening_end {
-            return Ok(CursorNext::End);
+            return self.terminal();
         }
         self.load(self.forward, control, &mut *work)?;
         self.decode(self.forward, &mut *work);

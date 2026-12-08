@@ -312,9 +312,12 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
             .unwrap();
         let reads = work.reads.get();
         reader.release_through(2, &control, &account).unwrap();
+        // Folding the discarded prefix reacquires its unpinned page exactly once.
+        let after_first_release = work.reads.get();
+        assert_eq!(after_first_release, reads + usize::from(!keep));
         reader.release_through(2, &control, &account).unwrap();
         assert_eq!(work.releases.get(), 1);
-        assert_eq!(work.reads.get(), reads);
+        assert_eq!(work.reads.get(), after_first_release);
         assert_eq!(Rc::strong_count(&disk[0]), 1);
         assert_eq!(Rc::strong_count(&disk[1]), if keep { 2 } else { 1 });
         assert!(
@@ -324,7 +327,7 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
         );
         assert!(reader.release_through(6, &control, &account).is_err());
         assert!(reader.advance_to(4, &control, &account, ignore).is_err());
-        assert_eq!(work.reads.get(), reads);
+        assert_eq!(work.reads.get(), after_first_release);
         reader
             .advance_to(7, &control, &account, |_, _| panic!("gap"))
             .unwrap();
@@ -654,7 +657,7 @@ fn error_after_last_sample_is_observed_before_the_stream_advances() {
     use crate::test_storage::{GeneratedSeries, counter};
     use std::sync::atomic::Ordering;
     let mut input = GeneratedSeries::new(2, 2, counter);
-    input.fail_page = Some(1);
+    input.fail_terminal = true;
     let control = Control::default();
     let account = EngineAccounting::default().query();
     let mut reader = open_cursor(
