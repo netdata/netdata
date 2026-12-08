@@ -800,7 +800,11 @@ impl VectorCursor for GeneratedVector<'_> {
     ) -> Result<CursorNext<'_>, StorageError> {
         let control = row.control;
         let mut charge = |amount: u64| row.work(amount);
-        self.next_impl(until_ms, control, &mut charge)
+        let next = self.next_impl(until_ms, control, &mut charge)?;
+        if matches!(next, CursorNext::Point(_)) {
+            row.account.samples_fetched(1);
+        }
+        Ok(next)
     }
 
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
@@ -836,7 +840,11 @@ impl VectorCursor for GeneratedVector<'_> {
     ) -> Result<CursorNext<'_>, StorageError> {
         let control = row.control;
         let mut charge = |amount: u64| row.work(amount);
-        self.window_next_impl(until_ms, control, &mut charge)
+        let next = self.window_next_impl(until_ms, control, &mut charge)?;
+        if matches!(next, CursorNext::Point(_)) {
+            row.account.samples_fetched(1);
+        }
+        Ok(next)
     }
 }
 

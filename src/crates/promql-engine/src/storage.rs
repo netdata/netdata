@@ -923,6 +923,32 @@ impl<C: SampleCursor> VectorCursor for PageVector<C> {
     ) -> Result<CursorNext<'_>, StorageError> {
         self.point(until_ms, control, true)
     }
+
+    fn next_with(
+        &mut self,
+        until_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        let control = row.control;
+        let next = self.point(until_ms, control, false)?;
+        if matches!(next, CursorNext::Point(_)) {
+            row.account.samples_fetched(1);
+        }
+        Ok(next)
+    }
+
+    fn window_next_with(
+        &mut self,
+        until_ms: i64,
+        row: &mut crate::point::Row,
+    ) -> Result<CursorNext<'_>, StorageError> {
+        let control = row.control;
+        let next = self.point(until_ms, control, true)?;
+        if matches!(next, CursorNext::Point(_)) {
+            row.account.samples_fetched(1);
+        }
+        Ok(next)
+    }
 }
 
 /// Streaming cursor contract. The frozen evaluator retains SampleCursor above through a temporary adapter.
