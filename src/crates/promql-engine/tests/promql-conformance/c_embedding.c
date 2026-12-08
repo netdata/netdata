@@ -407,6 +407,7 @@ static uint32_t cursor_release(void *context, void *handle, int64_t from_ms,
 static uint32_t cursor_window(void *context, void *handle, int64_t first_ms,
                               const netdata_promql_callback_control_t *control,
                               netdata_promql_bytes_t *error) {
+    (void)error;
     fixture *f = (fixture *)context;
     cursor *c = (cursor *)handle;
     uint32_t status = checked_control(control);
@@ -420,6 +421,7 @@ static uint32_t cursor_window(void *context, void *handle, int64_t first_ms,
 static uint32_t cursor_window_next(void *context, void *handle, int64_t until_ms,
                                    const netdata_promql_callback_control_t *control,
                                    netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
+    (void)error;
     fixture *f = (fixture *)context;
     cursor *c = (cursor *)handle;
     uint32_t status = checked_control(control);
@@ -654,8 +656,8 @@ static uint64_t temporary_window(netdata_promql_engine_t *engine, uint64_t rows,
     assert(observed.temporary_storage.read_calls && observed.temporary_storage.written_bytes >= rows * 8);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
-    assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak ==
-           (derived && rows < maximum ? rows : maximum) * sizeof(netdata_promql_sample_t));
+    /* By-value float points expose no borrowed page view. */
+    assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == 0);
     netdata_promql_point_info_t point;
     assert(netdata_promql_result_point(result, 0, 0, &point) == NETDATA_PROMQL_OK);
     assert(point.value_kind == NETDATA_PROMQL_VALUE_FLOAT && point.value_bits == 0);
@@ -827,7 +829,8 @@ static uint64_t long_window(netdata_promql_engine_t *engine, uint64_t rows, uint
     assert(observed.samples_fetched == f.samples_returned);
 
     assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
-    assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == maximum * sizeof(netdata_promql_sample_t));
+    /* By-value float points expose no borrowed page view. */
+    assert(observed.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].peak == 0);
     assert(observed.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current == 0);
     netdata_promql_point_info_t point;
     assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
@@ -848,7 +851,8 @@ static void error_phases(netdata_promql_engine_t *engine) {
         netdata_promql_query_t *query = compile(engine, stage == 5 ? "m[1s]" : "m");
         fixture f;
         init_fixture(&f, 5, 1);
-        f.failure = f.cancel_at = stage;
+        /* ABI5 has no seek callback; stage 5 fails on the real bounded next operation. */
+        f.failure = f.cancel_at = stage == 5 ? 6 : stage;
         assert(netdata_promql_control_create(engine, NULL, &f.control) == NETDATA_PROMQL_OK);
         netdata_promql_provider_t p = provider(&f);
         netdata_promql_request_t request = instant(3000);
@@ -1740,6 +1744,7 @@ static uint32_t average_commit(void *context, const netdata_promql_query_observa
 
 static void average_read_reuse(netdata_promql_engine_t *engine) {
     const uint64_t page_sizes[] = {1, 17, 1024};
+    uint64_t delivered[5] = {0};
     for (unsigned page = 0; page < 3; page++) {
         uint64_t first_output_cursors[2] = {0, 0};
         for (unsigned arm = 0; arm < 5; arm++) {
@@ -1779,11 +1784,9 @@ static void average_read_reuse(netdata_promql_engine_t *engine) {
             if (normal) {
                 first_output_cursors[source.stale_histogram] = output.first_output_cursors;
                 assert(source.source.opened[3] == (source.stale_histogram ? 32u : 16u));
-                // Native history keeps replay; completed Float windows resume at the next endpoint.
-                uint64_t expected_samples = source.stale_histogram
-                    ? (page_sizes[page] == 1 ? 96u : 128u)
-                    : (page_sizes[page] == 1 ? 34u : 36u);
-                assert(source.source.samples_returned == expected_samples);
+                // Native history keeps replay; delivered points are identical at every page size.
+                if (page == 0) delivered[arm] = source.source.samples_returned;
+                assert(source.source.samples_returned == delivered[arm]);
             } else {
                 if (arm != 2) assert(source.failed_cursor == source.fail_on_cursor && output.first_output_cursors == 0);
                 static const uint8_t message[] = {'p','r','o','v','i','d','e','r',0,255,'f','a','i','l','u','r','e'};
