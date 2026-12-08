@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"sync/atomic"
 	"time"
 
@@ -29,6 +30,8 @@ type sdkSink struct {
 	ownerCursor         *ownerCursorState
 	ownerMaxSize        uint64
 	observedAge         *observedAgeRetention
+	evictions           retentionEvictions
+	bytePruneEvents     *bytePruneEvents
 	binaryEncodedFields atomic.Uint64
 }
 
@@ -171,18 +174,6 @@ func openSDKSink(
 	return sink, nil
 }
 
-// ObservedRange contains the earliest and latest source times in a journal file.
-type ObservedRange struct {
-	EarliestUsec, LatestUsec uint64
-}
-
-// RetentionInventory describes the files behind a flushed writer. Observed
-// contains the source time range of each populated file with observed-time retention.
-type RetentionInventory struct {
-	sdkjournal.RootRetentionInventory
-	Observed map[string]ObservedRange
-}
-
 func (s *sdkSink) inspectRetention() (RetentionInventory, error) {
 	root, err := s.log.InspectRootRetention()
 	if err != nil {
@@ -208,12 +199,31 @@ func (s *sdkSink) inspectRetention() (RetentionInventory, error) {
 			}
 		}
 	}
+	inventory.EvictedRows = s.evictions.rows
+	inventory.EvictedThroughUsec = s.evictions.through
+	s.evictions = retentionEvictions{}
 	return inventory, nil
 }
 
 // The SDK runs implicit owner retention after these transitions. Polling its
 // result on every append would copy the previous inventory, even between sweeps.
 func (s *sdkSink) observeLifecycle(event sdkjournal.LogLifecycleEvent) {
+	if events := s.bytePruneEvents; events != nil {
+		switch event.Type {
+		case sdkjournal.LogLifecycleArchived:
+			events.archived = append(events.archived, event.ArchivedPath)
+		case sdkjournal.LogLifecycleDeleted:
+			events.deleted = append(events.deleted, event.DeletedPaths...)
+		}
+	}
+	if r := s.observedAge; r != nil && s.ownerMaxSize > 0 && r.active.valid {
+		// A rotation archives the live file. An archive event can also name
+		// a retired machine's file, which has its own observation range.
+		if event.Type == sdkjournal.LogLifecycleRotated ||
+			event.Type == sdkjournal.LogLifecycleArchived && s.log != nil && filepath.Dir(event.ArchivedPath) == s.log.JournalDirectory() {
+			r.archivedPath, r.archivedRange = event.ArchivedPath, r.active
+		}
+	}
 	switch event.Type {
 	case sdkjournal.LogLifecycleCreated, sdkjournal.LogLifecycleRotated:
 		s.checkRetention = true

@@ -71,8 +71,11 @@ func startStore(t *testing.T, s *Store) func() {
 	return stop
 }
 
-// Begin admits a synthetic capture generation without a packet reader.
+func (c *clock) afterWarmup() int64 {
+	return c.step(time.Duration(dns.QueryTimeoutUsec+1) * time.Microsecond)
+}
 
+// Begin admits a synthetic capture generation without a packet reader.
 func (s *Store) Begin(policy eventjournal.Policy) *Run {
 	return s.begin(&Run{store: s, policy: policy})
 }
@@ -120,8 +123,9 @@ func TestStoreOffDoesNotCreateHistory(t *testing.T) {
 	c := newClock()
 	s := storeWithJournal(dir, c, 4)
 	startStore(t, s)
-	now := c.now().UnixMicro()
-	result := s.Coverage(t.Context(), now-60_000_000, now)
+	start := c.now().UnixMicro()
+	now := c.step(time.Minute)
+	result := s.Coverage(t.Context(), start, now)
 	assert.Equal(t, StateDisabled, result.State)
 	assert.True(t, result.StreamAbsent)
 	assert.Nil(t, result.Retained)
@@ -135,8 +139,8 @@ func TestStoreRecordsTiedEventsAndQuietCoverageAcrossStopAndRestart(t *testing.T
 	s := storeWithJournal(dir, c, 8)
 	stop := startStore(t, s)
 
-	start := c.now().UnixMicro()
 	run := s.Begin(defaultPolicy())
+	start := c.afterWarmup()
 	observed := c.step(time.Second)
 	run.Record(transaction(observed, "reply.example"))
 	expired := transaction(observed, "unanswered.example")
@@ -171,7 +175,7 @@ func TestStoreRecordsTiedEventsAndQuietCoverageAcrossStopAndRestart(t *testing.T
 	restarted := storeWithJournal(dir, c, 8)
 	startStore(t, restarted)
 	retained := restarted.Coverage(t.Context(), firstEnd, quietEnd)
-	require.Equal(t, StateVerified, retained.State)
+	require.Equal(t, StateUnknown, retained.State)
 	require.NotNil(t, retained.Retained)
 	assert.Equal(t, uint64(2), retained.Retained.Rows)
 	assert.Equal(t, observed, retained.Retained.FirstObservedUsec)
@@ -223,26 +227,19 @@ func TestStoreCheckpointCannotVerifyAnEarlierJournalRead(t *testing.T) {
 	c := newClock()
 	s := storeWithJournal(dir, c, 8)
 	startStore(t, s)
-	start := c.now().UnixMicro()
 	run := s.Begin(defaultPolicy())
+	start := c.afterWarmup()
 	run.Record(transaction(c.step(time.Second), "first.example"))
 	firstEnd := c.step(time.Second)
 	run.checkpointAt(firstEnd, dns.Stats{})
 	require.Equal(t, StateVerified, s.Coverage(t.Context(), start, firstEnd).State)
-	proof := s.VerifiedThrough()
-	require.Equal(t, firstEnd, proof)
+	proof := s.Proof()
 
 	run.Record(transaction(c.step(time.Second), "written-during-query.example"))
 	end := c.step(time.Second)
 	run.checkpointAt(end, dns.Stats{})
 	result := s.CoverageAt(t.Context(), start, end, proof)
-	assert.Equal(t, StatePartial, result.State)
-	require.Len(t, result.Intervals, 2)
-	assert.Equal(t, StateVerified, result.Intervals[0].State)
-	assert.Equal(t, firstEnd, result.Intervals[0].BeforeUsec)
-	assert.Equal(t, StateUnknown, result.Intervals[1].State)
-
-	nextProof := s.VerifiedThrough()
-	require.Equal(t, end, nextProof)
-	assert.Equal(t, StateVerified, s.CoverageAt(t.Context(), start, end, nextProof).State)
+	assert.Equal(t, StateUnknown, result.State)
+	assert.Equal(t, StateVerified, s.CoverageAt(t.Context(), start, firstEnd, proof).State)
+	assert.Equal(t, StateVerified, s.Coverage(t.Context(), start, end).State)
 }

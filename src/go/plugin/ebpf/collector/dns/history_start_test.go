@@ -35,8 +35,10 @@ func TestHistoryFunctionUntouchedStatusHasNoWindow(t *testing.T) {
 	now := time.Now().Add(time.Hour).UnixMicro()
 	result, status := startupHistory(t, store, now, now+10)
 	require.EqualValues(t, 503, status)
-	require.Equal(t, dnshistory.StateDisabled, result.State)
-	require.Empty(t, result.Intervals)
+	require.Equal(t, dnshistory.StateUnknown, result.State)
+	require.Equal(t, dnshistory.ReasonNoCheckpoint, result.Reason)
+	require.True(t, result.StreamAbsent)
+	require.False(t, result.Recording)
 }
 
 func TestRequestedHistoryAcrossCaptureStartupAndRetry(t *testing.T) {
@@ -112,24 +114,17 @@ func TestRequestedHistoryAcrossCaptureStartupAndRetry(t *testing.T) {
 	result, status := startupHistory(t, store, attempt, retryGap-1)
 	require.EqualValues(t, 200, status)
 	require.Equal(t, dnshistory.StateUnknown, result.State)
-	for _, interval := range result.Intervals {
-		require.Equal(t, dnshistory.StateUnknown, interval.State)
-	}
 	gap := store.Coverage(t.Context(), attempt, reader.attachedAt)
 	require.Equal(t, dnshistory.StateUnknown, gap.State)
-	healthy := store.Coverage(t.Context(), sample-1, sample)
-	require.Equal(t, dnshistory.StateVerified, healthy.State)
-	require.True(t, healthy.Recording)
+	active := store.Coverage(t.Context(), sample-1, sample)
+	require.True(t, active.Recording)
 
 	secondJob.Stop()
 	future := time.Now().Add(time.Hour).UnixMicro()
 	result, status = startupHistory(t, store, future, future+10)
 	require.EqualValues(t, 200, status)
 	require.Equal(t, dnshistory.StateUnknown, result.State)
-	require.Equal(t, []dnshistory.Interval{{
-		AfterUsec: future, BeforeUsec: future + 11,
-		State: dnshistory.StateUnknown, Reason: dnshistory.ReasonNoCheckpoint,
-	}}, result.Intervals)
+	require.Equal(t, dnshistory.ReasonNoCheckpoint, result.Reason)
 }
 
 func TestHistoryStartupStopAndTimeoutCoverage(t *testing.T) {

@@ -346,6 +346,8 @@ func TestOwnerCursorSurvivesLegacySizeEvictionOnOpen(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, inventory.Files, 1)
 	require.Zero(t, inventory.Files[0].Entries, "the legacy archive was evicted")
+	require.EqualValues(t, 1, inventory.EvictedRows)
+	require.Zero(t, inventory.EvictedThroughUsec, "the unopened archive has no known source bound")
 	require.NoError(t, sink.close())
 
 	sink, err = openSDKSink(t.Context(), dir, testSource, testPolicy, OwnerRetention, host, true)

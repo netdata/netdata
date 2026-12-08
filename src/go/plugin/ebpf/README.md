@@ -651,16 +651,15 @@ An unanswered row records the five-second deadline and omits the reply fields. A
 and a TCP retry are separate observed transactions. A local forwarding resolver can appear as either
 endpoint on different legs. The Function requires a signed-in member of the node's Space with sensitive-data access.
 
-Results include recording coverage for the requested interval. A verified empty result means the recorder
-covered the interval and no retained rows matched. Other results identify disabled recording, expiration,
-known loss or a gap that the recorder cannot verify. Queries can still return retained rows from a partial
-interval. If capture fails to start, coverage stays unknown through the retry. Verification begins
-once the collector attaches the recorder to a working capture. If you disable or remove the job
-between failed startup attempts, the recorder cannot observe when the job was disabled. Coverage
-for that gap stays unknown. When older loss checkpoints exceed the recorder’s bounded history,
-`dns_coverage.older_loss_summaries` reports their totals and time ranges. A search that overlaps
-a summary returns the counts for its whole range. Recent checkpoints keep their exact intervals.
-When the size limit removes query rows, their known loss counts remain available until the age limit.
+A full search can report **No matching DNS queries** when the current recorder covered the
+entire selected interval, flushed the records, and searched all relevant files. This can also
+confirm a quiet interval. An empty page or live-tail poll only means that page has no rows.
+
+The recorder verifies its latest uninterrupted window. A capture gap, recording loss or restart
+can make earlier coverage unknown. Retained replies and timeouts are still searchable, including
+while recording is off. For example, after a restart you can find an earlier timeout by name.
+If the search returns zero matches, the recorder cannot confirm that it observed every transaction
+during that earlier interval.
 
 New journal entries keep distinct page cursors when the node's machine ID changes. Older development
 builds could leave overlapping journal timestamps across machine IDs. If a search could include those
@@ -668,12 +667,10 @@ timestamps, the Function reports that paging is unavailable. A window starting a
 still be searched. If a query sees new rows while the recorder is too busy to confirm their paging
 cursors, the Function returns a retryable 503.
 
-The recording worker reports queue and storage losses separately from packet drops, pending
-limit skips and TCP reassembly discards. Linux reports a count of socket drops between reads. DNS
-history uses wall-clock samples, elapsed time and the five-second DNS timeout to estimate which
-queries could be affected. A scheduling delay can hide the time of an individual dropped reply.
-If the clock jumps forward and back between reads, either a lost reply or a missed query's timeout
-can fall outside the reported loss window.
+Packet drops, pending-limit skips, TCP reassembly discards, and history queue or storage
+failures interrupt verification. A missed question can also hide its reply or its five-second
+timeout. Verification resumes after the affected deadlines pass and a fresh checkpoint reaches
+storage. A repeated wall-clock interval can be ambiguous across recordings.
 
 A full history queue or a failed journal open allows capture and node charts to continue. A hard
 filesystem stall, such as a guest filesystem freeze during a snapshot, can pause the entire

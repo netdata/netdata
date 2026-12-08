@@ -4,6 +4,7 @@ package dns
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -100,6 +101,20 @@ func startHistoryStore(t *testing.T) (*dnshistory.Store, func()) {
 	}
 }
 
+func checkpointHistoryAt(t *testing.T, run *dnshistory.Run, at int64, stats native.Stats) {
+	t.Helper()
+	// These tests use the same wall clock as the recorder and SDK. A checkpoint
+	// with a future timestamp would be evidence of a clock correction.
+	timer := time.NewTimer(time.Until(time.UnixMicro(at)))
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+	case <-t.Context().Done():
+		t.Fatal(t.Context().Err())
+	}
+	run.Checkpoint(native.HistoryCheckpoint{AtUsec: at, VerifiedThroughUsec: at, Stats: stats})
+}
+
 func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 	historyTestEnvironment(t)
 	store, stop := startHistoryStore(t)
@@ -114,7 +129,12 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 	req.Permissions = "0x0013"
 	fresh := h.HandleRaw(t.Context(), req).RawResponse
 	require.Equal(t, 503, fresh["status"])
-	require.Equal(t, dnshistory.StateDisabled, fresh["dns_coverage"].(dnshistory.Coverage).State)
+	neverStarted := fresh["dns_coverage"].(dnshistory.Coverage)
+	require.Equal(t, dnshistory.StateUnknown, neverStarted.State)
+	require.Equal(t, dnshistory.ReasonNoCheckpoint, neverStarted.Reason)
+	require.True(t, neverStarted.StreamAbsent)
+	require.False(t, neverStarted.Recording)
+	require.Contains(t, fresh["errorMessage"], "query_history.enabled")
 	_, err := os.Stat(store.Dir())
 	require.ErrorIs(t, err, os.ErrNotExist)
 	pol, err := (HistoryConfig{}).policy()
@@ -137,6 +157,7 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 	first := handler.HandleRaw(t.Context(), req).RawResponse
 	require.Equal(t, 200, first["status"])
 	require.Len(t, first["data"], 2)
+	require.Equal(t, dnshistory.StateUnknown, first["dns_coverage"].(dnshistory.Coverage).State)
 	column := first["pagination"].(map[string]any)["column"].(string)
 	index := first["columns"].(map[string]any)[column].(map[string]any)["index"].(int)
 	anchor := first["data"].([]any)[1].([]any)[index].(uint64)
@@ -154,8 +175,8 @@ func TestHistoryFunctionReturnsTiedObservationsAfterRestart(t *testing.T) {
 	quiet := counted.HandleRaw(t.Context(), req).RawResponse
 	require.Equal(t, 200, quiet["status"])
 	require.Empty(t, quiet["data"])
-	require.Equal(t, dnshistory.StateVerified, quiet["dns_coverage"].(dnshistory.Coverage).State)
-	require.Equal(t, "No matching DNS queries", quiet["message"].(map[string]any)["title"])
+	require.Equal(t, dnshistory.StateUnknown, quiet["dns_coverage"].(dnshistory.Coverage).State)
+	require.NotEqual(t, "No matching DNS queries", quiet["message"].(map[string]any)["title"])
 	require.Equal(t, 1, reads)
 
 	req.Payload = []byte(fmt.Sprintf(`{"after":%d,"before":%d,"if_modified_since":%d,"tail":true,"data_only":true,"anchor":%d}`, now, now, now+time.Hour.Microseconds(), anchor))
@@ -220,20 +241,20 @@ func TestHistoryFunctionReportsIncompleteScan(t *testing.T) {
 	defer stop()
 	policy, err := (HistoryConfig{}).policy()
 	require.NoError(t, err)
-	policy.RotationDuration = time.Second
+	policy.RotationDuration = time.Millisecond
 	run := beginHistoryCapture(t, store, policy)
 	defer run.End()
-	first := time.Now().UnixMicro()
+	first := time.Now().UnixMicro() + native.QueryTimeoutUsec + 1
 	write := func(at int64) {
 		run.Record(native.Event{StartUsec: at - 50, TimestampUsec: at, MonotonicUsec: 500, Domain: "rotation.example", IPVersion: 4, Protocol: 17, QueryType: 1})
-		run.Checkpoint(native.HistoryCheckpoint{AtUsec: at + 1, VerifiedThroughUsec: at + 1})
+		checkpointHistoryAt(t, run, at+1, native.Stats{})
 		require.Equal(t, dnshistory.StateVerified, store.Coverage(t.Context(), first, at+1).State)
 	}
 	write(first)
 	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d}`, first, first))}
 	stable := newHistoryHandler(store)
 	duringRotation := &historyHandler{store: store, historyLogsHandler: afterJournalRead{stable.historyLogsHandler, func() {
-		write(first + 5*time.Second.Microseconds())
+		write(max(first+2*time.Millisecond.Microseconds(), time.Now().UnixMicro()))
 	}}}
 	rotated := duringRotation.HandleRaw(t.Context(), req).RawResponse
 	require.Equal(t, reasonIncompleteQuery, rotated["dns_coverage"].(dnshistory.Coverage).Reason)
@@ -289,7 +310,9 @@ func TestHistoryFunctionRejectsFilesOutsideRecorderInventory(t *testing.T) {
 		run.Record(native.Event{StartUsec: at - 50, TimestampUsec: at, MonotonicUsec: 500, Domain: "owned.example", IPVersion: 4, Protocol: 17, QueryType: 1})
 	}
 	run.Checkpoint(native.HistoryCheckpoint{AtUsec: now + 2, VerifiedThroughUsec: now + 2})
-	require.Equal(t, dnshistory.StateVerified, store.Coverage(t.Context(), now, now+2).State)
+	retained := store.Coverage(t.Context(), now, now+2).Retained
+	require.NotNil(t, retained)
+	require.EqualValues(t, 2, retained.Rows)
 	req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013", Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d,"last":2,"selections":{"__logs_sources":["all"]}}`, now, now+1))}
 	handler := newHistoryHandler(store)
 	owned := handler.HandleRaw(t.Context(), req).RawResponse
@@ -415,4 +438,141 @@ func TestHistoryFunctionWithholdsUnconfirmedPagingCursor(t *testing.T) {
 	retry := handler.HandleRaw(t.Context(), newPage).RawResponse
 	require.EqualValues(t, 200, retry["status"])
 	require.Len(t, retry["data"], 1)
+}
+
+func TestHistoryFunctionVerifiesOnlyACompleteCurrentSearch(t *testing.T) {
+	historyTestEnvironment(t)
+	store, stop := startHistoryStore(t)
+	t.Cleanup(stop)
+	policy, err := (HistoryConfig{}).policy()
+	require.NoError(t, err)
+	run := beginHistoryCapture(t, store, policy)
+	handler := newHistoryHandler(store)
+	query := func(after, before int64, extra string) map[string]any {
+		t.Helper()
+		req := funcapi.RawMethodRequest{Method: historyMethod, Permissions: "0x0013",
+			Payload: []byte(fmt.Sprintf(`{"after":%d,"before":%d%s}`, after, before, extra))}
+		result := handler.HandleRaw(t.Context(), req).RawResponse
+		require.EqualValues(t, 200, result["status"], result["errorMessage"])
+		return result
+	}
+	state := func(result map[string]any) string {
+		t.Helper()
+		coverage := result["dns_coverage"].(dnshistory.Coverage)
+		body, err := json.Marshal(coverage)
+		require.NoError(t, err)
+		for _, field := range []string{"intervals", "overlapping_losses", "older_loss_summaries"} {
+			require.NotContains(t, string(body), "\""+field+"\"")
+		}
+		return coverage.State
+	}
+	title := func(result map[string]any) any {
+		message, _ := result["message"].(map[string]any)
+		return message["title"]
+	}
+	const (
+		noMatches = "No matching DNS queries"
+		missing   = `,"query":"never-matches.example"`
+		matching  = `,"query":"observed.example"`
+	)
+	at := time.Now().UnixMicro() + native.QueryTimeoutUsec + 1
+	checkpointHistoryAt(t, run, at+1, native.Stats{})
+	require.Equal(t, dnshistory.StateVerified, store.Coverage(t.Context(), at, at+1).State)
+	quiet := query(at, at, "")
+	require.Empty(t, quiet["data"])
+	require.Equal(t, dnshistory.StateVerified, state(quiet))
+	require.Equal(t, noMatches, title(quiet))
+
+	observed := at + 1
+	run.Record(native.Event{
+		StartUsec: observed - 50, TimestampUsec: observed, MonotonicUsec: 500,
+		Domain: "observed.example", IPVersion: 4, Protocol: 17, QueryType: 1,
+	})
+	checkpointHistoryAt(t, run, observed+1, native.Stats{})
+	require.Equal(t, dnshistory.StateVerified, store.Coverage(t.Context(), at, observed+1).State)
+	match := query(observed, observed, matching)
+	require.Len(t, match["data"], 1)
+	require.Equal(t, dnshistory.StateVerified, state(match))
+	empty := query(observed, observed, missing)
+	require.Empty(t, empty["data"])
+	require.Equal(t, dnshistory.StateVerified, state(empty))
+	require.Equal(t, noMatches, title(empty))
+
+	// A page can be empty because all its matching rows precede the anchor.
+	column := match["pagination"].(map[string]any)["column"].(string)
+	index := match["columns"].(map[string]any)[column].(map[string]any)["index"].(int)
+	cursor := match["data"].([]any)[0].([]any)[index].(uint64)
+	page := query(observed, observed, fmt.Sprintf(`%s,"anchor":%d`, matching, cursor))
+	require.Empty(t, page["data"])
+	require.NotEqual(t, noMatches, title(page))
+	tail := query(observed, observed, fmt.Sprintf(`%s,"tail":true,"data_only":true,"if_modified_since":%d`, matching, cursor))
+	require.Empty(t, tail["data"])
+	require.Equal(t, cursor, tail["last_modified"])
+	require.NotEqual(t, noMatches, title(tail))
+
+	dropped := observed + 2
+	stats := native.Stats{SocketDrops: 1}
+	stable := handler
+	handler = &historyHandler{store: store, historyLogsHandler: afterJournalRead{stable.historyLogsHandler, func() {
+		checkpointHistoryAt(t, run, dropped, stats)
+	}}}
+	raced := query(observed, observed, missing)
+	require.Empty(t, raced["data"])
+	require.NotEqual(t, dnshistory.StateVerified, state(raced))
+	require.NotEqual(t, noMatches, title(raced))
+	handler = stable
+	require.NotEqual(t, dnshistory.StateVerified, store.Coverage(t.Context(), observed, dropped).State)
+	match = query(observed, observed, matching)
+	require.Len(t, match["data"], 1)
+	require.NotEqual(t, dnshistory.StateVerified, state(match))
+	empty = query(observed, observed, missing)
+	require.Empty(t, empty["data"])
+	require.NotEqual(t, noMatches, title(empty))
+
+	recoveredAt := dropped + native.QueryTimeoutUsec + 1
+	checkpointHistoryAt(t, run, recoveredAt+1, stats)
+	require.Equal(t, dnshistory.StateVerified, store.Coverage(t.Context(), recoveredAt, recoveredAt+1).State)
+	recovered := query(recoveredAt, recoveredAt, missing)
+	require.Empty(t, recovered["data"])
+	require.Equal(t, dnshistory.StateVerified, state(recovered))
+	require.Equal(t, noMatches, title(recovered))
+	require.Equal(t, dnshistory.StateUnknown, state(query(observed, observed, matching)))
+
+	run.End()
+	stop()
+	store, stopAgain := startHistoryStore(t)
+	t.Cleanup(stopAgain)
+	handler = newHistoryHandler(store)
+	match = query(observed, observed, matching)
+	require.Len(t, match["data"], 1)
+	require.Equal(t, dnshistory.StateUnknown, state(match))
+	empty = query(observed, observed, missing)
+	require.Empty(t, empty["data"])
+	require.Equal(t, dnshistory.StateUnknown, state(empty))
+	require.NotEqual(t, noMatches, title(empty))
+
+	run = beginHistoryCapture(t, store, policy)
+	defer run.End()
+	freshAt := time.Now().UnixMicro() + native.QueryTimeoutUsec + 1
+	checkpointHistoryAt(t, run, freshAt+1, native.Stats{})
+	require.Equal(t, dnshistory.StateVerified, store.Coverage(t.Context(), freshAt, freshAt+1).State)
+	fresh := query(freshAt, freshAt, missing)
+	require.Empty(t, fresh["data"])
+	require.Equal(t, dnshistory.StateVerified, state(fresh))
+	require.Equal(t, noMatches, title(fresh))
+}
+
+func TestHistoryFunctionReportsUnavailableStorage(t *testing.T) {
+	historyTestEnvironment(t)
+	dir := NewHistory().Dir()
+	require.NoError(t, os.MkdirAll(filepath.Dir(dir), 0o750))
+	require.NoError(t, os.WriteFile(dir, []byte("not a stream directory"), 0o600))
+	store, stop := startHistoryStore(t)
+	t.Cleanup(stop)
+
+	now := time.Now().UnixMicro()
+	result, status := startupHistory(t, store, now-1, now)
+	require.EqualValues(t, 503, status)
+	require.Equal(t, dnshistory.StateUnknown, result.State)
+	require.Equal(t, dnshistory.ReasonStorage, result.Reason)
 }

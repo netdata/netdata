@@ -4,7 +4,6 @@ package dnshistory
 
 import (
 	"errors"
-	"math"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dns"
@@ -20,34 +19,35 @@ const (
 )
 
 type worker struct {
-	store      *Store
-	run        *Run
-	generation uint64
-	start      int64
-	offSince   int64
-	offCut     int64
-	policy     eventjournal.Policy
+	store *Store
+	run   *Run
 
-	absent                 bool
-	storageFailed          bool
-	checkpointStorageFault bool
-	lease                  *filelock.Locker
-	retryAt                time.Time
-	writer                 streamWriter
-	state                  ledger
-	retained               *Retained
+	absent        bool
+	storageFailed bool
+	writeFault    bool
+	policy        eventjournal.Policy
+	stored        storedPolicy
+	lease         *filelock.Locker
+	retryAt       time.Time
+	writer        streamWriter
 
-	last                 checkpoint
-	lastEvent            int64
-	losses               Losses
-	oldestQueueRejection int64
-	pending              uint64
-	synced               uint64
-	batchLatest          int64 // newest observation accepted since the last inventory
+	retained          *eventjournal.Retained
+	wrote             uint64
+	latestWrite       int64
+	retentionBaseline bool
+
+	proof           Proof
+	epoch           uint64
+	checkedRevision uint64
+	lastAt          int64
+	safeAfter       int64
+	gapReason       string
+	gapAfter        int64
+	expiredBefore   int64
 }
 
-func (s *Store) work(startedAt int64) {
-	w := worker{store: s, start: startedAt, offSince: startedAt}
+func (s *Store) work() {
+	w := worker{store: s}
 	defer close(s.done)
 	ticker := time.NewTicker(workerTick)
 	defer ticker.Stop()
@@ -64,14 +64,13 @@ func (s *Store) work(startedAt int64) {
 			q.reply <- w.coverage(q)
 		case <-ticker.C:
 			w.reconcile()
-			if !w.run.recording() {
-				w.idleCheckpoint()
-			} else if w.writer == nil {
-				w.ensureWriter(true)
+			if !w.run.recording() || w.writer == nil {
+				w.ensureWriter(w.run != nil)
+				w.refresh()
 			}
 		case <-s.stop:
 			w.reconcile()
-			w.idleCheckpoint()
+			w.refresh()
 			w.closeWriter()
 			if w.lease != nil {
 				_ = w.lease.Unlock(ownerLockName)
@@ -81,43 +80,29 @@ func (s *Store) work(startedAt int64) {
 	}
 }
 
-// Snapshot the admitted messages, desired generation and end of any off period.
-// Later admissions follow this cut. Release the gate before processing or doing I/O.
+// Snapshot the admitted prefix and desired generation together. Release the
+// admission gate before processing any work or doing I/O.
 func (w *worker) reconcile() {
 	s := w.store
 	s.gate.Lock()
-	count, desired := len(s.queue), s.current.Load()
-	w.offCut = 0
-	var skipped skippedRuns
-	var unqueuedOverlap int64
+	count, desired, policy := len(s.queue), s.current.Load(), s.policy
 	if desired == nil {
-		w.offCut = s.now().UnixMicro()
-		skipped = s.skipped
-		s.skipped = skippedRuns{}
-	} else {
-		s.claim(desired)
-		unqueuedOverlap = desired.earliestUnqueuedOverlap()
+		s.sampleOff(s.now().UnixMicro())
 	}
 	s.gate.Unlock()
 	for range count {
 		w.handle(<-s.queue)
 	}
-	if w.run != desired || skipped.generation != 0 {
-		w.transition(desired, skipped)
+	if w.run != desired {
+		w.transition(desired)
 	}
-	if w.revokeUnqueuedProof(unqueuedOverlap) {
-		w.persist()
-	}
-	// Time can repeat after the run has already stopped. Earlier proof
-	// for that wall range cannot describe the subsequent off period.
-	if desired == nil && w.offSince != 0 && w.state.clockOverlap(w.offCut, min(w.offSince, latestEvidence(w.state.Intervals))) {
-		w.persist()
-	}
+	w.setPolicy(policy)
+	w.ensureWriter(desired != nil || finitePolicy(policy))
 }
 
 func (w *worker) handle(m message) {
 	if w.run != m.run {
-		w.transition(m.run, skippedRuns{})
+		w.transition(m.run)
 	}
 	if p := m.checkpoint; p != nil {
 		w.checkpoint(*p)
@@ -126,213 +111,112 @@ func (w *worker) handle(m message) {
 	}
 }
 
-func (w *worker) transition(next *Run, skipped skippedRuns) {
-	if w.run != nil {
-		w.refresh()
-		end := w.run.end
-		w.noteDrops(w.run.dropped, w.run.droppedEarliest)
-		w.revokeUnqueuedProof(w.run.earliestUnqueuedOverlap())
-		if sample := w.run.lastSample; sample != nil {
-			w.state.CaptureLoss.merge(w.losses.addCapture(*sample, w.last.stats))
-		}
-		switch {
-		case end < w.last.at:
-			w.state.clockOverlap(end, w.last.at)
-			w.state.add(w.window(end, w.last.at, ReasonClockOverlap))
-		case end > w.last.at:
-			w.addWindow(end, end, ReasonNoCheckpoint)
-		case w.losses != (Losses{}):
-			// There is no new wall interval for the final counters. Keep
-			// them as separate evidence without moving the off boundary.
-			after := min(end, math.MaxInt64-1)
-			if w.oldestQueueRejection > 0 {
-				after = min(after, w.oldestQueueRejection)
-			}
-			w.state.addOverlappingLoss(w.window(after, max(after+1, end), ReasonNoCheckpoint))
-		}
-		w.offSince = max(w.last.at, end)
-		w.persist()
-	}
+func (w *worker) transition(next *Run) {
 	w.run = next
+	w.proof = Proof{}
+	w.checkedRevision = 0
+	w.writeFault = false
+	w.gapReason = ReasonNoCheckpoint
+	w.gapAfter, w.expiredBefore = 0, 0
+	w.lastAt, w.safeAfter = 0, 0
 	if next == nil {
-		if skipped.generation != 0 {
-			w.recordSkipped(skipped)
-			w.setPolicy(skipped.policy)
-			w.ensureWriter(true)
-			w.persist()
-		}
 		return
 	}
-	if next.preceding.generation != 0 {
-		w.recordSkipped(next.preceding)
-	}
-	if next.generation == w.generation+1 {
-		w.recordOffUntil(next.start)
-	}
-	w.generation = next.generation
-	w.offSince = 0
-	w.last = checkpoint{at: next.start}
-	w.losses = Losses{}
-	w.oldestQueueRejection = 0
-	w.checkpointStorageFault = false
-
+	w.lastAt = next.start
+	w.safeAfter = next.safeAfter
 	w.setPolicy(next.policy)
 	w.ensureWriter(true)
 }
 
 func (w *worker) setPolicy(policy eventjournal.Policy) {
-	if policy != w.state.Policy && finitePolicy(policy) {
-		w.closeWriter()
-		w.retryAt = time.Time{}
+	if !finitePolicy(policy) || policy == w.policy {
+		return
 	}
 	w.policy = policy
-}
-
-func (w *worker) recordSkipped(r skippedRuns) {
-	w.recordOffUntil(r.after)
-	w.generation = r.generation
-	w.offSince = max(w.offSince, r.before)
-	if r.earliestOverlap > 0 {
-		w.state.clockOverlap(r.earliestOverlap, r.after)
-	}
-	state, reason := StateUnknown, ReasonNoCheckpoint
-	if r.losses != (Losses{}) {
-		state, reason = StatePartial, ReasonKnownLoss
-	}
-	w.state.add(Interval{AfterUsec: r.after, BeforeUsec: r.before, State: state, Reason: reason, Losses: r.losses})
-	w.state.CaptureLoss.merge(r.captureLoss)
-}
-
-func (w *worker) recordOffUntil(before int64) {
-	if w.offSince != 0 {
-		w.state.add(Interval{AfterUsec: w.offSince, BeforeUsec: before, State: StateDisabled, Reason: ReasonDisabled})
+	if policy != w.stored.Policy {
+		// If closing a writer applies retention, the next inventory starts a
+		// baseline. A generation transition has already discarded its proof.
+		w.closeWriter()
+		w.retryAt = time.Time{}
 	}
 }
 
 func (w *worker) checkpoint(p checkpoint) {
-	captureLoss := w.losses.addCapture(p, w.last.stats)
-	w.noteDrops(p.dropped, p.droppedEarliest)
+	priorAt := w.lastAt
+	w.lastAt = max(w.lastAt, p.at)
+	w.checkedRevision = p.revision
+	if reason := p.gap.why(); reason != "" {
+		recoverAt := max(p.at, p.gap.recoverAt)
+		if p.gap.clockThrough > 0 {
+			recoverAt = max(recoverAt, afterUsec(p.gap.clockThrough))
+		}
+		w.breakWindow(reason, priorAt, recoverAt)
+	}
 	w.ensureWriter(true)
 	w.refresh()
-	reason := ReasonVerified
-	if w.writer == nil || w.storageFailed || w.checkpointStorageFault {
-		reason = ReasonStorage
-	}
-	// A pending timeout whose wall deadline predates the last sample
-	// can invalidate proof even when the new wall sample has advanced.
-	w.state.clockOverlap(p.overlapStart(), w.last.at)
-	w.revokeUnqueuedProof(p.unqueuedOverlap)
-	w.addWindow(p.at, p.verifiedThrough, reason)
-	w.state.CaptureLoss.merge(captureLoss)
-	w.last.stats, w.last.dropped = p.stats, p.dropped
-	if w.persist() && !w.storageFailed {
-		w.checkpointStorageFault = false
-	}
-}
-
-// A rejected sample or row can contradict earlier wall proof without creating
-// a checkpoint. Only the overlap with existing evidence needs to be revoked.
-func (w *worker) revokeUnqueuedProof(after int64) bool {
-	return after > 0 && w.state.clockOverlap(after, latestEvidence(w.state.Intervals))
-}
-
-func (w *worker) noteDrops(total uint64, oldest int64) {
-	dropped := total - w.last.dropped
-	w.losses.QueueRejected += dropped
-	if dropped != 0 && oldest > 0 {
-		if w.oldestQueueRejection == 0 || oldest < w.oldestQueueRejection {
-			w.oldestQueueRejection = oldest
-		}
-	}
-}
-
-func (w *worker) addWindow(before, verifiedThrough int64, reason string) {
-	if before <= w.last.at {
+	if w.storageFailed || w.writer == nil || !w.run.recording() {
 		return
 	}
-	window := w.window(w.last.at, before, reason)
-	if window.State == StateVerified && verifiedThrough < before {
-		// Account for observed loss and progress through the actual wall sample.
-		// Only the prefix can certify that all due timeout rows reached storage.
-		if verifiedThrough > window.AfterUsec {
-			prefix := window
-			prefix.BeforeUsec = verifiedThrough
-			w.state.addCheckpoint(prefix)
-			window.AfterUsec = verifiedThrough
-		}
-		window.State, window.Reason = StateUnknown, ReasonNoCheckpoint
-	} else if window.State == StatePartial && verifiedThrough < before {
-		// Keep loss counters on the original checkpoint, including when a
-		// reader queries only the unverified suffix.
-		window.PendingAfterUsec = max(window.AfterUsec, verifiedThrough)
+	if w.writeFault {
+		// The first clean flush establishes a new baseline. A rejected or
+		// uncertain write can belong anywhere in the preceding batch.
+		w.breakWindow(ReasonUncertainWrites, priorAt, max(w.lastAt, afterUsec(w.latestWrite)))
+		w.writeFault = false
+		return
 	}
-	w.state.addCheckpoint(window)
-	w.last.at = before
-	w.losses = Losses{}
-	w.oldestQueueRejection = 0
+	if p.verifiedThrough > w.safeAfter {
+		w.proof = Proof{
+			generation: w.run.generation,
+			revision:   p.revision,
+			epoch:      w.epoch,
+			after:      w.safeAfter,
+			before:     p.verifiedThrough,
+		}
+		w.publishProof()
+	}
 }
 
-func (w *worker) window(after, before int64, reason string) Interval {
-	state := StateUnknown
-	switch {
-	case w.losses.UncertainWrites > 0:
-		reason = ReasonUncertainWrites
-	case w.losses != (Losses{}):
-		state, reason = StatePartial, ReasonKnownLoss
-	case reason == ReasonVerified:
-		state = StateVerified
-	}
-	return Interval{
-		AfterUsec:  after,
-		BeforeUsec: before,
-		State:      state,
-		Reason:     reason,
-		Losses:     w.losses,
+func (w *worker) breakWindow(reason string, gapAfter, safeAfter int64) {
+	w.resetWindow(reason, gapAfter, safeAfter)
+	w.publishProof()
+}
+
+func (w *worker) resetWindow(reason string, gapAfter, safeAfter int64) {
+	w.epoch++
+	w.safeAfter = max(w.safeAfter, safeAfter)
+	w.gapReason, w.gapAfter = reason, gapAfter
+	w.proof = Proof{}
+}
+
+func (w *worker) publishProof() {
+	s := w.store
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	if s.current.Load() == w.run {
+		s.proof = w.proof
 	}
 }
 
 func (w *worker) write(e dns.Event) {
 	if e.TimestampUsec <= 0 {
-		w.losses.RecorderRejected++
-		return
+		return // Admission records the rejection in the next checkpoint.
 	}
-	backward := e.TimestampUsec < max(w.last.at, w.lastEvent)
-	if backward {
-		w.state.clockOverlap(e.TimestampUsec, max(w.last.at, w.lastEvent))
-	}
-	w.lastEvent = e.TimestampUsec
+	w.latestWrite = max(w.latestWrite, e.TimestampUsec)
 	w.ensureWriter(true)
 	if w.writer == nil {
-		w.losses.RecorderRejected++
+		w.writeFault = true
 		return
 	}
 	err := w.writer.Write(e)
 	if errors.Is(err, eventjournal.ErrQueueFull) {
 		err = w.writer.Flush()
 		if err == nil {
-			w.synced += w.pending
-			w.pending = 0
 			err = w.writer.Write(e)
 		}
 	}
 	if err != nil {
-		w.losses.RecorderRejected++
 		w.writerFailed()
 		return
 	}
-	w.pending++
-	w.batchLatest = max(w.batchLatest, e.TimestampUsec)
-	w.state.UnverifiedOrdering = w.state.UnverifiedOrdering || backward
-}
-
-func (w *worker) idleCheckpoint() {
-	w.ensureWriter(w.run != nil)
-	if w.lease != nil {
-		w.refresh()
-		if w.run == nil {
-			w.recordOffUntil(w.offCut)
-			w.offSince = max(w.offSince, w.offCut)
-		}
-		w.persist()
-	}
+	w.wrote++
 }
