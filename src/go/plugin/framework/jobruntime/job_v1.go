@@ -67,19 +67,18 @@ func NewJob(cfg JobConfig) *Job {
 		autoDetectEvery: cfg.AutoDetectEvery,
 		autoDetectTries: infTries,
 
-		pluginName:       cfg.PluginName,
-		name:             cfg.Name,
-		moduleName:       cfg.ModuleName,
-		fullName:         cfg.FullName,
-		updateEvery:      cfg.UpdateEvery,
-		collectionOffset: cfg.CollectionOffset,
-		priority:         cfg.Priority,
-		isStock:          cfg.IsStock,
-		functionOnly:     cfg.FunctionOnly,
-		module:           cfg.Module,
-		labels:           cfg.Labels,
-		out:              cfg.Out,
-		cleanupOut:       cfg.CleanupOut,
+		pluginName:   cfg.PluginName,
+		name:         cfg.Name,
+		moduleName:   cfg.ModuleName,
+		fullName:     cfg.FullName,
+		updateEvery:  cfg.UpdateEvery,
+		priority:     cfg.Priority,
+		isStock:      cfg.IsStock,
+		functionOnly: cfg.FunctionOnly,
+		module:       cfg.Module,
+		labels:       cfg.Labels,
+		out:          cfg.Out,
+		cleanupOut:   cfg.CleanupOut,
 		selfMetrics: newJobSelfMetrics(
 			cfg.PluginName,
 			cfg.ModuleName,
@@ -89,7 +88,7 @@ func NewJob(cfg JobConfig) *Job {
 			cfg.Labels,
 		),
 		stopCtrl:                newStopController(),
-		tick:                    newCollectionTicks(cfg.CollectionOffset),
+		ticks:                   newCollectionTicks(cfg.CollectionOffset),
 		buf:                     &buf,
 		api:                     netdataapi.New(&buf),
 		vnode:                   cfg.Vnode,
@@ -122,12 +121,11 @@ type Job struct {
 	moduleName string
 	fullName   string
 
-	updateEvery      int
-	collectionOffset time.Duration
-	autoDetectEvery  int
-	autoDetectTries  int
-	priority         int
-	labels           map[string]string
+	updateEvery     int
+	autoDetectEvery int
+	autoDetectTries int
+	priority        int
+	labels          map[string]string
 
 	*logger.Logger
 
@@ -145,7 +143,7 @@ type Job struct {
 
 	selfMetrics jobSelfMetrics
 	charts      *collectorapi.Charts
-	tick        chan collectionTick
+	ticks       collectionTicks
 	out         io.Writer
 	cleanupOut  io.Writer
 	buf         *bytes.Buffer
@@ -356,13 +354,11 @@ func (j *Job) Tick(clock int) {
 }
 
 func (j *Job) TickAt(clock int, at time.Time) {
-	enqueueTickWithSkipLog(
-		j.tick,
+	j.ticks.send(
 		collectionTick{clock: clock, at: at},
 		j.functionOnly,
 		j.updateEvery,
 		int(j.retries.Load()),
-		j.collectionOffset,
 		&j.skipTracker,
 		j.Logger,
 	)
@@ -400,32 +396,28 @@ func (j *Job) StartManaged(run *ManagedRun) {
 	var delay collectionDelay
 	var lastRunStopped time.Time
 	defer delay.stop()
-
-LOOP:
+	runCtx := run.Context()
 	for {
-		select {
-		case <-j.stopCtrl.stopCh:
-			break LOOP
-		case <-run.Context().Done():
-			break LOOP
-		case tick := <-j.tick:
-			if j.functionOnly {
-				continue
-			}
-			if j.collectionOffset > 0 && skipOverlappingCollection(tick, lastRunStopped, j.updateEvery, &j.skipTracker, j.Logger) {
-				continue
-			}
-			if !j.shouldCollect(tick.clock) {
-				continue
-			}
-			if j.collectionOffset > 0 && !delay.wait(run.Context(), j.stopCtrl.stopCh, tick.at) {
-				return
-			}
-			markRunStartWithResumeLog(&j.skipTracker, j.Logger)
-			j.runOnce()
-			lastRunStopped = time.Now()
-			j.skipTracker.MarkRunStop(lastRunStopped)
+		tick, ok := j.ticks.wait(runCtx, j.stopCtrl.stopCh)
+		if !ok {
+			return
 		}
+		if j.functionOnly {
+			continue
+		}
+		if j.ticks.offset > 0 && skipOverlappingCollection(tick, lastRunStopped, j.updateEvery, &j.skipTracker, j.Logger) {
+			continue
+		}
+		if !j.shouldCollect(tick.clock) {
+			continue
+		}
+		if j.ticks.offset > 0 && !delay.wait(runCtx, j.stopCtrl.stopCh, tick.at) {
+			return
+		}
+		markRunStartWithResumeLog(&j.skipTracker, j.Logger)
+		j.runOnce()
+		lastRunStopped = time.Now()
+		j.skipTracker.MarkRunStop(lastRunStopped)
 	}
 }
 

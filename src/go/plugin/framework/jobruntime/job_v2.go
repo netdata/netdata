@@ -70,7 +70,6 @@ func NewJobV2(cfg JobV2Config) *JobV2 {
 		moduleName:              cfg.ModuleName,
 		fullName:                cfg.FullName,
 		updateEvery:             cfg.UpdateEvery,
-		collectionOffset:        cfg.CollectionOffset,
 		autoDetectEvery:         cfg.AutoDetectEvery,
 		autoDetectTries:         infTries,
 		isStock:                 cfg.IsStock,
@@ -80,7 +79,7 @@ func NewJobV2(cfg JobV2Config) *JobV2 {
 		labels:                  cloneLabels(cfg.Labels),
 		out:                     cfg.Out,
 		stopCtrl:                newStopController(),
-		tick:                    newCollectionTicks(cfg.CollectionOffset),
+		ticks:                   newCollectionTicks(cfg.CollectionOffset),
 		buf:                     &buf,
 		api:                     netdataapi.New(&buf),
 		vnode:                   cfg.Vnode,
@@ -115,18 +114,17 @@ func NewJobV2(cfg JobV2Config) *JobV2 {
 }
 
 type JobV2 struct {
-	pluginName       string
-	name             string
-	moduleName       string
-	fullName         string
-	updateEvery      int
-	collectionOffset time.Duration
-	autoDetectEvery  int
-	autoDetectTries  int
-	isStock          bool
-	functionOnly     bool
-	storeFirst       bool
-	labels           map[string]string
+	pluginName      string
+	name            string
+	moduleName      string
+	fullName        string
+	updateEvery     int
+	autoDetectEvery int
+	autoDetectTries int
+	isStock         bool
+	functionOnly    bool
+	storeFirst      bool
+	labels          map[string]string
 
 	*logger.Logger
 
@@ -163,7 +161,7 @@ type JobV2 struct {
 	runCtx    context.Context
 	cancelRun context.CancelFunc
 
-	tick       chan collectionTick
+	ticks      collectionTicks
 	out        io.Writer
 	cleanupOut io.Writer
 	buf        *bytes.Buffer
@@ -427,35 +425,31 @@ func (j *JobV2) StartManaged(run *ManagedRun) {
 	var lastRunStopped time.Time
 	defer delay.stop()
 	for {
-		select {
-		case <-j.stopCtrl.stopCh:
-			run.Stop(nil)
+		tick, ok := j.ticks.wait(runCtx, j.stopCtrl.stopCh)
+		if !ok {
 			return
-		case <-runCtx.Done():
-			return
-		case tick := <-j.tick:
-			if j.functionOnly || !run.Running() {
-				continue
-			}
-			if j.collectionOffset > 0 && skipOverlappingCollection(tick, lastRunStopped, j.updateEvery, &j.skipTracker, j.Logger) {
-				continue
-			}
-			if !j.shouldCollect(tick.clock) {
-				continue
-			}
-			if j.collectionOffset > 0 {
-				if !delay.wait(runCtx, j.stopCtrl.stopCh, tick.at) {
-					return
-				}
-				if !run.Running() {
-					continue
-				}
-			}
-			markRunStartWithResumeLog(&j.skipTracker, j.Logger)
-			j.runOnce()
-			lastRunStopped = time.Now()
-			j.skipTracker.MarkRunStop(lastRunStopped)
 		}
+		if j.functionOnly || !run.Running() {
+			continue
+		}
+		if j.ticks.offset > 0 && skipOverlappingCollection(tick, lastRunStopped, j.updateEvery, &j.skipTracker, j.Logger) {
+			continue
+		}
+		if !j.shouldCollect(tick.clock) {
+			continue
+		}
+		if j.ticks.offset > 0 {
+			if !delay.wait(runCtx, j.stopCtrl.stopCh, tick.at) {
+				return
+			}
+			if !run.Running() {
+				continue
+			}
+		}
+		markRunStartWithResumeLog(&j.skipTracker, j.Logger)
+		j.runOnce()
+		lastRunStopped = time.Now()
+		j.skipTracker.MarkRunStop(lastRunStopped)
 	}
 }
 
@@ -497,13 +491,11 @@ func (j *JobV2) Tick(clock int) {
 }
 
 func (j *JobV2) TickAt(clock int, at time.Time) {
-	enqueueTickWithSkipLog(
-		j.tick,
+	j.ticks.send(
 		collectionTick{clock: clock, at: at},
 		j.functionOnly,
 		j.updateEvery,
 		int(j.retries.Load()),
-		j.collectionOffset,
 		&j.skipTracker,
 		j.Logger,
 	)

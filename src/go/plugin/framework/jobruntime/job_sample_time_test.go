@@ -447,6 +447,48 @@ func TestJobCollectionOffsetAfterRetryRecovery(t *testing.T) {
 	}
 }
 
+func TestCollectionOffsetRetainsDelayedBroadcasts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const offset = 150 * time.Millisecond
+		start := time.Now()
+		calls := make(chan time.Duration, 4)
+		first := true
+		job := newOffsetTestJob("v1", 1, offset, io.Discard, func() bool {
+			calls <- time.Since(start)
+			if first {
+				first = false
+				time.Sleep(900 * time.Millisecond)
+			}
+			return true
+		})
+		require.NoError(t, job.AutoDetectionManaged(context.Background()))
+		run := NewManagedRun(context.Background(), nil)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			job.StartManaged(run)
+		}()
+		defer func() { run.Stop(nil); <-done }()
+		synctest.Wait()
+
+		job.TickAt(0, start)
+		// A paused scheduler can broadcast several successive heartbeats close
+		// together, even though the ticker aligned their original wake-ups.
+		time.Sleep(950 * time.Millisecond)
+		job.TickAt(1, time.Now())
+		time.Sleep(20 * time.Millisecond)
+		job.TickAt(2, time.Now())
+		time.Sleep(34 * time.Millisecond)
+		job.TickAt(3, time.Now())
+		time.Sleep(96 * time.Millisecond)
+		synctest.Wait()
+
+		require.Len(t, calls, 2)
+		require.Equal(t, offset, <-calls)
+		require.Equal(t, 1100*time.Millisecond, <-calls)
+	})
+}
+
 type offsetTestJob interface {
 	AutoDetectionManaged(context.Context) error
 	StartManaged(*ManagedRun)
