@@ -257,9 +257,10 @@ expect_args '[-s][/host/var/run/fail2ban/fail2ban.sock][status][nginx-http-auth]
     fail2ban-client-status-jail-socket --jail nginx-http-auth
 expect_args '[--reportformat][json][--units][b][--nosuffix][-o][vg_name,lv_name,lv_size,data_percent,metadata_percent,lv_attr]' \
     lvs-report-json --options vg_name,lv_name,lv_size,data_percent,metadata_percent,lv_attr
-expect_args '[-J][-s][1000]' igt-json --interval 1000
-expect_args '[-d][pci:vendor=8086,card=0][-J][-s][1000]' igt-device-json --device pci:vendor=8086,card=0 --interval 1000
-expect_args '[-d][drm:/dev/dri/card0][-J][-s][500]' igt-device-json --device drm:/dev/dri/card0 --interval 500
+# the collector sends 900, 1500 or 2500 ms (intelgpu/exec.go calcInterval)
+expect_args '[-J][-s][900]' igt-json --interval 900
+expect_args '[-d][pci:vendor=8086,card=0][-J][-s][1500]' igt-device-json --device pci:vendor=8086,card=0 --interval 1500
+expect_args '[-d][drm:/dev/dri/card0][-J][-s][2500]' igt-device-json --device drm:/dev/dri/card0 --interval 2500
 expect_args '[smart-log][/dev/nvme0][--output-format=json]' nvme-smart-log --device /dev/nvme0
 expect_args '[-1][-t][off][-n][my instance]' varnishstat-stats --instanceName 'my instance'
 
@@ -298,6 +299,8 @@ expect_exit 2 fail2ban-client-status-jail --jail 'name@example'
 expect_exit 2 powermetrics-thermal --sampleWindowMs -1
 expect_exit 5 smartctl-json-device-info --deviceType auto --powerMode never
 expect_exit 3 no-such-command
+# powermetrics exists only on macOS, so on Linux this valid command reaches the executable search and fails it
+expect_exit 4 --message "not available in PATH" powermetrics-thermal --sampleWindowMs 1000
 
 # --- help documents the rule ----------------------------------------------------------------------
 help=$("${ndsudo}" --help)
