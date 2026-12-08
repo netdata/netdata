@@ -647,11 +647,8 @@ mod tests {
                 assert_eq!(source.counters.opened.load(Ordering::Relaxed), 1);
                 assert_eq!(source.counters.active.load(Ordering::Relaxed), 0);
                 if !replay {
-                    let expected = if page == 1 { 10 } else { 11 };
-                    assert_eq!(
-                        source.counters.samples_returned.load(Ordering::Relaxed),
-                        expected
-                    );
+                    // Forward points are delivered exactly once regardless of the provider page size.
+                    assert_eq!(source.counters.samples_returned.load(Ordering::Relaxed), 10);
                     assert_eq!(work.folds, 5);
                     assert_eq!(work.max_windows, 1);
                 }
@@ -744,7 +741,9 @@ mod tests {
         ] {
             let account = EngineAccounting::default().query();
             let mut source = GeneratedSeries::new(3, 1, source_sample);
-            source.fail_position = Some(3);
+            // The point contract faults at the first call that needs the failing point, so the
+            // injected position names an existing point and never precedes parameter validation.
+            source.fail_position = if parameter_error { None } else { Some(2) };
             let result = plan(window, first, last, &account).scan_numeric(
                 window,
                 &NoTemporary,

@@ -471,8 +471,8 @@ mod tests {
             let stats = report.observations.statistics.samples;
             assert_eq!(stats.samples_read, 42);
             assert_eq!(stats.total_queryable_samples, 42);
-            // The retained-vector replay adds six visits to the frozen initial-plus-forward walk.
-            assert_eq!(report.observations.samples_fetched, 12 + page.min(6) as u64);
+            // Delivered counts are page independent under the point contract.
+            assert_eq!(report.observations.samples_fetched, 12);
             assert_eq!(report.observations.output_samples, 5);
             assert_eq!(series_opens(&provider), 1);
             provider.assert_closed();
