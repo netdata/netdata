@@ -1193,14 +1193,17 @@ int perflib_object_scope_unittest(void) {
     }
 
     // an instance whose counter block is invalid ends the iteration instead of restarting it
-    PERF_COUNTER_BLOCK *pcb = (PERF_COUNTER_BLOCK *)((BYTE *)pi + pi->ByteLength);
-    DWORD saved = pcb->ByteLength;
-    pcb->ByteLength = pdb->TotalByteLength;
-    PERF_INSTANCE_DEFINITION *next = perflibForEachInstance(pdb, instanced, pi);
-    pcb->ByteLength = saved;
-    if(next) {
-        fprintf(stderr, "perflib object scope unittest: iteration past an invalid counter block returned an instance\n");
-        errors++;
+    // (needs the instance found above; its absence is already counted as an error)
+    if(pi) {
+        PERF_COUNTER_BLOCK *pcb = (PERF_COUNTER_BLOCK *)((BYTE *)pi + pi->ByteLength);
+        DWORD saved = pcb->ByteLength;
+        pcb->ByteLength = pdb->TotalByteLength;
+        PERF_INSTANCE_DEFINITION *next = perflibForEachInstance(pdb, instanced, pi);
+        pcb->ByteLength = saved;
+        if(next) {
+            fprintf(stderr, "perflib object scope unittest: iteration past an invalid counter block returned an instance\n");
+            errors++;
+        }
     }
 
     if(!errors)
