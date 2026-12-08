@@ -25,8 +25,10 @@ const pipeline = "otelcol:collector:pipeline"
 //
 //	NETDATA_OTELCOL_PLUGIN_BIN=/path/to/otelcol.plugin go -C tests/otelcol test -v -count=1
 //
-// Place netdata-otelcol beside the plugin and build the plugin with a usable
-// nd-run path. The tests need loopback sockets and permission to run ps.
+// Place netdata-otelcol and nd-run beside the plugin, and build the plugin with
+// -ldflags "-X github.com/netdata/netdata/go/plugins/pkg/buildinfo.NetdataBinDir=<that directory>"
+// so that it finds nd-run there; the Go Tests workflow builds them this way.
+// The tests need loopback sockets and permission to run ps.
 func TestPipelineLifecycle(t *testing.T) {
 	f := newFixture(t)
 	const discovered = pipeline + ":discovered"
