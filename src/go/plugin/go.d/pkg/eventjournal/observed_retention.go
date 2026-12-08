@@ -17,8 +17,6 @@ import (
 
 const sourceRealtimeField = "_SOURCE_REALTIME_TIMESTAMP"
 
-var errUnreadableObservedArchive = errors.New("cannot establish journal archive age")
-
 type observedRange struct {
 	ObservedRange
 	valid bool
@@ -89,36 +87,39 @@ func (s *sdkSink) reopenAfterArchiving() error {
 }
 
 func (s *sdkSink) maintainObservedAge(now time.Time) error {
-	err := s.pruneObservedAge(now)
-	if s.ownerMaxSize == 0 || !errors.Is(err, errUnreadableObservedArchive) {
-		return err
+	archiveErr, err := s.pruneObservedAge(now)
+	if err != nil || archiveErr == nil || s.ownerMaxSize == 0 {
+		return errors.Join(archiveErr, err)
 	}
 	// Byte pruning uses journal headers and protects the cursor before
-	// eviction. If the unreadable archive survives, age still fails.
-	if sizeErr := s.enforceOwnerSize(); sizeErr != nil {
-		return errors.Join(err, sizeErr)
+	// eviction. If an unreadable archive survives, age still fails.
+	if err := s.enforceOwnerSize(); err != nil {
+		return errors.Join(archiveErr, err)
 	}
-	return s.pruneObservedAge(now)
+	archiveErr, err = s.pruneObservedAge(now)
+	return errors.Join(archiveErr, err)
 }
 
-func (s *sdkSink) pruneObservedAge(now time.Time) error {
+// The first error reports isolated archive index failures. The second reports
+// inventory, active file, or removal failures that preclude a size retry.
+func (s *sdkSink) pruneObservedAge(now time.Time) (archiveErr, err error) {
 	r := s.observedAge
 	inventory, err := s.log.InspectRootRetention()
 	if err != nil {
-		return errors.Join(err, r.syncRemoved())
+		return nil, errors.Join(err, r.syncRemoved())
 	}
-	expired, expireActive, err := r.expiredFiles(inventory, now)
+	expiry, err := r.expiredFiles(inventory, now)
 	if err != nil {
-		return errors.Join(err, r.syncRemoved())
+		return nil, errors.Join(err, r.syncRemoved())
 	}
-	if expireActive {
+	if expiry.active {
 		if err := s.reopenAfterArchiving(); err != nil {
-			return errors.Join(err, r.syncRemoved())
+			return expiry.archiveErr, errors.Join(err, r.syncRemoved())
 		}
 		// The SDK names the archive. Resample before selecting paths to unlink.
 		return s.pruneObservedAge(now)
 	}
-	return s.removeAgeExpired(expired)
+	return expiry.archiveErr, s.removeAgeExpired(expiry.archives)
 }
 
 func (s *sdkSink) pruneClosed(dir, source string, now time.Time) error {
@@ -126,11 +127,11 @@ func (s *sdkSink) pruneClosed(dir, source string, now time.Time) error {
 	if err != nil {
 		return err
 	}
-	expired, _, err := s.observedAge.expiredFiles(inventory, now)
+	expiry, err := s.observedAge.expiredFiles(inventory, now)
 	if err != nil {
 		return err
 	}
-	return s.removeAgeExpired(expired)
+	return errors.Join(expiry.archiveErr, s.removeAgeExpired(expiry.archives))
 }
 
 func (s *sdkSink) removeAgeExpired(paths []string) error {
@@ -142,7 +143,15 @@ func (s *sdkSink) removeAgeExpired(paths []string) error {
 	return s.observedAge.removeExpired(paths)
 }
 
-func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionInventory, now time.Time) (expired []string, expireActive bool, err error) {
+type observedAgeExpiry struct {
+	archives   []string
+	active     bool
+	archiveErr error
+}
+
+func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionInventory, now time.Time) (observedAgeExpiry, error) {
+	var expiry observedAgeExpiry
+	var archiveErrors []error
 	archives := make(map[string]archivedObservedRange, len(r.archives))
 	stamp := now.UnixMicro()
 	canExpire := stamp >= 0 && uint64(stamp) >= r.maxAge
@@ -157,35 +166,40 @@ func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionIn
 		switch {
 		case file.Active:
 			if !r.active.valid {
-				r.active, err = readObservedRange(file.Path)
+				bounds, err := readObservedRange(file.Path)
 				if err != nil {
-					return nil, false, err
+					return observedAgeExpiry{}, err
 				}
+				r.active = bounds
 				r.activeHead = file.HeadRealtime
 			}
-			expireActive = canExpire && r.active.LatestUsec <= cutoff
+			expiry.active = canExpire && r.active.LatestUsec <= cutoff
 		case !canExpire:
 			continue
 		default:
 			// Saved realtime is an upper bound on the source timestamp.
 			// Files already old by that clock need no index I/O.
 			if file.TailRealtime <= cutoff {
-				expired = append(expired, file.Path)
+				expiry.archives = append(expiry.archives, file.Path)
 				continue
 			}
 			bounds, err := r.archiveRange(file)
 			if err != nil {
-				return nil, false, fmt.Errorf("%w: %w", errUnreadableObservedArchive, err)
+				archiveErrors = append(archiveErrors, err)
+				continue
 			}
 			if bounds.LatestUsec <= cutoff {
-				expired = append(expired, file.Path)
+				expiry.archives = append(expiry.archives, file.Path)
 			} else {
 				archives[file.Path] = bounds
 			}
 		}
 	}
 	r.archives = archives
-	return expired, expireActive, nil
+	if err := errors.Join(archiveErrors...); err != nil {
+		expiry.archiveErr = fmt.Errorf("cannot establish journal archive age: %w", err)
+	}
+	return expiry, nil
 }
 
 // A sealed file's indexed observation range is immutable. Reuse it across

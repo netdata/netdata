@@ -203,8 +203,16 @@ func TestObservedRetentionPreservesSDKSizeLimit(t *testing.T) {
 
 func TestObservedRetentionPrunesUnreadableArchiveOnlyBySize(t *testing.T) {
 	dir := t.TempDir()
-	future := time.Now().Add(time.Hour)
+	now := time.Now()
+	future := now.Add(time.Hour)
 	host := newTestHost()
+	oldHost := newTestHost()
+	oldHost.machineID[0] ^= 0x80
+	old, err := openSDKSink(t.Context(), dir, testSource, testPolicy, OwnerRetention, oldHost, true)
+	require.NoError(t, err)
+	writeObservedTestRow(t, old, now.Add(-48*time.Hour), "expired by saved realtime")
+	require.NoError(t, old.close())
+
 	seed, err := openSDKSink(t.Context(), dir, testSource, testPolicy, OwnerRetention, host, true)
 	require.NoError(t, err)
 	writeObservedTestRow(t, seed, future, "archived row")
@@ -212,17 +220,100 @@ func TestObservedRetentionPrunesUnreadableArchiveOnlyBySize(t *testing.T) {
 
 	inventory, err := sdkjournal.InspectRootRetention(dir, testSource)
 	require.NoError(t, err)
-	require.Len(t, inventory.Files, 1)
-	archive := inventory.Files[0].Path
-	require.False(t, inventory.Files[0].Active)
+	require.Len(t, inventory.Files, 2)
+	young, expired := inventory.Files[0], inventory.Files[1]
+	require.Equal(t, host.MachineID(), young.MachineID)
+	require.Equal(t, oldHost.MachineID(), expired.MachineID)
+	require.False(t, young.Active)
+	corruptObservedArchiveIndex(t, young.Path, future)
 
+	host.machineID[0] ^= 0x40
+	policy := testPolicy
+	policy.MaxDuration = 24 * time.Hour
+	policy.MaxSize = bytesPerGB
+	require.Less(t, inventory.Bytes, policy.MaxSize)
+	sink, err := openSDKSink(t.Context(), dir, testSource, policy, OwnerRetention, host, true)
+	require.ErrorContains(t, err, "cyclic FIELD DATA chain")
+	require.Nil(t, sink)
+	require.FileExists(t, young.Path)
+	require.NoFileExists(t, expired.Path, "the age sweep removes a provably expired archive even when open returns an error")
+
+	policy.MaxSize = 1 // Only the protected active file may exceed the size budget.
+	sink, err = openSDKSink(t.Context(), dir, testSource, policy, OwnerRetention, host, true)
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, sink.close()) })
+	require.NoFileExists(t, young.Path)
+	checkpoint, err := os.ReadFile(filepath.Join(dir, cursorStateName))
+	require.NoError(t, err)
+	require.Equal(t, strconv.FormatInt(future.UnixMicro(), 10)+"\n", string(checkpoint))
+
+	writeObservedTestRow(t, sink, time.Now(), "new row after size eviction")
+	current, err := sink.inspectRetention()
+	require.NoError(t, err)
+	require.Len(t, current.Files, 1)
+	require.Equal(t, uint64(future.UnixMicro())+1, current.Files[0].HeadRealtime)
+}
+
+func TestObservedRetentionPrunesExpiredRowsBesideUnreadableArchive(t *testing.T) {
+	for _, action := range []string{"sweep", "close"} {
+		t.Run(action, func(t *testing.T) {
+			dir := t.TempDir()
+			now := time.Now()
+			future := now.Add(time.Hour)
+			policy := testPolicy
+			policy.MaxDuration = 24 * time.Hour
+			policy.MaxSize = bytesPerGB
+			sink, err := openSDKSink(t.Context(), dir, testSource, policy, OwnerRetention, newTestHost(), true)
+			require.NoError(t, err)
+			t.Cleanup(func() {
+				if sink.log != nil {
+					_ = sink.close()
+				}
+			})
+			writeObservedTestRow(t, sink, future, "young row")
+			writeObservedTestRow(t, sink, now.Add(-48*time.Hour), "expired by source realtime")
+
+			before, err := sdkjournal.InspectRootRetention(dir, testSource)
+			require.NoError(t, err)
+			require.Len(t, before.Files, 2)
+			require.Less(t, before.Bytes, policy.MaxSize)
+			var archive string
+			for _, file := range before.Files {
+				if file.Active {
+					require.Equal(t, uint64(future.UnixMicro())+1, file.TailRealtime)
+				} else {
+					archive = file.Path
+				}
+			}
+			corruptObservedArchiveIndex(t, archive, future)
+
+			if action == "sweep" {
+				err = sink.sweepRetention()
+			} else {
+				err = sink.close()
+			}
+			require.ErrorContains(t, err, "cyclic FIELD DATA chain")
+
+			after, err := sdkjournal.InspectRootRetention(dir, testSource)
+			require.NoError(t, err)
+			require.Len(t, after.Files, 1, "only the archive with unverified age remains")
+			require.Equal(t, archive, after.Files[0].Path)
+			checkpoint, err := os.ReadFile(filepath.Join(dir, cursorStateName))
+			require.NoError(t, err)
+			require.Equal(t, strconv.FormatInt(future.UnixMicro()+1, 10)+"\n", string(checkpoint))
+		})
+	}
+}
+
+func corruptObservedArchiveIndex(t *testing.T, archive string, observed time.Time) {
+	t.Helper()
 	// Link the compact DATA object's next_field_offset back to itself.
 	// The journal header stays readable, but the indexed source time cannot
 	// establish that the archive has expired.
 	raw, err := os.ReadFile(archive)
 	require.NoError(t, err)
 	const compactDataHeaderSize, nextFieldOffset = 72, 32
-	payload := sourceRealtimeField + "=" + strconv.FormatInt(future.UnixMicro(), 10)
+	payload := sourceRealtimeField + "=" + strconv.FormatInt(observed.UnixMicro(), 10)
 	objectOffset := bytes.Index(raw, []byte(payload)) - compactDataHeaderSize
 	require.Positive(t, objectOffset)
 	var link [8]byte
@@ -234,30 +325,6 @@ func TestObservedRetentionPrunesUnreadableArchiveOnlyBySize(t *testing.T) {
 	require.NoError(t, writeErr)
 	_, err = readObservedRange(archive)
 	require.ErrorContains(t, err, "cyclic FIELD DATA chain")
-
-	host.machineID[0] ^= 0x80
-	policy := testPolicy
-	policy.MaxDuration = 24 * time.Hour
-	policy.MaxSize = bytesPerGB
-	sink, err := openSDKSink(t.Context(), dir, testSource, policy, OwnerRetention, host, true)
-	require.ErrorContains(t, err, "cyclic FIELD DATA chain")
-	require.Nil(t, sink)
-	require.FileExists(t, archive)
-
-	policy.MaxSize = 1 // Only the protected active file may exceed the size budget.
-	sink, err = openSDKSink(t.Context(), dir, testSource, policy, OwnerRetention, host, true)
-	require.NoError(t, err)
-	t.Cleanup(func() { require.NoError(t, sink.close()) })
-	require.NoFileExists(t, archive)
-	checkpoint, err := os.ReadFile(filepath.Join(dir, cursorStateName))
-	require.NoError(t, err)
-	require.Equal(t, strconv.FormatInt(future.UnixMicro(), 10)+"\n", string(checkpoint))
-
-	writeObservedTestRow(t, sink, time.Now(), "new row after size eviction")
-	current, err := sink.inspectRetention()
-	require.NoError(t, err)
-	require.Len(t, current.Files, 1)
-	require.Equal(t, uint64(future.UnixMicro())+1, current.Files[0].HeadRealtime)
 }
 
 func TestOwnerCursorSurvivesLegacySizeEvictionOnOpen(t *testing.T) {
