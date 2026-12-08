@@ -96,18 +96,22 @@ func (w *worker) coverage(q coverageQuery) Coverage {
 		}
 		return r
 	}
-	if q.before > w.gapAfter && q.after < w.safeAfter {
-		r.Reason = w.gapReason
-		switch r.Reason {
-		case ReasonKnownLoss, ReasonCaptureLossTail:
-			r.State = StatePartial
-		case ReasonExpired:
-			if q.after >= active.start && q.before <= w.expiredBefore && r.Retained != nil &&
-				(r.Retained.Rows == 0 || (r.Retained.FirstObservedUsec > 0 && q.before <= r.Retained.FirstObservedUsec)) {
-				r.State = StateExpired
-			}
+	if q.before <= w.gapAfter || q.after >= w.safeAfter {
+		return r
+	}
+	switch w.gapReason {
+	case ReasonKnownLoss, ReasonCaptureLossTail:
+		r.State = StatePartial
+	case ReasonExpired:
+		if q.after < max(w.gapAfter, active.start) {
+			return r
+		}
+		if q.before <= w.safeAfter && r.Retained != nil &&
+			(r.Retained.Rows == 0 || (r.Retained.FirstObservedUsec > 0 && q.before <= r.Retained.FirstObservedUsec)) {
+			r.State = StateExpired
 		}
 	}
+	r.Reason = w.gapReason
 	return r
 }
 

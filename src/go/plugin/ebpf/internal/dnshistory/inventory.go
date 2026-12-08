@@ -38,12 +38,15 @@ func (w *worker) uncertainEviction() {
 }
 
 func (w *worker) trimWindow(before int64) {
-	w.expiredBefore = max(w.expiredBefore, before)
 	if before <= w.safeAfter {
 		return
 	}
-	w.safeAfter = before
-	w.gapReason, w.gapAfter = ReasonExpired, 0
+	// A sweep can extend a retention interval. It cannot explain an earlier
+	// capture or storage gap, even if all rows from that gap have disappeared.
+	if w.gapReason != ReasonNoCheckpoint && w.gapReason != ReasonExpired {
+		w.gapAfter = w.safeAfter
+	}
+	w.gapReason, w.safeAfter = ReasonExpired, before
 	w.proof.after = max(w.proof.after, before)
 	if w.proof.before <= w.proof.after {
 		w.proof = Proof{}

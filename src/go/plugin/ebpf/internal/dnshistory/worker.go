@@ -43,7 +43,6 @@ type worker struct {
 	safeAfter       int64
 	gapReason       string
 	gapAfter        int64
-	expiredBefore   int64
 }
 
 func (s *Store) work() {
@@ -118,7 +117,7 @@ func (w *worker) transition(next *Run) {
 	w.checkedRevision = 0
 	w.writeFault = false
 	w.gapReason = ReasonNoCheckpoint
-	w.gapAfter, w.expiredBefore = 0, 0
+	w.gapAfter = 0
 	w.lastAt, w.safeAfter = 0, 0
 	if next == nil {
 		return
