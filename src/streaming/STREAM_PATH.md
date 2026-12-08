@@ -78,12 +78,12 @@ above), so a child-originated update flows all the way to the apex.
 
 ## 5. The cycle terminator
 
-The `if(!from_parent)` guard at `stream-path.c:503` is **load-bearing**.
+The `if(!from_parent)` guard at `stream-path.c:512` is **load-bearing**.
 Without it, every parent-to-child echo would generate a child-to-parent
 re-send, generating another echo, forever.
 
 Combined with the volatile self-overlay (see §3), even the hash check at
-`stream-path.c:502` cannot stop oscillation: the live timing fields change
+`stream-path.c:511` cannot stop oscillation: the live timing fields change
 between emits, so the hash would differ on every round-trip even when the
 structural content is identical.
 
@@ -116,14 +116,18 @@ write:
   which calls `stream_path_parent_disconnected(s->host)`
   (`stream-sender.c:497`) whether the sender will reconnect or is being
   removed. This truncates the host's stored chain after the localhost
-  entry and, for a relayed host, sends the truncated chain to its child
-  (`localhost` has no child to update), so a reconnection
-  to another parent starts from `[..., self]` and the old parent is not
-  carried over. If the stored chain has no localhost entry (e.g. the
-  parent sent its own chain before it received ours), nothing is
-  truncated. `stream_sender_on_disconnect` (`stream-sender.c:207`)
-  truncates again when a sender waiting in the connector queue is
-  cancelled or removed.
+  entry, so a reconnection to another parent starts from `[..., self]`
+  and the old parent is not carried over. For a relayed host, when
+  entries were removed and its child is online and supports stream
+  paths, the truncated chain is also sent to that child.
+  - The stored chain can lack the localhost entry (e.g. the parent sent
+    its own chain before it received ours). For `localhost` every
+    stored entry is then upstream, so the whole chain is cleared. For a
+    relayed host the stored entries cannot be told apart (the child's
+    or the old parent's), so nothing is truncated.
+  - `stream_sender_on_disconnect` (`stream-sender.c:207`) truncates
+    again when a sender waiting in the connector queue is cancelled or
+    removed.
 
 Storage convergence has lag. Right after a child connects, the parent's
 storage of the child's path is `[child]` only. After the next sparse trigger
