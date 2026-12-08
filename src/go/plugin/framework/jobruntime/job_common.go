@@ -3,6 +3,7 @@
 package jobruntime
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
@@ -150,9 +151,52 @@ func penaltyFromRetries(retries, updateEvery int) int {
 	return v
 }
 
+type collectionTick struct {
+	clock int
+	at    time.Time
+}
+
+// collectionDelay is owned by a single job loop and allocates its timer on demand.
+type collectionDelay struct {
+	timer *time.Timer
+}
+
+func (d *collectionDelay) wait(ctx context.Context, stop <-chan struct{}, deadline time.Time) bool {
+	if delay := time.Until(deadline); delay > 0 {
+		if d.timer == nil {
+			d.timer = time.NewTimer(delay)
+		} else {
+			d.timer.Reset(delay)
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-stop:
+			return false
+		case <-d.timer.C:
+		}
+	}
+
+	// Cancellation and the deadline can become ready on the same select.
+	select {
+	case <-ctx.Done():
+		return false
+	case <-stop:
+		return false
+	default:
+		return true
+	}
+}
+
+func (d *collectionDelay) stop() {
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+}
+
 func enqueueTickWithSkipLog(
-	tick chan int,
-	clock int,
+	tick chan collectionTick,
+	next collectionTick,
 	functionOnly bool,
 	updateEvery int,
 	retries int,
@@ -160,9 +204,9 @@ func enqueueTickWithSkipLog(
 	log *logger.Logger,
 ) {
 	select {
-	case tick <- clock:
+	case tick <- next:
 	default:
-		if functionOnly || !shouldCollectWithPenalty(clock, updateEvery, retries) {
+		if functionOnly || !shouldCollectWithPenalty(next.clock, updateEvery, retries) {
 			return
 		}
 

@@ -611,7 +611,7 @@ func TestRuntimeFailureRevokesOutputWhileCollectIsBlocked(t *testing.T) {
 	)
 	generation := current.(*JobGeneration)
 	require.Eventually(t, func() bool {
-		generation.resources.candidateJob.Tick(1)
+		generation.resources.candidateJob.TickAt(1, time.Now())
 		select {
 		case <-collecting:
 			return true

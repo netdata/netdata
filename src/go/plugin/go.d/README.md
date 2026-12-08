@@ -201,6 +201,10 @@ modules:
 
 Then [restart netdata](/docs/netdata-agent/start-stop-restart.md) for the change to take effect.
 
+go.d spreads scheduled collection starts across the first 20% of each job's `update_every` interval, up to 10 seconds.
+The offset is fixed for a given job name and collection interval. For HTTP endpoint checks, the first automatic
+request runs at the first scheduled collection. The DynCfg Test action runs an HTTP request on demand.
+
 ## Troubleshooting
 
 ### HTTP response-size errors

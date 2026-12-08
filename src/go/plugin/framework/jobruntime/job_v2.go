@@ -39,6 +39,7 @@ type JobV2Config struct {
 	Out                     io.Writer
 	CleanupOut              io.Writer // terminal cleanup sink; defaults to Out
 	UpdateEvery             int
+	CollectionOffset        time.Duration
 	AutoDetectEvery         int
 	IsStock                 bool
 	Vnode                   vnodes.VirtualNode
@@ -69,6 +70,7 @@ func NewJobV2(cfg JobV2Config) *JobV2 {
 		moduleName:              cfg.ModuleName,
 		fullName:                cfg.FullName,
 		updateEvery:             cfg.UpdateEvery,
+		collectionOffset:        cfg.CollectionOffset,
 		autoDetectEvery:         cfg.AutoDetectEvery,
 		autoDetectTries:         infTries,
 		isStock:                 cfg.IsStock,
@@ -78,7 +80,7 @@ func NewJobV2(cfg JobV2Config) *JobV2 {
 		labels:                  cloneLabels(cfg.Labels),
 		out:                     cfg.Out,
 		stopCtrl:                newStopController(),
-		tick:                    make(chan int),
+		tick:                    make(chan collectionTick),
 		buf:                     &buf,
 		api:                     netdataapi.New(&buf),
 		vnode:                   cfg.Vnode,
@@ -113,17 +115,18 @@ func NewJobV2(cfg JobV2Config) *JobV2 {
 }
 
 type JobV2 struct {
-	pluginName      string
-	name            string
-	moduleName      string
-	fullName        string
-	updateEvery     int
-	autoDetectEvery int
-	autoDetectTries int
-	isStock         bool
-	functionOnly    bool
-	storeFirst      bool
-	labels          map[string]string
+	pluginName       string
+	name             string
+	moduleName       string
+	fullName         string
+	updateEvery      int
+	collectionOffset time.Duration
+	autoDetectEvery  int
+	autoDetectTries  int
+	isStock          bool
+	functionOnly     bool
+	storeFirst       bool
+	labels           map[string]string
 
 	*logger.Logger
 
@@ -160,7 +163,7 @@ type JobV2 struct {
 	runCtx    context.Context
 	cancelRun context.CancelFunc
 
-	tick       chan int
+	tick       chan collectionTick
 	out        io.Writer
 	cleanupOut io.Writer
 	buf        *bytes.Buffer
@@ -420,6 +423,8 @@ func (j *JobV2) StartManaged(run *ManagedRun) {
 	} else {
 		j.Infof("started (v2), data collection interval %ds", j.updateEvery)
 	}
+	var delay collectionDelay
+	defer delay.stop()
 	for {
 		select {
 		case <-j.stopCtrl.stopCh:
@@ -428,7 +433,15 @@ func (j *JobV2) StartManaged(run *ManagedRun) {
 		case <-runCtx.Done():
 			return
 		case t := <-j.tick:
-			if run.Running() && !j.functionOnly && j.shouldCollect(t) {
+			if run.Running() && !j.functionOnly && j.shouldCollect(t.clock) {
+				if j.collectionOffset > 0 {
+					if !delay.wait(runCtx, j.stopCtrl.stopCh, t.at.Add(j.collectionOffset)) {
+						return
+					}
+					if !run.Running() {
+						continue
+					}
+				}
 				markRunStartWithResumeLog(&j.skipTracker, j.Logger)
 				j.runOnce()
 				j.skipTracker.MarkRunStop(time.Now())
@@ -471,9 +484,13 @@ func (j *JobV2) Stop() {
 }
 
 func (j *JobV2) Tick(clock int) {
+	j.TickAt(clock, time.Now())
+}
+
+func (j *JobV2) TickAt(clock int, at time.Time) {
 	enqueueTickWithSkipLog(
 		j.tick,
-		clock,
+		collectionTick{clock: clock, at: at},
 		j.functionOnly,
 		j.updateEvery,
 		int(j.retries.Load()),

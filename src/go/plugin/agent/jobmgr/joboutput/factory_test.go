@@ -1658,7 +1658,7 @@ func TestFactorySuccessfulCollectorCleanupIsExactlyOnce(t *testing.T) {
 			clock := 0
 			require.Eventually(t, func() bool {
 				clock++
-				generation.resources.candidateJob.Tick(clock)
+				generation.resources.candidateJob.TickAt(clock, time.Now())
 				return bytes.Contains(output.Bytes(), []byte("CHART"))
 			}, 2*time.Second, 10*time.Millisecond)
 

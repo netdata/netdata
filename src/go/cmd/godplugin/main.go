@@ -8,7 +8,9 @@ import (
 	"os"
 	"os/user"
 	"strings"
+	"time"
 
+	"github.com/cespare/xxhash/v2"
 	"github.com/netdata/netdata/go/plugins/cmd/internal/agenthost"
 	"github.com/netdata/netdata/go/plugins/cmd/internal/discoveryproviders"
 	"github.com/netdata/netdata/go/plugins/cmd/internal/secretproviders"
@@ -30,6 +32,15 @@ import (
 	"go.uber.org/automaxprocs/maxprocs"
 	"golang.org/x/net/http/httpproxy"
 )
+
+// collectionOffset spreads jobs across the first fifth of their interval, up to 10 seconds.
+func collectionOffset(jobName string, updateEvery int) time.Duration {
+	if updateEvery <= 0 {
+		return 0
+	}
+	window := time.Duration(min(updateEvery, 50)) * time.Second / 5
+	return time.Duration(xxhash.Sum64String(jobName) % uint64(window))
+}
 
 func init() {
 	// https://github.com/netdata/netdata/issues/8949#issuecomment-638294959
@@ -89,9 +100,10 @@ func main() {
 			discoveryproviders.Dummy(),
 			discoveryproviders.SD(sdext.Registry(!isInsideK8s)),
 		},
-		RunModule:      opts.Module,
-		RunJob:         opts.Job,
-		MinUpdateEvery: opts.UpdateEvery,
+		RunModule:        opts.Module,
+		RunJob:           opts.Job,
+		MinUpdateEvery:   opts.UpdateEvery,
+		CollectionOffset: collectionOffset,
 	})
 
 	a.Infof("plugin: name=%s, %s", a.Name, buildinfo.Info())

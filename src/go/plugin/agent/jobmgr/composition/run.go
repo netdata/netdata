@@ -33,6 +33,9 @@ type runJobServices struct {
 	Runtime           runtimecomp.Service       // runtime service dependency
 	InitialVnodes     map[string]*vnodes.Config // file-configured vnodes
 	Ownership         *ownershipgate.Gate       // high availability gate (optional)
+
+	CollectionOffset func(jobName string, updateEvery int) time.Duration
+
 	// wrapOwnership decorates the run's gate; tests use it to check the
 	// gate against the job records.
 	wrapOwnership func(joboutput.OwnershipGate) joboutput.OwnershipGate
@@ -278,22 +281,23 @@ func newRunGeneration(
 		}
 	}
 	jobs, err := joboutput.NewFactory(joboutput.FactoryConfig{
-		Epoch:           config.Generation,
-		PluginName:      config.Jobs.PluginName,
-		Attempts:        config.Attempts,
-		Modules:         config.Modules,
-		Frames:          config.Frames,
-		CleanupOutput:   config.CleanupOutput,
-		ConfigModules:   configModules,
-		Runtime:         config.Jobs.Runtime,
-		Publication:     config.Publication,
-		Vnode:           vnodeConfig.Lookup,
-		VnodeOwnership:  vnodeConfig.Ownership,
-		HandlerStager:   functionJobs,
-		HandlerAttacher: functionJobs,
-		Scheduler:       scheduler,
-		Observer:        metrics,
-		Ownership:       ownership,
+		Epoch:            config.Generation,
+		PluginName:       config.Jobs.PluginName,
+		CollectionOffset: config.Jobs.CollectionOffset,
+		Attempts:         config.Attempts,
+		Modules:          config.Modules,
+		Frames:           config.Frames,
+		CleanupOutput:    config.CleanupOutput,
+		ConfigModules:    configModules,
+		Runtime:          config.Jobs.Runtime,
+		Publication:      config.Publication,
+		Vnode:            vnodeConfig.Lookup,
+		VnodeOwnership:   vnodeConfig.Ownership,
+		HandlerStager:    functionJobs,
+		HandlerAttacher:  functionJobs,
+		Scheduler:        scheduler,
+		Observer:         metrics,
+		Ownership:        ownership,
 	})
 	if err != nil {
 		return nil, err

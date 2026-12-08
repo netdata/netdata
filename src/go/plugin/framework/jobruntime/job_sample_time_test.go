@@ -268,6 +268,123 @@ func TestJobV1ChartSampleTimes(t *testing.T) {
 	})
 }
 
+func TestJobCollectionOffset(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const offset = 150 * time.Millisecond
+				start := time.Now()
+				calls := make(chan time.Duration, 4)
+				first := true
+				collect := func() {
+					calls <- time.Since(start)
+					if first {
+						first = false
+						time.Sleep(1200 * time.Millisecond)
+					}
+				}
+
+				var job interface {
+					AutoDetectionManaged(context.Context) error
+					StartManaged(*ManagedRun)
+					TickAt(int, time.Time)
+				}
+				var out bytes.Buffer
+				if version == "v1" {
+					charts := v1SampleTimeCharts()
+					job = NewJob(JobConfig{
+						PluginName:       "go.d",
+						ModuleName:       "test",
+						Name:             "job",
+						FullName:         "test_job",
+						UpdateEvery:      1,
+						CollectionOffset: offset,
+						Out:              &out,
+						Module: &collectorapi.MockCollectorV1{
+							ChartsFunc: func() *collectorapi.Charts { return &charts },
+							CollectFunc: func(context.Context) map[string]int64 {
+								collect()
+								return map[string]int64{"value": 7, "sparse": 1}
+							},
+						},
+					})
+				} else {
+					store := metrix.NewCollectorStore()
+					job = NewJobV2(JobV2Config{
+						PluginName:       "go.d",
+						ModuleName:       "test",
+						Name:             "job",
+						FullName:         "test_job",
+						UpdateEvery:      1,
+						CollectionOffset: offset,
+						Out:              &out,
+						Module: &mockModuleV2{
+							store:    store,
+							template: chartTemplateV2BusyIdle(),
+							collectFunc: func(context.Context) error {
+								collect()
+								store.Write().SnapshotMeter("apache").Gauge("workers_busy").Observe(7)
+								return nil
+							},
+						},
+					})
+				}
+
+				require.NoError(t, job.AutoDetectionManaged(context.Background()))
+				run := NewManagedRun(context.Background(), nil)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					job.StartManaged(run)
+				}()
+				defer func() { run.Stop(nil); <-done }()
+				synctest.Wait()
+
+				// Job dispatch is late. Its deadline remains relative to the original tick.
+				time.Sleep(50 * time.Millisecond)
+				job.TickAt(0, start)
+				synctest.Wait()
+				require.Empty(t, calls)
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+				require.Len(t, calls, 1)
+				require.Equal(t, offset, <-calls)
+
+				time.Sleep(time.Second - offset)
+				job.TickAt(1, time.Now()) // the previous collection is still running
+				time.Sleep(time.Second)
+				synctest.Wait()
+				require.Empty(t, calls)
+				for _, end := range collectorSampleTimes(out.String(), "test_job") {
+					assert.Equal(t, endAt(start.Add(offset)), end)
+				}
+				require.NotEmpty(t, collectorSampleTimes(out.String(), "test_job"))
+				out.Reset()
+
+				job.TickAt(2, time.Now())
+				synctest.Wait()
+				require.Empty(t, calls)
+				time.Sleep(offset)
+				synctest.Wait()
+				require.Len(t, calls, 1)
+				require.Equal(t, 2*time.Second+offset, <-calls)
+				samples := collectorSampleTimes(out.String(), "test_job")
+				require.NotEmpty(t, samples)
+				for _, end := range samples {
+					assert.Equal(t, endAt(start.Add(2*time.Second+offset)), end)
+				}
+
+				time.Sleep(time.Second - offset)
+				job.TickAt(3, time.Now())
+				synctest.Wait()
+				run.Stop(nil)
+				<-done
+				require.Empty(t, calls)
+			})
+		})
+	}
+}
+
 func chartTemplateV2BusyIdle() string {
 	return `
 version: v1
