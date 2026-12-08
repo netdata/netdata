@@ -6,15 +6,33 @@ Before you begin, complete [Ingest OpenTelemetry Metrics, Logs, and Traces](/doc
 
 ## Run a Collector as a Netdata job
 
-On Linux, `netdata-plugin-otelcol` provides the `otelcol.plugin` manager and the pinned `netdata-otelcol` worker. Standard DEB and RPM installations include this recommended package by default. If your installation skips recommended packages, install `netdata-plugin-otelcol` with your package manager. The standard Linux static installer, Docker image, and Go-enabled source build include both binaries.
+On Linux, the Agent can run the Collector for you. The `otelcol.plugin` manager starts one bundled `netdata-otelcol` worker for each enabled `pipeline` job, and the worker runs the complete native Collector configuration that the job selects. One file can define several pipelines. The manager is disabled by default.
 
-The manager is disabled by default. Each enabled job runs one worker with the complete native Collector configuration you supply. That file can define several pipelines.
+### Install the plugin
 
-The bundled Collector uses components from the upstream `0.166.0` release. It includes the `file_log` receiver with its container parser, the `syslog` receiver, the `k8s_attributes` and `transform` processors, the `file_storage` extension, and the `otlp_grpc` exporter. These support the Kubernetes container-log and network-device syslog workflows. Run `netdata-otelcol components` in the Agent's plugins directory to inspect the installed binary.
+The native package `netdata-plugin-otelcol` contains the manager and the worker. The `netdata` DEB and RPM packages recommend it, so package managers install it by default. Install it explicitly if your package manager skips recommended packages, or if it did not add the package when it upgraded an existing installation:
+
+```bash
+sudo apt install netdata-plugin-otelcol    # Debian, Ubuntu
+sudo dnf install netdata-plugin-otelcol    # Fedora, RHEL and derivatives
+sudo zypper install netdata-plugin-otelcol # openSUSE
+```
+
+The standard Linux static installer, Docker image, and Go-enabled source build include both binaries.
+
+The bundled Collector uses components from the upstream `0.166.0` release: the `file_log` receiver with its container parser, the `syslog` receiver, the `k8s_attributes` and `transform` processors, the `file_storage` extension, and the `otlp_grpc` exporter. They cover the Kubernetes container-log and network-device syslog workflows. Most recipes further down this page also use components that the bundled Collector does not include, such as the `journald` receiver and the `resource` processor. Run those with a standalone Collector Contrib. To list the components of the installed worker:
+
+```bash
+sudo -u netdata /usr/libexec/netdata/plugins.d/netdata-otelcol components
+```
+
+Static installations keep the plugins under `/opt/netdata/usr/libexec/netdata/plugins.d/`.
+
+### Configure a job
 
 To run the [network-device syslog configuration](/docs/npm/syslog/otel-collector.md#a-working-configuration) as a job:
 
-1. Save its YAML as `otelcol/pipelines/syslog.yaml` under the Netdata **user** configuration directory (normally `/etc/netdata`). An administrator can also place a symlink there to an existing pipeline file. Give the Netdata service account read access to that file and the permissions its pipeline needs.
+1. Save its YAML as `otelcol/pipelines/syslog.yaml` under the Netdata **user** configuration directory (normally `/etc/netdata`). A job can select only a file in this directory. To use a pipeline file kept elsewhere, place a symlink to it here. Give the Netdata service account read access to the file and the permissions its pipeline needs.
 2. Enable the manager in `netdata.conf` and restart the Agent:
 
    ```ini
@@ -22,7 +40,7 @@ To run the [network-device syslog configuration](/docs/npm/syslog/otel-collector
        otelcol = yes
    ```
 
-3. Add a `pipeline` job under `otelcol` in Dynamic Configuration, enter `syslog.yaml` as the pipeline file, and enable the job. For file configuration, put the same job in `otelcol/pipeline.conf` under the Netdata user configuration directory:
+3. In [Dynamic Configuration](/docs/netdata-agent/configuration/dynamic-configuration.md), add a `pipeline` job under `otelcol`, enter `syslog.yaml` as the pipeline file, and enable the job. To configure the job in a file instead, add it to `otelcol/pipeline.conf` with [`edit-config`](/docs/netdata-agent/configuration/README.md#edit-configuration-files) and restart the Agent:
 
    ```yaml
    jobs:
@@ -30,11 +48,11 @@ To run the [network-device syslog configuration](/docs/npm/syslog/otel-collector
        config_file: syslog.yaml
    ```
 
-   Restart the Agent to load a new or edited `pipeline.conf`.
-
 4. Check the job status in Dynamic Configuration. **Running** means the Collector started its pipelines. Send a syslog record and check the destination configured in the YAML to verify delivery.
 
-The worker runs unprivileged and inherits the Agent's application environment, including Kubernetes service discovery variables and values referenced by `${env:NAME}` in the pipeline file.
+### Operate and troubleshoot jobs
+
+The worker runs as the Netdata service account and inherits the Agent's application environment, including Kubernetes service discovery variables and values referenced by `${env:NAME}` in the pipeline file.
 
 Give each worker its own listener ports and checkpoint directories. The Collector also opens an internal metrics listener on port `8888` by default. Give each worker a distinct internal metrics port, or disable that listener by adding this setting to its existing `service` section:
 
@@ -45,9 +63,21 @@ service:
       level: none
 ```
 
-After editing a native YAML file, restart its job to load the changes. A job update that selects an invalid file fails validation before replacing the running worker. Errors such as an occupied port can occur after validation, during startup. After correcting a failed worker, restart its job. Other jobs keep running.
+After editing a pipeline file, restart its job to load the changes. A restart, or an update that selects another file, validates the file first: if validation fails, the job keeps its current worker. Errors such as an occupied port appear only when the worker starts, and the job then reports **Failed**. After correcting the cause, restart the job. Other jobs keep running.
 
-For detailed diagnostics, run `netdata-otelcol validate --config=/path/to/syslog.yaml` locally as the Netdata service account. To investigate a startup error, disable the affected job and run the same binary and configuration in the foreground without `validate`.
+The Agent discards the worker's own log output, because Collector diagnostics can contain values from the pipeline file. To investigate a problem, run the worker yourself as the Netdata service account. Validate the file:
+
+```bash
+sudo -u netdata /usr/libexec/netdata/plugins.d/netdata-otelcol validate --config=/etc/netdata/otelcol/pipelines/syslog.yaml
+```
+
+To see startup errors, disable the job and run the same file in the foreground, then stop it with Ctrl+C:
+
+```bash
+sudo -u netdata /usr/libexec/netdata/plugins.d/netdata-otelcol --config=/etc/netdata/otelcol/pipelines/syslog.yaml
+```
+
+If the file references `${env:NAME}` values, set those variables for these commands too. To keep the Collector's logs while a job runs, set `service.telemetry.logs.output_paths` in the pipeline file to a file that the Netdata service account can write. The Agent does not rotate that file.
 
 ## Shared exporter
 
