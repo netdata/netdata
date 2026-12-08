@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package otelcol
+package pipeline
 
 import (
 	"context"
@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/multipath"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/stretchr/testify/require"
 )
 
@@ -19,7 +20,10 @@ func TestJobSelectsProvisionedPipeline(t *testing.T) {
 	}
 	outside := filepath.Join(first, "elsewhere.yaml")
 	require.NoError(t, os.WriteFile(outside, []byte("service: {}"), 0600))
-	creator := Registry("netdata-otelcol", multipath.New(first, second))["pipeline"]
+	registry := collectorapi.Registry{}
+	Register(registry, "netdata-otelcol", multipath.New(first, second))
+	creator, ok := registry.Lookup("pipeline")
+	require.True(t, ok)
 	c := creator.CreateV2().(*Collector)
 	for _, name := range []string{"", outside, "../elsewhere.yaml", "https://example.com/input.yaml", "missing.yaml", "anything.conf"} {
 		c.ConfigFile = name

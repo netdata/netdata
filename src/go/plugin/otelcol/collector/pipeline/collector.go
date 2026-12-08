@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package otelcol runs an operator-provisioned pipeline in the bundled Collector.
-package otelcol
+// Package pipeline runs an operator-provisioned pipeline in the bundled Collector.
+package pipeline
 
 import (
 	"context"
@@ -29,8 +29,7 @@ type Config struct {
 	ConfigFile string `yaml:"config_file" json:"config_file"`
 }
 
-func Registry(worker string, userDirs multipath.MultiPath) collectorapi.Registry {
-	registry := collectorapi.Registry{}
+func Register(registry collectorapi.Registry, worker string, userDirs multipath.MultiPath) {
 	registry.Register("pipeline", collectorapi.Creator{
 		JobConfigSchema: configSchema,
 		Config:          func() any { return &Config{} },
@@ -44,7 +43,6 @@ func Registry(worker string, userDirs multipath.MultiPath) collectorapi.Registry
 			}
 		},
 	})
-	return registry
 }
 
 type Collector struct {

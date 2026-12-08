@@ -34,8 +34,8 @@ if(ENABLE_PLUGIN_GO)
     if(OS_LINUX)
         add_go_target(otelcol-plugin otelcol.plugin src/go cmd/otelcolplugin)
         add_custom_command(OUTPUT otelcol.plugin APPEND DEPENDS
-                           src/go/plugin/otelcol/charts.yaml
-                           src/go/plugin/otelcol/config_schema.json)
+                           src/go/plugin/otelcol/collector/pipeline/charts.yaml
+                           src/go/plugin/otelcol/collector/pipeline/config_schema.json)
         add_go_target(netdata-otelcol-worker netdata-otelcol src/go/otel-collector .)
 
         install(PROGRAMS
@@ -44,7 +44,7 @@ if(ENABLE_PLUGIN_GO)
                 COMPONENT plugin-otelcol
                 DESTINATION ${PLUGINS_DEST})
         install(DIRECTORY COMPONENT plugin-otelcol DESTINATION ${CONFIG_DEST}/otelcol/pipelines)
-        install(FILES src/go/plugin/otelcol/config/pipeline.conf
+        install(FILES src/go/plugin/otelcol/config/otelcol/pipeline.conf
                 COMPONENT plugin-otelcol
                 DESTINATION ${LIBCONFIG_DEST}/otelcol)
         netdata_add_deb_copyright(plugin-otelcol netdata-plugin-otelcol)

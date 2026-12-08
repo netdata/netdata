@@ -22,7 +22,8 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery/file"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/policy"
-	"github.com/netdata/netdata/go/plugins/plugin/otelcol"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
+	"github.com/netdata/netdata/go/plugins/plugin/otelcol/collector/pipeline"
 	"go.uber.org/automaxprocs/maxprocs"
 )
 
@@ -49,14 +50,16 @@ func main() {
 		logger.Level.Set(slog.LevelDebug)
 	}
 
-	userDirs := pluginconfig.CollectorsUserDirs()
+	registry := collectorapi.Registry{}
+	pipeline.Register(registry, filepath.Join(executable.Directory, "netdata-otelcol"), pluginconfig.CollectorsUserDirs())
+
 	a := agent.New(agent.Config{
 		Name:                      executable.Name,
 		PluginConfigDir:           pluginconfig.ConfigDir(),
 		CollectorsConfigDir:       pluginconfig.CollectorsDir(),
 		CollectorsConfigWatchPath: pluginconfig.CollectorsConfigWatchPaths(),
 		VarLibDir:                 pluginconfig.VarLibDir(),
-		ModuleRegistry:            otelcol.Registry(filepath.Join(executable.Directory, "netdata-otelcol"), userDirs),
+		ModuleRegistry:            registry,
 		IsInsideK8s:               hostinfo.IsInsideK8sCluster(),
 		RunModePolicy:             policy.Agent(terminal.IsTerminal()),
 		DiscoveryProviders:        []discovery.ProviderFactory{discovery.NewProviderFactory("file", jobFiles)},

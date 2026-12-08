@@ -38,7 +38,7 @@ var configSchemaGlobs = []string{
 	"../../dem/collector/*/config_schema*.json",
 	"../../ebpf/collector/*/config_schema.json",
 	"../../ha/collector/*/config_schema.json",
-	"../../otelcol/config_schema.json",
+	"../../otelcol/collector/*/config_schema.json",
 	"../../agent/secrets/secretstore/backends/*/config_schema.json",
 	"../../framework/vnodes/config_schema.json",
 }
