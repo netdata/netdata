@@ -49,9 +49,11 @@ func (v *queryView) MatchesFiles(paths []string) bool {
 // The zero byte separates names and cannot occur in a filesystem path.
 func digestFilePaths(count int, path func(int) string) [sha256.Size]byte {
 	h := sha256.New()
+	var name []byte
 	for i := range count {
-		h.Write([]byte(path(i)))
-		h.Write([]byte{0})
+		name = append(name[:0], path(i)...)
+		name = append(name, 0)
+		h.Write(name)
 	}
 	var digest [sha256.Size]byte
 	h.Sum(digest[:0])
