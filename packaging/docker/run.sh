@@ -144,6 +144,11 @@ if [ "${EUID}" -eq 0 ]; then
   fi
 
   add_netdata_to_ipmi_plugin_group || true
+
+  # The image installs the capability-bearing worker as root:netdata, mode 0750.
+  if [[ ${DOCKER_USR} != root && ${DOCKER_USR} != netdata && -f /usr/libexec/netdata/plugins.d/netdata-otelcol ]]; then
+    add_user_to_gid "$(id -g netdata)" netdata || true
+  fi
 else
   echo >&2 "WARNING: Entrypoint started as non-root user. This is not officially supported and some features may not be available."
 fi
