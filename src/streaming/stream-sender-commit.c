@@ -293,3 +293,117 @@ void sender_thread_commit_with_trace(struct sender_state *s, BUFFER *wb, STREAM_
     commit->used = false;
     commit->last_function = NULL;
 }
+
+// --------------------------------------------------------------------------------------------------------------------
+// unittest: sender_commit_clean_buffer() must not overtake the DATA staged by the receiver thread
+
+static bool sender_commit_unittest_queued(struct sender_state *s, const char *expected) {
+    char *chunk = NULL;
+    stream_sender_lock(s);
+    size_t len = stream_circular_buffer_get_unsafe(s->scb, &chunk);
+    bool ok = len == strlen(expected) && (!len || memcmp(chunk, expected, len) == 0);
+    stream_sender_unlock(s);
+    return ok;
+}
+
+static void sender_commit_unittest_reset(struct sender_state *s) {
+    stream_sender_lock(s);
+    stream_circular_buffer_flush_unsafe(s->scb, CBUFFER_INITIAL_MAX_SIZE);
+    stream_sender_unlock(s);
+}
+
+static void sender_commit_unittest_stage(RRDHOST *host, const char *data) {
+    BUFFER *wb = sender_host_buffer(host);
+    buffer_strcat(wb, data);
+    sender_commit(host->sender, wb, STREAM_TRAFFIC_TYPE_DATA);
+}
+
+static void sender_commit_unittest_clean(struct sender_state *s, const char *payload) {
+    BUFFER *wb = buffer_create(0, NULL);
+    buffer_strcat(wb, payload);
+    sender_commit_clean_buffer(s, wb, STREAM_TRAFFIC_TYPE_METADATA);
+    buffer_free(wb);
+}
+
+#define SENDER_COMMIT_UNITTEST_CHECK(cond, what) do { \
+        if(!(cond)) { fprintf(stderr, "STREAM SENDER COMMIT TEST FAILED: %s\n", what); errors++; } \
+    } while(0)
+
+int stream_sender_commit_unittest(void) {
+    int errors = 0;
+
+    RRDHOST *host = callocz(1, sizeof(*host));
+    struct sender_state *s = callocz(1, sizeof(*s));
+    host->hostname = string_strdupz("stream-sender-commit-unittest");
+    host->sender = s;
+    s->host = host;
+    spinlock_init(&s->spinlock);
+    waitq_init(&s->waitq);
+    s->scb = stream_circular_buffer_create();
+
+    // a live session without a stream thread: thread.msg.meta stays NULL, so no opcode is dispatched,
+    // and the compressor is not initialized, so the payloads are queued as they are
+    s->thread.msg.session = 1;
+
+    // this thread is the receiver of the host, so its DATA commits are staged in the host buffer
+    struct sender_buffer *commit = &host->stream.snd.commit;
+    __atomic_store_n(&commit->receiver_tid, gettid_cached(), __ATOMIC_RELAXED);
+
+    // 1. a clean commit sends the staged DATA first
+    sender_commit_unittest_stage(host, "BEGIN2 a\nEND2\n");
+    SENDER_COMMIT_UNITTEST_CHECK(commit->reused == 1 && sender_commit_unittest_queued(s, ""),
+                                 "DATA is not staged");
+    sender_commit_unittest_clean(s, "CHART a obsolete\n");
+    SENDER_COMMIT_UNITTEST_CHECK(sender_commit_unittest_queued(s, "BEGIN2 a\nEND2\nCHART a obsolete\n"),
+                                 "the clean commit overtook the staged DATA");
+    SENDER_COMMIT_UNITTEST_CHECK(commit->reused == 0, "the staged DATA is still marked as staged after sending it");
+
+    // 2. a host buffer that is being built (used) is left alone
+    sender_commit_unittest_reset(s);
+    sender_commit_unittest_stage(host, "BEGIN2 b\nEND2\n");
+    BUFFER *wb = sender_host_buffer(host);
+    sender_commit_unittest_clean(s, "CHART b\n");
+    SENDER_COMMIT_UNITTEST_CHECK(sender_commit_unittest_queued(s, "CHART b\n"),
+                                 "the clean commit sent a host buffer that is being built");
+    buffer_strcat(wb, "BEGIN2 c\nEND2\n");
+    sender_commit(s, wb, STREAM_TRAFFIC_TYPE_DATA);
+    sender_commit_unittest_clean(s, "CHART c\n");
+    SENDER_COMMIT_UNITTEST_CHECK(sender_commit_unittest_queued(s, "CHART b\nBEGIN2 b\nEND2\nBEGIN2 c\nEND2\nCHART c\n"),
+                                 "the staged DATA was lost or reordered after the host buffer was released");
+
+    // 3. when the staged DATA does not fit, the clean payload is not queued either
+    sender_commit_unittest_reset(s);
+    sender_commit_unittest_stage(host, "BEGIN2 d\nSET2 dimension_with_a_long_name = 1234567890\nEND2\n");
+    char filler[1000];
+    memset(filler, 'x', sizeof(filler));
+    stream_sender_lock(s);
+    stream_circular_buffer_set_max_size_unsafe(s->scb, 1024, true);
+    // the buffer is nearly full: mark replication as stopped, so that the used-ratio check has nothing to do
+    stream_sender_replication_buffer_full_set(s, true);
+    bool filled = stream_circular_buffer_add_unsafe(s->scb, filler, sizeof(filler), sizeof(filler),
+                                                    STREAM_TRAFFIC_TYPE_DATA, false);
+    stream_sender_unlock(s);
+    SENDER_COMMIT_UNITTEST_CHECK(filled, "cannot fill the sender buffer");
+    sender_commit_unittest_clean(s, "C\n");
+    char *chunk = NULL;
+    stream_sender_lock(s);
+    size_t queued = stream_circular_buffer_get_unsafe(s->scb, &chunk);
+    stream_sender_unlock(s);
+    SENDER_COMMIT_UNITTEST_CHECK(queued == sizeof(filler),
+                                 "the clean payload was queued although the staged DATA before it was not");
+    SENDER_COMMIT_UNITTEST_CHECK(commit->reused == 0, "the dropped DATA is still marked as staged");
+
+    sender_host_buffer_free(host);
+    stream_circular_buffer_destroy(s->scb);
+    waitq_destroy(&s->waitq);
+    string_freez(host->hostname);
+    freez(s);
+    freez(host);
+
+    if(errors)
+        fprintf(stderr, "STREAM SENDER COMMIT TESTS FAILED: %d error(s)\n", errors);
+    else
+        fprintf(stderr, "STREAM SENDER COMMIT TESTS PASSED\n");
+
+    return errors;
+}

@@ -248,6 +248,7 @@ void bearer_tokens_init(void);
 int unittest_stream_compressions(void);
 int stream_conf_unittest(void);
 int replication_sender_unittest(void);
+int stream_sender_commit_unittest(void);
 int uuid_unittest(void);
 int progress_unittest(void);
 int dyncfg_unittest(void);
@@ -539,6 +540,7 @@ int netdata_main(int argc, char **argv) {
                             if (rrdhost_machine_guid_unittest()) return 1;
                             if (stream_conf_unittest()) return 1;
                             if (replication_sender_unittest()) return 1;
+                            if (stream_sender_commit_unittest()) return 1;
                             if (unit_test_static_threads()) return 1;
                             if (unit_test_buffer()) return 1;
                             if (unit_test_str2ld()) return 1;
@@ -880,6 +882,10 @@ int netdata_main(int argc, char **argv) {
                         else if(strcmp(optarg, "websockettest") == 0) {
                             unittest_running = true;
                             return websocket_compression_unittest();
+                        }
+                        else if(strcmp(optarg, "streamsendercommittest") == 0) {
+                            unittest_running = true;
+                            return stream_sender_commit_unittest();
                         }
                         else if(strcmp(optarg, "stream_compressions_test") == 0) {
                             unittest_running = true;
