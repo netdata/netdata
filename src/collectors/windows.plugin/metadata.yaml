@@ -6493,8 +6493,8 @@ modules:
         auto_detection:
           description: |
             The collector is enabled by default and automatically detects both NPS performance objects. On hosts without
-            the Network Policy Server role it collects nothing and keeps checking, so a role installed later is picked up
-            without restarting Netdata. If one object is unavailable, the other is still collected.
+            the Network Policy Server role it collects nothing. If you install the role while Netdata is running, restart
+            Netdata to start collecting. If one object is unavailable, the other is still collected.
         limits:
           description: ""
         performance_impact:
@@ -6510,6 +6510,8 @@ modules:
               ```powershell
               Install-WindowsFeature NPAS -IncludeManagementTools
               ```
+
+              Restart Netdata after installing the role.
       configuration:
         file:
           name: "netdata.conf"

@@ -265,7 +265,8 @@ static void nps_object_collect(size_t o, int update_every)
 {
     struct nps_object *obj = &nps_objects[o];
 
-    // Absent while the NPS role is not installed; the name table refreshes when it is, so keep probing.
+    // Absent while the NPS role is not installed. A role installed later needs a Netdata restart: the Perflib name
+    // table is not refreshed at runtime.
     DWORD id = RegistryFindIDByName(obj->name);
     if (id == PERFLIB_REGISTRY_NAME_NOT_FOUND)
         return;
@@ -294,6 +295,6 @@ int do_PerflibNPS(int update_every, usec_t dt __maybe_unused)
     for (size_t o = 0; o < NPS_OBJECTS; o++)
         nps_object_collect(o, update_every);
 
-    // Never disable: a missing role or a failed read is reported as a gap and may recover.
+    // Never disable: a failed read is reported as a gap and may recover.
     return 0;
 }
