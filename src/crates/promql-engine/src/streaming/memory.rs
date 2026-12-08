@@ -209,9 +209,14 @@ impl<P: ProduceFloat> SeriesSource for MemoryVector<P> {
             if bounds.start_ms > bounds.end_ms {
                 return Ok(CursorNext::BeforeNext);
             }
+            // Produce one tick at a time so a downstream failure stops upstream production.
+            let span = TimeBounds {
+                start_ms: bounds.start_ms,
+                end_ms: bounds.start_ms,
+            };
             let result = self
                 .produce
-                .produce(bounds, row.control, &mut |time, start, value| {
+                .produce(span, row.control, &mut |time, start, value| {
                     Self::push_parts(
                         &mut self.values,
                         self.head,

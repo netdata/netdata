@@ -510,6 +510,9 @@ impl<S: SeriesSource> SeriesReader<S> {
         let result = result.and_then(|()| control.check().map_err(ExecutionError::from));
         if result.is_err() {
             self.source.take();
+            // A closed stream retains no examined position.
+            self.scanned_to = None;
+            self.previous = None;
         }
         result.map_err(|error| match error {
             ExecutionError::Evaluation(crate::evaluator::EvaluationError::Storage(error)) => {
