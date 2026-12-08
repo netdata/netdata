@@ -123,6 +123,7 @@ impl Fixture {
 }
 struct Cursor {
     bounds: types::Bounds,
+    from_ms: i64,
     forward: usize,
     from: usize,
     to: Option<i64>,
@@ -279,12 +280,14 @@ unsafe extern "C" fn cursor_open(
     if unsafe { failure(context, 4, error) } {
         return types::PROVIDER_ERROR;
     }
+    let start = unsafe { cursor_lower_bound(fixture, bounds.start_ms) };
     let cursor = Box::new(Cursor {
         bounds,
-        forward: 0,
-        from: 0,
+        from_ms: bounds.start_ms,
+        forward: start,
+        from: start,
         to: None,
-        replay: 0,
+        replay: start,
         replay_first: bounds.start_ms,
     });
     unsafe {
@@ -425,11 +428,7 @@ unsafe extern "C" fn cursor_release(
     }
     let fixture = unsafe { fixture(context) };
     let cursor = unsafe { &mut *value.cast::<Cursor>() };
-    let lower = fixture
-        .points
-        .get(cursor.from)
-        .map_or(cursor.bounds.end_ms, |point| point.time_ms);
-    if from_ms < lower {
+    if from_ms < cursor.from_ms {
         return types::PROVIDER_ERROR;
     }
     let target = unsafe { cursor_lower_bound(fixture, from_ms) };
@@ -445,6 +444,7 @@ unsafe extern "C" fn cursor_release(
     }
     cursor.from = target;
     cursor.replay = target;
+    cursor.from_ms = from_ms;
     fixture.cancel(5);
     types::OK
 }
@@ -461,11 +461,7 @@ unsafe extern "C" fn cursor_window(
     }
     let fixture = unsafe { fixture(context) };
     let cursor = unsafe { &mut *value.cast::<Cursor>() };
-    let lower = fixture
-        .points
-        .get(cursor.from)
-        .map_or(cursor.bounds.end_ms, |point| point.time_ms);
-    if first_ms < lower {
+    if first_ms < cursor.from_ms {
         return types::PROVIDER_ERROR;
     }
     cursor.replay = cursor.from;
@@ -549,10 +545,8 @@ fn paged_c_collection_outlives_all_foreign_and_plan_handles() {
                 observations.memory[MemoryKind::BorrowedView as usize].current,
                 0
             );
-            assert_eq!(
-                observations.memory[MemoryKind::BorrowedView as usize].peak,
-                (page_size.min(5) * size_of::<types::Sample>()) as u64
-            );
+            // By-value float points expose no borrowed page view.
+            assert_eq!(observations.memory[MemoryKind::BorrowedView as usize].peak, 0);
             assert_eq!(netdata_promql_report_release(report), types::OK);
             assert_eq!(netdata_promql_query_release(query), types::OK);
             drop(fixture);

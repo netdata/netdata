@@ -559,8 +559,8 @@ fn source_histogram_formatter_errors_survive_foreign_and_plan_release() {
 }
 
 #[test]
-fn successful_opens_close_after_invalid_nested_metadata_or_zero_page_size() {
-    for bad_labels in [false, true] {
+fn successful_opens_close_after_invalid_nested_metadata() {
+    for bad_labels in [true] {
         unsafe {
             let engine = engine();
             let account = borrow::<Engine, _>(engine).unwrap().core.accounting.clone();

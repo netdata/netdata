@@ -781,37 +781,38 @@ impl Cursor<'_> {
         snapshot: &mut ProviderResources,
         work: Option<&mut dyn FnMut(u64)>,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        let result = if self.replay {
-            if self.replay_done {
-                Ok(None)
-            } else {
+        let result = loop {
+            if self.replay && !self.replay_done {
                 let until = self.to.unwrap_or(self.bounds.end_ms);
-                match self.next_impl(until, control, true, work) {
-                    Ok(storage::CursorNext::Point(_)) => Ok(Some(())),
+                match self.next_impl(until, control, true, work.as_deref_mut()) {
+                    Ok(storage::CursorNext::Point(_)) => break Ok(Some(())),
                     Ok(storage::CursorNext::End) => {
-                        self.replay_done = true;
-                        Ok(None)
+                        // A replay ending at `to` is not terminal: resume with the first unread point.
+                        self.replay = false;
+                        self.replay_done = false;
+                        continue;
                     }
-                    Ok(storage::CursorNext::BeforeNext) => Err(StorageError::Invalid(
-                        "replay returned BEFORE_NEXT",
-                    )),
-                    Err(error) => Err(error),
+                    Ok(storage::CursorNext::BeforeNext) => {
+                        break Err(StorageError::Invalid("replay returned BEFORE_NEXT"));
+                    }
+                    Err(error) => break Err(error),
                 }
             }
-        } else {
-            match self.next_impl(self.bounds.end_ms, control, false, work) {
+            self.replay = false;
+            self.replay_done = false;
+            match self.next_impl(self.bounds.end_ms, control, false, work.as_deref_mut()) {
                 Ok(storage::CursorNext::Point(point)) => {
                     self.to = Some(point.sample.time_ms);
-                    Ok(Some(()))
+                    break Ok(Some(()));
                 }
                 Ok(storage::CursorNext::End) => {
                     self.to = Some(self.bounds.end_ms);
-                    Ok(None)
+                    break Ok(None);
                 }
-                Ok(storage::CursorNext::BeforeNext) => Err(StorageError::Invalid(
-                    "opening cursor returned BEFORE_NEXT",
-                )),
-                Err(error) => Err(error),
+                Ok(storage::CursorNext::BeforeNext) => {
+                    break Err(StorageError::Invalid("opening cursor returned BEFORE_NEXT"));
+                }
+                Err(error) => break Err(error),
             }
         };
         // Publish the post-call owner snapshot before borrowing the returned point view.
