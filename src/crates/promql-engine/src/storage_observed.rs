@@ -767,6 +767,18 @@ impl<Q: QueryProvider, S, P: SeriesSelection> Drop for ObservedSeries<'_, Q, S, 
         }
     }
 }
+impl<Q: QueryProvider, S: Series, P: SeriesSelection, V: VectorCursor> Drop
+    for ObservedVectorCursor<'_, '_, Q, S, P, V>
+{
+    fn drop(&mut self) {
+        drop(self.value.take());
+        if !std::thread::panicking() {
+            self.parent
+                .reconcile(&self.lease, ProviderResources::default());
+        }
+    }
+}
+
 impl<Q: QueryProvider, S: Series, P: SeriesSelection, C> Drop
     for ObservedCursor<'_, '_, Q, S, P, C>
 {

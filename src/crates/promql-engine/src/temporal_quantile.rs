@@ -644,7 +644,7 @@ mod tests {
                             measured.0 <= 50 * count as u64,
                             "scheduled quantile ranks must avoid a second traversal: {measured:?} for {count} points/page{page}"
                         );
-                        assert!(measured.2 <= 50);
+                        assert!(measured.1 <= 50);
                     }
                 }
             }
