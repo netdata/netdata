@@ -182,13 +182,12 @@ Several marks in one workload all count. Scoped rates can undercount if events
 are lost.
 
 Each workload keeps its chart identity if it disappears and returns. On each
-activation the job publishes zero for two successful samples. A retained chart
-can lose the first baseline after a long gap. The third successful sample
-includes all marks observed since activation, even if every member has exited.
-At the default interval this is 20 seconds after the first sample. The host
-chart uses the same timing when the job attaches. After the last member exits,
-the job repeats its last changed total once so the Agent can store the full
-interval. When a workload returns, the Agent can fill the last empty slot with
+activation the first successful sample publishes zero as the baseline. The next
+successful sample includes all marks observed since activation, even if every
+member has exited. At the default interval this is 10 seconds after the baseline.
+The host chart uses the same timing when the job attaches. After the last member
+exits, the job repeats its last changed total once so the Agent can store the
+full interval. When a workload returns, the Agent can fill the last empty slot with
 zero.
 
 Host collection requires the `oom:mark_victim` tracepoint. Workload collection

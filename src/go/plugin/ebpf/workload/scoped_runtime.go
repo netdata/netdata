@@ -378,12 +378,10 @@ func (sub *Subscription) Collect(read func() error, observe func(Series)) error 
 	return sub.collect(read, observe, false)
 }
 
-// CounterBaselineSamples is the number of zero samples to send on activation.
-// After a long gap the Agent can reset a retained chart during the first
-// sample. The second zero establishes the baseline for the next increase.
-const CounterBaselineSamples = 2
+// CounterBaselineSamples is the number of zero samples published on host or workload activation.
+const CounterBaselineSamples = 1
 
-// CollectWithBaselines publishes two zeros before each new scope's counts and
+// CollectWithBaselines publishes a zero before each new scope's counts and
 // repeats its last change once so the Agent can finish storing the interval.
 func (sub *Subscription) CollectWithBaselines(read func() error, observe func(Series)) error {
 	return sub.collect(read, observe, true)

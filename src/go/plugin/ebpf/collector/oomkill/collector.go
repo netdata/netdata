@@ -147,7 +147,7 @@ func (c *Collector) collectHost(ctx context.Context) error {
 		return err
 	}
 	// A new attachment can reuse the host chart after a long gap. The
-	// cumulative kernel counter retains marks during the baseline samples.
+	// cumulative kernel counter retains marks observed before the first sample.
 	if c.hostBaselineSamples < workload.CounterBaselineSamples {
 		total = 0
 		c.hostBaselineSamples++
