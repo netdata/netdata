@@ -747,8 +747,9 @@ void health_prototype_apply_to_all_hosts(RRD_ALERT_PROTOTYPE *ap) {
         if(unlikely(!host->health.enabled || !rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH)))
             continue;
 
+        // the chart index read lock keeps the archive's flush out while alerts are attached, as before re-matching
         RRDSET *st;
-        rrdset_foreach_reentrant(st, host) {
+        rrdset_foreach_read(st, host) {
             health_prototype_rematch_on_rrdset(st, ap, seq);
         }
         rrdset_foreach_done(st);
