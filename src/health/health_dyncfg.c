@@ -773,8 +773,9 @@ static size_t dyncfg_health_remove_all_rrdcalc_of_prototype(STRING *alert_name) 
             removed++;
         }
         foreach_rrdcalc_in_rrdhost_done(rc);
-        dictionary_write_unlock(dict);
+        // collect while still holding the (recursive) lock: once it is released, an archive may free `dict`
         dictionary_garbage_collect(dict);
+        dictionary_write_unlock(dict);
     }
     dfe_done(host);
 
