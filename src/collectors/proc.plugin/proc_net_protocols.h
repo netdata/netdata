@@ -33,14 +33,14 @@ typedef struct {
 } PROTOCOL_SAMPLE;
 
 // These functions run on the proc collection thread.
-void proc_net_protocols_init(int update_every);
+void proc_net_protocols_init(void);
 procfile *proc_net_protocols_read_chart_mib(procfile *ff, bool ipv6);
-void proc_net_protocols_sample(int update_every);
+void proc_net_protocols_sample(void);
 void proc_net_protocols_cleanup(void);
 
 // The Function renderer owns the shared copy used by concurrent requests.
-void proc_net_protocols_publish(const PROTOCOL_SAMPLE *s, int update_every);
-void proc_net_protocols_register(int update_every);
+void proc_net_protocols_publish(const PROTOCOL_SAMPLE *s);
+void proc_net_protocols_register(void);
 void proc_net_protocols_unregister(void);
 
 int proc_net_protocols_unittest(void);

@@ -8,12 +8,10 @@
 
 static SPINLOCK sample_lock = SPINLOCK_INITIALIZER;
 static PROTOCOL_SAMPLE latest;
-static int sample_interval;
 
-void proc_net_protocols_publish(const PROTOCOL_SAMPLE *s, int update_every) {
+void proc_net_protocols_publish(const PROTOCOL_SAMPLE *s) {
     spinlock_lock(&sample_lock);
     latest = *s;
-    sample_interval = update_every;
     spinlock_unlock(&sample_lock);
 }
 
@@ -97,11 +95,14 @@ static int network_protocols(BUFFER *wb, const char *function, BUFFER *payload _
 
     spinlock_lock(&sample_lock);
     PROTOCOL_SAMPLE sample = latest;
-    int interval = sample_interval;
     spinlock_unlock(&sample_lock);
 
-    if (!info && !sample.available)
-        return nrpc_call_error(wb, "network-protocols: monitored host protocol counters unavailable", HTTP_RESP_SERVICE_UNAVAILABLE);
+    if (!info && !sample.available) {
+        int code = nrpc_call_error(wb, "network-protocols: monitored host protocol counters unavailable",
+                                   HTTP_RESP_SERVICE_UNAVAILABLE);
+        buffer_no_cacheable(wb);
+        return code;
+    }
 
     buffer_flush(wb);
     wb->content_type = CT_APPLICATION_JSON;
@@ -137,15 +138,13 @@ static int network_protocols(BUFFER *wb, const char *function, BUFFER *payload _
         protocol_table_schema(wb);
     }
 
-    wb->expires = now_realtime_sec() + interval;
-    buffer_cacheable(wb);
-    buffer_json_member_add_time_t(wb, "expires", wb->expires);
+    buffer_no_cacheable(wb);
     buffer_json_finalize(wb);
     return HTTP_RESP_OK;
 }
 
-void proc_net_protocols_register(int update_every) {
-    proc_net_protocols_publish(&(PROTOCOL_SAMPLE){0}, update_every);
+void proc_net_protocols_register(void) {
+    proc_net_protocols_publish(&(PROTOCOL_SAMPLE){0});
     nrpc_method_register_builtin(&(struct nrpc_builtin_desc) {
         .owner = rrdhost_nrpc_owner(localhost),
         .name = FUNCTION_NAME,

@@ -233,7 +233,7 @@ void proc_main(void *ptr)
     }
 
     worker_register_job_name(NETWORK_PROTOCOLS_JOB, "network-protocols");
-    proc_net_protocols_init(localhost->rrd_update_every);
+    proc_net_protocols_init();
 
     heartbeat_t hb;
     heartbeat_init(&hb, localhost->rrd_update_every * USEC_PER_SEC);
@@ -274,7 +274,7 @@ void proc_main(void *ptr)
 
         if (service_running(SERVICE_COLLECTORS)) {
             worker_is_busy(NETWORK_PROTOCOLS_JOB);
-            proc_net_protocols_sample(localhost->rrd_update_every);
+            proc_net_protocols_sample();
         }
     }
 }

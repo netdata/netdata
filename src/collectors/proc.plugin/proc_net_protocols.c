@@ -9,10 +9,15 @@ typedef struct {
 } MIB_ID;
 
 typedef struct {
+    MIB_ID id;
+    usec_t time;
+} MIB_READING;
+
+typedef struct {
     char path[FILENAME_MAX + 1];
     procfile *dedicated;
     const procfile *chart;
-    MIB_ID chart_id;
+    MIB_READING chart_reading;
 } MIB_SOURCE;
 
 typedef struct {
@@ -27,10 +32,8 @@ typedef enum {
 } FAMILY;
 
 typedef struct {
-    usec_t time;
     char namespace_id[sizeof(((PROTOCOL_SAMPLE *)0)->namespace_id)];
-    MIB_ID ipv4_id;
-    MIB_ID ipv6_id;
+    MIB_READING ipv4, ipv6;
     FAMILY family;
     COUNTERS tcp, udp4, udp6;
 } OBSERVATION;
@@ -76,13 +79,19 @@ static bool mib_path_matches(const MIB_SOURCE *source, MIB_ID id) {
     return stat(source->path, &st) == 0 && mib_identity_equal(mib_identity_from_stat(&st), id);
 }
 
-procfile *proc_net_protocols_read_chart_mib(procfile *ff, bool ipv6) {
+static procfile *read_chart_mib(procfile *ff, bool ipv6, usec_t (*now)(void)) {
     MIB_SOURCE *source = ipv6 ? &snmp6 : &snmp;
     // procfile can replace the descriptor while rewinding a nonseekable file.
-    source->chart_id = mib_identity_from_fd(ff->fd);
+    MIB_ID id = mib_identity_from_fd(ff->fd);
     ff = procfile_readall(ff);
+    if (ff)
+        source->chart_reading = (MIB_READING){ .id = id, .time = now() };
     source->chart = ff;
     return ff;
+}
+
+procfile *proc_net_protocols_read_chart_mib(procfile *ff, bool ipv6) {
+    return read_chart_mib(ff, ipv6, now_monotonic_usec);
 }
 
 static void mib_close_dedicated(MIB_SOURCE *source) {
@@ -90,7 +99,7 @@ static void mib_close_dedicated(MIB_SOURCE *source) {
     source->dedicated = NULL;
 }
 
-static const procfile *mib_read(MIB_SOURCE *source, MIB_ID *id, bool *missing) {
+static const procfile *mib_read(MIB_SOURCE *source, MIB_READING *reading, bool *missing, usec_t (*now)(void)) {
     struct stat st;
     if (stat(source->path, &st) != 0) {
         if (missing)
@@ -100,9 +109,9 @@ static const procfile *mib_read(MIB_SOURCE *source, MIB_ID *id, bool *missing) {
     }
 
     MIB_ID current = mib_identity_from_stat(&st);
-    if (source->chart && mib_identity_equal(source->chart_id, current)) {
+    if (source->chart && mib_identity_equal(source->chart_reading.id, current)) {
         mib_close_dedicated(source);
-        *id = current;
+        *reading = source->chart_reading;
         return source->chart;
     }
 
@@ -123,7 +132,7 @@ static const procfile *mib_read(MIB_SOURCE *source, MIB_ID *id, bool *missing) {
     if (!source->dedicated)
         return NULL;
 
-    *id = current;
+    *reading = (MIB_READING){ .id = current, .time = now() };
     return source->dedicated;
 }
 
@@ -250,9 +259,9 @@ static bool ipv6_is_disabled(void) {
     return !errno && !*end && disabled >= INT_MIN && disabled <= INT_MAX && disabled != 0;
 }
 
-static OBSERVATION observe(void) {
+static OBSERVATION observe(usec_t (*now)(void)) {
     OBSERVATION o = {0};
-    const procfile *ff = mib_read(&snmp, &o.ipv4_id, NULL);
+    const procfile *ff = mib_read(&snmp, &o.ipv4, NULL, now);
     if (!ff) {
         mib_close_dedicated(&snmp6);
         return o;
@@ -261,8 +270,8 @@ static OBSERVATION observe(void) {
     parse_snmp(ff, &o);
 
     bool missing = false;
-    ff = mib_read(&snmp6, &o.ipv6_id, &missing);
-    if (ff && parse_snmp6(ff, &o.udp6) && mib_path_matches(&snmp6, o.ipv6_id))
+    ff = mib_read(&snmp6, &o.ipv6, &missing, now);
+    if (ff && parse_snmp6(ff, &o.udp6) && mib_path_matches(&snmp6, o.ipv6.id))
         o.family = FAMILY_DUAL;
     else if (missing && ipv6_is_disabled())
         o.family = FAMILY_IPV4;
@@ -274,7 +283,7 @@ static OBSERVATION observe(void) {
         o.namespace_id[0] = '\0';
 
     // Confirm PID 1 still points at the IPv4 source after the IPv6 observation.
-    if (!mib_path_matches(&snmp, o.ipv4_id))
+    if (!mib_path_matches(&snmp, o.ipv4.id))
         return (OBSERVATION){0};
 
     return o;
@@ -285,6 +294,13 @@ static double counter_delta(const COUNTERS *old, const COUNTERS *current, PROTOC
     if (!(old->valid & current->valid & bit) || current->value[col] < old->value[col])
         return NAN;
     return (double)(current->value[col] - old->value[col]);
+}
+
+static double mib_elapsed_seconds(MIB_READING old, MIB_READING current) {
+    if (!mib_identity_equal(old.id, current.id))
+        return 0;
+
+    return (double)clocks_usec_delta_or_zero(current.time, old.time) / USEC_PER_SEC;
 }
 
 static PROTOCOL_SAMPLE make_sample(const OBSERVATION *old, const OBSERVATION *current) {
@@ -308,30 +324,34 @@ static PROTOCOL_SAMPLE make_sample(const OBSERVATION *old, const OBSERVATION *cu
     if (current->tcp.valid & (1U << PROTOCOL_ESTABLISHED))
         sample.values[PROTOCOL_TCP][PROTOCOL_ESTABLISHED] = (double)current->tcp.value[PROTOCOL_ESTABLISHED];
 
-    if (current->time <= old->time || !mib_identity_equal(old->ipv4_id, current->ipv4_id) ||
+    double elapsed4 = mib_elapsed_seconds(old->ipv4, current->ipv4);
+    if (elapsed4 == 0 ||
         (old->namespace_id[0] && current->namespace_id[0] && strcmp(old->namespace_id, current->namespace_id) != 0))
         return sample;
 
-    double elapsed = (double)(current->time - old->time) / USEC_PER_SEC;
     if ((old->family == FAMILY_IPV4) == (current->family == FAMILY_IPV4)) {
         for (int col = 0; col < PROTOCOL_COLUMNS; col++)
             if (col != PROTOCOL_ESTABLISHED)
-                sample.values[PROTOCOL_TCP][col] = counter_delta(&old->tcp, &current->tcp, col) / elapsed;
+                sample.values[PROTOCOL_TCP][col] = counter_delta(&old->tcp, &current->tcp, col) / elapsed4;
 
         double received = counter_delta(&old->tcp, &current->tcp, PROTOCOL_RECEIVED);
         double sent = counter_delta(&old->tcp, &current->tcp, PROTOCOL_SENT);
-        sample.values[PROTOCOL_TCP][PROTOCOL_SEGMENTS] = (received + sent) / elapsed;
+        sample.values[PROTOCOL_TCP][PROTOCOL_SEGMENTS] = (received + sent) / elapsed4;
     }
 
     if (current->family == FAMILY_IPV4 && old->family == FAMILY_IPV4) {
         for (int col = 0; col < PROTOCOL_COLUMNS; col++)
-            sample.values[PROTOCOL_UDP][col] = counter_delta(&old->udp4, &current->udp4, col) / elapsed;
-    } else if (current->family == FAMILY_DUAL && old->family == FAMILY_DUAL &&
-               mib_identity_equal(old->ipv6_id, current->ipv6_id)) {
+            sample.values[PROTOCOL_UDP][col] = counter_delta(&old->udp4, &current->udp4, col) / elapsed4;
+    } else if (current->family == FAMILY_DUAL && old->family == FAMILY_DUAL) {
+        double elapsed6 = mib_elapsed_seconds(old->ipv6, current->ipv6);
+        if (elapsed6 == 0)
+            return sample;
+
+        // The families can be read at different points in each collection cycle.
         for (int col = 0; col < PROTOCOL_COLUMNS; col++) {
-            double ipv4 = counter_delta(&old->udp4, &current->udp4, col);
-            double ipv6 = counter_delta(&old->udp6, &current->udp6, col);
-            sample.values[PROTOCOL_UDP][col] = (ipv4 + ipv6) / elapsed;
+            double ipv4 = counter_delta(&old->udp4, &current->udp4, col) / elapsed4;
+            double ipv6 = counter_delta(&old->udp6, &current->udp6, col) / elapsed6;
+            sample.values[PROTOCOL_UDP][col] = ipv4 + ipv6;
         }
     }
 
@@ -346,8 +366,7 @@ static void set_source_paths(const char *host_prefix) {
 }
 
 static PROTOCOL_SAMPLE collect_sample(usec_t (*now)(void)) {
-    OBSERVATION current = observe();
-    current.time = now();
+    OBSERVATION current = observe(now);
     snmp.chart = snmp6.chart = NULL;
 
     PROTOCOL_SAMPLE sample = make_sample(&previous, &current);
@@ -362,14 +381,14 @@ static void reset_sources(void) {
     previous = (OBSERVATION){0};
 }
 
-void proc_net_protocols_init(int update_every) {
+void proc_net_protocols_init(void) {
     set_source_paths(netdata_configured_host_prefix);
-    proc_net_protocols_register(update_every);
+    proc_net_protocols_register();
 }
 
-void proc_net_protocols_sample(int update_every) {
+void proc_net_protocols_sample(void) {
     PROTOCOL_SAMPLE sample = collect_sample(now_monotonic_usec);
-    proc_net_protocols_publish(&sample, update_every);
+    proc_net_protocols_publish(&sample);
 }
 
 void proc_net_protocols_cleanup(void) {
@@ -377,9 +396,15 @@ void proc_net_protocols_cleanup(void) {
     reset_sources();
 }
 
+static usec_t unittest_time;
+
 static usec_t unittest_clock(void) {
-    static usec_t now;
-    return now += 2 * USEC_PER_SEC;
+    return unittest_time;
+}
+
+static PROTOCOL_SAMPLE unittest_next_sample(void) {
+    unittest_time += 2 * USEC_PER_SEC;
+    return collect_sample(unittest_clock);
 }
 
 static bool unittest_write(const char *path, const char *data) {
@@ -445,22 +470,29 @@ int proc_net_protocols_unittest(void) {
     chart6 = procfile_open_no_log(snmp6.path, " \t:", PROCFILE_FLAG_DEFAULT);
     CHECK_PROTOCOLS(chart4 && chart6);
 
-    chart4 = proc_net_protocols_read_chart_mib(chart4, false);
-    chart6 = proc_net_protocols_read_chart_mib(chart6, true);
+    unittest_time = USEC_PER_SEC;
+    chart4 = read_chart_mib(chart4, false, unittest_clock);
+    unittest_time = 2 * USEC_PER_SEC;
+    chart6 = read_chart_mib(chart6, true, unittest_clock);
+    unittest_time += USEC_PER_SEC / 2;
     PROTOCOL_SAMPLE sample = collect_sample(unittest_clock);
     CHECK_PROTOCOLS(chart4 && chart6 && sample.available && !strcmp(sample.family, "IPv4+IPv6"));
     CHECK_PROTOCOLS(!strcmp(sample.namespace_id, "net:[100]"));
     CHECK_PROTOCOLS(TCP(ESTABLISHED) == 4 && isnan(TCP(RECEIVED)) && isnan(UDP(RECEIVED)));
 
     CHECK_PROTOCOLS(unittest_write(snmp.path, second) && unittest_write(snmp6.path, second6));
-    chart4 = proc_net_protocols_read_chart_mib(chart4, false);
-    chart6 = proc_net_protocols_read_chart_mib(chart6, true);
+    unittest_time = 3 * USEC_PER_SEC;
+    chart4 = read_chart_mib(chart4, false, unittest_clock);
+    unittest_time = 6 * USEC_PER_SEC;
+    chart6 = read_chart_mib(chart6, true, unittest_clock);
     CHECK_PROTOCOLS(chart4 && chart6);
     // Only the captured chart buffers still contain the second samples.
     CHECK_PROTOCOLS(unittest_write(snmp.path, changed) && unittest_write(snmp6.path, malformed6));
+    unittest_time = 7 * USEC_PER_SEC;
     sample = collect_sample(unittest_clock);
     CHECK_PROTOCOLS(TCP(ESTABLISHED) == 6 && TCP(RECEIVED) == 2 && TCP(SENT) == 4.5 && TCP(SEGMENTS) == 6.5);
-    CHECK_PROTOCOLS(UDP(RECEIVED) == 5 && UDP(NO_PORT) == 2.5 && isnan(UDP(SENT)));
+    // The IPv4 read interval is two seconds and the IPv6 interval is four.
+    CHECK_PROTOCOLS(UDP(RECEIVED) == 3 && UDP(NO_PORT) == 1.75 && isnan(UDP(SENT)));
 
     // A configured chart override must not change the Function's source.
     procfile_close(chart4);
@@ -468,48 +500,71 @@ int proc_net_protocols_unittest(void) {
     CHECK_PROTOCOLS(unittest_write(chart_path, initial));
     chart4 = procfile_open_no_log(chart_path, " \t:", PROCFILE_FLAG_DEFAULT);
     CHECK_PROTOCOLS(chart4);
-    chart4 = proc_net_protocols_read_chart_mib(chart4, false);
+    unittest_time = 8 * USEC_PER_SEC;
+    chart4 = read_chart_mib(chart4, false, unittest_clock);
+    chart6 = read_chart_mib(chart6, true, unittest_clock);
+    CHECK_PROTOCOLS(chart4 && chart6);
+    unittest_time = 11 * USEC_PER_SEC;
     sample = collect_sample(unittest_clock);
-    CHECK_PROTOCOLS(chart4 && TCP(ESTABLISHED) == 7 && TCP(SENT) == 5 && UDP(RECEIVED) == 6);
+    // IPv4 falls back to a later dedicated read while IPv6 uses the chart read.
+    CHECK_PROTOCOLS(TCP(ESTABLISHED) == 7 && TCP(SENT) == 1.25 && UDP(RECEIVED) == 2.25);
     CHECK_PROTOCOLS(isnan(TCP(RECEIVED)) && isnan(TCP(SEGMENTS)) && isnan(UDP(NO_PORT)));
 
     CHECK_PROTOCOLS(unittest_write(snmp.path, malformed));
-    sample = collect_sample(unittest_clock);
+    sample = unittest_next_sample();
     CHECK_PROTOCOLS(isnan(TCP(ESTABLISHED)) && isnan(TCP(ERRORS)) && TCP(RECEIVED) == 2 && TCP(SENT) == 2);
 
-    CHECK_PROTOCOLS(unlink(snmp6.path) == 0 && unittest_write(ipv6_disable_path, " \n"));
+    // Repeated or decreasing read times invalidate a rate for that MIB only.
+    chart6 = read_chart_mib(chart6, true, unittest_clock);
+    CHECK_PROTOCOLS(chart6);
+    sample = unittest_next_sample();
+    CHECK_PROTOCOLS(TCP(RECEIVED) == 0 && isnan(UDP(RECEIVED)));
+    unittest_time -= 3 * USEC_PER_SEC;
+    chart6 = read_chart_mib(chart6, true, unittest_clock);
+    CHECK_PROTOCOLS(chart6);
+    unittest_time += 5 * USEC_PER_SEC;
     sample = collect_sample(unittest_clock);
+    CHECK_PROTOCOLS(TCP(RECEIVED) == 0 && isnan(UDP(RECEIVED)));
+
+    sample = collect_sample(unittest_clock);
+    CHECK_PROTOCOLS(isnan(TCP(RECEIVED)) && isnan(UDP(RECEIVED)));
+    unittest_time -= USEC_PER_SEC;
+    sample = collect_sample(unittest_clock);
+    CHECK_PROTOCOLS(isnan(TCP(RECEIVED)) && isnan(UDP(RECEIVED)));
+
+    CHECK_PROTOCOLS(unlink(snmp6.path) == 0 && unittest_write(ipv6_disable_path, " \n"));
+    sample = unittest_next_sample();
     CHECK_PROTOCOLS(!strcmp(sample.family, "Unknown") && TCP(RECEIVED) == 0 && isnan(UDP(RECEIVED)));
 
     CHECK_PROTOCOLS(unittest_write(ipv6_disable_path, "-1\n"));
-    sample = collect_sample(unittest_clock);
+    sample = unittest_next_sample();
     CHECK_PROTOCOLS(!strcmp(sample.family, "IPv4") && isnan(TCP(RECEIVED)) && isnan(UDP(RECEIVED)));
-    sample = collect_sample(unittest_clock);
+    sample = unittest_next_sample();
     CHECK_PROTOCOLS(TCP(RECEIVED) == 0 && UDP(RECEIVED) == 0 && UDP(SENT) == 0);
 
     CHECK_PROTOCOLS(unittest_write(snmp6.path, second6) && unittest_write(snmp.path, changed));
-    sample = collect_sample(unittest_clock);
+    sample = unittest_next_sample();
     CHECK_PROTOCOLS(!strcmp(sample.family, "IPv4+IPv6") && TCP(ESTABLISHED) == 7 && isnan(UDP(RECEIVED)));
-    sample = collect_sample(unittest_clock);
+    sample = unittest_next_sample();
     CHECK_PROTOCOLS(TCP(RECEIVED) == 0 && UDP(RECEIVED) == 0);
 
     CHECK_PROTOCOLS(rename(snmp.path, previous_path) == 0);
-    sample = collect_sample(unittest_clock);
+    sample = unittest_next_sample();
     CHECK_PROTOCOLS(!sample.available && isnan(TCP(ESTABLISHED)) && isnan(TCP(RECEIVED)));
     CHECK_PROTOCOLS(rename(previous_path, snmp.path) == 0);
-    sample = collect_sample(unittest_clock);
+    sample = unittest_next_sample();
     CHECK_PROTOCOLS(sample.available && TCP(ESTABLISHED) == 7 && isnan(TCP(RECEIVED)));
-    sample = collect_sample(unittest_clock);
+    sample = unittest_next_sample();
     CHECK_PROTOCOLS(TCP(RECEIVED) == 0);
 
     CHECK_PROTOCOLS(unlink(netns_path) == 0 && symlink("net:[200]", netns_path) == 0);
-    sample = collect_sample(unittest_clock);
+    sample = unittest_next_sample();
     CHECK_PROTOCOLS(TCP(ESTABLISHED) == 7 && isnan(TCP(RECEIVED)) && !strcmp(sample.namespace_id, "net:[200]"));
-    sample = collect_sample(unittest_clock);
+    sample = unittest_next_sample();
     CHECK_PROTOCOLS(TCP(RECEIVED) == 0);
 
     CHECK_PROTOCOLS(rename(snmp.path, previous_path) == 0 && unittest_write(snmp.path, changed));
-    sample = collect_sample(unittest_clock);
+    sample = unittest_next_sample();
     CHECK_PROTOCOLS(TCP(ESTABLISHED) == 7 && isnan(TCP(RECEIVED)));
 
 cleanup:
