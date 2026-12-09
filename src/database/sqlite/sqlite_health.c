@@ -107,9 +107,9 @@ done:
 
 int calculate_delay(RRDCALC_STATUS old_status, RRDCALC_STATUS new_status, uint32_t flags)
 {
-    // a child that disconnected usually comes back (restart, update): give it the long delay, so that a
-    // reconnect overwrites the queued REMOVED and the cloud does not see the alert removed and raised again
-    if (new_status == RRDCALC_STATUS_REMOVED && (flags & HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED))
+    // a child that disconnected, or a vnode whose plugin exited, usually comes back (restart, update): give it the
+    // long delay, so that a reconnect overwrites the queued REMOVED and the cloud does not see the alert removed and raised again
+    if (new_status == RRDCALC_STATUS_REMOVED && (flags & HEALTH_ENTRY_FLAG_HOST_DISCONNECTED))
         return ALERT_TRANSITION_DELAY_LONG;
 
     int delay = ALERT_TRANSITION_DELAY_NONE;
@@ -196,7 +196,7 @@ int calculate_delay(RRDCALC_STATUS old_status, RRDCALC_STATUS new_status, uint32
     "   ELSE MIN(date_scheduled, excluded.date_scheduled) END"
 
 // A transition replaces the one still queued for the alert, and keeps the earlier due time of the two, so a
-// reconnect overwrites a queued REMOVED as soon as it is due. A REMOVED of a disconnected child takes its own due time
+// reconnect overwrites a queued REMOVED as soon as it is due. A REMOVED of a disconnected host takes its own due time
 // instead: inheriting the due time of a transition queued just before the disconnect would cut its delay short.
 static void insert_alert_queue(
     RRDHOST *host,
@@ -245,7 +245,7 @@ static void insert_alert_queue(
         sqlite3_bind_int(
             res,
             ++param,
-            new_status == RRDCALC_STATUS_REMOVED && (flags & HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED)));
+            new_status == RRDCALC_STATUS_REMOVED && (flags & HEALTH_ENTRY_FLAG_HOST_DISCONNECTED)));
 
     param = 0;
     rc = sqlite3_step_monitored(res);

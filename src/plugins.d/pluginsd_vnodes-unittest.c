@@ -587,8 +587,13 @@ static int vnode_test_alert_removal(bool teardown, bool redefine) {
     unsigned removed = 0;
     for(ALARM_ENTRY *ae = host->health_log.alarms; ae; ae = ae->next) {
         if(ae->new_status == RRDCALC_STATUS_REMOVED) {
-            if(ae->flags & HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED)
+            // a plugin that exits usually restarts: its removals get the reconnect grace period; stale expiry does not
+            bool grace = (ae->flags & HEALTH_ENTRY_FLAG_HOST_DISCONNECTED) != 0;
+            if(grace != teardown) {
+                netdata_log_error("VNODE unittest: %s removal %s the reconnect grace flag",
+                                  teardown ? "plugin exit" : "stale expiry", grace ? "has" : "lacks");
                 goto cleanup;
+            }
             removed++;
         }
     }
@@ -611,6 +616,21 @@ static int vnode_test_alert_removal(bool teardown, bool redefine) {
        !vnode_test_live_state(host, true) || !rrdcalc_add_from_prototype(host, st, &ap) ||
        dictionary_entries(host->rrdcalc_root_index) != 1)
         goto cleanup;
+
+    // An archived host has no alert index: admission and disconnect must return without locking it.
+    if(!teardown && !redefine) {
+        DICTIONARY *index = host->rrdcalc_root_index;
+        host->rrdcalc_root_index = NULL;
+        bool added = rrdcalc_add_from_prototype(host, st, &ap);
+        rrdcalc_host_disconnected(host, RRDCALC_DISCONNECT_CHILD);
+        bool enabled = host->health.enabled;
+        host->rrdcalc_root_index = index;
+        host->health.enabled = true;
+        if(added || enabled) {
+            netdata_log_error("VNODE unittest: a host without an alert index admitted an alert or kept health on");
+            goto cleanup;
+        }
+    }
     result = 0;
 
 cleanup:

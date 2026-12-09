@@ -60,12 +60,17 @@ done:
 #define SQL_UPDATE_ALERT_VERSION_TRANSITION                                                                            \
     "UPDATE alert_version SET unique_id = @unique_id WHERE health_log_id = @health_log_id"
 
-static void update_alert_version_transition(int64_t health_log_id, int64_t unique_id)
+// stmt: a statement the caller keeps across calls and finalizes (the ACLK sender), or NULL
+static void update_alert_version_transition(int64_t health_log_id, int64_t unique_id, sqlite3_stmt **stmt)
 {
     static __thread sqlite3_stmt *compiled_res = NULL;
     sqlite3_stmt *res = NULL;
 
-    if (is_health_thread) {
+    if (stmt) {
+        if (!*stmt && !PREPARE_STATEMENT(db_meta, SQL_UPDATE_ALERT_VERSION_TRANSITION, stmt))
+            return;
+        res = *stmt;
+    } else if (is_health_thread) {
         if (!compiled_res) {
             if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_UPDATE_ALERT_VERSION_TRANSITION, &compiled_res))
                 return;
@@ -87,7 +92,7 @@ static void update_alert_version_transition(int64_t health_log_id, int64_t uniqu
 
 done:
     REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
+    if (stmt || is_health_thread)
         SQLITE_RESET(res);
     else
         SQLITE_FINALIZE(res);
@@ -97,40 +102,26 @@ done:
 
 #define SQL_SELECT_LAST_ALERT_STATUS "SELECT status FROM alert_version WHERE health_log_id = @health_log_id "
 
-static bool cloud_status_matches(int64_t health_log_id, RRDCALC_STATUS status)
+static bool cloud_status_matches(int64_t health_log_id, RRDCALC_STATUS status, sqlite3_stmt **res)
 {
-    static __thread sqlite3_stmt *compiled_res = NULL;
-    sqlite3_stmt *res = NULL;
-
-    if (is_health_thread) {
-        if (!compiled_res) {
-            if (!PREPARE_COMPILED_STATEMENT(db_meta, SQL_SELECT_LAST_ALERT_STATUS, &compiled_res))
-                return false;
-        }
-        res = compiled_res;
-    } else {
-        if (!PREPARE_STATEMENT(db_meta, SQL_SELECT_LAST_ALERT_STATUS, &res))
-            return false;
-    }
+    if (!*res && !PREPARE_STATEMENT(db_meta, SQL_SELECT_LAST_ALERT_STATUS, res))
+        return false;
 
     bool send = false;
 
     int param = 0;
-    SQLITE_BIND_FAIL(done, sqlite3_bind_int64(res, ++param, health_log_id));
+    SQLITE_BIND_FAIL(done, sqlite3_bind_int64(*res, ++param, health_log_id));
 
     param = 0;
-    int rc = sqlite3_step_monitored(res);
+    int rc = sqlite3_step_monitored(*res);
     if (likely(rc == SQLITE_ROW)) {
-        RRDCALC_STATUS current_status = (RRDCALC_STATUS)sqlite3_column_int(res, 0);
+        RRDCALC_STATUS current_status = (RRDCALC_STATUS)sqlite3_column_int(*res, 0);
         send = (current_status == status);
     }
 
 done:
-    REPORT_BIND_FAIL(res, param);
-    if (is_health_thread)
-        SQLITE_RESET(res);
-    else
-        SQLITE_FINALIZE(res);
+    REPORT_BIND_FAIL(*res, param);
+    SQLITE_RESET(*res);
     return send;
 }
 
@@ -185,7 +176,7 @@ static int insert_alert_to_submit_queue(nd_uuid_t *host_id, int64_t health_log_i
     if (likely(rc == SQLITE_ROW))
         ret = 0;
     else if (rc == SQLITE_DONE) {
-        update_alert_version_transition(health_log_id, unique_id);
+        update_alert_version_transition(health_log_id, unique_id, NULL);
         ret = 1;
     } else
         error_report("Failed to insert alert in the submit queue %"PRIu32", rc = %d", unique_id, rc);
@@ -331,16 +322,30 @@ done:
     SQLITE_RESET(*res);
 }
 
+// The statements the ACLK sender reuses for every row it drains in one push, finalized at its end.
+struct alert_send_stmts {
+    sqlite3_stmt *status_match;         // cloud_status_matches()
+    sqlite3_stmt *version_transition;   // update_alert_version_transition() of a suppressed row
+    sqlite3_stmt *version;              // sql_update_alert_version() of a sent row
+};
+
+static void alert_send_stmts_finalize(struct alert_send_stmts *stmts)
+{
+    SQLITE_FINALIZE(stmts->status_match);
+    SQLITE_FINALIZE(stmts->version_transition);
+    SQLITE_FINALIZE(stmts->version);
+}
+
 // Only the ACLK sender decides whether a queued replacement still needs a message. A recovery may replace
 // an unsent REMOVED, or one already in flight: the acknowledged version distinguishes these cases. Suppression
 // updates only the transition id, preserving the version Cloud already knows and avoiding checkpoint churn.
 static bool send_alert_transition_if_needed(
     struct alarm_log_entry *entry, RRDCALC_STATUS status,
-    ACLK_ALARM_LOG_SEND_RESULT (*send_entry)(struct alarm_log_entry *), sqlite3_stmt **res_version, bool *sent)
+    ACLK_ALARM_LOG_SEND_RESULT (*send_entry)(struct alarm_log_entry *), struct alert_send_stmts *stmts, bool *sent)
 {
     *sent = false;
-    if (cloud_status_matches(entry->health_log_id, status)) {
-        update_alert_version_transition(entry->health_log_id, entry->unique_id);
+    if (cloud_status_matches(entry->health_log_id, status, &stmts->status_match)) {
+        update_alert_version_transition(entry->health_log_id, entry->unique_id, &stmts->version_transition);
         return true;
     }
 
@@ -348,7 +353,7 @@ static bool send_alert_transition_if_needed(
         return false;
 
     // Publish the acknowledged version before the caller's unique_id-guarded queue deletion.
-    sql_update_alert_version(entry->health_log_id, entry->unique_id, status, entry->version, res_version);
+    sql_update_alert_version(entry->health_log_id, entry->unique_id, status, entry->version, &stmts->version);
     *sent = true;
     return true;
 }
@@ -581,7 +586,7 @@ void health_alarm_log_populate(
     " ORDER BY aq.sequence_id ASC LIMIT "ACLK_MAX_ALERT_UPDATES
 
 static void aclk_push_alert_event(
-    RRDHOST *host, sqlite3_stmt **res, sqlite3_stmt **res_version, sqlite3_stmt **res_delete,
+    RRDHOST *host, sqlite3_stmt **res, struct alert_send_stmts *send_stmts, sqlite3_stmt **res_delete,
     ACLK_ALARM_LOG_SEND_RESULT (*send_entry)(struct alarm_log_entry *))
 {
     CLAIM_ID claim_id = claim_id_get();
@@ -631,7 +636,7 @@ static void aclk_push_alert_event(
         // queued, with their version untouched, and retry on the next pass. A message that can never be sent
         // (cannot be built, too big for the server) is consumed as before, so one bad row cannot block the queue.
         bool emitted;
-        if (!send_alert_transition_if_needed(&alarm_log, status, send_entry, res_version, &emitted)) {
+        if (!send_alert_transition_if_needed(&alarm_log, status, send_entry, send_stmts, &emitted)) {
             destroy_alarm_log_entry(&alarm_log);
             rrdhost_flag_set(host, RRDHOST_FLAG_ACLK_STREAM_ALERTS);
             break;
@@ -1146,7 +1151,7 @@ done:
 }
 
 static void aclk_push_alert_events_for_host(
-    RRDHOST *host, sqlite3_stmt **res, sqlite3_stmt **res_version, sqlite3_stmt **res_delete,
+    RRDHOST *host, sqlite3_stmt **res, struct alert_send_stmts *send_stmts, sqlite3_stmt **res_delete,
     ACLK_ALARM_LOG_SEND_RESULT (*send_entry)(struct alarm_log_entry *),
     void (*send_snapshot)(alarm_snapshot_proto_ptr_t))
 {
@@ -1172,7 +1177,7 @@ static void aclk_push_alert_events_for_host(
         // A held/deferred checkpoint must not delay unrelated due alerts. Failed preparation rolls back its
         // speculative versions, so normal sender dedup still compares against what Cloud actually knows.
         if (!rebuild_host_alert_version_table(host)) {
-            aclk_push_alert_event(host, res, res_version, res_delete, send_entry);
+            aclk_push_alert_event(host, res, send_stmts, res_delete, send_entry);
             return;
         }
         // Successful preparation captured an eligible state under the DB mutex. A later hold belongs to
@@ -1182,7 +1187,7 @@ static void aclk_push_alert_events_for_host(
         aclk_alert_snapshot_complete(aclk_host_config);
     }
     else
-        aclk_push_alert_event(host, res, res_version, res_delete, send_entry);
+        aclk_push_alert_event(host, res, send_stmts, res_delete, send_entry);
 }
 
 void aclk_push_alert_events_for_all_hosts(void)
@@ -1190,7 +1195,7 @@ void aclk_push_alert_events_for_all_hosts(void)
     RRDHOST *host;
 
     sqlite3_stmt *res = NULL;               // used to scan pending alerts to send
-    sqlite3_stmt *res_version = NULL;       // used to update the alert version
+    struct alert_send_stmts send_stmts = { 0 };  // used to decide and record each row's delivery
     sqlite3_stmt *res_delete = NULL;        // used to consume each sent row
 
     // one push runs at a time (aclk_sync_config.alert_push_running), but successive pushes are different
@@ -1214,12 +1219,12 @@ void aclk_push_alert_events_for_all_hosts(void)
     }
 
     dfe_start_reentrant(rrdhost_root_index, host) {
-        aclk_push_alert_events_for_host(host, &res, &res_version, &res_delete,
+        aclk_push_alert_events_for_host(host, &res, &send_stmts, &res_delete,
                                         aclk_send_alarm_log_entry, send_snapshot_if_online);
     }
     dfe_done(host);
     SQLITE_FINALIZE(res);
-    SQLITE_FINALIZE(res_version);
+    alert_send_stmts_finalize(&send_stmts);
     SQLITE_FINALIZE(res_delete);
 }
 
@@ -2138,18 +2143,29 @@ static void aq_test_host_free(RRDHOST *h)
 // One pass of the production per-host dispatcher, recording only the transport calls.
 static void aq_push(RRDHOST *h)
 {
-    sqlite3_stmt *push = NULL, *version = NULL, *remove = NULL;
-    aclk_push_alert_events_for_host(h, &push, &version, &remove, aq_record_send, aq_record_snapshot);
+    sqlite3_stmt *push = NULL, *remove = NULL;
+    struct alert_send_stmts send_stmts = { 0 };
+    aclk_push_alert_events_for_host(h, &push, &send_stmts, &remove, aq_record_send, aq_record_snapshot);
     SQLITE_FINALIZE(push);
-    SQLITE_FINALIZE(version);
+    alert_send_stmts_finalize(&send_stmts);
     SQLITE_FINALIZE(remove);
+}
+
+// What Cloud last acknowledged for the alert, read with a statement of its own.
+static bool aq_cloud_status_matches(int64_t health_log_id, RRDCALC_STATUS status)
+{
+    sqlite3_stmt *res = NULL;
+    bool matches = cloud_status_matches(health_log_id, status, &res);
+    SQLITE_FINALIZE(res);
+    return matches;
 }
 
 // Each bounce fixture has one alert. Exercise the production sender decision and acknowledgement with a
 // recording transport; an empty queue or a suppressed duplicate emits zero messages.
 static int aq_send_one(RRDHOST *host)
 {
-    sqlite3_stmt *res = NULL, *version = NULL, *remove = NULL;
+    sqlite3_stmt *res = NULL, *remove = NULL;
+    struct alert_send_stmts send_stmts = { 0 };
     if (!PREPARE_STATEMENT(db_meta, SQL_SELECT_ALERT_TO_DUMMY, &res))
         return -1;
     if (sqlite3_bind_blob(res, 1, &host->host_id.uuid, sizeof(host->host_id.uuid), SQLITE_STATIC) != SQLITE_OK) {
@@ -2172,10 +2188,10 @@ static int aq_send_one(RRDHOST *host)
 
     bool sent;
     unsigned before = aq_emitted_events;
-    bool ok = send_alert_transition_if_needed(&entry, status, aq_record_send, &version, &sent);
+    bool ok = send_alert_transition_if_needed(&entry, status, aq_record_send, &send_stmts, &sent);
     if (ok)
         ok = delete_alert_from_submit_queue(&host->host_id.uuid, entry.sequence_id, entry.unique_id, &remove);
-    SQLITE_FINALIZE(version);
+    alert_send_stmts_finalize(&send_stmts);
     SQLITE_FINALIZE(remove);
     return ok ? (int)(aq_emitted_events - before) : -1;
 }
@@ -2720,17 +2736,17 @@ int alert_queue_unittest(void)
             calculate_delay(RRDCALC_STATUS_WARNING, RRDCALC_STATUS_REMOVED, 0) == ALERT_TRANSITION_DELAY_SHORT,
             "delay: a raised alert that is removed keeps the short delay");
         AQ_CHECK(
-            calculate_delay(RRDCALC_STATUS_WARNING, RRDCALC_STATUS_REMOVED, HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED) ==
+            calculate_delay(RRDCALC_STATUS_WARNING, RRDCALC_STATUS_REMOVED, HEALTH_ENTRY_FLAG_HOST_DISCONNECTED) ==
                 ALERT_TRANSITION_DELAY_LONG &&
-            calculate_delay(RRDCALC_STATUS_CRITICAL, RRDCALC_STATUS_REMOVED, HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED) ==
+            calculate_delay(RRDCALC_STATUS_CRITICAL, RRDCALC_STATUS_REMOVED, HEALTH_ENTRY_FLAG_HOST_DISCONNECTED) ==
                 ALERT_TRANSITION_DELAY_LONG,
             "delay: a raised alert of a disconnected child gets the long delay");
         AQ_CHECK(
-            calculate_delay(RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_REMOVED, HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED) ==
+            calculate_delay(RRDCALC_STATUS_CLEAR, RRDCALC_STATUS_REMOVED, HEALTH_ENTRY_FLAG_HOST_DISCONNECTED) ==
                 ALERT_TRANSITION_DELAY_LONG,
             "delay: a clear alert of a disconnected child keeps the long delay");
         AQ_CHECK(
-            calculate_delay(RRDCALC_STATUS_REMOVED, RRDCALC_STATUS_WARNING, HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED) ==
+            calculate_delay(RRDCALC_STATUS_REMOVED, RRDCALC_STATUS_WARNING, HEALTH_ENTRY_FLAG_HOST_DISCONNECTED) ==
                 ALERT_TRANSITION_DELAY_NONE,
             "delay: the flag changes only the delay of REMOVED");
     }
@@ -2751,7 +2767,7 @@ int alert_queue_unittest(void)
         ALARM_ENTRY *back = aq_test_ae(31, 6003, RRDCALC_STATUS_REMOVED, RRDCALC_STATUS_WARNING, "c");
         ALARM_ENTRY *other = aq_test_ae(31, 6004, RRDCALC_STATUS_WARNING, RRDCALC_STATUS_REMOVED, "c");
         raise->when = removed->when = back->when = other->when = now;
-        removed->flags |= HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED;
+        removed->flags |= HEALTH_ENTRY_FLAG_HOST_DISCONNECTED;
 
         // raised just before the disconnect, not drained yet
         sql_health_alarm_log_save(h, raise);
@@ -2788,7 +2804,7 @@ int alert_queue_unittest(void)
             h->health.alert_queue_next_due_s = nd_time_t_max();
             nd_uuid_t *hid = &h->host_id.uuid;
             RRDCALC_STATUS raised = critical ? RRDCALC_STATUS_CRITICAL : RRDCALC_STATUS_WARNING;
-            uint32_t flags = child ? HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED : 0;
+            uint32_t flags = child ? HEALTH_ENTRY_FLAG_HOST_DISCONNECTED : 0;
             uint32_t uid = 10000 + child * 100 + critical * 20;
             time_t now = now_realtime_sec();
 
@@ -2797,7 +2813,7 @@ int alert_queue_unittest(void)
             AQ_CHECK(id > 0 && process_alert_pending_queue(h) && aq_test_queue(hid, NULL, NULL) == 1,
                      "bounce: initial raised status reaches the submit queue (child=%d critical=%d)", child, critical);
             AQ_CHECK(aq_send_one(h) == 1, "bounce: initial raise emits one message");
-            AQ_CHECK(cloud_status_matches(id, raised) && aq_test_queue(hid, NULL, NULL) == 0,
+            AQ_CHECK(aq_cloud_status_matches(id, raised) && aq_test_queue(hid, NULL, NULL) == 0,
                      "bounce: Cloud starts with the raised status (child=%d critical=%d)", child, critical);
 
             for (int cycle = 0; cycle < 5; cycle++) {
@@ -2813,7 +2829,7 @@ int alert_queue_unittest(void)
                          "bounce: recovery retains the alert identity (child=%d cycle=%d)", child, cycle);
                 (void)process_alert_pending_queue(h);
                 AQ_CHECK(aq_pending_rows(hid) == 0 && aq_test_queue(hid, NULL, NULL) == 0 &&
-                             cloud_status_matches(id, raised),
+                             aq_cloud_status_matches(id, raised),
                          "bounce: recovery replaces removal without duplicate/stale submissions (child=%d cycle=%d)",
                          child, cycle);
                 AQ_CHECK(aq_send_one(h) == 0,
@@ -2831,7 +2847,7 @@ int alert_queue_unittest(void)
             AQ_CHECK(child ? (aq_pending_rows(hid) == 1 && aq_test_queue(hid, NULL, NULL) == 0) :
                              (aq_pending_rows(hid) == 0 && aq_test_queue(hid, NULL, &submitted_uid) == 1 &&
                               submitted_uid == uid),
-                     "bounce: ordinary vnode removal is submitted while child grace is preserved (child=%d)", child);
+                     "bounce: stale vnode removal is submitted while disconnect grace is preserved (child=%d)", child);
             if (child) {
                 AQ_CHECK(aq_save_transition(h, ++uid, raised, RRDCALC_STATUS_REMOVED, flags, now - 601) == id,
                          "bounce: persisted child removal beyond grace");
@@ -2890,7 +2906,7 @@ int alert_queue_unittest(void)
         AQ_CHECK(aq_test_queue(&h->host_id.uuid, NULL, &uid) == 1 && uid == 12005,
                  "submitted bounce: in-flight removal cannot consume recovery");
         AQ_CHECK(aq_send_one(h) == 1, "submitted bounce: acknowledged removal needs exactly one recovery message");
-        AQ_CHECK(cloud_status_matches(id, RRDCALC_STATUS_WARNING) && aq_test_queue(&h->host_id.uuid, NULL, NULL) == 0,
+        AQ_CHECK(aq_cloud_status_matches(id, RRDCALC_STATUS_WARNING) && aq_test_queue(&h->host_id.uuid, NULL, NULL) == 0,
                  "submitted bounce: draining after recovery leaves Cloud raised");
         aq_test_host_free(h);
     }
@@ -2926,7 +2942,7 @@ int alert_queue_unittest(void)
                  "recovery snapshot: completed non-runnable pass preserves the queued initialization delay");
         if (!alert_snapshot_held(h))
             (void)rebuild_host_alert_version_table(h);
-        AQ_CHECK(cloud_status_matches(id, RRDCALC_STATUS_WARNING),
+        AQ_CHECK(aq_cloud_status_matches(id, RRDCALC_STATUS_WARNING),
                  "recovery snapshot: non-runnable initialization cannot replace Cloud's raised status early");
 
         AQ_CHECK(aq_save_transition(h, 13004, RRDCALC_STATUS_UNINITIALIZED, RRDCALC_STATUS_WARNING, 0, now) == id,
@@ -2958,7 +2974,7 @@ int alert_queue_unittest(void)
         AQ_CHECK(id > 0 && process_alert_pending_queue(h) && aq_send_one(h) == 1,
                  "non-runnable recovery: Cloud starts with a raised alert");
         AQ_CHECK(aq_save_transition(h, 14002, RRDCALC_STATUS_WARNING, RRDCALC_STATUS_REMOVED,
-                                   HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED, now - 11) == id,
+                                   HEALTH_ENTRY_FLAG_HOST_DISCONNECTED, now - 11) == id,
                  "non-runnable recovery: child removal is persisted");
         rrdhost_flag_set(h, RRDHOST_FLAG_COLLECTOR_ONLINE);
         AQ_CHECK(aq_save_transition(h, 14003, RRDCALC_STATUS_REMOVED, RRDCALC_STATUS_UNINITIALIZED, 0, now - 11) == id,
@@ -2981,11 +2997,11 @@ int alert_queue_unittest(void)
         }
         h->health.alert_queue_next_due_s = 0;
         AQ_CHECK(!alert_snapshot_held(h) && process_alert_pending_queue(h) && aq_send_one(h) == 1 &&
-                     cloud_status_matches(id, RRDCALC_STATUS_UNINITIALIZED),
+                     aq_cloud_status_matches(id, RRDCALC_STATUS_UNINITIALIZED),
                  "non-runnable recovery: initialization is eventually sent after its deadline");
 
         AQ_SQL(sqlite3_set_authorizer(db_meta, aq_deny_alert_version_read, NULL), "deny version read");
-        bool matches_on_error = cloud_status_matches(id, RRDCALC_STATUS_UNINITIALIZED);
+        bool matches_on_error = aq_cloud_status_matches(id, RRDCALC_STATUS_UNINITIALIZED);
         AQ_SQL(sqlite3_set_authorizer(db_meta, NULL, NULL), "restore version read");
         AQ_CHECK(!matches_on_error, "sender dedup: a failed version read cannot establish a matching Cloud status");
         aq_test_host_free(h);
@@ -3015,7 +3031,7 @@ int alert_queue_unittest(void)
             aq_push(h);
             AQ_CHECK(aq_emitted_events == before + 1 && aq_last_alarm_id == 101 &&
                          aq_last_status == rrdcalc_status_to_proto_enum(raised) &&
-                         cloud_status_matches(raised_id, raised) && aq_test_queue(&h->host_id.uuid, NULL, NULL) == 0,
+                         aq_cloud_status_matches(raised_id, raised) && aq_test_queue(&h->host_id.uuid, NULL, NULL) == 0,
                      "mixed alerts: READY dispatch emits due %s despite another alert's future row",
                      critical ? "CRITICAL" : "WARNING");
             AQ_CHECK(aclk_alert_snapshot_state_get(h->aclk_host_config) == ACLK_ALERT_SNAPSHOT_READY &&
@@ -3053,11 +3069,11 @@ int alert_queue_unittest(void)
             aq_push(h);
             AQ_CHECK(aq_emitted_events == before + batch &&
                          aq_test_queue(&h->host_id.uuid, NULL, NULL) == count - batch &&
-                         !cloud_status_matches(last_id, RRDCALC_STATUS_WARNING),
+                         !aq_cloud_status_matches(last_id, RRDCALC_STATUS_WARNING),
                      "snapshot race: new hold rolls back speculative versions and sends only one real batch");
             aq_push(h);
             AQ_CHECK(aq_emitted_events == before + count && aq_test_queue(&h->host_id.uuid, NULL, NULL) == 0 &&
-                         cloud_status_matches(last_id, RRDCALC_STATUS_WARNING) &&
+                         aq_cloud_status_matches(last_id, RRDCALC_STATUS_WARNING) &&
                          aclk_alert_snapshot_state_get(h->aclk_host_config) == ACLK_ALERT_SNAPSHOT_READY &&
                          !h->aclk_host_config->snapshot_count,
                      "snapshot race: next held dispatch sends the remainder without losing the snapshot request");
@@ -3088,18 +3104,18 @@ int alert_queue_unittest(void)
             unsigned before = aq_emitted_events, snapshots_before = aq_emitted_snapshots;
             aq_push(h);
             AQ_CHECK(aq_emitted_snapshots == snapshots_before + 1 && aq_emitted_events == before &&
-                         cloud_status_matches(id, RRDCALC_STATUS_WARNING) &&
+                         aq_cloud_status_matches(id, RRDCALC_STATUS_WARNING) &&
                          aclk_alert_snapshot_state_get(h->aclk_host_config) == ACLK_ALERT_SNAPSHOT_IDLE,
                      "snapshot covered alert: production dispatch publishes the recovered WARNING snapshot");
             aq_push(h);
-            AQ_CHECK(aq_emitted_events == before && cloud_status_matches(id, RRDCALC_STATUS_WARNING) &&
+            AQ_CHECK(aq_emitted_events == before && aq_cloud_status_matches(id, RRDCALC_STATUS_WARNING) &&
                          aq_test_queue(&h->host_id.uuid, NULL, NULL) == 0,
                      "snapshot covered alert: no older REMOVED follows the recovered snapshot");
             (void)process_alert_pending_queue(h);
             rrdhost_flag_set(h, RRDHOST_FLAG_ACLK_STREAM_ALERTS);
             aq_push(h);
             AQ_CHECK(aq_emitted_events == before && aq_pending_rows(&h->host_id.uuid) == 0 &&
-                         cloud_status_matches(id, RRDCALC_STATUS_WARNING),
+                         aq_cloud_status_matches(id, RRDCALC_STATUS_WARNING),
                      "snapshot covered alert: later pending drain does not duplicate the snapshot recovery");
             AQ_CHECK(insert_alert_to_submit_queue(&h->host_id.uuid, id, 18004, RRDCALC_STATUS_CRITICAL) == 0 &&
                          rebuild_host_alert_version_table(h),
@@ -3135,7 +3151,7 @@ int alert_queue_unittest(void)
             AQ_CHECK(aclk_alert_snapshot_mark_ready(h->aclk_host_config), "pending owner: snapshot request is READY");
             unsigned before = aq_emitted_events;
             aq_push(h);
-            AQ_CHECK(aq_version_unique_id(id) == 19004 && cloud_status_matches(id, RRDCALC_STATUS_WARNING),
+            AQ_CHECK(aq_version_unique_id(id) == 19004 && aq_cloud_status_matches(id, RRDCALC_STATUS_WARNING),
                      "pending owner: actual snapshot captures the newest recovery");
             AQ_CHECK(submit_pending_alert_if_current(&h->host_id.uuid, id, removed_row, removed_uid,
                                                      RRDCALC_STATUS_REMOVED) == 1 &&

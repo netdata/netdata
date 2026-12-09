@@ -280,8 +280,9 @@ void rrdcalc_unlink_and_delete(RRDHOST *host, RRDCALC *rc, bool having_ll_wrlock
 #define RRDCALC_VAR_LABEL_LEN (sizeof(RRDCALC_VAR_LABEL)-1)
 
 typedef enum {
-    RRDCALC_DISCONNECT_CHILD,
-    RRDCALC_DISCONNECT_VNODE,
+    RRDCALC_DISCONNECT_CHILD,               // a streamed child disconnected; it may come back
+    RRDCALC_DISCONNECT_VNODE_PLUGIN_EXIT,   // the plugin collecting a vnode exited; it may come back
+    RRDCALC_DISCONNECT_VNODE_STALE,         // a vnode was not seen for its stale_after timeout
 } RRDCALC_DISCONNECT_REASON;
 
 // Caller has stopped collection and keeps the host alive until cleanup finishes.
