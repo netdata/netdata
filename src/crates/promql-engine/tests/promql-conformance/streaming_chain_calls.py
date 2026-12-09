@@ -42,6 +42,16 @@ FLOAT_MAPS = (
 ).split()
 NUMERIC_FOLDS = ("sum_over_time", "avg_over_time", "stdvar_over_time", "stddev_over_time")
 
+# ABI5 delivered positions are logical window visits, independent of physical page geometry.
+EXPECTED_FETCHED = (
+    51000, 51000, 26400, 26400, 24, 0, 3, 51000, 26400, 32, 6, 24, 40, 22, 6, 0,
+    28, 28, 28, 28,
+    *([18] * 32), 28,
+    *([21, 24] * 9),
+    32, 40, 21, 27, 21, 27, 21, 21, 24, 24, 26, 23, 14, 14, 4, 4, 9, 28, 28, 21, 24,
+    72, 112, 25, 91,
+)
+
 
 # Window membership is (tick - 2s, tick]. The gauge has a zero tie, a valued NaN,
 # a missing tick, and a late decrease. The counter resets between its second and third levels.
@@ -313,37 +323,12 @@ def qualify(oracle, binaries, output):
                 raise ValueError(f"unresolved outer collision reached storage or had the wrong diagnostic: {task}")
             actual = checked_candidate_packets(responses, [group])
             fetched = [response["observations"]["samples_fetched"] for response in responses[1:]]
-            # F6: interim ABI4 replay re-delivers each tick and may include a whole page.
-            # Step 4 replaces these physical counts with page-independent [from,to] visits.
-            if page_size == 1:
-                expected_fetched = [
-                    51000, 51000, 26400, 26400, 27, 0, 6, 51000,
-                    26400, 33, 6, 27, 41, 22, 6, 0,
-                ]
-                expected_fetched += [28] * len(NUMERIC_FOLDS) + [18] * len(FLOAT_MAPS) + [28]
-                expected_fetched += [23, 30] * 9 + [
-                    35, 47, 23, 33, 23, 33, 23, 23, 30, 30, 34,
-                    23, 14, 14, 4, 4, 9, 28, 28, 23, 30,
-                ]
-                expected_fetched += [72, 112, 28, 91]
-            else:
-                rate_reads = 52116 if page_size == 17 else 100200
-                average_reads = 27036 if page_size == 17 else 51000
-                expected_fetched = [
-                    rate_reads, rate_reads, average_reads, average_reads, 29, 0, 6,
-                    rate_reads, average_reads, 42, 6, 29, 105, 44, 6, 0,
-                ]
-                expected_fetched += [54] * (len(NUMERIC_FOLDS) + len(FLOAT_MAPS) + 1)
-                expected_fetched += [36, 43] * 9 + [
-                    55, 72, 34, 49, 34, 49, 36, 34, 43, 43, 53,
-                    23, 14, 14, 4, 4, 9, 49, 49, 36, 43,
-                ]
-                expected_fetched += [140, 220, 39, 91]
-            if fetched != expected_fetched:
+            if fetched != list(EXPECTED_FETCHED):
                 raise ValueError(f"source positions per query changed: {fetched}; evidence in {task}")
             for result, case in zip(responses[-len(MEDIAN_CASES):], MEDIAN_CASES, strict=True):
                 temporary = result["observations"]["temporary_storage"]
-                expected_peak = 13 * 8 if "median_edge" in case[0] else 0
+                # U2 uses accounted active-window RAM for hard exact cases, never temporary disk backing.
+                expected_peak = 0
                 if (temporary["extent"]["peak"] != expected_peak or temporary["extent"]["current"]
                         or temporary["stores"]["current"]):
                     raise ValueError(f"unexpected median backing for {case[0]}: {temporary}")

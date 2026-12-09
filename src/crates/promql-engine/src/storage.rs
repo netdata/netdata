@@ -969,7 +969,11 @@ pub trait VectorCursor {
         until_ms: i64,
         row: &mut crate::point::Row,
     ) -> Result<CursorNext<'_>, StorageError> {
-        self.next(until_ms, row.control)
+        let next = self.next(until_ms, row.control)?;
+        if matches!(next, CursorNext::Point(_)) {
+            row.account.samples_fetched(1);
+        }
+        Ok(next)
     }
     /// Retain positions at or after from_ms; backward release is a no-op and never rewinds either decoder.
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError>;
@@ -998,7 +1002,11 @@ pub trait VectorCursor {
         until_ms: i64,
         row: &mut crate::point::Row,
     ) -> Result<CursorNext<'_>, StorageError> {
-        self.window_next(until_ms, row.control)
+        let next = self.window_next(until_ms, row.control)?;
+        if matches!(next, CursorNext::Point(_)) {
+            row.account.samples_fetched(1);
+        }
+        Ok(next)
     }
 }
 pub fn validate_labels(labels: LabelsRef<'_>) -> Result<(), StorageError> {
