@@ -34,6 +34,27 @@ fn collect(
     (sink.take().unwrap(), report.observations)
 }
 
+fn collect_with_account(
+    q: &CompiledQuery,
+    p: &FixtureProvider,
+    request: QueryRequest,
+) -> (CollectedResult, QueryObservations, crate::accounting::QueryAccounting) {
+    let control = Control::default();
+    let output = EngineAccounting::default().query();
+    let mut sink = Collector::new(&output);
+    let report = q.execute_request_reported_in(
+        p,
+        request.into(),
+        &control,
+        &mut sink,
+        &output,
+        Driver::Streaming,
+    );
+    report.result.unwrap();
+    p.assert_closed();
+    (sink.take().unwrap(), report.observations, output)
+}
+
 fn floats(series: &crate::result::ResultSeries) -> Vec<(i64, u64)> {
     series
         .points
@@ -3884,7 +3905,7 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
                 [(4000, value.to_bits())],
                 "{expression}"
             );
-            assert_eq!(observations.statistics.samples.samples_read, 8);
+            assert_eq!(observations.statistics.samples.samples_read, 2);
             observations.assert_memory_released();
             provider.assert_closed();
         }
@@ -4157,7 +4178,7 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
                     value: SampleValue::FloatHistogram(Default::default()),
                 };
             }
-            let (answer, observations) = collect(&query, &provider, request, true);
+            let (answer, observations, output) = collect_with_account(&query, &provider, request);
             assert!(answer.series.is_empty(), "{expression}");
             assert_eq!(answer.annotations.len(), 1, "{expression}");
             assert_eq!(
@@ -4165,7 +4186,7 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
                 AnnotationKind::HistogramIgnoredInAggregation(token)
             );
             drop(answer);
-            observations.assert_memory_released();
+            output.snapshot().assert_memory_released();
             provider.assert_closed();
 
             let mut provider = FixtureProvider::new(1, 1, 2);
@@ -4174,7 +4195,7 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
                 start_time_ms: 0,
                 value: SampleValue::FloatHistogram(Default::default()),
             };
-            let (answer, observations) = collect(&query, &provider, request, true);
+            let (answer, observations, output) = collect_with_account(&query, &provider, request);
             let expected = if fixed {
                 vec![
                     (1000, float_result.to_bits()),

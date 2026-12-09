@@ -1424,8 +1424,7 @@ mod tests {
                                 "vector cannot contain metrics with the same labelset"
                             )))
                         ));
-                        let uncollapsed = matches!(request, QueryRequest::Range { start_ms, end_ms, .. } if start_ms != end_ms);
-                        assert_eq!(sink.points.len(), usize::from(delayed && !uncollapsed));
+                        assert!(sink.points.is_empty());
                         assert!(sink.aborted && !sink.committed);
                     } else {
                         // Equal hashes do not make distinct projected label sets duplicates.

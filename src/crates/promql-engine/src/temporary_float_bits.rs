@@ -515,6 +515,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(actual.to_bits(), expected.to_bits());
+        drop((row, scratch));
         let snapshot = account.snapshot();
         assert_eq!(snapshot.temporary_storage.stores.peak, 0);
         assert_eq!(snapshot.temporary_storage.extent.peak, 0);
