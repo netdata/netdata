@@ -1277,6 +1277,7 @@ static struct page_details *retained_page_next(RRDENG_READER *reader, struct pag
 
 static bool retained_page_geometry(RRDENG_READER *reader, struct page_details *pd, struct page_details *front,
                                    RRDENG_DEMAND_PAGE *page, time_t *floor, uint32_t *file) {
+    if(!pd) return false;
     PGD *data = retained_page_data(pd);
     if(!data || !pd->update_every_s) return false;
     *page = (RRDENG_DEMAND_PAGE){

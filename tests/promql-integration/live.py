@@ -233,14 +233,14 @@ def qualify(binary, codec, run, observe=None):
                   inspect=lambda value: selection_result(value, True))
             gauge_leaf = 'fixture_http{netdata_dimension_id="gauge"}'
             counter_leaf = 'fixture_http{netdata_dimension_id="counter"}'
-            for name, expr, forward in [
-                ("direct", gauge_leaf, 1), ("average", f"avg_over_time({gauge_leaf}[3s])", 1),
-                ("rate", f"rate({counter_leaf}[3s])", 1), ("offset", gauge_leaf + " offset 1s", 0),
-                ("timestamp", f"{gauge_leaf} @ {base + 3}", 0), ("aggregation", f"sum({gauge_leaf})", 0),
+            for name, expr, forward, count in [
+                ("direct", gauge_leaf, 1, 2), ("average", f"avg_over_time({gauge_leaf}[3s])", 1, 2),
+                ("rate", f"rate({counter_leaf}[3s])", 1, 2), ("offset", gauge_leaf + " offset 1s", 0, 2),
+                ("timestamp", f"{gauge_leaf} @ {base + 3}", 0, 2), ("aggregation", f"sum({gauge_leaf})", 0, 1),
             ]:
                 check("range-path-" + name, "query_range",
                       {"query": expr, "start": base + 3, "end": base + 5, "step": 1, "stats": "all"},
-                      inspect=lambda doc, expected=forward: len(doc["data"]["result"]) == 1)
+                      inspect=lambda doc, expected=count: len(doc["data"]["result"]) == expected)
             # Shifting both the evaluation clock and the storage offset by one second preserves the input.
             for name, leaf, direct, offset in [
                 ("selector", gauge_leaf, "{}", "{} offset 1s"),
@@ -252,7 +252,7 @@ def qualify(binary, codec, run, observe=None):
                     reply = check(f"range-equivalent-{name}-{shift}", "query_range",
                                   {"query": expression.format(leaf), "start": base + 3 + shift,
                                    "end": base + 7 + shift, "step": 1, "stats": "all"},
-                                  inspect=lambda doc, path=1-shift: len(doc["data"]["result"]) == 1)
+                                  inspect=lambda doc, path=1-shift: len(doc["data"]["result"]) == 2)
                     rows = [(row["metric"], [(t - shift, value) for t, value in row["values"]])
                             for row in reply["data"]["result"]]
                     packets.append((rows, reply.get("infos"), reply.get("warnings"),

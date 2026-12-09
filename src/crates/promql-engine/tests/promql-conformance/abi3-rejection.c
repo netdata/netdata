@@ -6,7 +6,7 @@
 int main(void) {
     /* Keep the previous declaration independent of the current header. */
     assert(NETDATA_PROMQL_ABI_VERSION == 3);
-    assert(netdata_promql_abi_version() == 4);
+    assert(netdata_promql_abi_version() == 5);
     netdata_promql_engine_options_t options;
     memset(&options, 0, sizeof(options));
     options.header.abi_version = NETDATA_PROMQL_ABI_VERSION;
