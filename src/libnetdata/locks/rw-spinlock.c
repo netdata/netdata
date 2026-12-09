@@ -31,7 +31,8 @@ _Static_assert(sizeof(RW_SPINLOCK) == 8, "RW_SPINLOCK must stay 8 bytes");
 //   - writer is 0 while a waiting writer has only flicked WRITER_BIT on, and briefly during unlock;
 //   - the same tid at both checks does not prove one uninterrupted hold.
 //
-// Zero bytes added to the lock, no change to the uncontended fast path.
+// Zero bytes added to the lock. The reader registry below (which names the holders) adds a push to every
+// successful read lock and a pop to every read unlock: about 0.2-1.4 ns per lock/unlock pair, measured.
 typedef struct rw_spinlock_wait {
     usec_t timestamp;       // when we first noticed we were spinning (0 = not seeded yet)
     uint32_t first_writer;  // rw_spinlock->writer as sampled at that moment
@@ -98,6 +99,7 @@ typedef struct rw_reader_row {
 static RW_READER_ROW rw_readers[RW_READERS_ROWS];
 static pthread_key_t rw_readers_key;
 static bool rw_readers_enabled = false;
+static bool rw_readers_init_done = false;
 
 // a thread whose row could not be claimed, or that is exiting, records nothing
 #define RW_READER_DISABLED ((RW_READER_ROW *)1)
@@ -145,22 +147,27 @@ static void rw_readers_atfork_child(void) {
 
 // before main(), while the process is still single-threaded
 static void __attribute__((constructor)) rw_readers_init(void) {
-    if(pthread_key_create(&rw_readers_key, rw_readers_thread_exit) != 0)
-        return;
-
+    if(pthread_key_create(&rw_readers_key, rw_readers_thread_exit) == 0
 #if !defined(OS_WINDOWS)
-    if(pthread_atfork(NULL, NULL, rw_readers_atfork_child) != 0)
-        return;
+       && pthread_atfork(NULL, NULL, rw_readers_atfork_child) == 0
 #endif
+       )
+        rw_readers_enabled = true;
 
-    rw_readers_enabled = true;
+    rw_readers_init_done = true;
 }
 
 static NEVER_INLINE RW_READER_ROW *rw_reader_claim(void) {
-    rw_reader_me = RW_READER_DISABLED;
-
-    if(!rw_readers_enabled)
+    if(!rw_readers_enabled) {
+        // before our constructor (a read lock in another constructor), try again on the next read lock
+        if(rw_readers_init_done)
+            rw_reader_me = RW_READER_DISABLED;
         return RW_READER_DISABLED;
+    }
+
+    // a thread that cannot claim a row (all taken, or the key cannot be set) is not recorded for its lifetime:
+    // retrying would scan the whole table on every read lock
+    rw_reader_me = RW_READER_DISABLED;
 
     for(size_t r = 0; r < RW_READERS_ROWS; r++) {
         RW_READER_ROW *row = &rw_readers[r];
@@ -176,7 +183,7 @@ static NEVER_INLINE RW_READER_ROW *rw_reader_claim(void) {
         }
 
         rw_reader_row_clear(row);
-        __atomic_store_n(&row->tid, (uint32_t)gettid_cached(), __ATOMIC_RELAXED);
+        __atomic_store_n(&row->tid, (uint32_t)gettid_cached(), __ATOMIC_RELEASE);
         // the tid is visible before any entry of this owner (see rw_spinlock_readers_sample())
         __atomic_thread_fence(__ATOMIC_SEQ_CST);
         rw_reader_me = row;

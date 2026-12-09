@@ -147,13 +147,13 @@ holder. A `[holder: ...]` suffix carries what the lock knows:
   can be a waiting writer's flicked bit. Treat them as leads.
 - After that, agents with the holder-naming change add one more
   block. A held writer gets `[writer tid=N 'NAME' S wchan]`.
-  With no writer you get `[readers: ...]`, which lists up to two
-  threads recorded as read holders (the waiter itself first,
-  marked `(this thread)`: on a write lock fatal that is an
-  R->W upgrade self-deadlock) plus
-  `+K more`, or `[readers: none recorded]`. Name, state and
-  wchan come from `/proc` on Linux only (other OSes print the
-  tid), and a tid that has exited shows as `(gone)`.
+  With no writer you get `[readers: ...]`: the threads recorded
+  as read holders, up to two besides the waiter, plus `+K more`,
+  or `[readers: none recorded]`. The waiter comes first, marked
+  `(this thread)`; on a write lock fatal that is an R->W upgrade
+  self-deadlock. Name, state and wchan come from `/proc` on
+  Linux only (other OSes print the tid), and a tid that has
+  exited shows as `(gone)`.
   - The wait channel (kernel-dependent symbol) hints at the
     kind of wait: `futex_*` = a mutex or condition wait;
     `do_syscall_64` or `hrtimer_nanosleep` = usually a sleep,
