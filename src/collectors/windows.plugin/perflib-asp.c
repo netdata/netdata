@@ -1058,7 +1058,7 @@ static void netdata_aspnet_error_events_raised(struct aspnet_app *aa, char *app,
             "errors",
             PLUGIN_WINDOWS_NAME,
             "PerflibASP",
-            PRIO_ASPNET_EVENTS_RAISED_PER_SEC,
+            PRIO_ASPNET_ERROR_EVENTS_RAISED_PER_SEC,
             update_every,
             RRDSET_TYPE_LINE);
 
