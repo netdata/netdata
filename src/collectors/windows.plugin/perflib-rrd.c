@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "perflib-rrd.h"
+#include "windows_plugin.h"
 
 #include "libnetdata/libnetdata.h"
 
@@ -651,3 +652,61 @@ double perflibCalculateValue(RAW_DATA *current, RAW_DATA *previous) {
     }
 }
 */
+
+void perflib_charts_collect(
+    struct perflib_chart *charts,
+    size_t count,
+    const char *type,
+    const char *module,
+    PERF_DATA_BLOCK *pDataBlock,
+    PERF_OBJECT_TYPE *pObjectType,
+    perflib_counter_read_cb read,
+    int update_every)
+{
+    for (size_t i = 0; i < count; i++) {
+        struct perflib_chart *c = &charts[i];
+        internal_fatal(c->dim_count > PERFLIB_CHART_MAX_DIMS, "perflib chart '%s' has too many dimensions", c->id);
+
+        bool ok = true;
+        for (size_t d = 0; d < c->dim_count; d++) {
+            if (c->dims[d].cd.key && !read(pDataBlock, pObjectType, &c->dims[d].cd))
+                ok = false;
+        }
+        if (!ok)
+            continue;
+
+        collected_number values[PERFLIB_CHART_MAX_DIMS];
+        if (c->values) {
+            if (!c->values(c, pDataBlock, pObjectType, values))
+                continue;
+        } else {
+            for (size_t d = 0; d < c->dim_count; d++)
+                values[d] = (collected_number)c->dims[d].cd.current.Data;
+        }
+
+        if (unlikely(!c->st)) {
+            c->st = rrdset_create_localhost(
+                type,
+                c->id,
+                NULL,
+                c->family,
+                c->context,
+                c->title,
+                c->units,
+                PLUGIN_WINDOWS_NAME,
+                module,
+                c->priority,
+                update_every,
+                c->chart_type);
+
+            for (size_t d = 0; d < c->dim_count; d++) {
+                struct perflib_chart_dim *dim = &c->dims[d];
+                dim->rd = rrddim_add(c->st, dim->id, NULL, dim->multiplier, dim->divisor, dim->algorithm);
+            }
+        }
+
+        for (size_t d = 0; d < c->dim_count; d++)
+            rrddim_set_by_pointer(c->st, c->dims[d].rd, values[d]);
+        rrdset_done(c->st);
+    }
+}
