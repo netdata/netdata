@@ -71,12 +71,17 @@ pub(crate) trait SeriesSource {
     ) -> Result<CursorNext<'_>, ExecutionError>;
 }
 
+const SCANNED_TO_VALID: u8 = 1;
+const RELEASED_THROUGH_VALID: u8 = 1 << 1;
+const PREVIOUS_VALID: u8 = 1 << 2;
+
 pub(crate) struct SeriesReader<S: SeriesSource> {
     source: Option<ResourceOwner<S, <S as SeriesSource>::Owner>>,
     bounds: TimeBounds,
-    scanned_to: Option<i64>,
-    released_through: Option<i64>,
-    previous: Option<i64>,
+    scanned_to: i64,
+    released_through: i64,
+    previous: i64,
+    clock_valid: u8,
     eof: bool,
     failed: bool,
 }
@@ -102,20 +107,49 @@ impl<S: SeriesSource> SeriesReader<S> {
         if bounds.start_ms > bounds.end_ms {
             return Err(StorageError::Invalid("invalid stream bounds"));
         }
-        Ok(Self {
+        let mut reader = Self {
             source: Some(source),
             bounds,
-            scanned_to,
-            released_through,
-            previous: None,
+            scanned_to: 0,
+            released_through: 0,
+            previous: 0,
+            clock_valid: 0,
             eof: false,
             failed: false,
-        })
+        };
+        reader.set_scanned_to(scanned_to);
+        reader.set_released_through(released_through);
+        Ok(reader)
     }
 
     /// None means that even the first timestamp has yet to be examined.
     pub fn scanned_to(&self) -> Option<i64> {
-        self.scanned_to
+        (self.clock_valid & SCANNED_TO_VALID != 0).then_some(self.scanned_to)
+    }
+
+    fn update_clock(value: Option<i64>, output: &mut i64, valid: &mut u8, mask: u8) {
+        *output = value.unwrap_or(0);
+        *valid = (*valid & !mask) | (u8::from(value.is_some()) * mask);
+    }
+
+    pub(crate) fn set_scanned_to(&mut self, value: Option<i64>) {
+        Self::update_clock(value, &mut self.scanned_to, &mut self.clock_valid, SCANNED_TO_VALID);
+    }
+
+    fn released_through(&self) -> Option<i64> {
+        (self.clock_valid & RELEASED_THROUGH_VALID != 0).then_some(self.released_through)
+    }
+
+    fn set_released_through(&mut self, value: Option<i64>) {
+        Self::update_clock(value, &mut self.released_through, &mut self.clock_valid, RELEASED_THROUGH_VALID);
+    }
+
+    fn previous(&self) -> Option<i64> {
+        (self.clock_valid & PREVIOUS_VALID != 0).then_some(self.previous)
+    }
+
+    fn set_previous(&mut self, value: Option<i64>) {
+        Self::update_clock(value, &mut self.previous, &mut self.clock_valid, PREVIOUS_VALID);
     }
 
     pub(crate) fn sync_resources(&mut self) {
@@ -129,7 +163,7 @@ impl<S: SeriesSource> SeriesReader<S> {
     /// Terminal publication must follow the producing cursor's release and destruction.
     pub(crate) fn close(&mut self, row: &Row) -> Result<(), ExecutionError> {
         self.sync_resources();
-        let result = if let Some(through) = self.scanned_to {
+        let result = if let Some(through) = self.scanned_to() {
             let mut release_row = Row::new(row.control, row.account);
             let result = self.release(through.saturating_add(1), &mut release_row);
             row.absorb(&release_row);
@@ -148,7 +182,7 @@ impl<S: SeriesSource> SeriesReader<S> {
 
     /// None is the position beyond the largest representable timestamp.
     pub fn keep_from(&self) -> Option<i64> {
-        self.released_through
+        self.released_through()
             .map_or(Some(self.bounds.start_ms), |time| time.checked_add(1))
     }
 
@@ -187,7 +221,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         self.check_forward(end_ms, control, account)?;
         let mut row = Row::new(control, account);
         let result = (|| {
-            while self.scanned_to != Some(end_ms) {
+            while self.scanned_to() != Some(end_ms) {
                 let Some(point) = self.next_until(end_ms, &mut row)? else {
                     break;
                 };
@@ -231,7 +265,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         self.check(control, account)?;
         if end_ms < self.bounds.start_ms
             || end_ms > self.bounds.end_ms
-            || self.scanned_to.is_some_and(|last| end_ms < last)
+            || self.scanned_to().is_some_and(|last| end_ms < last)
         {
             return Err(StorageError::Invalid("forward time outside stream bounds").into());
         }
@@ -249,7 +283,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         self.check(control, account)?;
         if bounds.start_ms > bounds.end_ms
             || self.keep_from().is_none_or(|first| bounds.start_ms < first)
-            || self.scanned_to.is_none_or(|last| bounds.end_ms > last)
+            || self.scanned_to().is_none_or(|last| bounds.end_ms > last)
         {
             return Err(StorageError::Invalid("replay outside retained stream interval").into());
         }
@@ -274,11 +308,11 @@ impl<S: SeriesSource> SeriesReader<S> {
     ) -> Result<(), ExecutionError> {
         self.check(control, account)?;
         // Caller validation failures do not close an otherwise usable stream.
-        if time_ms < self.bounds.start_ms || self.released_through.is_some_and(|old| time_ms <= old)
+        if time_ms < self.bounds.start_ms || self.released_through().is_some_and(|old| time_ms <= old)
         {
             return Ok(());
         }
-        if self.scanned_to.is_none_or(|last| time_ms > last) {
+        if self.scanned_to().is_none_or(|last| time_ms > last) {
             return Err(StorageError::Invalid("release outside examined stream interval").into());
         }
         let mut row = Row::new(control, account);
@@ -287,11 +321,11 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     fn release_inclusive_row(&mut self, time_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
-        if time_ms < self.bounds.start_ms || self.released_through.is_some_and(|old| time_ms <= old)
+        if time_ms < self.bounds.start_ms || self.released_through().is_some_and(|old| time_ms <= old)
         {
             return Ok(());
         }
-        if self.scanned_to.is_none_or(|last| time_ms > last) {
+        if self.scanned_to().is_none_or(|last| time_ms > last) {
             return Err(StorageError::Invalid("release outside examined stream interval").into());
         }
         let from_ms = time_ms.saturating_add(1);
@@ -300,7 +334,7 @@ impl<S: SeriesSource> SeriesReader<S> {
             self.failed = true;
             return Err(error);
         }
-        self.released_through = Some(time_ms);
+        self.set_released_through(Some(time_ms));
         if time_ms == i64::MAX {
             // Nothing can be replayed beyond the largest timestamp, so the retained input closes now.
             self.eof = true;
@@ -326,7 +360,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         if self.keep_from().is_none_or(|first| first_ms < first) {
             return Err(StorageError::Invalid("replay outside retained stream interval").into());
         }
-        let Some(to) = self.scanned_to else {
+        let Some(to) = self.scanned_to() else {
             return Ok(());
         };
         if first_ms > to {
@@ -387,24 +421,25 @@ impl<S: SeriesSource> SeriesReader<S> {
         self.check_stream()?;
         if end_ms < self.bounds.start_ms
             || end_ms > self.bounds.end_ms
-            || self.scanned_to.is_some_and(|last| end_ms < last)
+            || self.scanned_to().is_some_and(|last| end_ms < last)
         {
             return Err(StorageError::Invalid("forward time outside stream bounds").into());
         }
         if self.eof {
-            self.scanned_to = Some(end_ms);
+            self.set_scanned_to(Some(end_ms));
             return Ok(None);
         }
-        if self.scanned_to == Some(end_ms) && end_ms != self.bounds.end_ms {
+        if self.scanned_to() == Some(end_ms) && end_ms != self.bounds.end_ms {
             return Ok(None);
         }
         let start = self
-            .scanned_to
+            .scanned_to()
             .map_or(self.bounds.start_ms, |last| last.saturating_add(1));
         let bounds = TimeBounds {
             start_ms: start,
             end_ms,
         };
+        let mut previous = self.previous();
         let source = self.source.as_mut().expect("checked stream");
         row.account.provider_call();
         let result = source.value.next_point(bounds, row);
@@ -418,25 +453,27 @@ impl<S: SeriesSource> SeriesReader<S> {
                         end_ms: self.bounds.end_ms,
                     },
                     start.min(end_ms),
-                    &mut self.previous,
+                    &mut previous,
                     row,
                 );
+                // Write disjoint fields directly while the returned point borrows the source cursor.
+                Self::update_clock(previous, &mut self.previous, &mut self.clock_valid, PREVIOUS_VALID);
                 if let Err(error) = validation {
                     drop(point);
                     self.failed = true;
                     return Err(error);
                 }
-                self.scanned_to = Some(time_ms);
+                Self::update_clock(Some(time_ms), &mut self.scanned_to, &mut self.clock_valid, SCANNED_TO_VALID);
                 self.eof = false;
                 Ok(Some(point))
             }
             Ok(CursorNext::BeforeNext) => {
-                self.scanned_to = Some(end_ms);
+                Self::update_clock(Some(end_ms), &mut self.scanned_to, &mut self.clock_valid, SCANNED_TO_VALID);
                 self.eof = false;
                 Ok(None)
             }
             Ok(CursorNext::End) => {
-                self.scanned_to = Some(end_ms);
+                Self::update_clock(Some(end_ms), &mut self.scanned_to, &mut self.clock_valid, SCANNED_TO_VALID);
                 self.eof = true;
                 Ok(None)
             }
@@ -451,11 +488,11 @@ impl<S: SeriesSource> SeriesReader<S> {
         self.check_stream()?;
         if target < self.bounds.start_ms
             || target > self.bounds.end_ms
-            || self.scanned_to.is_some_and(|last| target <= last)
+            || self.scanned_to().is_some_and(|last| target <= last)
         {
             return Err(StorageError::Invalid("invalid scheduled seek").into());
         }
-        self.scanned_to = target.checked_sub(1);
+        self.set_scanned_to(target.checked_sub(1));
         self.release_from_row(target, row)?;
         self.eof = self
             .source
@@ -496,7 +533,7 @@ impl<S: SeriesSource> SeriesReader<S> {
                 }
             }
         }
-        self.scanned_to = Some(self.bounds.end_ms);
+        self.set_scanned_to(Some(self.bounds.end_ms));
         Ok(())
     }
 
@@ -546,8 +583,8 @@ impl<S: SeriesSource> SeriesReader<S> {
         if result.is_err() {
             self.source.take();
             // A closed stream retains no examined position.
-            self.scanned_to = None;
-            self.previous = None;
+            self.set_scanned_to(None);
+            self.set_previous(None);
         }
         result.map_err(|error| match error {
             ExecutionError::Evaluation(crate::evaluator::EvaluationError::Storage(error)) => {
@@ -579,7 +616,7 @@ impl<S: SeriesSource> Vector for SeriesReader<S> {
             return Ok(());
         }
         let through = from_ms.saturating_sub(1);
-        if self.scanned_to.is_none_or(|last| last < through) {
+        if self.scanned_to().is_none_or(|last| last < through) {
             return self.seek_to(from_ms, row);
         }
         self.release_from_row(from_ms, row)

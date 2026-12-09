@@ -155,7 +155,7 @@ impl SeriesReader<MemoryVector<()>> {
             return Err(ExecutionError::Internal);
         }
         let result = (|| {
-            if self.scanned_to.is_some_and(|last| last >= time_ms) {
+            if self.scanned_to().is_some_and(|last| last >= time_ms) {
                 return Err(StorageError::Invalid("computed vector moved backwards").into());
             }
             if let Some(value) = value {

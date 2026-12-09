@@ -11,7 +11,6 @@ type OwnedCursor<C> = ResourceOwner<C, <C as VectorCursor>::Owner>;
 
 pub(crate) struct CursorSource<C: VectorCursor> {
     cursor: OwnedCursor<C>,
-    bounds: TimeBounds,
     exhausted: bool,
 }
 
@@ -55,7 +54,6 @@ fn from_owner<C: VectorCursor>(
     SeriesReader::new(
         CursorSource {
             cursor,
-            bounds,
             exhausted: false,
         },
         bounds,
@@ -73,7 +71,6 @@ fn from_position<C: VectorCursor>(
     SeriesReader::at_position(
         CursorSource {
             cursor,
-            bounds,
             exhausted: false,
         },
         bounds,

@@ -7,6 +7,26 @@ use crate::{
 };
 use std::cell::Cell;
 
+#[cfg(target_pointer_width = "64")]
+type Abi5Reader<'a> = SeriesReader<
+    CursorSource<
+        crate::storage_observed::ObservedVectorCursor<
+            'a,
+            'a,
+            crate::c_abi::provider::Query<'a>,
+            crate::c_abi::provider::Series<'a>,
+            crate::c_abi::provider::Selection<'a>,
+            crate::c_abi::provider::Cursor<'a>,
+        >,
+    >,
+>;
+
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn abi5_c_reader_layout_is_240_bytes() {
+    assert_eq!(std::mem::size_of::<Abi5Reader<'static>>(), 240);
+}
+
 struct StrictCursor {
     samples: Vec<Sample>,
     opening_end: i64,

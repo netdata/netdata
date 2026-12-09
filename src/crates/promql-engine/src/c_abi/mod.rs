@@ -10,7 +10,7 @@ pub use histogram::netdata_promql_callback_histogram_buckets;
 mod observations;
 mod output;
 mod protocol;
-mod provider;
+pub(crate) mod provider;
 mod selection;
 mod sort;
 pub use protocol::{

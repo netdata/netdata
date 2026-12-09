@@ -15,7 +15,7 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError> for 
         if self.bounds.start_ms != bounds.start_ms || self.bounds.end_ms != bounds.end_ms {
             return Err(StorageError::Invalid("selector reader bounds changed").into());
         }
-        if self.scanned_to.is_some() || seek.is_some() {
+        if self.scanned_to().is_some() || seek.is_some() {
             return Err(StorageError::Invalid("schedule requires a fresh series reader").into());
         }
         let mut reader = self;
@@ -48,7 +48,7 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
             start_ms: bounds.start_ms,
             end_ms: bounds.end_ms.min(self.bounds.end_ms),
         };
-        if let Some(last) = self.scanned_to {
+        if let Some(last) = self.scanned_to() {
             if last > bounds.end_ms {
                 return Err(StorageError::Invalid("selector reader moved backwards").into());
             }
@@ -69,7 +69,7 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
             .exhausted()
         {
             self.check_stream()?;
-            self.scanned_to = Some(bounds.end_ms);
+            self.set_scanned_to(Some(bounds.end_ms));
             self.release(bounds.end_ms.saturating_add(1), &mut row)?;
             return Ok(ControlFlow::Continue(()));
         }
@@ -104,7 +104,7 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
             start_ms: bounds.start_ms,
             end_ms: bounds.end_ms.min(reader.bounds.end_ms),
         };
-        if let Some(last) = reader.scanned_to {
+        if let Some(last) = reader.scanned_to() {
             if last > bounds.end_ms {
                 return Err(StorageError::Invalid("selector reader moved backwards").into());
             }
@@ -125,7 +125,7 @@ impl<S: SeriesSource> crate::instant_select::ScheduledInput<ExecutionError>
             .exhausted()
         {
             reader.check_stream()?;
-            reader.scanned_to = Some(bounds.end_ms);
+            reader.set_scanned_to(Some(bounds.end_ms));
             reader.release(bounds.end_ms.saturating_add(1), row)?;
             return Ok(ControlFlow::Continue(()));
         }
@@ -197,7 +197,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         self.check_stream()?;
         if let Some(target) = initial_seek {
             let start = self
-                .scanned_to
+                .scanned_to()
                 .map_or(bounds.start_ms, |last| last.saturating_add(1));
             if target < start || target > bounds.end_ms {
                 return Err(StorageError::Invalid("invalid scheduled resume seek").into());
@@ -221,7 +221,7 @@ impl<S: SeriesSource> SeriesReader<S> {
                 }
                 CursorAction::Stop => {
                     if resumable {
-                        self.scanned_to = Some(bounds.end_ms);
+                        self.set_scanned_to(Some(bounds.end_ms));
                         self.release(bounds.end_ms.saturating_add(1), row)?;
                     } else {
                         self.release(sample_time.saturating_add(1), row)?;
@@ -234,7 +234,7 @@ impl<S: SeriesSource> SeriesReader<S> {
                         return Err(StorageError::Invalid("nonadvancing cursor seek").into());
                     }
                     if target > bounds.end_ms {
-                        self.scanned_to = Some(bounds.end_ms);
+                        self.set_scanned_to(Some(bounds.end_ms));
                         self.release(bounds.end_ms.saturating_add(1), row)?;
                         self.seek_storage(target, row)?;
                         self.scheduled_terminal()?;
