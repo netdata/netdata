@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "plugin_proc.h"
+#include "proc_net_protocols.h"
 
 static struct proc_module {
     const char *name;
@@ -82,9 +83,8 @@ static struct proc_module {
     {.name = NULL, .dim = NULL, .func = NULL}
 };
 
-#if WORKER_UTILIZATION_MAX_JOB_TYPES < 36
-#error WORKER_UTILIZATION_MAX_JOB_TYPES has to be at least 36
-#endif
+enum { NETWORK_PROTOCOLS_JOB = _countof(proc_modules) - 1 };
+_Static_assert(NETWORK_PROTOCOLS_JOB < WORKER_UTILIZATION_MAX_JOB_TYPES, "Not enough proc worker job slots");
 
 static ND_THREAD *netdev_thread = NULL;
 
@@ -94,6 +94,8 @@ static void proc_main_cleanup(void *pptr)
     if(!static_thread) return;
 
     static_thread->enabled = NETDATA_MAIN_THREAD_EXITING;
+
+    proc_net_protocols_cleanup();
 
     // Run all module cleanup functions
     int i;
@@ -230,6 +232,9 @@ void proc_main(void *ptr)
         worker_register_job_name(i, proc_modules[i].dim);
     }
 
+    worker_register_job_name(NETWORK_PROTOCOLS_JOB, "network-protocols");
+    proc_net_protocols_init(localhost->rrd_update_every);
+
     heartbeat_t hb;
     heartbeat_init(&hb, localhost->rrd_update_every * USEC_PER_SEC);
 
@@ -265,6 +270,11 @@ void proc_main(void *ptr)
             lgs[LGS_MODULE_ID] = ND_LOG_FIELD_CB(NDF_MODULE, log_proc_module, pm);
             pm->enabled = !pm->func(localhost->rrd_update_every, hb_dt);
             lgs[LGS_MODULE_ID] = ND_LOG_FIELD_TXT(NDF_MODULE, "proc.plugin");
+        }
+
+        if (service_running(SERVICE_COLLECTORS)) {
+            worker_is_busy(NETWORK_PROTOCOLS_JOB);
+            proc_net_protocols_sample(localhost->rrd_update_every);
         }
     }
 }

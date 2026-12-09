@@ -5,6 +5,7 @@ package socket
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
 	"slices"
 	"testing"
@@ -17,13 +18,12 @@ import (
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/taskidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestSocketCollectPIDs(t *testing.T) {
-	prefix := t.TempDir()
-	t.Setenv("NETDATA_HOST_PREFIX", prefix)
 	synctest.Test(t, func(t *testing.T) {
 		c := New(pidpublish.New())
 		c.CollectPIDs, c.UpdateEvery = true, 2
@@ -46,10 +46,18 @@ func TestSocketCollectPIDs(t *testing.T) {
 			},
 			PublicationTime: func() (uint64, error) { return 100, nil },
 		}
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { done <- c.Run(ctx, func() {}) }()
+		job := newTestJob(c, io.Discard)
+		require.NoError(t, job.AutoDetectionManaged(t.Context()))
+		defer job.Cleanup()
+		run := jobruntime.NewManagedRun(t.Context(), nil)
+		done := startTestJob(job, run)
+		defer func() {
+			run.Stop(nil)
+			<-done
+		}()
+		<-run.StartupDone()
+		require.NoError(t, run.StartupErr())
+		require.True(t, job.IsRunning())
 		synctest.Wait()
 		baseline := pidshm.SocketRow{PID: 23, Start: 10, Comm: "worker", CT: 100, WindowSeconds: 2}
 		require.Equal(t, []pidshm.SocketRow{baseline}, output.rows)
@@ -61,7 +69,6 @@ func TestSocketCollectPIDs(t *testing.T) {
 		reader.samples <- sample
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		assert.False(t, c.LatestSample().Available, "unreadable host procfs must not interrupt PID publication")
 		want := pidshm.SocketRow{
 			PID: 23, Start: 10, Comm: "worker", CT: 100, WindowSeconds: 2,
 			BytesSent: 35, BytesReceived: 60, TCPSent: 2, TCPReceived: 5,
@@ -70,13 +77,9 @@ func TestSocketCollectPIDs(t *testing.T) {
 		require.Equal(t, []pidshm.SocketRow{want}, output.rows)
 
 		sample.pidErr = errors.New("PID map unavailable")
-		writeTestMIB(t, prefix, 100, 12)
 		reader.samples <- sample
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		host := c.LatestSample()
-		require.NotNil(t, host.TCPEstablished)
-		assert.EqualValues(t, 12, *host.TCPEstablished, "a failed PID scan must not hide host counters")
 		assert.Equal(t, 1, output.invalidations)
 		sample.pidErr = nil
 		sample.counts.BytesSent += 40
@@ -87,8 +90,9 @@ func TestSocketCollectPIDs(t *testing.T) {
 		assert.EqualValues(t, 40, output.rows[0].BytesSent)
 		assert.EqualValues(t, 4, output.rows[0].WindowSeconds)
 
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
+		run.Stop(nil)
+		<-done
+		assert.Nil(t, run.Failure())
 		assert.Equal(t, 1, output.closes)
 		assert.Equal(t, 1, reader.closes)
 	})

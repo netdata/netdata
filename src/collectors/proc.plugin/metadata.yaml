@@ -2950,6 +2950,21 @@ modules:
     troubleshooting:
       problems:
         list: []
+    functions:
+      description: ""
+      list:
+        - id: network-protocols
+          name: Network Protocols
+          description: |
+            Shows TCP segment and UDP datagram rates for the monitored host's PID 1 network namespace.
+            Check the TCP row for opens, established endpoints, resets and retransmissions. The UDP row separates receive errors from datagrams sent to a closed port.
+          parameters: []
+          returns:
+            description: "One row per transport. A blank rate needs another comparable sample or has no applicable counter."
+            columns: []
+          performance: "Reads cached samples of kernel counters. Collection cost is independent of the number of open sockets."
+          security: "Available to signed-in members of the Agent's Space."
+          availability: "Linux with proc.plugin enabled."
     metrics:
       folding:
         title: Metrics

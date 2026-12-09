@@ -28,6 +28,7 @@ typedef enum __attribute__((packed)) {
     RRDF_FIELD_TYPE_DURATION,
     RRDF_FIELD_TYPE_TIMESTAMP,
     RRDF_FIELD_TYPE_ARRAY,
+    RRDF_FIELD_TYPE_FLOAT,
 } RRDF_FIELD_TYPE;
 
 // Declare enum string mapping functions

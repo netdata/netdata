@@ -38,7 +38,6 @@ func tryLoadSocketPlan(cfg SocketLegacyConfig, plan LoadPlan) (*SocketLegacyHand
 		Runtime:      rt,
 		UpdateEvery:  cfg.UpdateEvery,
 		ConfigFound:  cfg.ConfigFound,
-		MapsPerCore:  cfg.MapsPerCore,
 		PidTableSize: cfg.PidTableSize,
 	}, nil
 }

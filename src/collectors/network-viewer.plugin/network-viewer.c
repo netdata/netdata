@@ -9,12 +9,7 @@
 //   - topology:network-connections: every OS -- served by the shared
 //                                   network-viewer-topology.c
 //   - dns-queries                 : Linux only, served by this plugin
-//   - network-protocols           : FreeBSD only, served by this plugin
-//                                   (on Linux, network-protocols is served by
-//                                   ebpfgo.plugin via its stdin dispatcher;
-//                                   adding a Linux registration here would
-//                                   collide at runtime. The guard below
-//                                   excludes the Linux registration at compile time.)
+//   - network-protocols           : FreeBSD and macOS here. Linux uses proc.plugin.
 #include "network-viewer-topology.h"
 
 #include "libnetdata/os/system-maps/system-services.h"

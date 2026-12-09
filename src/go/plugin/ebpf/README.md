@@ -481,40 +481,7 @@ interrupt a device probe. If the kernel skips an exit callback and later skips
 an entry for the same IRQ on the same CPU, the next duration can include time
 between interrupts. See the [physical arm64 validation check](tests/kernelcoverage/README.md#interrupt-handler-timing).
 
-## Host network protocols
-
-On Linux amd64 and arm64, enable the `socket` job to publish the `network-protocols`
-Function. Signed-in members of the Agent’s Space can read two rows for the
-network namespace of PID 1 in the monitored host's procfs. A containerized
-Agent uses the host procfs mounted under `NETDATA_HOST_PREFIX`. Workloads in
-other network namespaces have their own counters. The response help identifies
-the scope and includes the network namespace ID when Linux permits it.
-
-The job samples Linux transport counters at `update_every` (10 seconds by
-default). Each data request returns the latest sample. The TCP row covers both
-IP families. Received and sent count segments, and total segments is their sum.
-Active opens include attempts that later fail. Passive opens count new kernel
-connections, which may still be waiting for the application to accept them.
-The established gauge counts local endpoints in `ESTABLISHED` or `CLOSE_WAIT`.
-A loopback connection can contribute two endpoints. The reset rate counts
-local endpoints that transition directly from either state to `CLOSE`,
-including local aborts and timeouts.
-
-The UDP row combines IPv4 and IPv6 datagrams. IPv4-mapped traffic counts once.
-Receive errors and datagrams addressed to a closed port have separate columns.
-An empty read contributes no received datagrams. Linux hosts with verified
-IPv4-only coverage show IPv4. When family coverage cannot be verified,
-combined UDP rates are unavailable.
-
-Rates use two comparable observations and the elapsed seconds between them.
-A measured zero means an idle counter. A blank cell indicates an inapplicable
-column or a missing measurement, including a rate waiting for its baseline.
-The TCP endpoint gauge is available on the first successful read. If both rows
-lack usable source data, data requests return HTTP 503. The `info` request
-still returns Function metadata. The table suggests a 10-second UI refresh.
-Run a single Linux `network-protocols` provider on the Agent.
-
-### Per-process socket activity
+## Per-process socket activity
 
 Set `collect_pids: true` in the socket job to publish process activity for cgroup and systemd service
 charts and the `network-connections` Function. The default is false. PID collection requires
@@ -523,7 +490,7 @@ splice and zero-copy receive (`sock_splice_read`, `tcp_getsockopt` and `__sys_ge
 Kernels that still provide `kernel_sendpage` can bypass TCP completion events for a
 multiplexed connection, so PID collection requires the newer socket send path.
 If a required hook is unavailable, the job reports the missing capability at startup.
-Set `collect_pids: false` to collect host protocol rates on that kernel.
+The host TCP/UDP table is available independently through [proc.plugin](/src/collectors/proc.plugin/README.md#host-network-protocols).
 
 Activity is grouped by the process doing the I/O, including loopback and unconnected UDP.
 Asynchronous work executed by kernel workers is excluded from process counts. TCP byte counters

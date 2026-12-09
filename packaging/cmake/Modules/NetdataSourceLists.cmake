@@ -816,6 +816,9 @@ set(PROC_PLUGIN_FILES
         src/collectors/proc.plugin/proc_net_wireless.c
         src/collectors/proc.plugin/proc_net_ip_vs_stats.c
         src/collectors/proc.plugin/proc_net_netstat.c
+        src/collectors/proc.plugin/proc_net_protocols.c
+        src/collectors/proc.plugin/proc_net_protocols.h
+        src/collectors/proc.plugin/proc_net_protocols_function.c
         src/collectors/proc.plugin/proc_net_rpc_nfs.c
         src/collectors/proc.plugin/proc_net_rpc_nfsd.c
         src/collectors/proc.plugin/proc_net_sctp_snmp.c
