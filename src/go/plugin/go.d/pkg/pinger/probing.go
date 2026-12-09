@@ -4,6 +4,7 @@ package pinger
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -15,8 +16,15 @@ import (
 	probing "github.com/prometheus-community/pro-bing"
 )
 
+// probeStats is what one probe observed.
+type probeStats struct {
+	*probing.Statistics
+	// localMTUErrors counts writes the local kernel rejected as too large; it stays zero without an EchoConfig.
+	localMTUErrors int
+}
+
 type probeRunner interface {
-	probe(ctx context.Context, host string, cfg ProbeConfig) (*probing.Statistics, error)
+	probe(ctx context.Context, host string, cfg ProbeConfig, echo *EchoConfig) (*probeStats, error)
 }
 
 // ipResolver is the part of *net.Resolver the runner uses.
@@ -37,7 +45,7 @@ func newDefaultRunner(log *logger.Logger) *defaultRunner {
 	}
 }
 
-func (r *defaultRunner) probe(ctx context.Context, host string, cfg ProbeConfig) (*probing.Statistics, error) {
+func (r *defaultRunner) probe(ctx context.Context, host string, cfg ProbeConfig, echo *EchoConfig) (*probeStats, error) {
 	deadline := time.Now().Add(cfg.Timeout)
 
 	ipAddr, err := r.resolve(ctx, deadline, cfg.Network, host)
@@ -73,7 +81,17 @@ func (r *defaultRunner) probe(ctx context.Context, host string, cfg ProbeConfig)
 	// refused with EACCES), so silence it with a no-op logger, never nil.
 	pr.SetLogger(probing.NoopLogger{})
 
-	if err := pr.RunWithContext(ctx); err != nil {
+	var stats probeStats
+	if echo != nil {
+		pr.Size = echo.PayloadSize
+		pr.SetDoNotFragment(echo.DoNotFragment)
+		countLocalMTUErrors(pr, &stats.localMTUErrors)
+	}
+
+	err = pr.RunWithContext(ctx)
+	// pro-bing ends the run when its first write fails; a counted rejection still yields statistics.
+	firstWriteRejected := stats.localMTUErrors > 0 && errors.Is(err, errMessageTooLarge)
+	if err != nil && !firstWriteRejected {
 		runErr := fmt.Errorf("ip %q iface %q: %w", pr.IPAddr(), pr.InterfaceName, err)
 		return nil, &ProbeError{
 			Host:  host,
@@ -82,11 +100,23 @@ func (r *defaultRunner) probe(ctx context.Context, host string, cfg ProbeConfig)
 		}
 	}
 
-	stats := pr.Statistics()
+	stats.Statistics = pr.Statistics()
 
-	r.log.Debugf("ping stats for host %q (ip %q): %+v", host, pr.IPAddr(), stats)
+	r.log.Debugf("ping stats for host %q (ip %q): %+v", host, pr.IPAddr(), stats.Statistics)
 
-	return stats, nil
+	return &stats, nil
+}
+
+// countLocalMTUErrors counts the writes the local kernel rejects as too large. pro-bing
+// sends until Count writes succeed, so each rejection also gives up one configured
+// attempt. The callback runs in pro-bing's send loop, the goroutine that reads Count.
+func countLocalMTUErrors(pr *probing.Pinger, count *int) {
+	pr.OnSendError = func(_ *probing.Packet, err error) {
+		if errors.Is(err, errMessageTooLarge) {
+			*count++
+			pr.Count--
+		}
+	}
 }
 
 // resolve picks the address net.ResolveIPAddr would, but within ctx and the

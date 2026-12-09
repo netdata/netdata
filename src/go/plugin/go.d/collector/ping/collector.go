@@ -44,6 +44,9 @@ func New() *Collector {
 				Packets:    5,
 				Interval:   confopt.Duration(time.Millisecond * 100),
 			},
+			EchoConfig: pinger.EchoConfig{
+				PayloadSize: pinger.DefaultPayloadSize,
+			},
 			AnalysisConfig: pinger.AnalysisConfig{
 				JitterEWMASamples: 16,
 				JitterSMAWindow:   10,
@@ -61,6 +64,7 @@ type Config struct {
 	UpdateEvery           int      `yaml:"update_every,omitempty" json:"update_every"`
 	Hosts                 []string `yaml:"hosts" json:"hosts"`
 	pinger.ProbeConfig    `yaml:",inline" json:",inline"`
+	pinger.EchoConfig     `yaml:",inline" json:",inline"`
 	pinger.AnalysisConfig `yaml:",inline" json:",inline"`
 }
 

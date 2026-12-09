@@ -20,6 +20,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pinger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
 )
 
 var (
@@ -88,6 +89,8 @@ func TestCollector_InitPassesSharedPingerConfig(t *testing.T) {
 	collr.Interface = "eth0"
 	collr.Privileged = false
 	collr.Packets = 7
+	collr.PayloadSize = 8972
+	collr.DoNotFragment = true
 	collr.Interval = confopt.Duration(200 * time.Millisecond)
 	collr.JitterEWMASamples = 32
 	collr.JitterSMAWindow = 20
@@ -107,11 +110,29 @@ func TestCollector_InitPassesSharedPingerConfig(t *testing.T) {
 			Interval:   confopt.Duration(200 * time.Millisecond),
 			Timeout:    4750 * time.Millisecond,
 		},
+		Echo: &pinger.EchoConfig{
+			PayloadSize:   8972,
+			DoNotFragment: true,
+		},
 		Analysis: pinger.AnalysisConfig{
 			JitterEWMASamples: 32,
 			JitterSMAWindow:   20,
 		},
 	}, gotCfg)
+}
+
+// DynCfg turns a submitted job into file YAML through a zero-valued Config, so an echo
+// option missing from the job must stay out of that YAML and keep its default when read.
+func TestCollector_ExportedConfigKeepsEchoDefaults(t *testing.T) {
+	var submitted Config
+	require.NoError(t, yaml.Unmarshal([]byte("hosts: [192.0.2.1]\n"), &submitted))
+	exported, err := yaml.Marshal(submitted)
+	require.NoError(t, err)
+
+	collr := New()
+	require.NoError(t, yaml.Unmarshal(exported, &collr.Config))
+
+	assert.Equal(t, New().EchoConfig, collr.EchoConfig)
 }
 
 func TestCollector_Cleanup(t *testing.T) {
@@ -212,6 +233,46 @@ func TestCollector_Collect(t *testing.T) {
 			assertMetricValue(t, collr.MetricStore().Read(metrix.ReadRaw()), "packets_recv", labels, 5)
 			assertMetricValue(t, collr.MetricStore().Read(metrix.ReadRaw()), "packets_sent", labels, 5)
 			assertMetricValue(t, collr.MetricStore().Read(metrix.ReadRaw()), "packet_loss", labels, 0)
+		})
+	}
+}
+
+func TestCollector_CollectLocalMTUErrors(t *testing.T) {
+	const host = "192.0.2.1"
+	client := &mockClient{}
+	collr := newCollectorWithMockClient(t, client)
+	collr.Hosts = []string{host}
+	client.byHost = map[string]probeResult{host: {sample: pinger.Sample{LocalMTUErrors: 1}}}
+	require.NoError(t, collr.Check(context.Background()))
+	cc := mustCycleController(t, collr.MetricStore())
+	labels := metrix.Labels{"host": host}
+	for _, tc := range []struct {
+		name     string
+		sample   pinger.Sample
+		wantLoss bool
+	}{
+		{name: "first send rejected", sample: pinger.Sample{LocalMTUErrors: 1}},
+		{name: "partial send", sample: pinger.Sample{LocalMTUErrors: 2, PacketsSent: 2, PacketsRecv: 1, PacketLossPct: 50}, wantLoss: true},
+		{name: "first send rejected after loss", sample: pinger.Sample{LocalMTUErrors: 1}},
+		{name: "sent without reply", sample: pinger.Sample{PacketsSent: 1, PacketLossPct: 100}, wantLoss: true},
+		{name: "recovered", sample: sampleForHost(host), wantLoss: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client.setResult(host, probeResult{sample: tc.sample})
+			cc.BeginCycle()
+			require.NoError(t, collr.Collect(context.Background()))
+			require.NoError(t, cc.CommitCycleSuccess())
+			// The default read drops series not written this cycle, as charts do.
+			r := collr.MetricStore().Read()
+			assertMetricValue(t, r, "local_mtu_errors", labels, float64(tc.sample.LocalMTUErrors))
+			assertMetricValue(t, r, "packets_sent", labels, float64(tc.sample.PacketsSent))
+			assertMetricValue(t, r, "packets_recv", labels, float64(tc.sample.PacketsRecv))
+			if tc.wantLoss {
+				assertMetricValue(t, r, "packet_loss", labels, tc.sample.PacketLossPct*1000)
+			} else {
+				_, ok := r.Value("packet_loss", labels)
+				assert.False(t, ok)
+			}
 		})
 	}
 }
@@ -404,6 +465,10 @@ func TestCollector_ArtifactsAgree(t *testing.T) {
 
 	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
 	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 }
 
 func TestCollector_ChartTemplateYAML(t *testing.T) {

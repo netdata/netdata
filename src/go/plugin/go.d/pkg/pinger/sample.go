@@ -9,6 +9,8 @@ type Sample struct {
 
 	PacketsSent int64
 	PacketsRecv int64
+	// LocalMTUErrors counts echo writes rejected as too large by the local socket.
+	LocalMTUErrors int64
 
 	PacketLossPct float64
 

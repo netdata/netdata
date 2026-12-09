@@ -7,6 +7,8 @@
   "network": "ok",
   "privileged": true,
   "packets": 123,
+  "payload_size": 8972,
+  "do_not_fragment": true,
   "interval": 123.123,
   "interface": "ok",
   "jitter_ewma_samples": 123,

@@ -102,6 +102,7 @@ groups:
     metrics:
       - packets_recv
       - packets_sent
+      - local_mtu_errors
     charts:
       - id: host_packets
         title: Ping packets transferred
@@ -114,3 +115,11 @@ groups:
             name: received
           - selector: packets_sent
             name: sent
+      - title: Ping packets rejected locally as too large
+        context: host_local_mtu_errors
+        units: packets
+        instances:
+          by_labels: [host]
+        dimensions:
+          - selector: local_mtu_errors
+            name: too_large
