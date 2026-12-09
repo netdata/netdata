@@ -665,7 +665,19 @@ void perflib_charts_collect(
 {
     for (size_t i = 0; i < count; i++) {
         struct perflib_chart *c = &charts[i];
-        internal_fatal(c->dim_count > PERFLIB_CHART_MAX_DIMS, "perflib chart '%s' has too many dimensions", c->id);
+        if (unlikely(c->dim_count > PERFLIB_CHART_MAX_DIMS)) {
+            nd_log_limit_static_thread_var(erl, 3600, 0);
+            nd_log_limit(
+                &erl,
+                NDLS_COLLECTORS,
+                NDLP_ERR,
+                "perflib chart '%s.%s' has %zu dimensions, more than %d; not collected",
+                type,
+                c->id,
+                c->dim_count,
+                PERFLIB_CHART_MAX_DIMS);
+            continue;
+        }
 
         bool ok = true;
         for (size_t d = 0; d < c->dim_count; d++) {
