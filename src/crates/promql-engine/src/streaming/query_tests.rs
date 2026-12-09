@@ -4164,6 +4164,7 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
                 answer.annotations.iter().next().unwrap().kind,
                 AnnotationKind::HistogramIgnoredInAggregation(token)
             );
+            drop(answer);
             observations.assert_memory_released();
             provider.assert_closed();
 
@@ -4188,6 +4189,7 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
                 answer.annotations.iter().next().unwrap().kind,
                 AnnotationKind::HistogramIgnoredInAggregation(token)
             );
+            drop(answer);
             observations.assert_memory_released();
             provider.assert_closed();
         }
