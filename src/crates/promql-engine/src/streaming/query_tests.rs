@@ -4254,6 +4254,7 @@ fn general_map_dynamic_scalar_children_and_native_parameters() {
     assert!(!answer.annotations.is_empty());
     observations.assert_memory_released();
     provider.assert_closed();
+    drop(query);
     engine.accounting.snapshot().assert_memory_released();
 }
 
@@ -4493,6 +4494,7 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
     assert!(answer.series[0].labels.0.is_empty());
     observations.assert_memory_released();
     provider.assert_closed();
+    drop(query);
     engine.accounting.snapshot().assert_memory_released();
 }
 
@@ -4684,6 +4686,7 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
     assert!(answer.series[0].labels.0.is_empty());
     observations.assert_memory_released();
     provider.assert_closed();
+    drop(query);
     engine.accounting.snapshot().assert_memory_released();
 }
 
@@ -4780,6 +4783,7 @@ fn general_aggregate_window_inputs_include_typed_pending_values() {
     assert_eq!(value.as_ref().sum.to_bits(), 8f64.to_bits());
     observations.assert_memory_released();
     provider.assert_closed();
+    drop(query);
     engine.accounting.snapshot().assert_memory_released();
 }
 
@@ -5043,6 +5047,7 @@ fn count_values_subquery_allocates_fixed_rings_on_first_appearance() {
     assert_eq!((sink.commits, sink.aborts), (0, 1));
     provider.assert_closed();
     report.assert_retained_callback_error_memory();
+    drop(query);
     engine.accounting.snapshot().assert_memory_released();
 }
 
@@ -5310,6 +5315,7 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     assert_eq!((sink.commits, sink.aborts), (0, 1));
     provider.assert_closed();
     report.assert_retained_callback_error_memory();
+    drop(query);
     engine.accounting.snapshot().assert_memory_released();
 }
 
@@ -5445,6 +5451,7 @@ fn raw_count_and_group_report_only_coincident_duplicate_groups() {
     assert_eq!(observations.statistics.samples.total_queryable_samples, 2);
     observations.assert_memory_released();
     provider.assert_closed();
+    drop(query);
     engine.accounting.snapshot().assert_memory_released();
 }
 
@@ -5685,6 +5692,7 @@ fn general_map_classic_and_plural_histogram_calls() {
     assert!(!answer.annotations.is_empty());
     observations.assert_memory_released();
     provider.assert_closed();
+    drop(query);
     engine.accounting.snapshot().assert_memory_released();
 }
 
@@ -5776,6 +5784,7 @@ fn raw_absence_consumes_aggregate_membership_on_each_root_tick() {
     assert_eq!(observations.statistics.samples.total_queryable_samples, 2);
     observations.assert_memory_released();
     provider.assert_closed();
+    drop(query);
     engine.accounting.snapshot().assert_memory_released();
 }
 
