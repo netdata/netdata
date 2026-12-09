@@ -320,6 +320,18 @@ impl Plan {
         Ok(())
     }
 
+    fn clear_prepared(&mut self, account: &QueryAccounting) {
+        self.inputs.clear();
+        self.bindings.clear();
+        self.hashes.clear();
+        self.groups = 0;
+        self.index = PositionIndex::new(account);
+        self.productive = false;
+        self.projected_rows = None;
+        self.emit_certified = false;
+        *self.cache.get_mut() = None;
+    }
+
     fn prepare_rows_with_validation(
         &mut self,
         rows: AccountedVec<Descriptor>,
@@ -329,19 +341,22 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
-        self.inputs.clear();
-        self.bindings.clear();
-        self.hashes.clear();
-        self.index = PositionIndex::new(account);
-        self.append_rows(rows, expression, node, control, account)?;
-        // Frozen supplies the complete parameter summary here. Current-tick callers validate
-        // after the body has completed, preserving the source's late-body error priority.
-        self.productive = if validate {
-            self.parameters.validate(self.operator, control, account)?
-        } else {
-            true
-        };
-        Ok(())
+        self.clear_prepared(account);
+        let result = (|| {
+            self.append_rows(rows, expression, node, control, account)?;
+            // Frozen supplies the complete parameter summary here. Current-tick callers validate
+            // after the body has completed, preserving the source's late-body error priority.
+            self.productive = if validate {
+                self.parameters.validate(self.operator, control, account)?
+            } else {
+                true
+            };
+            Ok(())
+        })();
+        if result.is_err() {
+            self.clear_prepared(account);
+        }
+        result
     }
 
     #[cfg(any(test, feature = "qualification"))]

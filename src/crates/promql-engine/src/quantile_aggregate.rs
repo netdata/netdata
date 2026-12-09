@@ -101,6 +101,13 @@ impl Plan {
         Ok(())
     }
 
+    fn clear_prepared(&mut self, account: &QueryAccounting) {
+        self.inputs.clear();
+        self.bindings.clear();
+        self.index = PositionIndex::new(account);
+        *self.cache.get_mut() = None;
+    }
+
     pub(crate) fn prepare_rows(
         &mut self,
         rows: AccountedVec<Descriptor>,
@@ -109,11 +116,13 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<AccountedVec<GroupDescriptor>, EvaluationError> {
-        self.inputs.clear();
-        self.bindings.clear();
-        self.index = PositionIndex::new(account);
+        self.clear_prepared(account);
         let mut groups = AccountedVec::<GroupDescriptor>::new(account, MemoryKind::Workspace);
-        self.append_rows(rows, expression, node, &mut groups, control, account)?;
+        let result = self.append_rows(rows, expression, node, &mut groups, control, account);
+        if result.is_err() {
+            self.clear_prepared(account);
+        }
+        result?;
         Ok(groups)
     }
 
