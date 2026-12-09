@@ -1,6 +1,7 @@
 version: v1
 context_namespace: upsd
 groups:
+  # The UPS name is appended to the chart ID. Keep ID prefixes distinct across measurements.
   - chart_defaults:
       instances:
         by_labels: [ups_name]
@@ -39,6 +40,7 @@ groups:
                 options:
                   divisor: 100
           - context: ups_load_usage
+            id: upsd_ups_output_power
             title: UPS load usage (power output)
             units: Watts
             priority: 70001
@@ -139,6 +141,7 @@ groups:
                 options:
                   divisor: 100
           - context: ups_battery_voltage_nominal
+            id: upsd_ups_battery_nominal_voltage
             title: UPS Battery voltage nominal
             units: Volts
             priority: 70007
@@ -170,6 +173,7 @@ groups:
                 options:
                   divisor: 100
           - context: ups_input_voltage_nominal
+            id: upsd_ups_input_nominal_voltage
             title: UPS Input voltage nominal
             units: Volts
             priority: 70009
@@ -192,6 +196,7 @@ groups:
                 options:
                   divisor: 100
           - context: ups_input_current_nominal
+            id: upsd_ups_input_nominal_current
             title: UPS Input current nominal
             units: Ampere
             priority: 70011
@@ -214,6 +219,7 @@ groups:
                 options:
                   divisor: 100
           - context: ups_input_frequency_nominal
+            id: upsd_ups_input_nominal_frequency
             title: UPS Input frequency nominal
             units: Hz
             priority: 70013
@@ -245,6 +251,7 @@ groups:
                 options:
                   divisor: 100
           - context: ups_output_voltage_nominal
+            id: upsd_ups_output_nominal_voltage
             title: UPS Output voltage nominal
             units: Volts
             priority: 70015
@@ -267,6 +274,7 @@ groups:
                 options:
                   divisor: 100
           - context: ups_output_current_nominal
+            id: upsd_ups_output_nominal_current
             title: UPS Output current nominal
             units: Ampere
             priority: 70017
@@ -289,6 +297,7 @@ groups:
                 options:
                   divisor: 100
           - context: ups_output_frequency_nominal
+            id: upsd_ups_output_nominal_frequency
             title: UPS Output frequency nominal
             units: Hz
             priority: 70019

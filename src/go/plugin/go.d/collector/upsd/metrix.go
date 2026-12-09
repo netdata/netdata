@@ -49,9 +49,8 @@ type unitCharts struct {
 	known  [len(readingVariables)]bool
 }
 
-func (c *Collector) observeUnits(units []upsUnit) {
+func (c *Collector) updateInventory(units []upsUnit) {
 	next := make(map[string]*unitCharts, len(units))
-	reading := metrix.MeasureSetPoint{Values: make([]float64, 1)}
 	for _, ups := range units {
 		charts := c.units[ups.name]
 		if charts == nil {
@@ -67,12 +66,33 @@ func (c *Collector) observeUnits(units []upsUnit) {
 		}
 		next[ups.name] = charts
 		for i, variable := range readingVariables {
-			value, supported := ups.reading(variable)
-			if supported || variable == varBatteryCharge || variable == varBatteryRuntime {
-				charts.known[i] = true
-			}
+			charts.known[i] = charts.known[i] || ups.supportsChart(variable)
+		}
+	}
+	c.units = next
+}
+
+func (ups upsUnit) supportsChart(variable string) bool {
+	switch variable {
+	case varBatteryCharge, varBatteryRuntime:
+		return true
+	case varLoadUsage:
+		if _, ok := ups.vars[varUpsRealPower]; ok {
+			return true
+		}
+		variable = varUpsLoad
+	}
+	_, ok := ups.vars[variable]
+	return ok
+}
+
+func (c *Collector) observeUnits(units []upsUnit) {
+	reading := metrix.MeasureSetPoint{Values: make([]float64, 1)}
+	for _, ups := range units {
+		charts := c.units[ups.name]
+		for i, variable := range readingVariables {
 			if charts.known[i] {
-				reading.Values[0] = value
+				reading.Values[0] = ups.reading(variable)
 				c.metrics.readings[i].ObservePoint(reading, charts.labels[:]...)
 			}
 		}
@@ -81,7 +101,6 @@ func (c *Collector) observeUnits(units []upsUnit) {
 		values := statusValues(status, present)
 		c.metrics.status.ObservePoint(metrix.MeasureSetPoint{Values: values[:]}, charts.labels[:]...)
 	}
-	c.units = next
 }
 
 func statusValues(status string, present bool) [len(upsStatuses)]float64 {
@@ -102,23 +121,21 @@ func statusValues(status string, present bool) [len(upsStatuses)]float64 {
 	return values
 }
 
-// A reported variable can be supported even when its current value is unavailable.
-func (ups upsUnit) reading(variable string) (float64, bool) {
+func (ups upsUnit) reading(variable string) float64 {
 	if variable != varLoadUsage {
-		s, ok := ups.vars[variable]
-		return scaledReading(parseReading(s)), ok
+		return scaledReading(parseReading(ups.vars[variable]))
 	}
 
 	// Prefer a measured wattage. Some devices report only load and rated power.
 	if s, ok := ups.vars[varUpsRealPower]; ok {
-		return scaledReading(parseReading(s)), true
+		return scaledReading(parseReading(s))
 	}
-	load, ok := ups.vars[varUpsLoad]
+	load := parseReading(ups.vars[varUpsLoad])
 	rated := parseReading(ups.vars[varUpsRealPowerNominal])
-	if !ok || rated == 0 {
-		return math.NaN(), ok
+	if rated == 0 {
+		return math.NaN()
 	}
-	return scaledReading(parseReading(load) / 100 * rated), true
+	return scaledReading(load / 100 * rated)
 }
 
 // The wire dimensions use signed integers in hundredths. Unrepresentable values are gaps.
@@ -150,7 +167,7 @@ func hasReadings(units []upsUnit) bool {
 			return true
 		}
 		for _, variable := range readingVariables {
-			if v, _ := ups.reading(variable); !math.IsNaN(v) {
+			if !math.IsNaN(ups.reading(variable)) {
 				return true
 			}
 		}

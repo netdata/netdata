@@ -219,3 +219,55 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 	assert.NotEmpty(t, created(reappeared, "a", "upsd.ups_status"))
 	assert.Empty(t, created(reappeared, "a", "upsd.ups_load"))
 }
+
+func TestCollector_ChartIDsSeparateUPSNamesFromMeasurementNames(t *testing.T) {
+	// "usage_x" and "nominal_x" can also be formed from a chart ID suffix and the UPS name "x".
+	names := []string{"x", "usage_x", "nominal_x"}
+	var units []upsUnit
+	for _, name := range names {
+		unit := parityUnit()
+		unit.name = name
+		units = append(units, unit)
+	}
+	c := collectorWithConn(t, &mockUpsdConn{units: units})
+	plan := collectPlan(t, c, newChartEngine(t, c))
+	got := map[string][]string{}
+	for _, action := range plan.Actions {
+		if a, ok := action.(chartengine.CreateChartAction); ok {
+			got[a.Meta.Context] = append(got[a.Meta.Context], a.Labels["ups_name"])
+		}
+	}
+	charts, err := collecttest.ChartTemplateCharts(c.ChartTemplateYAML())
+	require.NoError(t, err)
+	for ctx := range charts {
+		assert.ElementsMatch(t, names, got[ctx], ctx)
+	}
+}
+
+func TestCollector_CheckRetainsFirstSeenUPS(t *testing.T) {
+	unit := upsUnit{name: "lab", vars: map[string]string{varUpsLoad: "24", varDeviceModel: "probe model"}}
+	c := collectorWithConn(t, &mockUpsdConn{units: []upsUnit{unit}})
+	require.NoError(t, c.Check(t.Context()))
+	assert.Zero(t, c.MetricStore().Read().CollectMeta().LastSuccessSeq)
+	delete(unit.vars, varUpsLoad)
+	unit.vars[varUpsStatus] = "OL"
+	delete(unit.vars, varDeviceModel)
+
+	plan := collectPlan(t, c, newChartEngine(t, c))
+	var loadID string
+	for _, action := range plan.Actions {
+		switch a := action.(type) {
+		case chartengine.CreateChartAction:
+			if a.Meta.Context == "upsd.ups_load" {
+				loadID = a.ChartID
+				assert.Equal(t, "probe model", a.Labels["device_model"])
+			}
+		case chartengine.UpdateChartAction:
+			if a.ChartID == loadID {
+				assert.Equal(t, []chartengine.UpdateDimensionValue{{Name: "load", IsEmpty: true}}, a.Values)
+				return
+			}
+		}
+	}
+	t.Fatal("missing load chart update after successful detection")
+}

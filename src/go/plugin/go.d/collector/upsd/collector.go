@@ -80,6 +80,7 @@ func (c *Collector) Check(context.Context) error {
 	if !hasReadings(units) {
 		return errors.New("no metrics collected")
 	}
+	c.updateInventory(units)
 	return nil
 }
 
@@ -94,6 +95,7 @@ func (c *Collector) Collect(context.Context) error {
 	if len(units) > 0 && !hasReadings(units) {
 		return errors.New("no metrics collected")
 	}
+	c.updateInventory(units)
 	c.observeUnits(units)
 	return nil
 }
