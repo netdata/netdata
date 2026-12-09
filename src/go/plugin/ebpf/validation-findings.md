@@ -44,6 +44,7 @@ counters through both runs.
 
 | Debian check | Observation |
 | --- | --- |
+| Count open MIB files by device and inode | The Agent held two files when both sources matched PID 1 (one SNMP and one SNMP6), four across separate namespaces and three with only the IPv4 chart file overridden. |
 | Agent in a different network namespace | 60 IPv4 and 60 IPv6 connections produced 240 established endpoints in the Function while the Agent namespace had zero. The table excluded 1,300 UDP no-port events generated in the Agent namespace. |
 | Chart source differs from the host Function | The normal chart in the Agent namespace showed zero when the host Function showed 120 endpoints. With a custom chart input, the chart showed 77 and the Function still showed 120. Nine existing chart definitions matched the baseline Agent. |
 | One event and a procfs outage at a 10-second collection interval | The no-port rate was 0.10006/s. Data returned 503 during the outage and `info` returned 200. On recovery, the first sample showed two endpoints and blank rates. The next showed the measured idle rate of zero. |
