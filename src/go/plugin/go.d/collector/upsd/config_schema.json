@@ -61,7 +61,7 @@
   },
   "uiSchema": {
     "address": {
-      "ui:help": "`upsd` listens only on the loopback address by default. To monitor a remote daemon, add a `LISTEN` line for a network address to its `upsd.conf` first."
+      "ui:help": "`upsd` listens on the loopback address only until its `upsd.conf` has a `LISTEN` line, and then only on the listed addresses. To monitor a remote daemon, list both the loopback address and the address Netdata connects to, so local clients such as `upsmon` keep working."
     },
     "timeout": {
       "ui:help": "Accepts decimals, for example `1.5`. The timeout includes resolving the host name."

@@ -53,9 +53,10 @@ modules:
         list:
           - title: Allow remote connections to upsd
             description: |
-              Needed only when Netdata runs on another host than `upsd`, which listens on the loopback address by default. Add a `LISTEN` line for the address Netdata connects to in `upsd.conf` (often `/etc/nut/upsd.conf`), then restart `upsd`:
+              Needed only when Netdata runs on another host than `upsd`. While `upsd.conf` (often `/etc/nut/upsd.conf`) has no `LISTEN` line, `upsd` listens on the loopback address only; once it has one, `upsd` listens only on the listed addresses. Add the address Netdata connects to, keep the loopback address so local clients such as `upsmon` still connect, then restart `upsd`:
 
               ```text
+              LISTEN 127.0.0.1 3493
               LISTEN 192.0.2.10 3493
               ```
 
@@ -134,17 +135,17 @@ modules:
           - error: "socket.Connect: dial tcp `host:port`: i/o timeout"
             cause: The Netdata host cannot reach `address` within `timeout`. A firewall drops the connection, or the host is down or unreachable.
             fix: Allow TCP port 3493 from the Netdata host to the `upsd` host, and check that `address` is correct.
-          - error: "socket.Connect: dial tcp: lookup `host`: no such host"
+          - error: "socket.Connect: dial tcp: lookup `host` on `dns-server`: no such host"
             cause: The host name in `address` does not resolve on the Netdata host.
             fix: Correct the host name, or use the IP address of the `upsd` host.
           - error: "upsd command error: DATA-STALE (cmd: 'LIST VAR `ups_name`')"
-            cause: The NUT driver of `ups_name` no longer gets fresh data from the UPS. One UPS in this state fails the whole collection, so the charts of every UPS on this `upsd` stop updating and the `upsd_ups_last_collected_secs` alert raises.
-            fix: On the NUT host, check the UPS with `upsc ups_name`, then its cable or network link, and restart its driver with `upsdrvctl stop ups_name` and then `upsdrvctl start ups_name` (or restart the `nut-driver@ups_name` service on systemd hosts).
+            cause: The NUT driver of `ups_name` no longer gets fresh data from the UPS. One UPS in this state fails the whole collection, so the charts of every UPS on this `upsd` stop updating and the `upsd_ups_last_collected_secs` alert raises for UPSs with a load chart.
+            fix: On the NUT host, check the UPS with `upsc ups_name`, then its cable or network link, and restart its driver with `systemctl restart nut-driver@ups_name` on systemd hosts with NUT 2.8 (`nut-driver` on NUT 2.7), or with `upsdrvctl stop ups_name` and then `upsdrvctl start ups_name`.
           - error: "upsd command error: DRIVER-NOT-CONNECTED (cmd: 'LIST VAR `ups_name`')"
-            cause: The NUT driver of `ups_name` is not running, so `upsd` has no data for it. One UPS in this state fails the whole collection, so the charts of every UPS on this `upsd` stop updating and the `upsd_ups_last_collected_secs` alert raises.
-            fix: On the NUT host, start the driver with `upsdrvctl start ups_name` (or the `nut-driver@ups_name` service on systemd hosts), and check its section in `ups.conf` if it does not stay up.
+            cause: The NUT driver of `ups_name` is not running, so `upsd` has no data for it. One UPS in this state fails the whole collection, so the charts of every UPS on this `upsd` stop updating and the `upsd_ups_last_collected_secs` alert raises for UPSs with a load chart.
+            fix: On the NUT host, start the driver with `systemctl start nut-driver@ups_name` on systemd hosts with NUT 2.8 (`nut-driver` on NUT 2.7), or with `upsdrvctl start ups_name`, and check its section in `ups.conf` if it does not stay up.
           - error: no metrics collected
-            cause: "`upsd` serves no UPS, or none of the UPSs it lists reports a status or any reading."
+            cause: "None of the UPSs `upsd` lists reports a status or any reading, or, when the job starts, `upsd` lists no UPS at all."
             fix: On the NUT host, `upsc -l` lists the UPSs `upsd` serves and `upsc ups_name` shows the variables of one. Define the UPS in `ups.conf` if it is missing, and check its driver if it reports no variables.
           - error: The UPS load usage (power output) chart shows only gaps
             cause: The UPS reports its load (`ups.load`) but neither its output power (`ups.realpower`) nor its rated power (`ups.realpower.nominal`), so the output power cannot be computed.
@@ -165,7 +166,7 @@ modules:
         A chart appears when its UPS first reports the variable behind it; the status, battery charge, and battery runtime charts exist for every UPS. A reading the UPS stops reporting leaves a gap, not a zero. When a UPS leaves the `upsd` list, its charts are removed.
 
         - Output power is the `ups.realpower` the UPS reports. Without it, the collector computes it from the load percentage (`ups.load`) and the rated power (`ups.realpower.nominal`).
-        - The status chart has one dimension per NUT status flag (`ups.status`): 1 while the flag is set, 0 otherwise. Flags the collector does not know count toward `other`.
+        - The status chart has one dimension per NUT status flag (`ups.status`): 1 while the flag is set, 0 otherwise. Any flag the collector does not know sets `other` to 1.
       availability: []
       scopes:
         - name: UPS

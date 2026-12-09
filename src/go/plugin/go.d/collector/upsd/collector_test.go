@@ -179,7 +179,8 @@ func TestCollector_Collect_StatusFlags(t *testing.T) {
 		"leading space":                {status: " LB", wantSet: []string{"LB"}},
 		"repeated separator":           {status: "OL  CHRG", wantSet: []string{"OL", "CHRG"}},
 		"trailing space":               {status: "OL ", wantSet: []string{"OL"}},
-		"unknown flag counts as other": {status: "OL ALARM", wantSet: []string{"OL", "other"}},
+		"unknown flag sets other":      {status: "OL ALARM", wantSet: []string{"OL", "other"}},
+		"unknown flags set other once": {status: "OL ALARM TEST", wantSet: []string{"OL", "other"}},
 		"no flags":                     {status: "", wantSet: nil},
 	}
 

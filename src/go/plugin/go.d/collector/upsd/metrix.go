@@ -37,8 +37,8 @@ type readingVariable struct {
 	always bool
 }
 
-// statusFlags are the ups.status flags the status chart shows. Flags can be set together; the last field counts
-// the flags not listed here.
+// statusFlags are the ups.status flags the status chart shows. Flags can be set together; the last field is set
+// when any flag not listed here is.
 var statusFlags = [...]string{
 	"OL", "OB", "LB", "HB", "RB", "CHRG", "DISCHRG", "BYPASS", "CAL", "OFF", "OVER", "TRIM", "BOOST", "FSD", "other",
 }

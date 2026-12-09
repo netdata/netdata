@@ -85,6 +85,18 @@ func TestCollector_ChartLifecycle(t *testing.T) {
 
 	first := collectPlan(t, collr, engine)
 	require.Empty(t, createdChartID(first, "a", "upsd.ups_load"))
+	// Battery charge and runtime are charted for every UPS, as gaps until it reports them.
+	for context, dimension := range map[string]string{
+		"upsd.ups_battery_charge":            "charge",
+		"upsd.ups_battery_estimated_runtime": "runtime",
+	} {
+		chartID := createdChartID(first, "a", context)
+		require.NotEmpty(t, chartID, context)
+		assertChartValue(t, first, chartID, chartengine.UpdateDimensionValue{
+			Name:    dimension,
+			IsEmpty: true,
+		})
+	}
 	otherLoad := createdChartID(first, "ab", "upsd.ups_load")
 	require.NotEmpty(t, otherLoad)
 
