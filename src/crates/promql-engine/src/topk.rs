@@ -321,9 +321,9 @@ impl Plan {
     }
 
     fn clear_prepared(&mut self, account: &QueryAccounting) {
-        self.inputs.clear();
-        self.bindings.clear();
-        self.hashes.clear();
+        self.inputs = AccountedVec::new(account, MemoryKind::Workspace);
+        self.bindings = AccountedVec::new(account, MemoryKind::Workspace);
+        self.hashes = AccountedVec::new(account, MemoryKind::Workspace);
         self.groups = 0;
         self.index = PositionIndex::new(account);
         self.productive = false;
