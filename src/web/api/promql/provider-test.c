@@ -174,7 +174,7 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
     netdata_promql_engine_observations_t remaining = {0};
     errors += netdata_promql_engine_observations(engine, &remaining) != NETDATA_PROMQL_OK;
     errors += remaining.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current != 0;
-    printf("{\"provider_case\":\"%s\",\"status\":%u,\"errors\":%d,\"logical_pages\":%"PRIu64
+    printf("{\"provider_case\":\"%s\",\"status\":%u,\"errors\":%d"
            ",\"logical_samples\":%"PRIu64",\"cursor_points\":%"PRIu64",\"provider_folds\":%"PRIu64
            ",\"provider_peak\":%"PRIu64",\"remaining_provider\":%"PRIu64
            ",\"cursor_releases\":%"PRIu64",\"cursor_windows\":%"PRIu64",\"cursor_replay_points\":%"PRIu64
@@ -405,10 +405,18 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
             test->errors++; goto finished;
         }
         uint64_t before = context.reconstruction_points;
+        uint32_t status = provider.cursor_next(provider.context, second.handle, bounds.end_ms, control, &point, error);
+        test->errors += status != NETDATA_PROMQL_OK;
+        if(status != NETDATA_PROMQL_OK) goto finished;
+        test->errors += point.sample.time_ms != (int64_t)(PROVIDER_BASE + 30) * 1000 ||
+            point.sample.value.kind != NETDATA_PROMQL_VALUE_FLOAT ||
+            point.sample.value.payload.float_bits != netdata_promql_double_bits(60);
         test->next_error = provider.cursor_next(provider.context, second.handle, bounds.end_ms, control, &point, error);
         test->errors += test->next_error != NETDATA_PROMQL_PROVIDER_ERROR;
-        // Native decoding rejects the last point before the provider fold; legacy decoding reaches that fold.
-        test->errors += context.reconstruction_points - before != (test->mode == 21 ? 2U : 3U);
+        // Native uses its decoded counter anchor; legacy needs one predecessor. Tick 40 adds no fold.
+        uint64_t delta = context.reconstruction_points - before;
+        test->recent_prefix_points = delta;
+        test->errors += delta != (test->mode == 21 ? 1U : 2U);
         test->errors += provider.cursor_next(provider.context, second.handle, bounds.end_ms, control, &point, error) != test->next_error;
         goto finished;
     }
@@ -475,9 +483,16 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
             unsigned expected_count = ((target - 1) / 4 + 1) * 4 - target + 1;
             unsigned count = checkpoint_forward(&provider, cursor.handle, bounds.end_ms, control, samples,
                                                 expected_count, &status, error);
-            if(status != NETDATA_PROMQL_OK || !count) { test->errors++; goto finished; }
-            test->errors += count != expected_count;
-            test->errors += checkpoint_recent_points(samples, count, target, test->mode == 16, test->mode == 19);
+            if(status != NETDATA_PROMQL_OK || !count) {
+                fprintf(stderr, "recent read mode%u status%u count%u\n", test->mode, status, count);
+                test->errors++; goto finished;
+            }
+            int count_errors = count != expected_count;
+            int value_errors = checkpoint_recent_points(samples, count, target, test->mode == 16, test->mode == 19);
+            if(count_errors || value_errors)
+                fprintf(stderr, "recent suffix mode%u target%u count%u expected%u value_errors%d\n",
+                        test->mode, target, count, expected_count, value_errors);
+            test->errors += count_errors + value_errors;
         }
         test->recent_prefix_points = context.reconstruction_points;
         // Three independent cursors each reconstruct their containing four-point page.
@@ -491,18 +506,47 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
             cursor = (netdata_promql_cursor_open_t){0};
             netdata_promql_sample_t samples[CHECKPOINT_READ_MAX];
             uint32_t status = NETDATA_PROMQL_OK;
-            if(provider.cursor_open(provider.context, series.handle, bounds, control, &cursor, error) != NETDATA_PROMQL_OK ||
-               provider.cursor_release(provider.context, cursor.handle, (int64_t)(PROVIDER_BASE + targets[i]) * 1000,
-                                       control, error) != NETDATA_PROMQL_OK) {
+            uint32_t open_status = provider.cursor_open(provider.context, series.handle, bounds, control, &cursor, error);
+            if(open_status != NETDATA_PROMQL_OK) {
+                fprintf(stderr, "recent open mode%u target%u status%u\n", test->mode, targets[i], open_status);
                 test->errors++; goto finished;
+            }
+            int64_t when = (int64_t)(PROVIDER_BASE + targets[i]) * 1000;
+            uint32_t release_status = provider.cursor_release(provider.context, cursor.handle, when, control, error);
+            if(release_status != NETDATA_PROMQL_OK) {
+                fprintf(stderr, "recent release mode%u target%u status%u error %.*s\n", test->mode, targets[i],
+                        release_status, (int)error->len, (const char *)error->data);
+                test->errors++; goto finished;
+            }
+            if((test->mode == 19 && targets[i] == 73) || (test->mode != 19 && targets[i] == 17)) {
+                netdata_promql_point_t replayed;
+                if(provider.cursor_window(provider.context, cursor.handle, when, control, error) != NETDATA_PROMQL_OK ||
+                   provider.cursor_window_next(provider.context, cursor.handle, when - 1, control, &replayed, error) != NETDATA_PROMQL_END) {
+                    test->errors++; goto finished;
+                }
+                uint32_t replay_status = provider.cursor_window_next(provider.context, cursor.handle, when, control, &replayed, error);
+                test->errors += replay_status != NETDATA_PROMQL_OK;
+                if(replay_status == NETDATA_PROMQL_OK)
+                    test->errors += checkpoint_recent_points(&replayed.sample, 1, targets[i], test->mode == 16, test->mode == 19);
             }
             unsigned expected_count = ((targets[i] - 1) / 4 + 1) * 4 - targets[i] + 1;
             unsigned count = checkpoint_forward(&provider, cursor.handle, bounds.end_ms, control, samples,
                                                 expected_count, &status, error);
-            if(status != NETDATA_PROMQL_OK || !count) { test->errors++; goto finished; }
-            test->errors += count != expected_count;
-            test->errors += checkpoint_recent_points(samples, count, targets[i], test->mode == 16, test->mode == 19);
-            test->errors += !physical->basis_selected || physical->anchored != (test->mode == 13 || test->mode == 19);
+            if(status != NETDATA_PROMQL_OK || !count) {
+                fprintf(stderr, "recent read mode%u status%u count%u\n", test->mode, status, count);
+                test->errors++; goto finished;
+            }
+            int count_errors = count != expected_count;
+            int value_errors = checkpoint_recent_points(samples, count, targets[i], test->mode == 16, test->mode == 19);
+            if(count_errors || value_errors)
+                fprintf(stderr, "recent target mode%u target%u count%u expected%u value_errors%d\n",
+                        test->mode, targets[i], count, expected_count, value_errors);
+            test->errors += count_errors + value_errors;
+            int basis_errors = !physical->basis_selected || physical->anchored != (test->mode == 13 || test->mode == 19);
+            if(basis_errors)
+                fprintf(stderr, "recent basis mode%u target%u selected%d anchored%d\n",
+                        test->mode, targets[i], physical->basis_selected, physical->anchored);
+            test->errors += basis_errors;
         }
         goto finished;
     }

@@ -445,8 +445,8 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
     PROMQL_READ_FRAME frame;
     RRDENG_READ_OPERATION operation = promql_read_operation(&frame, control);
     while(!projection->ended) {
-        if(projection->next > promql_floor_seconds(until_ms))
-            return replay ? NETDATA_PROMQL_END : NETDATA_PROMQL_BEFORE_NEXT;
+        if(replay && projection->next > promql_floor_seconds(until_ms))
+            return NETDATA_PROMQL_END;
         if(replay) {
             uint32_t index = projection->reader_span == UINT32_MAX ? 0 : projection->reader_span;
             while(index < physical->span_count && physical->spans[index].last < projection->next) index++;
@@ -535,8 +535,6 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
             return NETDATA_PROMQL_OK;
         }
 
-        if(!cursor->pending_marker && projection->next > promql_floor_seconds(until_ms))
-            return NETDATA_PROMQL_BEFORE_NEXT;
         uint32_t span_index = 0;
         while(span_index < physical->span_count && physical->spans[span_index].last < projection->next) span_index++;
         if(span_index == physical->span_count) break;
@@ -552,7 +550,6 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
             if(projection->next > projection->last) break;
             read_at = projection->next;
         }
-        if(read_at > promql_floor_seconds(until_ms)) return NETDATA_PROMQL_BEFORE_NEXT;
         if(!projection_reader(cursor, projection, span_index, read_at, &frame, &operation, error))
             return cursor->error_status;
         RRDENG_DEMAND_PAGE previous = projection->page;

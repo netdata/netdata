@@ -1024,6 +1024,21 @@ static int fixture_window_overlap(struct rrdengine_instance *ctx, READ_TEST_ACCO
         if(entry) pgc_page_release(main_cache, entry);
         else errors++;
     }
+    RRDENG_READER *boundary_reader = NULL;
+    RRDENG_READ_ERROR boundary_error = {0};
+    if(!rrdeng_reader_open(gap_metric, NULL, first, last, &op, &boundary_reader, &boundary_error)) errors++;
+    if(boundary_reader) {
+        RRDENG_DEMAND_PAGE boundary_page;
+        errors += rrdeng_reader_window_next(boundary_reader, first, &op, &boundary_page, &boundary_error) != RRDENG_DEMAND_READY;
+        time_t from = first + 4;
+        errors += !rrdeng_reader_window_release(boundary_reader, from, &op, &boundary_error);
+        errors += !rrdeng_reader_window_begin(boundary_reader, from, from, &op, &boundary_error);
+        STORAGE_POINT boundary_point = STORAGE_POINT_UNSET;
+        errors += rrdeng_reader_window_read(boundary_reader, &boundary_point, &op, &boundary_error) != RRDENG_DEMAND_READY ||
+            !isnan(boundary_point.sum) || boundary_point.end_time_s != from;
+        errors += rrdeng_reader_window_read(boundary_reader, &boundary_point, &op, &boundary_error) != RRDENG_DEMAND_END;
+        rrdeng_reader_close(boundary_reader, &op);
+    }
     RRDENG_READER *gap_reader = NULL;
     if(!rrdeng_reader_open(gap_metric, NULL, first, last, &op, &gap_reader, &error)) errors++;
     if(gap_reader) {

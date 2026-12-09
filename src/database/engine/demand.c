@@ -1521,9 +1521,18 @@ bool rrdeng_reader_window_release(RRDENG_READER *reader, time_t first,
     if(error->code) return false;
     if(first < reader->keep_from) return true;
     if(first > reader->scanned_to) {
-        error->code = RRDENG_READ_DESCRIPTOR;
-        reader->error = *error;
-        return false;
+        // A release may reach the first unscanned second. Scan that boundary so replay can start at from.
+        if(first != nd_time_t_add_saturating(reader->scanned_to, 1) || first > reader->last) {
+            error->code = RRDENG_READ_DESCRIPTOR;
+            reader->error = *error;
+            return false;
+        }
+        RRDENG_DEMAND_PAGE boundary;
+        RRDENG_DEMAND_STATUS status = rrdeng_reader_window_next(reader, first, operation, &boundary, error);
+        if(status == RRDENG_DEMAND_ERROR) {
+            reader->error = *error;
+            return false;
+        }
     }
     if(first == reader->keep_from && reader->from.valid && reader->from.first == first) return true;
     // Fold/decode the discarded prefix privately, then retain the exact next-unread state.
