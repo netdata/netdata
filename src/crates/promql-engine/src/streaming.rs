@@ -274,10 +274,11 @@ impl<S: SeriesSource> SeriesReader<S> {
     ) -> Result<(), ExecutionError> {
         self.check(control, account)?;
         // Caller validation failures do not close an otherwise usable stream.
-        if time_ms < self.bounds.start_ms
-            || self.scanned_to.is_none_or(|last| time_ms > last)
-            || self.released_through.is_some_and(|old| time_ms < old)
+        if time_ms < self.bounds.start_ms || self.released_through.is_some_and(|old| time_ms <= old)
         {
+            return Ok(());
+        }
+        if self.scanned_to.is_none_or(|last| time_ms > last) {
             return Err(StorageError::Invalid("release outside examined stream interval").into());
         }
         let mut row = Row::new(control, account);
@@ -286,14 +287,12 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     fn release_inclusive_row(&mut self, time_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
-        if time_ms < self.bounds.start_ms
-            || self.scanned_to.is_none_or(|last| time_ms > last)
-            || self.released_through.is_some_and(|old| time_ms < old)
+        if time_ms < self.bounds.start_ms || self.released_through.is_some_and(|old| time_ms <= old)
         {
-            return Err(StorageError::Invalid("release outside examined stream interval").into());
-        }
-        if self.released_through == Some(time_ms) {
             return Ok(());
+        }
+        if self.scanned_to.is_none_or(|last| time_ms > last) {
+            return Err(StorageError::Invalid("release outside examined stream interval").into());
         }
         let from_ms = time_ms.saturating_add(1);
         let source = self.source.as_mut().expect("checked stream");

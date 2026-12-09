@@ -988,6 +988,8 @@ static int fixture_window_overlap(struct rrdengine_instance *ctx, READ_TEST_ACCO
         rrdeng_reader_window_trim(reader, first + 8);
         expected = first + 8;
         errors += !rrdeng_reader_window_visit(reader, expected, last, fixture_overlap_point, &expected, &op, &error) || expected != last + 1;
+        errors += !rrdeng_reader_window_release(reader, first + 4, &op, &error);
+        errors += rrdeng_reader_window_begin(reader, first + 4, last, &op, &error) || error.code != RRDENG_READ_DESCRIPTOR;
         rrdeng_reader_close(reader, &op);
     }
     read_test_drain(account);

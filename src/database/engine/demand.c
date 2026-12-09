@@ -1318,7 +1318,8 @@ static RRDENG_DEMAND_PAGE retained_gap(RRDENG_READER *reader, struct page_detail
             .cadence = pd->update_every_s,
         };
     }
-    if(reader->pending_gap_valid && (!pd || reader->pending_gap.first < pd->first_time_s)) {
+    // A gap before the current front is not a trailing gap once that front is exhausted.
+    if(reader->pending_gap_valid && (pd ? reader->pending_gap.first < pd->first_time_s : !front)) {
         *valid = true;
         return reader->pending_gap;
     }
@@ -1510,7 +1511,8 @@ bool rrdeng_reader_window_release(RRDENG_READER *reader, time_t first,
                                   const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
     *error = reader->error;
     if(error->code) return false;
-    if(first < reader->keep_from || first > reader->scanned_to) {
+    if(first < reader->keep_from) return true;
+    if(first > reader->scanned_to) {
         error->code = RRDENG_READ_DESCRIPTOR;
         reader->error = *error;
         return false;

@@ -883,8 +883,11 @@ impl<C: SampleCursor> VectorCursor for PageVector<C> {
     }
 
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
+        if from_ms < self.forward.from_ms {
+            return Ok(());
+        }
         self.forward.from_ms = from_ms;
-        // A release behind the forward position only lowers the retained bound; it never rewinds
+        // A release behind the forward position advances only the retained bound; it never rewinds
         // the forward decoder. Re-acquire only when the retained page cannot reach the new bound.
         let covered = !self.replay_touched
             && self.forward.acquired
@@ -968,6 +971,7 @@ pub trait VectorCursor {
     ) -> Result<CursorNext<'_>, StorageError> {
         self.next(until_ms, row.control)
     }
+    /// Retain positions at or after from_ms; backward release is a no-op and never rewinds either decoder.
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError>;
     fn release_with(
         &mut self,

@@ -215,6 +215,7 @@ struct FixtureVector<'a> {
     page_size: usize,
     fault: Option<&'a Fault>,
     opening_end: i64,
+    from_ms: i64,
     forward: usize,
     from: usize,
     to: Option<i64>,
@@ -467,6 +468,7 @@ impl Series for FixtureHandle<'_> {
             page_size: self.page_size,
             fault: self.fault,
             opening_end: bounds.end_ms,
+            from_ms: bounds.start_ms,
             forward: start,
             from: start,
             to: None,
@@ -624,12 +626,8 @@ impl VectorCursor for FixtureVector<'_> {
 
     fn release(&mut self, from_ms: i64, _: &Control) -> Result<(), StorageError> {
         self.operation_fault(from_ms)?;
-        let lower = self
-            .points
-            .get(self.from)
-            .map_or(self.opening_end, |point| point.time_ms);
-        if from_ms < lower {
-            return Err(StorageError::Invalid("release before retained lower bound"));
+        if from_ms < self.from_ms {
+            return Ok(());
         }
         let target = self.lower_bound(from_ms);
         if self.to.is_none_or(|to| from_ms > to) {
@@ -648,6 +646,7 @@ impl VectorCursor for FixtureVector<'_> {
             }
         }
         self.from = target;
+        self.from_ms = from_ms;
         self.replay = target;
         self.trim(from_ms);
         Ok(())
@@ -655,11 +654,7 @@ impl VectorCursor for FixtureVector<'_> {
 
     fn window(&mut self, first_ms: i64, _: &Control) -> Result<(), StorageError> {
         self.operation_fault(first_ms)?;
-        let lower = self
-            .points
-            .get(self.from)
-            .map_or(self.opening_end, |point| point.time_ms);
-        if first_ms < lower {
+        if first_ms < self.from_ms {
             return Err(StorageError::Invalid("replay before retained lower bound"));
         }
         self.replay = self.from;

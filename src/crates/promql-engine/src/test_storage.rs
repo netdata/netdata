@@ -711,7 +711,7 @@ impl GeneratedVector<'_> {
         work: &mut dyn FnMut(u64),
     ) -> Result<(), StorageError> {
         if from_ms < self.from_ms {
-            return Err(StorageError::Invalid("release before retained lower bound"));
+            return Ok(());
         }
         // An identical release still advances a forward decoder that lags the lower bound.
         let target = self.lower_bound(from_ms);

@@ -337,6 +337,8 @@ static uint32_t checkpoint_begin(void *handle, const netdata_promql_output_heade
         netdata_promql_point_t point;
         if(provider.cursor_release(provider.context, cursor.handle, (int64_t)(PROVIDER_BASE + 20) * 1000,
                                    control, error) != NETDATA_PROMQL_OK ||
+           provider.cursor_release(provider.context, cursor.handle, (int64_t)(PROVIDER_BASE + 19) * 1000,
+                                   control, error) != NETDATA_PROMQL_OK ||
            provider.cursor_next(provider.context, cursor.handle, cursor_bounds.end_ms, control, &point, error) != NETDATA_PROMQL_OK) {
             test->errors++; goto finished;
         }

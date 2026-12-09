@@ -675,9 +675,7 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
                                const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     PROMQL_CURSOR *cursor = handle;
     if(cursor->error_status) return cursor->error_status;
-    if(from_ms < cursor->from_ms)
-        return promql_provider_error(cursor->physical->query->context, "cursor release moved backwards", error);
-    if(from_ms == cursor->from_ms) return NETDATA_PROMQL_OK;
+    if(from_ms <= cursor->from_ms) return NETDATA_PROMQL_OK;
     PROMQL_PHYSICAL *physical = cursor->physical;
     PROMQL_READ_FRAME frame;
     RRDENG_READ_OPERATION operation = promql_read_operation(&frame, control);

@@ -602,8 +602,9 @@ static inline double netdata_promql_double_from_bits(uint64_t bits) {
  * POINT only for a stored point at or before until_ms, consuming it as the new to. BEFORE_NEXT is interior-empty:
  * the successor is later, nothing is consumed, and C retains its forward decoder position without re-decoding.
  * Rust records logical to as until_ms. END proves terminal exhaustion. ERROR preserves the provider failure.
- * release(from) permanently discards positions before from; identical release is a no-op and backward release
- * is invalid. Past current to, the next forward point is the first point at or after from and the window is empty.
+ * release(from) permanently discards positions before from; identical or backward release is a no-op
+ * that preserves the greatest lower bound. Past current to, the next forward point is the first point at or after from
+ * and the window is empty.
  * window(first) starts replay at first within retained [from,to]. window_next returns identical bits through to
  * without moving either anchor. Replays never acquire storage or add non-members. No length-one page envelope exists.
  * Point/histogram/array views live until that cursor's next/release/window/window_next or close; other cursors

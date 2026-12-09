@@ -9,7 +9,7 @@ pub(crate) trait Vector {
     fn bounds(&self) -> TimeBounds;
     /// Advance `to` by one physical point, or prove the opening interval exhausted.
     fn next(&mut self, row: &mut Row) -> Result<Option<Point<'_>>, ExecutionError>;
-    /// Permanently discard everything before from_ms; replay below it is invalid.
+    /// Permanently discard everything before from_ms; backward release is a no-op and replay below it is invalid.
     fn release(&mut self, from_ms: i64, row: &mut Row) -> Result<(), ExecutionError>;
     /// Re-iterate the retained window from first_ms through the current `to` without moving either anchor.
     fn window(
