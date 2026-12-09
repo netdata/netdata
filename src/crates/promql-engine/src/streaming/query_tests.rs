@@ -3856,7 +3856,7 @@ fn grouped_raw_selector_typed_sum_preserves_the_histogram() {
 fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
     let control = Control::default();
     let engine = Engine::default();
-    for (operator, value) in [("count", 1.0_f64), ("group", 1.0)] {
+    for (operator, value) in [("count", 2.0_f64), ("group", 1.0)] {
         for grouping in ["by(job)", "without(instance)", "by(__type__,__unit__)"] {
             let expression = format!("{operator} {grouping} (counter_total)");
             let query = engine
@@ -3881,7 +3881,7 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
             assert_eq!(answer.series.len(), 1, "{expression}");
             assert_eq!(
                 floats(&answer.series[0]),
-                [(4000, (value * 2.0).to_bits())],
+                [(4000, value.to_bits())],
                 "{expression}"
             );
             assert_eq!(observations.statistics.samples.samples_read, 8);
@@ -3898,7 +3898,7 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
         assert_eq!(answer.series.len(), 1);
         assert_eq!(
             floats(&answer.series[0]),
-            [3000, 4000, 5000].map(|time| (time, (value * 2.0).to_bits()))
+            [3000, 4000, 5000].map(|time| (time, value.to_bits()))
         );
         assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
         let short_provider = FixtureProvider::new(4, 17, 2);
@@ -3906,7 +3906,7 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
             collect(&query, &short_provider, range(3000, 3000, 1000), true);
         assert_eq!(
             floats(&short_answer.series[0]),
-            [(3000, (value * 2.0).to_bits())]
+            [(3000, value.to_bits())]
         );
         assert_eq!(
             short_observations
