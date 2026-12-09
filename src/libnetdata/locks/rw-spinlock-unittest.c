@@ -292,6 +292,25 @@ static int rw_spinlock_reader_registry_unittest(void) {
         if(all_started)
             RW_TEST(strstr(buf, "(this thread)") != NULL && strstr(buf, "more]") != NULL, "worst case lists self and counts the rest");
 
+        // room for the header, self and the 12-byte closing reserve, not one byte more for a reader entry:
+        // the readers are counted, not cut
+        char small[64];
+        char self_entry[32];
+        snprintfz(self_entry, sizeof(self_entry), " tid=%u (this thread)", self);
+        size_t small_size = strlen(" [readers:") + strlen(self_entry) + 12 + 1;
+        RW_TEST(small_size <= sizeof(small), "short destination size fits the test buffer");
+        rw_spinlock_deadlock_holder_details(small, MIN(small_size, sizeof(small)), &lock, self, 0);
+        len = strlen(small);
+        RW_TEST(len < small_size && strstr(small, "(this thread)") != NULL && strchr(small, ',') == NULL,
+                "short destination keeps self and drops the reader entries");
+        if(all_started)
+            RW_TEST(len >= 9 && strcmp(&small[len - 9], " +3 more]") == 0, "short destination counts every reader");
+
+        // no room for the block at all: nothing is written
+        char tiny[16];
+        rw_spinlock_deadlock_holder_details(tiny, sizeof(tiny), &lock, self, 0);
+        RW_TEST(tiny[0] == '\0', "destination too short for the block stays empty");
+
         rw_spinlock_read_unlock(&lock);
         for(size_t i = 0; i < 3; i++)
             if(started[i])

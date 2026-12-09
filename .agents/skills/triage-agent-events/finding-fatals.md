@@ -157,7 +157,10 @@ holder. A `[holder: ...]` suffix carries what the lock knows:
     fatal that is an R->W upgrade self-deadlock.
   - Name, state and wchan come from `/proc` on Linux only
     (other OSes print the tid); a tid that has exited shows as
-    `(gone)`.
+    `(gone)`. They are read by tid when the fatal fires: if the
+    holder exited earlier (a writer that leaked the lock) and the
+    Agent reused its tid for a new thread, they describe that
+    thread. Treat the name as a lead, not proof.
   - The wait channel is a kernel-dependent symbol: `futex_*` =
     a mutex or condition wait; I/O and poll symbols = waiting on
     a disk or a socket. A generic syscall frame such as
