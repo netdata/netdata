@@ -1,16 +1,18 @@
 version: v1
 context_namespace: upsd
 groups:
-  # The UPS name is appended to the chart ID. Keep ID prefixes distinct across measurements.
+  # Chart IDs end with "_<ups_name>", so no chart ID may start with another chart ID followed by "_":
+  # upsd_ups_load for UPS "usage_x" would collide with upsd_ups_load_usage for UPS "x". The explicit IDs avoid that.
   - chart_defaults:
       instances:
         by_labels: [ups_name]
+      # Keeps the measure_field label that flattened MeasureSet series carry off the charts.
       label_promotion: [battery_type, device_model, device_serial, device_manufacturer, device_type]
     groups:
       - family: ups
         metrics:
           - ups_load_value
-          - ups_load_usage_value
+          - ups_output_power_value
           - ups_status_ol
           - ups_status_ob
           - ups_status_lb
@@ -47,7 +49,7 @@ groups:
             lifecycle:
               expire_after_cycles: 1
             dimensions:
-              - selector: ups_load_usage_value
+              - selector: ups_output_power_value
                 name: load_usage
                 options:
                   divisor: 100

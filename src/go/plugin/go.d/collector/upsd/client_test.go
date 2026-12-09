@@ -105,7 +105,11 @@ func TestUpsdClient_commandErrorsDoNotLeakCredentials(t *testing.T) {
 
 	for name, tt := range tests {
 		t.Run(name, func(t *testing.T) {
-			client := &upsdClient{conn: &fakeSocket{responses: tt.responses}}
+			client := &upsdClient{
+				conn: &fakeSocket{
+					responses: tt.responses,
+				},
+			}
 
 			_, err := client.sendCommand(tt.command)
 
@@ -132,7 +136,11 @@ func TestUpsdClient_IncompleteList(t *testing.T) {
 		"missing opener":      {commandListUPS, []string{"END LIST UPS"}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			c := upsdClient{conn: &fakeSocket{responses: map[string][]string{"LIST": tc.lines}}}
+			c := upsdClient{
+				conn: &fakeSocket{
+					responses: map[string][]string{"LIST": tc.lines},
+				},
+			}
 			_, err := c.sendCommand(tc.command)
 			require.Error(t, err)
 			assert.NotErrorIs(t, err, errUpsdCommand)

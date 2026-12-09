@@ -3,16 +3,15 @@
 package upsd
 
 import (
-	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"os"
 	"strings"
 	"testing"
 
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/collecttest"
 
 	"github.com/stretchr/testify/assert"
@@ -37,35 +36,19 @@ func TestCollector_ConfigurationSerialize(t *testing.T) {
 	collecttest.TestConfigurationSerialize(t, &Collector{}, dataConfigJSON, dataConfigYAML)
 }
 
-func TestCollector_Cleanup(t *testing.T) {
-	collr := New()
-
-	require.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-
-	mock := &mockUpsdConn{}
-	collr.newUpsdConn = func(Config) upsdConn { return mock }
-
-	require.NoError(t, collr.Init(context.Background()))
-	require.NoError(t, collectCycle(t, collr))
-	require.NotPanics(t, func() { collr.Cleanup(context.Background()) })
-	assert.True(t, mock.calledDisconnect)
-	mock.calledDisconnect = false
-	collr.Cleanup(t.Context())
-	assert.False(t, mock.calledDisconnect)
-}
-
 func TestCollector_Init(t *testing.T) {
 	tests := map[string]struct {
 		config   Config
 		wantFail bool
 	}{
 		"success on default config": {
-			wantFail: false,
-			config:   New().Config,
+			config: New().Config,
 		},
 		"fails when 'address' option not set": {
+			config: Config{
+				Address: "",
+			},
 			wantFail: true,
-			config:   Config{Address: ""},
 		},
 	}
 
@@ -75,69 +58,85 @@ func TestCollector_Init(t *testing.T) {
 			collr.Config = test.config
 
 			if test.wantFail {
-				assert.Error(t, collr.Init(context.Background()))
+				assert.Error(t, collr.Init(t.Context()))
 			} else {
-				assert.NoError(t, collr.Init(context.Background()))
+				assert.NoError(t, collr.Init(t.Context()))
 			}
 		})
 	}
 }
 
 func TestCollector_Check(t *testing.T) {
-	for name, tc := range map[string]struct {
-		mock     mockUpsdConn
+	tests := map[string]struct {
+		conn     mockUpsdConn
 		wantFail bool
 	}{
-		"three UPSs":      {},
-		"empty inventory": {mock: mockUpsdConn{units: []upsUnit{}}, wantFail: true},
-		"only unreadable readings": {
-			mock:     mockUpsdConn{units: []upsUnit{{name: "lab", vars: map[string]string{varUpsLoad: "unknown"}}}},
-			wantFail: true,
+		"three UPSs": {
+			conn: mockUpsdConn{
+				units: fixtureUnits(),
+			},
 		},
 		"only rated power": {
-			mock: mockUpsdConn{units: []upsUnit{{name: "lab", vars: map[string]string{varUpsRealPowerNominal: "800"}}}},
+			conn: mockUpsdConn{
+				units: []upsUnit{{name: "lab", vars: map[string]string{varUpsRealPowerNominal: "800"}}},
+			},
 		},
-		"connection failure":     {mock: mockUpsdConn{errOnConnect: true}, wantFail: true},
-		"authentication failure": {mock: mockUpsdConn{errOnAuthenticate: true}, wantFail: true},
-		"list failure":           {mock: mockUpsdConn{errOnUpsUnits: true}, wantFail: true},
-	} {
+		"empty inventory": {
+			conn:     mockUpsdConn{},
+			wantFail: true,
+		},
+		"only unreadable readings": {
+			conn: mockUpsdConn{
+				units: []upsUnit{{name: "lab", vars: map[string]string{varUpsLoad: "unknown"}}},
+			},
+			wantFail: true,
+		},
+		"connection failure": {
+			conn: mockUpsdConn{
+				units:        fixtureUnits(),
+				errOnConnect: true,
+			},
+			wantFail: true,
+		},
+		"authentication failure": {
+			conn: mockUpsdConn{
+				units:             fixtureUnits(),
+				errOnAuthenticate: true,
+			},
+			wantFail: true,
+		},
+		"list failure": {
+			conn: mockUpsdConn{
+				units:         fixtureUnits(),
+				errOnUpsUnits: true,
+			},
+			wantFail: true,
+		},
+	}
+
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := collectorWithConn(t, &tc.mock)
-			c.Username, c.Password = "test", "test"
-			err := c.Check(t.Context())
-			if tc.wantFail {
-				assert.Error(t, err)
+			collr := newTestCollector(t, &test.conn)
+			collr.Username, collr.Password = "user", "pass"
+
+			if test.wantFail {
+				assert.Error(t, collr.Check(t.Context()))
 			} else {
-				assert.NoError(t, err)
+				assert.NoError(t, collr.Check(t.Context()))
 			}
 		})
 	}
 }
 
-func collectorWithConn(t *testing.T, mock upsdConn) *Collector {
-	t.Helper()
-	c := New()
-	c.newUpsdConn = func(Config) upsdConn { return mock }
-	require.NoError(t, c.Init(t.Context()))
-	return c
-}
-
 func TestCollector_Collect(t *testing.T) {
-	c := collectorWithConn(t, &mockUpsdConn{})
-	require.NoError(t, collectCycle(t, c))
-	got := make(map[string]map[string]float64)
-	c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
-		unit, _ := labels.Get("ups_name")
-		if got[unit] == nil {
-			got[unit] = make(map[string]float64)
-		}
-		if strings.HasPrefix(name, "ups_status_") && value == 0 {
-			return
-		}
-		got[unit][name] = value
+	collr := newTestCollector(t, &mockUpsdConn{
+		units: fixtureUnits(),
 	})
-	assert.Equal(t, map[string]map[string]float64{
-		"pr3000": {
+
+	require.NoError(t, collectCycle(t, collr))
+
+	want := map[string]map[string]float64{
+		"pr3000": withStatus(map[string]float64{
 			"battery_charge_value":          10000,
 			"battery_runtime_value":         110800,
 			"battery_voltage_value":         5990,
@@ -146,10 +145,9 @@ func TestCollector_Collect(t *testing.T) {
 			"input_voltage_nominal_value":   23000,
 			"output_voltage_value":          22500,
 			"ups_load_value":                2800,
-			"ups_load_usage_value":          84000,
-			"ups_status_ol":                 1,
-		},
-		"cp1500": {
+			"ups_output_power_value":        84000,
+		}, "OL"),
+		"cp1500": withStatus(map[string]float64{
 			"battery_charge_value":          10000,
 			"battery_runtime_value":         489000,
 			"battery_voltage_value":         2400,
@@ -158,41 +156,244 @@ func TestCollector_Collect(t *testing.T) {
 			"input_voltage_nominal_value":   23000,
 			"output_voltage_value":          26000,
 			"ups_load_value":                800,
-			"ups_load_usage_value":          4300,
-			"ups_status_ol":                 1,
-		},
-		"cp1600": {
+			"ups_output_power_value":        4300,
+		}, "OL"),
+		"cp1600": withStatus(map[string]float64{
 			"battery_charge_value":          10000,
 			"battery_runtime_value":         197000,
 			"battery_voltage_value":         5480,
 			"battery_voltage_nominal_value": 4800,
-			"ups_status_ol":                 1,
+		}, "OL"),
+	}
+	assert.Equal(t, want, seriesByUPS(collr))
+	collecttest.AssertChartCoverage(t, collr, collecttest.ChartCoverageExpectation{})
+}
+
+func TestCollector_Collect_StatusFlags(t *testing.T) {
+	tests := map[string]struct {
+		status  string
+		wantSet []string
+	}{
+		"single flag":                  {status: "OL", wantSet: []string{"OL"}},
+		"several flags":                {status: "OB LB DISCHRG", wantSet: []string{"OB", "LB", "DISCHRG"}},
+		"leading space":                {status: " LB", wantSet: []string{"LB"}},
+		"repeated separator":           {status: "OL  CHRG", wantSet: []string{"OL", "CHRG"}},
+		"trailing space":               {status: "OL ", wantSet: []string{"OL"}},
+		"unknown flag counts as other": {status: "OL ALARM", wantSet: []string{"OL", "other"}},
+		"no flags":                     {status: "", wantSet: nil},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			unit := upsUnit{
+				name: "ups",
+				vars: map[string]string{varUpsStatus: test.status},
+			}
+			collr := newTestCollector(t, &mockUpsdConn{
+				units: []upsUnit{unit},
+			})
+
+			require.NoError(t, collectCycle(t, collr))
+
+			got := seriesByUPS(collr)["ups"]
+			maps.DeleteFunc(got, func(name string, _ float64) bool { return !strings.HasPrefix(name, "ups_status_") })
+			assert.Equal(t, withStatus(map[string]float64{}, test.wantSet...), got)
+		})
+	}
+}
+
+func TestCollector_Collect_MissingStatusIsAGap(t *testing.T) {
+	unit := upsUnit{
+		name: "ups",
+		vars: map[string]string{varUpsLoad: "10"},
+	}
+	collr := newTestCollector(t, &mockUpsdConn{
+		units: []upsUnit{unit},
+	})
+
+	require.NoError(t, collectCycle(t, collr))
+
+	var statuses int
+	for name, value := range seriesByUPS(collr)["ups"] {
+		if strings.HasPrefix(name, "ups_status_") {
+			statuses++
+			assert.True(t, math.IsNaN(value), name)
+		}
+	}
+	assert.Equal(t, len(statusFlags), statuses)
+}
+
+func TestCollector_Collect_OutputPower(t *testing.T) {
+	tests := map[string]struct {
+		vars      map[string]string
+		wantWatts float64 // in hundredths; NaN is a gap
+	}{
+		"measured without load": {
+			vars:      map[string]string{varUpsRealPower: "42.5"},
+			wantWatts: 4250,
 		},
-	}, got)
-	collecttest.AssertChartCoverage(t, c, collecttest.ChartCoverageExpectation{})
+		"measured zero takes precedence": {
+			vars:      map[string]string{varUpsRealPower: "0", varUpsLoad: "50", varUpsRealPowerNominal: "10"},
+			wantWatts: 0,
+		},
+		"calculated from load and rated power": {
+			vars:      map[string]string{varUpsLoad: "12.5", varUpsRealPowerNominal: "400"},
+			wantWatts: 5000,
+		},
+		"missing rated power": {
+			vars:      map[string]string{varUpsLoad: "12"},
+			wantWatts: math.NaN(),
+		},
+		"zero rated power": {
+			vars:      map[string]string{varUpsLoad: "12", varUpsRealPowerNominal: "0"},
+			wantWatts: math.NaN(),
+		},
+		"malformed measurement": {
+			vars:      map[string]string{varUpsRealPower: "unknown", varUpsLoad: "30", varUpsRealPowerNominal: "100"},
+			wantWatts: math.NaN(),
+		},
+		"infinite": {
+			vars:      map[string]string{varUpsRealPower: "+Inf"},
+			wantWatts: math.NaN(),
+		},
+		"overflows scaled integer": {
+			vars:      map[string]string{varUpsRealPower: "1e308"},
+			wantWatts: math.NaN(),
+		},
+		"derived overflow": {
+			vars:      map[string]string{varUpsLoad: "1e250", varUpsRealPowerNominal: "1e250"},
+			wantWatts: math.NaN(),
+		},
+	}
+
+	for name, test := range tests {
+		t.Run(name, func(t *testing.T) {
+			test.vars[varUpsStatus] = "OL"
+			collr := newTestCollector(t, &mockUpsdConn{
+				units: []upsUnit{{name: "ups", vars: test.vars}},
+			})
+
+			require.NoError(t, collectCycle(t, collr))
+
+			got, ok := seriesByUPS(collr)["ups"]["ups_output_power_value"]
+			require.True(t, ok)
+			if math.IsNaN(test.wantWatts) {
+				assert.True(t, math.IsNaN(got), "want a gap, got %v", got)
+			} else {
+				assert.Equal(t, test.wantWatts, got)
+			}
+		})
+	}
 }
 
 func TestCollector_Reconnect(t *testing.T) {
-	for name, tc := range map[string]struct {
-		mock          *mockUpsdConn
+	tests := map[string]struct {
+		conn          mockUpsdConn
 		wantReconnect bool
 	}{
-		"transport failure":      {mock: &mockUpsdConn{errOnUpsUnits: true}, wantReconnect: true},
-		"NUT command failure":    {mock: &mockUpsdConn{commandErrOnUpsUnits: true}},
-		"authentication failure": {mock: &mockUpsdConn{errOnAuthenticate: true}, wantReconnect: true},
-	} {
+		"transport failure": {
+			conn: mockUpsdConn{
+				units:         fixtureUnits(),
+				errOnUpsUnits: true,
+			},
+			wantReconnect: true,
+		},
+		"authentication failure": {
+			conn: mockUpsdConn{
+				units:             fixtureUnits(),
+				errOnAuthenticate: true,
+			},
+			wantReconnect: true,
+		},
+		"NUT command failure keeps the connection": {
+			conn: mockUpsdConn{
+				units:                fixtureUnits(),
+				commandErrOnUpsUnits: true,
+			},
+		},
+	}
+
+	for name, test := range tests {
 		t.Run(name, func(t *testing.T) {
-			c := collectorWithConn(t, tc.mock)
-			c.Username, c.Password = "test", "test"
-			require.Error(t, collectCycle(t, c))
-			assert.Equal(t, tc.wantReconnect, tc.mock.calledDisconnect)
-			tc.mock.calledConnect = false
-			tc.mock.errOnUpsUnits, tc.mock.commandErrOnUpsUnits, tc.mock.errOnAuthenticate = false, false, false
-			require.NoError(t, collectCycle(t, c))
-			assert.Equal(t, tc.wantReconnect, tc.mock.calledConnect)
-			assert.True(t, tc.mock.calledAuthenticate)
+			conn := &test.conn
+			collr := newTestCollector(t, conn)
+			collr.Username, collr.Password = "user", "pass"
+
+			require.Error(t, collectCycle(t, collr))
+			assert.Equal(t, test.wantReconnect, conn.calledDisconnect)
+
+			conn.errOnUpsUnits, conn.commandErrOnUpsUnits, conn.errOnAuthenticate = false, false, false
+			conn.calledConnect, conn.calledAuthenticate = false, false
+			require.NoError(t, collectCycle(t, collr))
+			assert.Equal(t, test.wantReconnect, conn.calledConnect)
+			assert.Equal(t, test.wantReconnect, conn.calledAuthenticate)
 		})
 	}
+}
+
+func TestCollector_Cleanup(t *testing.T) {
+	require.NotPanics(t, func() { New().Cleanup(t.Context()) })
+
+	conn := &mockUpsdConn{
+		units: fixtureUnits(),
+	}
+	collr := newTestCollector(t, conn)
+	require.NoError(t, collectCycle(t, collr))
+
+	collr.Cleanup(t.Context())
+	assert.True(t, conn.calledDisconnect)
+
+	conn.calledDisconnect = false
+	collr.Cleanup(t.Context())
+	assert.False(t, conn.calledDisconnect, "a second Cleanup has no connection to close")
+}
+
+func newTestCollector(t *testing.T, conn upsdConn) *Collector {
+	t.Helper()
+	collr := New()
+	collr.newUpsdConn = func(Config) upsdConn { return conn }
+	require.NoError(t, collr.Init(t.Context()))
+	return collr
+}
+
+// collectCycle runs Collect inside a metric-store cycle and commits it on success, as the job runtime does.
+func collectCycle(t *testing.T, collr *Collector) error {
+	t.Helper()
+	managed, ok := metrix.AsCycleManagedStore(collr.MetricStore())
+	require.True(t, ok)
+	cycle := managed.CycleController()
+	cycle.BeginCycle()
+	if err := collr.Collect(t.Context()); err != nil {
+		cycle.AbortCycle()
+		return err
+	}
+	return cycle.CommitCycleSuccess()
+}
+
+// seriesByUPS returns the committed flattened series, by UPS name and series name.
+func seriesByUPS(collr *Collector) map[string]map[string]float64 {
+	series := make(map[string]map[string]float64)
+	collr.MetricStore().
+		Read(metrix.ReadFlatten()).
+		ForEachSeries(func(name string, labels metrix.LabelView, value float64) {
+			ups, _ := labels.Get("ups_name")
+			if series[ups] == nil {
+				series[ups] = make(map[string]float64)
+			}
+			series[ups][name] = value
+		})
+	return series
+}
+
+// withStatus adds every ups_status series to readings, with the given flags set.
+func withStatus(readings map[string]float64, set ...string) map[string]float64 {
+	for _, flag := range statusFlags {
+		readings["ups_status_"+strings.ToLower(flag)] = 0
+	}
+	for _, flag := range set {
+		readings["ups_status_"+strings.ToLower(flag)] = 1
+	}
+	return readings
 }
 
 type mockUpsdConn struct {
@@ -235,11 +436,13 @@ func (m *mockUpsdConn) upsUnits() ([]upsUnit, error) {
 	if m.commandErrOnUpsUnits {
 		return nil, fmt.Errorf("%w: mock command error on upsUnits()", errUpsdCommand)
 	}
+	return m.units, nil
+}
 
-	if m.units != nil {
-		return m.units, nil
-	}
-	upsUnits := []upsUnit{
+// fixtureUnits returns three UPSs as real drivers report them: load with rated power only, measured power, and
+// neither.
+func fixtureUnits() []upsUnit {
+	return []upsUnit{
 		{
 			name: "pr3000",
 			vars: map[string]string{
@@ -378,95 +581,5 @@ func (m *mockUpsdConn) upsUnits() ([]upsUnit, error) {
 				"ups.vendorid":                  "051d",
 			},
 		},
-	}
-
-	return upsUnits, nil
-}
-
-func TestCollector_Collect_upsStatusWhitespace(t *testing.T) {
-	tests := map[string]struct {
-		status  string
-		wantOn  []string
-		wantOff []string
-	}{
-		"single flag": {
-			status:  "OL",
-			wantOn:  []string{"OL"},
-			wantOff: []string{"OB", "LB", "other"},
-		},
-		"leading space": {
-			status:  " LB",
-			wantOn:  []string{"LB"},
-			wantOff: []string{"OL", "other"},
-		},
-		"repeated separator": {
-			status:  "OL  CHRG",
-			wantOn:  []string{"OL", "CHRG"},
-			wantOff: []string{"OB", "other"},
-		},
-		"trailing space": {
-			status:  "OL ",
-			wantOn:  []string{"OL"},
-			wantOff: []string{"OB", "other"},
-		},
-		"unknown flag still counts as other": {
-			status:  "OL ALARM",
-			wantOn:  []string{"OL", "other"},
-			wantOff: []string{"OB", "LB"},
-		},
-	}
-
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			collr := collectorWithConn(t, &mockUpsdConn{units: []upsUnit{{name: "ups1", vars: map[string]string{varUpsStatus: test.status}}}})
-			require.NoError(t, collectCycle(t, collr))
-			values := map[string]float64{}
-			collr.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, _ metrix.LabelView, value float64) {
-				values[name] = value
-			})
-			for _, st := range test.wantOn {
-				assert.Equal(t, 1.0, values["ups_status_"+strings.ToLower(st)])
-			}
-			for _, st := range test.wantOff {
-				v, ok := values["ups_status_"+strings.ToLower(st)]
-				require.True(t, ok)
-				assert.Zero(t, v)
-			}
-		})
-	}
-}
-
-func TestCollector_Power(t *testing.T) {
-	for name, tc := range map[string]struct {
-		vars  map[string]string
-		watts float64
-	}{
-		"measured without load":          {map[string]string{varUpsRealPower: "42.5"}, 4250},
-		"measured zero takes precedence": {map[string]string{varUpsRealPower: "0", varUpsLoad: "50", varUpsRealPowerNominal: "10"}, 0},
-		"calculated":                     {map[string]string{varUpsLoad: "12.5", varUpsRealPowerNominal: "400"}, 5000},
-		"missing rated power":            {map[string]string{varUpsLoad: "12"}, math.NaN()},
-		"zero rated power":               {map[string]string{varUpsLoad: "12", varUpsRealPowerNominal: "0"}, math.NaN()},
-		"malformed measurement":          {map[string]string{varUpsRealPower: "unknown", varUpsLoad: "30", varUpsRealPowerNominal: "100"}, math.NaN()},
-		"infinite":                       {map[string]string{varUpsRealPower: "+Inf"}, math.NaN()},
-		"overflows scaled integer":       {map[string]string{varUpsRealPower: "1e308"}, math.NaN()},
-		"derived overflow":               {map[string]string{varUpsLoad: "1e250", varUpsRealPowerNominal: "1e250"}, math.NaN()},
-	} {
-		t.Run(name, func(t *testing.T) {
-			tc.vars[varUpsStatus] = "OL"
-			c := collectorWithConn(t, &mockUpsdConn{units: []upsUnit{{name: "ups", vars: tc.vars}}})
-			require.NoError(t, collectCycle(t, c))
-			var measured bool
-			c.MetricStore().Read(metrix.ReadFlatten()).ForEachSeries(func(name string, _ metrix.LabelView, v float64) {
-				if name == "ups_load_usage_value" {
-					measured = true
-					if math.IsNaN(tc.watts) {
-						assert.True(t, math.IsNaN(v))
-					} else {
-						assert.Equal(t, tc.watts, v)
-					}
-				}
-			})
-			require.True(t, measured)
-		})
 	}
 }

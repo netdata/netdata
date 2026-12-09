@@ -154,11 +154,11 @@ Unless the user approves a breaking change, the migration MUST preserve:
   internal map key with no compatibility requirement.
 - Prefer derived chart IDs and instance labels. Record representative old/new IDs in the migration manifest and
   report the change; preserving contexts/names does not promise continuity for ID-addressed history or consumers.
-- For charts with instance labels, check the full rendered ID across different charts and entities. The engine
-  appends an underscore and the instance value to each chart ID. For example, chart `load` for UPS `usage_x`
-  and chart `load_usage` for UPS `x` would both render as `load_usage_x`. Choose distinct base IDs for the
-  affected templates and exercise both entities together. Assert that each entity has every expected context,
-  since chart coverage alone can exclude routes that lost an ID collision.
+- Charts with instance labels render as the base chart ID plus `_` and the sanitized label values, so two base IDs
+  collide when one starts with the other followed by `_`: base `load` for UPS `usage_x` and base `load_usage` for
+  UPS `x` both render `load_usage_x`. Choose base IDs where none starts with another followed by `_`. Test such
+  entities together and assert that each has every expected context: chart coverage alone misses a route that lost
+  the collision.
 - Search for literal and dynamically constructed references to the old IDs. Update affected in-repository consumers,
   examples and tests to use the new IDs or preserved contexts/names. Alert behavior and measurement semantics MUST
   remain compatible; this permission does not authorize dropping an alert dependency.

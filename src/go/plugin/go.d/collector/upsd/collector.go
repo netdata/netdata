@@ -16,6 +16,9 @@ import (
 //go:embed "config_schema.json"
 var configSchema string
 
+//go:embed "charts.yaml"
+var chartTemplateYAML string
+
 func init() {
 	collectorapi.Register("upsd", collectorapi.Creator{
 		JobConfigSchema: configSchema,
@@ -38,13 +41,13 @@ func New() *Collector {
 }
 
 type Config struct {
-	Vnode              string           `yaml:"vnode,omitempty" json:"vnode"`
-	UpdateEvery        int              `yaml:"update_every,omitempty" json:"update_every"`
+	Vnode              string           `yaml:"vnode,omitempty"               json:"vnode"`
+	UpdateEvery        int              `yaml:"update_every,omitempty"        json:"update_every"`
 	AutoDetectionRetry int              `yaml:"autodetection_retry,omitempty" json:"autodetection_retry"`
-	Address            string           `yaml:"address" json:"address"`
-	Timeout            confopt.Duration `yaml:"timeout,omitempty" json:"timeout"`
-	Username           string           `yaml:"username,omitempty" json:"username"`
-	Password           string           `yaml:"password,omitempty" json:"password"`
+	Address            string           `yaml:"address"                       json:"address"`
+	Timeout            confopt.Duration `yaml:"timeout,omitempty"             json:"timeout"`
+	Username           string           `yaml:"username,omitempty"            json:"username"`
+	Password           string           `yaml:"password,omitempty"            json:"password"`
 }
 
 type Collector struct {
@@ -57,7 +60,8 @@ type Collector struct {
 	conn        upsdConn
 	newUpsdConn func(Config) upsdConn
 
-	units map[string]*unitCharts
+	// charts holds the UPSs of the last usable poll, by name.
+	charts map[string]*upsCharts
 }
 
 func (c *Collector) Configuration() any {
@@ -68,36 +72,24 @@ func (c *Collector) Init(context.Context) error {
 	if c.Address == "" {
 		return errors.New("config: 'address' not set")
 	}
-
 	return nil
 }
 
 func (c *Collector) Check(context.Context) error {
-	units, err := c.readUnits()
+	units, err := c.listUPSUnits()
 	if err != nil {
 		return err
 	}
-	if !hasReadings(units) {
+	if !anyReading(units) {
 		return errors.New("no metrics collected")
 	}
-	c.updateInventory(units)
+	// Keep what detection saw: a reading present now may be missing on the first collection.
+	c.updateCharts(units)
 	return nil
 }
 
-func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
-
 func (c *Collector) Collect(context.Context) error {
-	units, err := c.readUnits()
-	if err != nil {
-		return err
-	}
-	// A complete empty inventory removes all UPSs. An unreadable inventory must let the stale-data alert age.
-	if len(units) > 0 && !hasReadings(units) {
-		return errors.New("no metrics collected")
-	}
-	c.updateInventory(units)
-	c.observeUnits(units)
-	return nil
+	return c.collect()
 }
 
 func (c *Collector) Cleanup(context.Context) {
@@ -109,3 +101,7 @@ func (c *Collector) Cleanup(context.Context) {
 	}
 	c.conn = nil
 }
+
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
+
+func (c *Collector) ChartTemplateYAML() string { return chartTemplateYAML }
