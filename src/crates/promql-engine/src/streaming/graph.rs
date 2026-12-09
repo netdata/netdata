@@ -1601,7 +1601,7 @@ impl<'q> Graph<'q> {
         let collisions = if let Some(mut collisions) = previous_collisions {
             collisions.append(labels.len(), hash, same, control, account)?;
             collisions
-        } else if nodes[input].dynamic {
+        } else if nodes[input].dynamic || matches!(inputs[input], RuntimeState::ComputedAggregate(_)) {
             CollisionState::new_appendable(labels.len(), hash, same, control, account)?
         } else {
             CollisionState::new(labels.len(), hash, same, control, account)?

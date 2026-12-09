@@ -4904,6 +4904,38 @@ fn computed_aggregates_bind_the_initial_child_cardinality() {
 }
 
 #[test]
+fn computed_aggregate_map_parents_grow_collision_tables() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for expression in [
+        "avg(topk(11,counter_total)) - 52",
+        "avg(topk(11,counter_total @ 1)) - 52",
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(3, 17, 2);
+        let fixed = expression.contains('@');
+        let request = if fixed {
+            range(2000, 3000, 1000)
+        } else {
+            QueryRequest::Instant { time_ms: 1000 }
+        };
+        let (answer, observations) = collect(&query, &provider, request, true);
+        let bits = (-51f64).to_bits();
+        let expected = if fixed {
+            vec![(2000, bits), (3000, bits)]
+        } else {
+            vec![(1000, bits)]
+        };
+        assert_eq!(floats(&answer.series[0]), expected, "{expression}");
+        observations.assert_memory_released();
+        provider.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn count_values_subquery_allocates_fixed_rings_on_first_appearance() {
     let control = Control::default();
     let engine = Engine::default();
