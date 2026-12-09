@@ -174,7 +174,10 @@ impl<'a> MapEffects<'a> {
                     let Map::Scalar { node, .. } = map else {
                         unreachable!()
                     };
-                    *self.notes_at(depth)? = Some(MapNotes::SingletonTrim(node, [None; 2]));
+                    let slot = self.notes_at(depth)?;
+                    if !matches!(slot, Some(MapNotes::SingletonTrim(_, _))) {
+                        *slot = Some(MapNotes::SingletonTrim(node, [None; 2]));
+                    }
                 }
                 // A left scalar trim drops all points. Outer trims have no operands.
                 return Ok(members <= 1 || single_kind);
