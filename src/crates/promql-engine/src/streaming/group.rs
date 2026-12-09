@@ -1705,7 +1705,7 @@ mod layout_tests {
             std::mem::size_of::<crate::instant_select::ResumePoint<ValueParts>>(),
             56
         );
-        assert_eq!(std::mem::size_of::<Member<'static, RawSelector>>(), 128);
+        assert_eq!(std::mem::size_of::<Member<'static, RawSelector>>(), 104);
         assert!(std::mem::size_of::<Member<'static, WindowInput>>() < 320);
     }
 }

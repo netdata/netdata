@@ -1417,18 +1417,22 @@ mod tests {
                     let mut sink = Sink::default();
                     let report =
                         query.execute_streaming_reported(&provider, request, &control, &mut sink);
-                    assert!(matches!(
-                        report.result,
-                        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
-                            "vector cannot contain metrics with the same labelset"
-                        )))
-                    ));
-                    let uncollapsed = matches!(request, QueryRequest::Range { start_ms, end_ms, .. } if start_ms != end_ms);
-                    assert_eq!(
-                        sink.points.len(),
-                        usize::from(delayed && !(uncollapsed && identical_input))
-                    );
-                    assert!(sink.aborted && !sink.committed);
+                    if identical_input {
+                        assert!(matches!(
+                            report.result,
+                            Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                                "vector cannot contain metrics with the same labelset"
+                            )))
+                        ));
+                        let uncollapsed = matches!(request, QueryRequest::Range { start_ms, end_ms, .. } if start_ms != end_ms);
+                        assert_eq!(sink.points.len(), usize::from(delayed && !uncollapsed));
+                        assert!(sink.aborted && !sink.committed);
+                    } else {
+                        // Equal hashes do not make distinct projected label sets duplicates.
+                        report.result.unwrap();
+                        assert_eq!(sink.points.len(), 2);
+                        assert!(sink.committed && !sink.aborted);
+                    }
 
                     // The second label hash still collides when its sample is stale.
                     provider.series[1].source.sample = |i| Sample {

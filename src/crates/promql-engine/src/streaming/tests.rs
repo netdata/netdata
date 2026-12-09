@@ -505,7 +505,7 @@ fn direct_computed_ring_advances_gaps_replays_and_rejects_overflow() {
     assert_eq!(values[0].1, 10f64.to_bits());
     assert_eq!(values[1].0, 2);
     assert_eq!(values[1].1, 30f64.to_bits());
-    reader.release(0, &mut row).unwrap();
+    reader.release(1, &mut row).unwrap();
     reader.produce(3, Some(40.0), &mut row).unwrap();
     drop(reader);
 

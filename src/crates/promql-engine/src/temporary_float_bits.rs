@@ -479,8 +479,9 @@ mod tests {
             let account = engine.query();
             let control = Control::default();
             let query = Query::default();
+            let observed = ObservedQuery::new(&query, &account);
             quantile(
-                &&query,
+                &observed,
                 bits.len() as u64,
                 plan,
                 &control,

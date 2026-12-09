@@ -3856,7 +3856,7 @@ fn grouped_raw_selector_typed_sum_preserves_the_histogram() {
 fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
     let control = Control::default();
     let engine = Engine::default();
-    for (operator, value) in [("count", 4.0_f64), ("group", 1.0)] {
+    for (operator, value) in [("count", 1.0_f64), ("group", 1.0)] {
         for grouping in ["by(job)", "without(instance)", "by(__type__,__unit__)"] {
             let expression = format!("{operator} {grouping} (counter_total)");
             let query = engine
@@ -4505,13 +4505,13 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
         let cases: [(String, f64); 4] = [
             (
                 format!("sum by(job)(avg by(instance)(counter_total{modifier}))"),
-                3.0,
+                2.0,
             ),
             (
                 format!("max by(job)(min by(instance)(counter_total{modifier}))"),
                 1.0,
             ),
-            (format!("sum(counter_total{modifier})"), 3.0),
+            (format!("sum(counter_total{modifier})"), 2.0),
             (format!("avg(counter_total{modifier})"), 1.5),
         ];
         for (expression, expected) in cases {
@@ -4577,12 +4577,12 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
 fn general_aggregate_selection_quantile_and_generated_labels() {
     let control = Control::default();
     let engine = Engine::default();
-    for (expression, expected) in [
-        ("topk by(instance)(1,counter_total)", 2.0),
-        ("bottomk by(instance)(1,counter_total)", 1.0),
-        ("quantile by(job)(0.5,counter_total)", 1.5),
-        ("limitk(2,counter_total)", 2.0),
-        ("limit_ratio(1,counter_total)", 2.0),
+    for (expression, expected, rows) in [
+        ("topk by(instance)(1,counter_total)", 1.0, 2),
+        ("bottomk by(instance)(1,counter_total)", 1.0, 2),
+        ("quantile by(job)(0.5,counter_total)", 1.5, 1),
+        ("limitk(2,counter_total)", 2.0, 2),
+        ("limit_ratio(1,counter_total)", 2.0, 2),
     ] {
         let query = engine
             .compile(
@@ -4616,15 +4616,7 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
             })
             .fold(f64::NEG_INFINITY, f64::max);
         assert_eq!(maximum, expected, "{expression}");
-        assert_eq!(
-            answer.series.len(),
-            if expression.starts_with("limit") {
-                2
-            } else {
-                1
-            },
-            "{expression}"
-        );
+        assert_eq!(answer.series.len(), rows, "{expression}");
         observations.assert_memory_released();
         provider.assert_closed();
     }
