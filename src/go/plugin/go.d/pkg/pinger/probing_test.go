@@ -6,11 +6,14 @@ import (
 	"context"
 	"errors"
 	"net"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/logger"
+	probing "github.com/prometheus-community/pro-bing"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -178,6 +181,36 @@ func TestDefaultRunner_ProbeBoundsNameResolution(t *testing.T) {
 }
 
 // fakeResolver answers with fixed results and records which lookup ran.
+// A write rejected as too large is counted and gives up one of the configured packets, so
+// the probe still ends once the rest are sent. Other write errors are left to pro-bing.
+func TestCountLocalMTUErrors(t *testing.T) {
+	type outcome struct{ localMTUErrors, count int }
+	writeErr := func(errno error) error {
+		return &net.OpError{Op: "write", Err: os.NewSyscallError("sendto", errno)}
+	}
+	tests := map[string]struct {
+		err  error
+		want outcome
+	}{
+		"too large":         {err: writeErr(errMessageTooLarge), want: outcome{localMTUErrors: 1, count: 4}},
+		"permission denied": {err: writeErr(syscall.EACCES), want: outcome{count: 5}},
+		"other error":       {err: errors.New("send failed"), want: outcome{count: 5}},
+	}
+
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			pr := probing.New("192.0.2.1")
+			pr.Count = 5
+			var localMTUErrors int
+			countLocalMTUErrors(pr, &localMTUErrors)
+
+			pr.OnSendError(&probing.Packet{}, tc.err)
+
+			assert.Equal(t, tc.want, outcome{localMTUErrors, pr.Count})
+		})
+	}
+}
+
 type fakeResolver struct {
 	ips    []net.IP
 	addrs  []net.IPAddr

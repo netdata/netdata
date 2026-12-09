@@ -173,7 +173,7 @@
       "ui:help": "A host must receive all of its `packets` replies within the collection interval, so keep `packets` multiplied by this interval well below `update_every`."
     },
     "payload_size": {
-      "ui:help": "To check that a path carries large packets, set the payload to its MTU minus the headers, 28 bytes for IPv4 and 48 for IPv6: 8972 or 8952 for a 9000-byte MTU. Enable **Do not fragment** too: otherwise the kernel fragments a large request, and it succeeds on a path that drops large packets."
+      "ui:help": "To check that a path carries large packets, set the payload to its MTU minus the headers, 28 bytes for IPv4 and 48 for IPv6: 8972 or 8952 for a 9000-byte MTU. Enable **Do not fragment** too: otherwise the kernel fragments a large request, and it succeeds on a path that drops large packets.\n\nOn macOS, payloads above about 8 KB do not work: the system's raw-socket buffers are 8192 bytes by default."
     },
     "do_not_fragment": {
       "ui:help": "A request larger than the outgoing interface MTU, or than a path MTU the kernel has learned for the host, is not sent: it counts on the local MTU errors chart and not as packet loss. A request a router drops because it is too large counts as lost, and the kernel learns that path MTU from the router's reply when one arrives."

@@ -253,6 +253,7 @@ func TestCollector_CollectLocalMTUErrors(t *testing.T) {
 	}{
 		{name: "first send rejected", sample: pinger.Sample{LocalMTUErrors: 1}},
 		{name: "partial send", sample: pinger.Sample{LocalMTUErrors: 2, PacketsSent: 2, PacketsRecv: 1, PacketLossPct: 50}, wantLoss: true},
+		{name: "first send rejected after loss", sample: pinger.Sample{LocalMTUErrors: 1}},
 		{name: "sent without reply", sample: pinger.Sample{PacketsSent: 1, PacketLossPct: 100}, wantLoss: true},
 		{name: "recovered", sample: sampleForHost(host), wantLoss: true},
 	} {
@@ -261,7 +262,8 @@ func TestCollector_CollectLocalMTUErrors(t *testing.T) {
 			cc.BeginCycle()
 			require.NoError(t, collr.Collect(context.Background()))
 			require.NoError(t, cc.CommitCycleSuccess())
-			r := collr.MetricStore().Read(metrix.ReadRaw())
+			// The default read drops series not written this cycle, as charts do.
+			r := collr.MetricStore().Read()
 			assertMetricValue(t, r, "local_mtu_errors", labels, float64(tc.sample.LocalMTUErrors))
 			assertMetricValue(t, r, "packets_sent", labels, float64(tc.sample.PacketsSent))
 			assertMetricValue(t, r, "packets_recv", labels, float64(tc.sample.PacketsRecv))
