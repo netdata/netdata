@@ -79,7 +79,8 @@ void rw_spinlock_deadlock_holder_format(char *dst, size_t dst_size,
 //   owner's lock when a row is reused.
 // - A thread holding more than RW_READERS_SLOTS read locks does not record the extra ones, and an unlock that finds no
 //   entry for its lock is ignored. So a thread never has more entries for a lock than read holds of it: the stack can
-//   miss a holder, never name a wrong one.
+//   miss a holder, never name a wrong one. This assumes a read lock is released by the thread that took it, as all
+//   callers do; a read lock handed over to another thread to release would stay recorded on the first one.
 // - Each row has its own cache lines: rows written by different threads on every lock must not share one.
 // - Rows are claimed on the first read lock (so libuv pool workers, which are not ND_THREADs, are covered too) and
 //   retired by a pthread key destructor when the thread exits. The table never frees memory, so a racing detector
