@@ -262,10 +262,13 @@ a wrong schema; they never restate a file, and a failure is fixed in the schema,
 The file also asserts that its glob list covers every `config_schema*.json` under `src/go/plugin` except the ibm.d
 generated schemas and `framework/charttpl`, so a new schema outside the list fails the build.
 
-Per-collector tests: opt into `AssertConfigSchemaMatchesMetadata`; test `validate()` by mutating a valid `Config`.
-Do not write tests that restate the schema (`operator-surface.md`, section 5). The section 4 default rule is a drift
+Per-collector tests (the metadata alignment opt-in is in sections 3 and 8): test `validate()` by mutating a valid
+`Config`. Do not write tests that restate the schema (`operator-surface.md`, section 5). The section 4 default rule is a drift
 check under that section, with the constructor as the independent source: decode the embedded schema's `default`
 values into a `Config` and compare it with `New().Config` (`ioping`'s `TestConfigSchemaDefaultsMatchConstructor`).
+When `New()` leaves `update_every` or `autodetection_retry` unset, expect the module `Defaults` or else
+`collectorapi.UpdateEvery`/`AutoDetectionRetry`: `confgroup.Config.ApplyDefaults` writes them into every job before
+decoding (`upsd`'s test).
 
 ## 10. Review Checklist
 
