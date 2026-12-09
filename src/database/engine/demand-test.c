@@ -5,6 +5,22 @@
 #include "pagecache.h"
 #include "database/rrd.h"
 #include "daemon/config/netdata-conf-directories.h"
+#include <stdarg.h>
+
+// One atomic write per JSON record keeps concurrent raw writers from interleaving receipts.
+static void fixture_json(const char *format, ...) {
+    char record[4096];
+    va_list args;
+    va_start(args, format);
+    int length = vsnprintf(record, sizeof(record), format, args);
+    va_end(args);
+    fatal_assert(length >= 0 && length < (int)sizeof(record));
+    ssize_t written;
+    do {
+        written = write(STDOUT_FILENO, record, (size_t)length);
+    } while(written < 0 && errno == EINTR);
+    fatal_assert(written == length);
+}
 
 #define FIXTURE_POINTS 257U
 #define FIXTURE_METRICS 7U
@@ -280,7 +296,7 @@ static int fixture_singleton_geometry(void) {
         errors += vd.is_valid == counter;
         checks += 7;
     }
-    printf("{\"storage_geometry\":\"singleton-intervals\",\"checks\":%u,\"errors\":%d}\n", checks, errors);
+    fixture_json("{\"storage_geometry\":\"singleton-intervals\",\"checks\":%u,\"errors\":%d}\n", checks, errors);
     return errors;
 }
 
@@ -343,7 +359,7 @@ static int fixture_singletons_read(struct rrdengine_instance *ctx, unsigned tier
             rrdeng_reader_close(reader, &operation);
             failed += fixture_singleton_cadence(handle, &operation, cadence, false);
             read_test_drain(account);
-            printf("{\"storage_singleton\":\"%s-%s\",\"tier\":%u,\"source\":\"%s\","
+            fixture_json("{\"storage_singleton\":\"%s-%s\",\"tier\":%u,\"source\":\"%s\","
                    "\"error_code\":%u,\"cadence\":%u,\"errors\":%d}\n",
                    metric == 100 ? "known" : "default",
                    warm == 3 ? "journal-warm" : warm == 2 ? "journal" : warm ? "warm" : "cold", tier,
@@ -495,7 +511,7 @@ static int fixture_metric_group(struct rrdengine_instance *ctx, bool write, READ
             RRDENG_GROUP_WORK work = rrdeng_read_group_work(group);
             errors += work.pages_submitted + work.ahead_inserted != GROUP_FIXTURE_METRICS * 2 ||
                       !work.ahead_inserted || work.largest_batch <= 2 || work.decompressions != work.extents_submitted;
-            printf("{\"group_metrics\":%u,\"pages\":%" PRIu64 ",\"extents\":%" PRIu64
+            fixture_json("{\"group_metrics\":%u,\"pages\":%" PRIu64 ",\"extents\":%" PRIu64
                    ",\"largest_batch\":%" PRIu64 ",\"decompressions\":%" PRIu64 ",\"successors\":%" PRIu64
                    ",\"errors\":%d}\n", GROUP_FIXTURE_METRICS, work.pages_submitted, work.extents_submitted,
                    work.largest_batch, work.decompressions, work.ahead_inserted, errors);
@@ -654,7 +670,7 @@ static int fixture_read_metric(struct rrdengine_instance *ctx, unsigned tier, un
         minimum = page.last + 1;
     }
     if(index != last + 1) errors++;
-    printf("{\"storage_metric\":%u,\"tier\":%u,\"points\":%u,\"pages\":%u,\"gaps\":%u,\"errors\":%d}\n",
+    fixture_json("{\"storage_metric\":%u,\"tier\":%u,\"points\":%u,\"pages\":%u,\"gaps\":%u,\"errors\":%d}\n",
            metric, tier, index - 1, pages, gaps, errors);
 finished:
     rrdeng_reader_close(reader, &operation);
@@ -758,7 +774,7 @@ static int fixture_failure_case(struct rrdengine_instance *ctx, METRIC *metric,
     netdata_mutex_lock(&account->lock);
     errors += test->mode != READ_TEST_ACCEPT && !account->fault_hits;
     errors += test->collision && test->expected == RRDENG_READ_OK && !account->case_peak[RRDENG_READ_MEMORY_PAGE];
-    printf("{\"storage_fault\":\"%s\",\"errors\":%d,\"code\":%u,\"file\":%u,\"block\":%u,\"slot\":%u,"
+    fixture_json("{\"storage_fault\":\"%s\",\"errors\":%d,\"code\":%u,\"file\":%u,\"block\":%u,\"slot\":%u,"
            "\"fault_hits\":%" PRIu64 ",\"workspace_peak\":%" PRIu64 ",\"private_peak\":%" PRIu64
            ",\"borrowed_peak\":%" PRIu64 ",\"remaining_handles\":%" PRIu64 "}\n",
            test->name, errors, error.code, error.file, error.block, error.slot, account->fault_hits,
@@ -906,7 +922,7 @@ static int fixture_reader_window(struct rrdengine_instance *ctx, READ_TEST_ACCOU
             errors += !fixture_pin_state(section, id, pages[i].first, false);
     }
     mrg_metric_release(main_mrg, metric);
-    printf("{\"retained_window\":true,\"exit_cases\":%zu,\"errors\":%d}\n", _countof(exits), errors);
+    fixture_json("{\"retained_window\":true,\"exit_cases\":%zu,\"errors\":%d}\n", _countof(exits), errors);
     return errors;
 }
 
@@ -1038,7 +1054,7 @@ static int fixture_window_overlap(struct rrdengine_instance *ctx, READ_TEST_ACCO
     read_test_drain(account);
     for(unsigned n = 0; n < 2; n++) errors += fixture_evict_clean(main_cache, (Word_t)ctx, gap_id, starts[n]);
     mrg_metric_release(main_mrg, gap_metric);
-    printf("{\"window_overlap\":true,\"errors\":%d}\n", errors);
+    fixture_json("{\"window_overlap\":true,\"errors\":%d}\n", errors);
     return errors;
 }
 
@@ -1161,7 +1177,7 @@ static int fixture_journal_order(struct rrdengine_instance *ctx, READ_TEST_ACCOU
             }
             failed += state.failed || found != 1;
             errors += failed;
-            printf("{\"journal_order_case\":\"%s\",\"found\":%u,\"errors\":%d}\n",
+            fixture_json("{\"journal_order_case\":\"%s\",\"found\":%u,\"errors\":%d}\n",
                    checked ? "checked" : "unchecked", found, failed);
         }
         Word_t id = mrg_metric_id(main_mrg, target);
@@ -1178,7 +1194,7 @@ static int fixture_journal_order(struct rrdengine_instance *ctx, READ_TEST_ACCOU
         if(!failed) failed += point.end_time_s != first[1] || point.sum != 42;
         rrdeng_reader_close(reader, &operation);
         errors += failed;
-        printf("{\"journal_order_case\":\"demand\",\"errors\":%d}\n", failed);
+        fixture_json("{\"journal_order_case\":\"demand\",\"errors\":%d}\n", failed);
     }
     if(target) mrg_metric_release(main_mrg, target);
     return errors;
@@ -1274,13 +1290,13 @@ static int fixture_journal_pages(struct rrdengine_instance *ctx, READ_TEST_ACCOU
     }
     if(file) datafile_release(file, DATAFILE_ACQUIRE_PAGE_DETAILS);
     if(metric) mrg_metric_release(main_mrg, metric);
-    printf("{\"journal_page_case\":\"selection-expiry\",\"checks\":%u,\"errors\":%d}\n", checks, errors);
+    fixture_json("{\"journal_page_case\":\"selection-expiry\",\"checks\":%u,\"errors\":%d}\n", checks, errors);
     return errors;
 }
 
 static void census_interval(size_t request, const char *kind, time_t first, time_t last) {
     if(first <= last)
-        printf("{\"census\":%zu,\"kind\":\"%s\",\"first\":%" PRId64 ",\"last\":%" PRId64 "}\n",
+        fixture_json("{\"census\":%zu,\"kind\":\"%s\",\"first\":%" PRId64 ",\"last\":%" PRId64 "}\n",
                request, kind, (int64_t)first, (int64_t)last);
 }
 
@@ -1319,7 +1335,7 @@ static int census_metric(size_t request, unsigned tier, struct rrdengine_instanc
                         census_interval(request, "gap", no_endpoint, covered - 1);
                         no_endpoint = 0;
                     }
-                    printf("{\"census\":%zu,\"kind\":\"page\",\"first\":%" PRId64 ",\"last\":%" PRId64
+                    fixture_json("{\"census\":%zu,\"kind\":\"page\",\"first\":%" PRId64 ",\"last\":%" PRId64
                            ",\"page_first\":%" PRId64 ",\"page_last\":%" PRId64
                            ",\"cadence\":%u,\"format\":%u}\n", request, (int64_t)covered, (int64_t)until,
                            (int64_t)page.first, (int64_t)page.last, page.cadence, (unsigned)pgd_type(page.data));
@@ -1337,7 +1353,7 @@ static int census_metric(size_t request, unsigned tier, struct rrdengine_instanc
         bytes = __atomic_load_n(&ctx->stats.io_read_bytes, __ATOMIC_RELAXED) - bytes;
         reads = __atomic_load_n(&ctx->stats.io_read_requests, __ATOMIC_RELAXED) - reads;
     }
-    printf("{\"census\":%zu,\"kind\":\"summary\",\"tier\":%u,\"retained_first\":%" PRId64
+    fixture_json("{\"census\":%zu,\"kind\":\"summary\",\"tier\":%u,\"retained_first\":%" PRId64
            ",\"retained_last\":%" PRId64 ",\"tier_io_reads\":%" PRIu64 ",\"tier_io_bytes\":%" PRIu64
            ",\"error\":%u}\n", request, tier, (int64_t)retained_first, (int64_t)retained_last,
            reads, bytes, (unsigned)error.code);
@@ -1464,7 +1480,7 @@ int promql_dbengine_storage_fixture(void) {
     }
     netdata_mutex_lock(&account.lock);
     errors += !!(account.handles || account.current[0] || account.current[1] || account.current[2]);
-    printf("{\"storage_phase\":\"%s\",\"codec\":\"%s\",\"errors\":%d,\"lease_acquisitions\":%" PRIu64
+    fixture_json("{\"storage_phase\":\"%s\",\"codec\":\"%s\",\"errors\":%d,\"lease_acquisitions\":%" PRIu64
            ",\"workspace_peak\":%" PRIu64 ",\"private_peak\":%" PRIu64 ",\"borrowed_peak\":%" PRIu64 "}\n",
            phase, codec, errors, account.acquisitions, account.peak[0], account.peak[1], account.peak[2]);
     netdata_mutex_unlock(&account.lock);
