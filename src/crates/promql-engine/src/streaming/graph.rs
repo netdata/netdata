@@ -1144,6 +1144,7 @@ impl<'q> Graph<'q> {
             children.extend_from_slice(&parameter_nodes);
             let fixed_node = prepared.flags().invariants[ast.0]
                 || (fixed
+                    && nodes[parent].fixed
                     && matches!(
                         &operation,
                         Operation::Map(MapOperator::Value(map))
