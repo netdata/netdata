@@ -9,8 +9,8 @@ import (
 	"runtime"
 )
 
-// Open attaches the socket probes and optionally enables the per-process map.
-func Open(bool) (Reader, error) {
+// Open attaches the per-process socket probes.
+func Open() (Reader, error) {
 	if runtime.GOOS != "linux" || (runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64") {
 		return nil, fmt.Errorf("socket requires Linux amd64 or arm64 (built for %s/%s)", runtime.GOOS, runtime.GOARCH)
 	}

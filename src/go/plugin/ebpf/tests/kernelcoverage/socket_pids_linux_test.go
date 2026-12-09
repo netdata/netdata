@@ -52,11 +52,9 @@ func TestSocketPIDs(t *testing.T) {
 	if os.Getenv("NETDATA_EBPF_TEST_SOCKET_PIDS") != "1" {
 		t.Skip("requires a privileged development VM with IPv4 and IPv6 loopback")
 	}
-	r, err := socket.Open(true)
+	r, err := socket.Open()
 	require.NoError(t, err)
 	defer r.Close()
-	pids, ok := r.(socket.PIDMapReader)
-	require.True(t, ok, "PID-enabled reader must expose the process map")
 
 	for _, tc := range socketPIDCases {
 		fd := openWorkloadSocket(t, tc.recvFamily, tc.protocol)
@@ -70,19 +68,15 @@ func TestSocketPIDs(t *testing.T) {
 				require.NoError(t, unix.Listen(fd, 1))
 			}
 
-			before, err := r.Read()
-			require.NoError(t, err)
 			// The listener can queue the whole payload before the receiver
 			// starts, keeping the sizes of the split stream reads predictable.
 			senderPID := runSocketPIDWorker(t, tc.name+"/send", receiver)
 			receiverPID := runSocketPIDWorker(t, tc.name+"/receive", receiver)
 			require.NotEqual(t, senderPID, receiverPID)
-			after, err := r.Read()
-			require.NoError(t, err)
 
-			sender, err := pids.ReadPID(senderPID)
+			sender, err := r.ReadPID(senderPID)
 			require.NoError(t, err)
-			recvd, err := pids.ReadPID(receiverPID)
+			recvd, err := r.ReadPID(receiverPID)
 			require.NoError(t, err)
 			t.Logf("sender TGID %d: %+v", senderPID, sender)
 			t.Logf("receiver TGID %d: %+v", receiverPID, recvd)
@@ -112,21 +106,14 @@ func TestSocketPIDs(t *testing.T) {
 					TCPReceived:   recvd.TCPReceived,
 					TCPClose:      1,
 				}, recvd)
-				require.GreaterOrEqual(t, after.TCPSent, before.TCPSent+sender.TCPSent)
-				require.GreaterOrEqual(t, after.TCPReceived, before.TCPReceived+recvd.TCPReceived)
-				require.GreaterOrEqual(t, after.TCPClose, before.TCPClose+2)
-				require.GreaterOrEqual(t, after.TCPConnectIPv4, before.TCPConnectIPv4+sender.TCPConnectIPv4)
-				require.GreaterOrEqual(t, after.TCPConnectIPv6, before.TCPConnectIPv6+sender.TCPConnectIPv6)
 			} else {
 				require.Equal(t, socket.PIDSnapshot{UDPSent: 1}, sender)
 				require.Equal(t, socket.PIDSnapshot{UDPReceived: 1}, recvd)
-				require.GreaterOrEqual(t, after.UDPSent, before.UDPSent+1)
-				require.GreaterOrEqual(t, after.UDPReceived, before.UDPReceived+1)
 			}
 
-			_, err = pids.ReadPID(uint32(os.Getpid()))
+			_, err = r.ReadPID(uint32(os.Getpid()))
 			require.ErrorIs(t, err, unix.ENOENT, "socket operations must not be attributed to the parent")
-			rows, err := pids.ReadPIDs(t.Context())
+			rows, err := r.ReadPIDs(t.Context())
 			require.NoError(t, err)
 			all := make(map[uint32]socket.PIDSnapshot, len(rows))
 			for _, row := range rows {
@@ -135,8 +122,8 @@ func TestSocketPIDs(t *testing.T) {
 			require.Equal(t, sender, all[senderPID])
 			require.Equal(t, recvd, all[receiverPID])
 			for _, pid := range []uint32{senderPID, receiverPID} {
-				require.NoError(t, pids.DeletePID(pid))
-				_, err := pids.ReadPID(pid)
+				require.NoError(t, r.DeletePID(pid))
+				_, err := r.ReadPID(pid)
 				require.ErrorIs(t, err, unix.ENOENT)
 			}
 		})

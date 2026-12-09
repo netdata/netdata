@@ -484,20 +484,34 @@ between interrupts. See the [physical arm64 validation check](tests/kernelcovera
 ## Host network protocols
 
 On Linux amd64 and arm64, enable the `socket` job to publish the `network-protocols`
-Function. Signed-in members of the Agent’s Space can read two rows with host TCP
-and UDP rates. The UDP row includes native IPv6 traffic. Sending to an
-IPv4-mapped destination counts once. If Linux loads its IPv6 module after
-job startup, the job attaches the new probes on its next sample. Linux controls
-module loading. The job samples one per-CPU array on its configured interval.
-The table suggests a 10-second UI refresh regardless of that interval.
+Function. Signed-in members of the Agent’s Space can read two rows for the
+network namespace of PID 1 in the monitored host's procfs. A containerized
+Agent uses the host procfs mounted under `NETDATA_HOST_PREFIX`. Workloads in
+other network namespaces have their own counters. The response help identifies
+the scope and includes the network namespace ID when Linux permits it.
 
-A data request returns HTTP 503 until the first successful read establishes a
-zero baseline. A failed read causes subsequent data requests to return 503 until
-the next successful sample. Recovery rates use the time between successful reads.
-The `info` request returns table metadata even while samples are unavailable.
-The Function uses the standard go.d registration (version 3, 60-second timeout)
-and its results expire immediately. Run a single Linux `network-protocols`
-provider on the test Agent.
+The job samples Linux transport counters at `update_every` (10 seconds by
+default). Each data request returns the latest sample. The TCP row covers both
+IP families. Received and sent count segments, and total segments is their sum.
+Active opens include attempts that later fail. Passive opens count new kernel
+connections, which may still be waiting for the application to accept them.
+The established gauge counts local endpoints in `ESTABLISHED` or `CLOSE_WAIT`.
+A loopback connection can contribute two endpoints. The reset rate counts
+connections leaving those states through a reset.
+
+The UDP row combines IPv4 and IPv6 datagrams. IPv4-mapped traffic counts once.
+Receive errors and datagrams addressed to a closed port have separate columns.
+An empty read contributes no received datagrams. Linux hosts with verified
+IPv4-only coverage show IPv4. When family coverage cannot be verified,
+combined UDP rates are unavailable.
+
+Rates use two comparable observations and the elapsed seconds between them.
+A measured zero means an idle counter. A blank cell indicates an inapplicable
+column or a missing measurement, including a rate waiting for its baseline.
+The TCP endpoint gauge is available on the first successful read. If both rows
+lack usable source data, data requests return HTTP 503. The `info` request
+still returns Function metadata. The table suggests a 10-second UI refresh.
+Run a single Linux `network-protocols` provider on the Agent.
 
 ### Per-process socket activity
 
@@ -880,7 +894,7 @@ under `[plugins]` in `netdata.conf` to prevent the Agent from starting it.
 ### Test host and per-process collection
 
 The [kernel workload checks](tests/kernelcoverage/README.md) exercise cachestat,
-dcstat, fd, MD array flush requests, interrupt handler time and socket on a BTF-enabled host. Socket workloads cover host and per-process counts,
+dcstat, fd, MD array flush requests, interrupt handler time and socket on a BTF-enabled host. Socket probe workloads cover per-process activity,
 IPv4 and IPv6, sendfile and splice. The guide also includes kernel TLS and controlled TCP
 retransmission checks. A separate check verifies the startup diagnostic on hosts without kernel BTF.
 

@@ -367,19 +367,6 @@ attempting to attach probes.
 sudo env NETDATA_EBPF_TEST_NO_BTF=1 ./coverage.test -test.v -test.run '^TestNoKernelBTF$'
 ```
 
-## Check UDP socket accounting
-
-Use a disposable amd64 or arm64 guest with kernel BTF and both loopback families
-enabled. The test compares exact host counts, so the guest must be free of other
-UDP traffic. A single datagram sent over IPv4, native IPv6 or an IPv4-mapped
-IPv6 destination must increment both the sent and received counters once.
-The IPv4 sendfile case checks the kernel’s direct UDP sendpage path on Fedora
-5.6 and its splice-to-socket path on Debian 6.12.
-
-```sh
-sudo env NETDATA_EBPF_TEST_SOCKET_UDP=1 ./coverage.test -test.v -test.run '^TestSocketUDP$'
-```
-
 ## Check per-process socket accounting
 
 Run the same test binary in a privileged BTF-enabled amd64 or arm64 guest with
@@ -395,7 +382,7 @@ through sendfile and pipe-to-socket splice, then receives them through
 socket-to-pipe splice. UDP covers unconnected IPv4, native IPv6 and IPv4-mapped
 destinations, plus a connected sendfile case. Each UDP transfer must increment
 one call for the sender and one for the receiver, with TCP byte fields at zero.
-The test also checks the host counters, enumerates the real PID rows and
+The test enumerates the real PID rows and
 verifies that retired rows can be removed.
 
 ```sh
@@ -418,8 +405,7 @@ sudo env NETDATA_EBPF_TEST_SOCKET_COMPLETION=1 \
 ```
 
 On a BTF-enabled guest without the socket length tracepoints, run the following
-check instead. PID startup must name a missing hook, and host-only collection
-must still report TCP traffic.
+check instead. PID startup must name the missing hook.
 
 ```sh
 sudo env NETDATA_EBPF_TEST_SOCKET_NO_COMPLETION=1 \
@@ -478,8 +464,7 @@ drops packets on loopback in a new network namespace and waits for TCP_INFO to
 record a retransmission while a second process holds the connected descriptor.
 The test disables tail-loss probes in that namespace to exercise the kernel's
 retransmission timer directly.
-The host retransmission counter must increase and the only PID contribution
-must be the original send. The test restores packet delivery and verifies the
+The only PID contribution must be the original send. The test restores packet delivery and verifies the
 receiver gets the payload.
 
 ```sh

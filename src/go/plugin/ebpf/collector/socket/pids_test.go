@@ -22,6 +22,8 @@ import (
 )
 
 func TestSocketCollectPIDs(t *testing.T) {
+	prefix := t.TempDir()
+	t.Setenv("NETDATA_HOST_PREFIX", prefix)
 	synctest.Test(t, func(t *testing.T) {
 		c := New(pidpublish.New())
 		c.CollectPIDs, c.UpdateEvery = true, 2
@@ -30,8 +32,7 @@ func TestSocketCollectPIDs(t *testing.T) {
 		sample := pidRead{counts: native.PIDSnapshot{BytesSent: 500, TCPSent: 5}}
 		reader.samples <- sample
 		output := &pidTestOutput{}
-		c.open = func(pids bool) (native.Reader, error) {
-			assert.True(t, pids)
+		c.open = func() (native.Reader, error) {
 			return reader, nil
 		}
 		c.startPIDs = func(interval int) (pidOutput, error) {
@@ -53,7 +54,6 @@ func TestSocketCollectPIDs(t *testing.T) {
 		baseline := pidshm.SocketRow{PID: 23, Start: 10, Comm: "worker", CT: 100, WindowSeconds: 2}
 		require.Equal(t, []pidshm.SocketRow{baseline}, output.rows)
 
-		sample.hostErr = errors.New("host map unavailable")
 		sample.counts = native.PIDSnapshot{
 			BytesSent: 535, BytesReceived: 60, TCPSent: 7, TCPReceived: 5,
 			UDPSent: 7, UDPReceived: 9, TCPClose: 2, TCPConnectIPv4: 1, TCPConnectIPv6: 3,
@@ -61,8 +61,7 @@ func TestSocketCollectPIDs(t *testing.T) {
 		reader.samples <- sample
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		_, window := c.LatestSample()
-		assert.Zero(t, window)
+		assert.False(t, c.LatestSample().Available, "unreadable host procfs must not interrupt PID publication")
 		want := pidshm.SocketRow{
 			PID: 23, Start: 10, Comm: "worker", CT: 100, WindowSeconds: 2,
 			BytesSent: 35, BytesReceived: 60, TCPSent: 2, TCPReceived: 5,
@@ -71,13 +70,13 @@ func TestSocketCollectPIDs(t *testing.T) {
 		require.Equal(t, []pidshm.SocketRow{want}, output.rows)
 
 		sample.pidErr = errors.New("PID map unavailable")
-		sample.hostErr, sample.host.TCPSent = nil, 12
+		writeTestMIB(t, prefix, 100, 12)
 		reader.samples <- sample
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		host, window := c.LatestSample()
-		assert.Equal(t, 4*time.Second, window)
-		assert.EqualValues(t, 12, host.TCPSent)
+		host := c.LatestSample()
+		require.NotNil(t, host.TCPEstablished)
+		assert.EqualValues(t, 12, *host.TCPEstablished, "a failed PID scan must not hide host counters")
 		assert.Equal(t, 1, output.invalidations)
 		sample.pidErr = nil
 		sample.counts.BytesSent += 40
@@ -174,7 +173,7 @@ func TestSocketPIDStartup(t *testing.T) {
 			reader := &pidReader{}
 			output := &pidTestOutput{}
 			startErr := errors.New("publication unavailable")
-			c.open = func(bool) (native.Reader, error) { return reader, nil }
+			c.open = func() (native.Reader, error) { return reader, nil }
 			c.startPIDs = func(int) (pidOutput, error) {
 				if tc.cancelAfterStart {
 					cancel()
@@ -196,9 +195,8 @@ func TestSocketPIDStartup(t *testing.T) {
 }
 
 type pidRead struct {
-	host            native.Snapshot
-	counts          native.PIDSnapshot
-	hostErr, pidErr error
+	counts native.PIDSnapshot
+	pidErr error
 }
 
 type pidReader struct {
@@ -209,12 +207,11 @@ type pidReader struct {
 }
 
 func (r *pidReader) RefreshTargets() error { return nil }
-func (r *pidReader) Read() (native.Snapshot, error) {
-	r.pidRead = <-r.samples
-	return r.host, r.hostErr
-}
-func (r *pidReader) Close() { r.closes++ }
+func (r *pidReader) Close()                { r.closes++ }
 func (r *pidReader) ReadPIDs(context.Context) ([]pidmap.Sample[native.PIDSnapshot], error) {
+	if r.samples != nil {
+		r.pidRead = <-r.samples
+	}
 	return append([]pidmap.Sample[native.PIDSnapshot]{{PID: 23, Counters: r.counts}}, r.extra...), r.pidErr
 }
 func (r *pidReader) ReadPID(pid uint32) (native.PIDSnapshot, error) {

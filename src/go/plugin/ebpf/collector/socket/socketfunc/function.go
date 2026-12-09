@@ -4,16 +4,14 @@ package socketfunc
 
 import (
 	"context"
-	"math"
-	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/protocol"
 )
 
 const (
 	methodID = "network-protocols"
-	help     = "Linux eBPF TCP and UDP statistics (IPv4 and IPv6 combined)"
+	help     = "Linux TCP and UDP statistics for the monitored host network namespace (host PID 1)."
 )
 
 func Methods() []funcapi.FunctionConfig {
@@ -29,7 +27,7 @@ func Methods() []funcapi.FunctionConfig {
 }
 
 type Deps interface {
-	LatestSample() (delta native.Snapshot, window time.Duration)
+	LatestSample() protocol.Sample
 }
 
 type Handler struct {
@@ -50,15 +48,23 @@ func (h *Handler) Handle(_ context.Context, method string, _ funcapi.ResolvedPar
 	if method != methodID {
 		return funcapi.NotFoundResponse(method)
 	}
-	delta, window := h.deps.LatestSample()
-	if window <= 0 {
-		return funcapi.UnavailableResponse("network-protocols: data not yet available")
+	s := h.deps.LatestSample()
+	if !s.Available {
+		return funcapi.UnavailableResponse("network-protocols: monitored host protocol counters unavailable")
 	}
+	description := help
+	if s.Namespace != "" {
+		description += " Namespace: " + s.Namespace + "."
+	}
+	description += " TCP counts segments and UDP counts datagrams. Opens, endpoint states, resets and segments apply to TCP only. No-port events apply to UDP only. Blank applicable rates need two comparable counter samples."
 
 	return &funcapi.FunctionResponse{
-		Status:            200,
-		Help:              help,
-		Data:              protocolRows(delta, window),
+		Status: 200,
+		Help:   description,
+		Data: [][]any{
+			{"TCP", s.Family, s.TCPReceived, s.TCPSent, s.TCPErrors, s.TCPActive, s.TCPEstablished, s.TCPPassive, s.TCPReset, s.TCPSegments, s.TCPRetransmitted, nil},
+			{"UDP", s.Family, s.UDPReceived, s.UDPSent, s.UDPErrors, nil, nil, nil, nil, nil, nil, s.UDPNoPort},
+		},
 		Columns:           protocolColumns,
 		DefaultSortColumn: "Received",
 		ChartingConfig: funcapi.ChartingConfig{
@@ -75,37 +81,19 @@ func (h *Handler) Handle(_ context.Context, method string, _ funcapi.ResolvedPar
 
 func (*Handler) Cleanup(context.Context) {}
 
-func protocolRows(delta native.Snapshot, window time.Duration) [][]any {
-	seconds := window.Seconds()
-	rate := func(v uint64) float64 {
-		return math.Round(float64(v) / seconds)
-	}
-	const zero uint64 = 0 // These counters are unavailable in the socket probes.
-	return [][]any{
-		{"TCP", "IPv4+IPv6",
-			rate(delta.TCPReceived), rate(delta.TCPSent), rate(delta.TCPErrors),
-			rate(delta.TCPConnectIPv4 + delta.TCPConnectIPv6), zero, rate(delta.TCPAccepted), zero,
-			rate(delta.TCPReceived + delta.TCPSent + delta.TCPClose), rate(delta.TCPRetransmits), zero},
-		{"UDP", "IPv4+IPv6",
-			rate(delta.UDPReceived), rate(delta.UDPSent), rate(delta.UDPErrors),
-			zero, zero, rate(delta.UDPAccepted), zero,
-			zero, zero, zero},
-	}
-}
-
 var protocolColumns = map[string]any{
 	"Transport":         stringColumn(0, "Transport Protocol", true),
 	"Family":            stringColumn(1, "IP Protocol Family", false),
-	"Received":          intColumn(2, "Received (Segments/Datagrams)", "segments/datagrams/s"),
-	"Sent":              intColumn(3, "Sent (Segments/Datagrams)", "segments/datagrams/s"),
-	"Errors":            intColumn(4, "Errors (Failures/Rx Errors)", "errors/s"),
-	"ConnActive":        intColumn(5, "Active Connections Opened", "opens/s"),
-	"ConnEstablished":   intColumn(6, "Currently Established Connections", "connections"),
-	"ConnPassive":       intColumn(7, "Passive Connections Opened", "opens/s"),
-	"ConnReset":         intColumn(8, "Reset Connections", "resets"),
-	"SegsTotal":         intColumn(9, "Total Segments", "segments/s"),
-	"SegsRetransmitted": intColumn(10, "Retransmitted Segments", "segments/s"),
-	"DatagramsNoPort":   intColumn(11, "Datagrams with No Port", "datagrams/s"),
+	"Received":          numberColumn(2, "Received (Segments/Datagrams)", "segments/datagrams/s", funcapi.FieldTypeFloat),
+	"Sent":              numberColumn(3, "Sent (Segments/Datagrams)", "segments/datagrams/s", funcapi.FieldTypeFloat),
+	"Errors":            numberColumn(4, "Receive Errors", "errors/s", funcapi.FieldTypeFloat),
+	"ConnActive":        numberColumn(5, "Active TCP Opens", "opens/s", funcapi.FieldTypeFloat),
+	"ConnEstablished":   numberColumn(6, "TCP Endpoints in ESTABLISHED or CLOSE_WAIT", "connections", funcapi.FieldTypeInteger),
+	"ConnPassive":       numberColumn(7, "Passive TCP Opens", "opens/s", funcapi.FieldTypeFloat),
+	"ConnReset":         numberColumn(8, "Established Connection Resets", "resets/s", funcapi.FieldTypeFloat),
+	"SegsTotal":         numberColumn(9, "Received + Sent TCP Segments", "segments/s", funcapi.FieldTypeFloat),
+	"SegsRetransmitted": numberColumn(10, "Retransmitted Segments", "segments/s", funcapi.FieldTypeFloat),
+	"DatagramsNoPort":   numberColumn(11, "Datagrams with No Port", "datagrams/s", funcapi.FieldTypeFloat),
 }
 
 func stringColumn(index int, name string, uniqueKey bool) map[string]any {
@@ -122,19 +110,24 @@ func stringColumn(index int, name string, uniqueKey bool) map[string]any {
 	}.BuildColumn()
 }
 
-func intColumn(index int, name, units string) map[string]any {
+func numberColumn(index int, name, units string, kind funcapi.FieldType) map[string]any {
+	decimals := 0
+	if kind == funcapi.FieldTypeFloat {
+		decimals = 3
+	}
 	return funcapi.Column{
 		Index:    index,
 		Name:     name,
-		Type:     funcapi.FieldTypeInteger,
+		Type:     kind,
 		Units:    units,
 		Sort:     funcapi.FieldSortDescending,
 		Sortable: true,
-		Summary:  funcapi.FieldSummarySum,
+		Summary:  funcapi.FieldSummaryMax,
 		Filter:   funcapi.FieldFilterRange,
 		Visible:  true,
 		ValueOptions: funcapi.ValueOptions{
-			Transform: funcapi.FieldTransformNumber,
+			Transform:     funcapi.FieldTransformNumber,
+			DecimalPoints: decimals,
 		},
 	}.BuildColumn()
 }

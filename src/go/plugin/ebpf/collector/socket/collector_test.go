@@ -6,16 +6,17 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strconv"
-	"sync/atomic"
 	"testing"
 	"testing/synctest"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
-	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -78,204 +79,81 @@ func TestSocketPIDUpdateEveryLimit(t *testing.T) {
 }
 
 func TestManagedNetworkProtocols(t *testing.T) {
-	// Based on the shipped table for this three-second workload, with Transport
-	// as the sole row key. Both protocol rows have the same Family.
+	if runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		c := New(pidpublish.New())
+		require.ErrorContains(t, c.Run(t.Context(), func() { t.Fatal("job must not start") }), "requires Linux amd64 or arm64")
+		return
+	}
 	tableFixture, err := os.ReadFile("testdata/network-protocols.json")
 	require.NoError(t, err)
+	prefix := t.TempDir()
+	t.Setenv("NETDATA_HOST_PREFIX", prefix)
+	writeTestMIB(t, prefix, 40, 4)
 
 	synctest.Test(t, func(t *testing.T) {
 		reg := collectorapi.Registry{}
 		Register(reg, pidpublish.New())
-		creator, ok := reg.Lookup("socket")
-		require.True(t, ok)
+		creator, _ := reg.Lookup("socket")
 		c := creator.CreateV2().(*Collector)
-		require.NoError(t, yaml.Unmarshal([]byte("update_every: 3\n"), c))
-
-		c.open = func(collectPIDs bool) (native.Reader, error) {
-			return nil, errors.New("preflight tried to attach socket probes")
+		c.UpdateEvery = 10
+		c.open = func() (native.Reader, error) {
+			return nil, errors.New("host-only job tried to attach PID probes")
 		}
-
 		var output bytes.Buffer
 		job := newTestJob(c, creator, &output)
 		require.NoError(t, job.AutoDetectionManaged(t.Context()))
 		handler := creator.MethodHandler(job)
-		reader := &socketReader{
-			results:    make(chan socketRead),
-			refreshErr: errors.New("late IPv6 attach failed"),
+		call := func() *funcapi.FunctionResponse {
+			return handler.Handle(t.Context(), "network-protocols", nil)
 		}
-		acquiring, acquired := make(chan struct{}), make(chan struct{})
-		c.open = func(collectPIDs bool) (native.Reader, error) {
-			assert.False(t, collectPIDs)
-			return ebpftest.WaitForAttach[native.Reader](t.Context(), reader, acquiring, acquired)
-		}
-
+		require.Equal(t, 503, call().Status)
 		run := jobruntime.NewManagedRun(t.Context(), nil)
 		done := startTestJob(job, run)
 		defer func() {
 			run.Stop(nil)
-			// A failing assertion may leave the fake syscall in flight.
-			select {
-			case <-acquired:
-			default:
-				close(acquired)
-			}
-			close(reader.results)
 			<-done
 			job.Cleanup()
 		}()
-
-		<-acquiring
-		synctest.Wait()
-		assert.False(t, job.IsRunning())
-
-		close(acquired)
 		<-run.StartupDone()
 		require.NoError(t, run.StartupErr())
-		require.True(t, job.IsRunning())
 		synctest.Wait()
-		require.EqualValues(t, 1, reader.reads.Load())
+		assertFunctionRows(t, call(), `[["TCP","IPv4+IPv6",null,null,null,null,4,null,null,null,null,null],["UDP","IPv4+IPv6",null,null,null,null,null,null,null,null,null,null]]`)
 
-		call := func() *funcapi.FunctionResponse {
-			return handler.Handle(t.Context(), "network-protocols", nil)
-		}
-		unavailable := &funcapi.FunctionResponse{Status: 503, Message: "network-protocols: data not yet available"}
-		assert.Equal(t, unavailable, call())
-
-		reader.results <- socketRead{
-			Err: errors.New("initial socket map read failed"),
-		}
+		writeTestMIB(t, prefix, 41, 3)
+		job.Tick(1)
 		synctest.Wait()
-		assert.Equal(t, unavailable, call())
-
-		const interval = 3 * time.Second
-		first := native.Snapshot{
-			TCPReceived:    100,
-			TCPSent:        201,
-			TCPErrors:      9,
-			TCPClose:       40,
-			TCPRetransmits: 40,
-			TCPConnectIPv4: 5,
-			TCPConnectIPv6: 70,
-			TCPAccepted:    100,
-			UDPReceived:    100,
-			UDPSent:        200,
-			UDPErrors:      10,
-			UDPAccepted:    20,
-		}
-		time.Sleep(interval - time.Second)
+		require.EqualValues(t, 4, *c.LatestSample().TCPEstablished, "requests and framework ticks use the cached sample")
+		time.Sleep(10 * time.Second)
 		synctest.Wait()
-		assert.EqualValues(t, 1, reader.reads.Load())
-		advance := func(elapsed time.Duration, input socketRead) {
-			t.Helper()
-			before := reader.reads.Load()
-			time.Sleep(elapsed)
-			synctest.Wait()
-			require.Equal(t, before+1, reader.reads.Load(), "the runner must sample on schedule without Function calls")
-			reader.results <- input
-			synctest.Wait()
-		}
-
-		advance(time.Second, socketRead{
-			Snapshot: first,
-		})
-		baseline := call()
-		assertFunctionRows(
-			t,
-			baseline,
-			`[["TCP","IPv4+IPv6",0,0,0,0,0,0,0,0,0,0],["UDP","IPv4+IPv6",0,0,0,0,0,0,0,0,0,0]]`,
-		)
-
-		second := native.Snapshot{
-			TCPReceived:    102,
-			TCPSent:        214,
-			TCPErrors:      14,
-			TCPClose:       49,
-			TCPRetransmits: 51,
-			TCPConnectIPv4: 9,
-			TCPConnectIPv6: 74,
-			TCPAccepted:    119,
-			UDPReceived:    101,
-			UDPSent:        220,
-			UDPErrors:      12,
-			UDPAccepted:    28,
-		}
-		// A failed late attachment must still publish current counters from working probes.
-		previousRefreshes := reader.refreshes.Load()
-		advance(interval, socketRead{
-			Snapshot: second,
-		})
-		assert.Equal(t, previousRefreshes+1, reader.refreshes.Load())
 		assertProtocolTable(t, call(), tableFixture)
 
-		advance(
-			interval,
-			socketRead{
-				Snapshot: native.Snapshot{
-					TCPSent: 999,
-				},
-				Err: errors.New("socket map read failed"),
-			},
-		)
-		assert.Equal(t, unavailable, call())
-
-		third := native.Snapshot{
-			TCPReceived:    4,
-			TCPSent:        220,
-			TCPErrors:      3,
-			TCPClose:       54,
-			TCPRetransmits: 52,
-			TCPConnectIPv4: 1,
-			TCPConnectIPv6: 79,
-			TCPAccepted:    122,
-			UDPReceived:    106,
-			UDPSent:        1,
-			UDPErrors:      12,
-			UDPAccepted:    30,
-		}
-		advance(interval, socketRead{
-			Snapshot: third,
-		})
-		assertFunctionRows(
-			t,
-			call(),
-			`[["TCP","IPv4+IPv6",0,1,0,1,0,1,0,2,0,0],["UDP","IPv4+IPv6",1,0,0,0,0,0,0,0,0,0]]`,
-		)
-
-		third.TCPReceived += 2
-		advance(interval, socketRead{
-			Snapshot: third,
-		})
-		assertFunctionRows(
-			t,
-			call(),
-			`[["TCP","IPv4+IPv6",1,0,0,0,0,0,0,1,0,0],["UDP","IPv4+IPv6",0,0,0,0,0,0,0,0,0,0]]`,
-		)
-
-		reads := reader.reads.Load()
-		job.Tick(15)
+		netdir := filepath.Join(prefix, "proc/1/net")
+		require.NoError(t, os.Rename(netdir, netdir+".offline"))
+		time.Sleep(10 * time.Second)
 		synctest.Wait()
-		assert.Equal(t, reads, reader.reads.Load(), "ticks and Function calls must not poll the probes")
-
-		time.Sleep(interval)
+		require.Equal(t, 503, call().Status)
+		require.NoError(t, os.Rename(netdir+".offline", netdir))
+		time.Sleep(10 * time.Second)
 		synctest.Wait()
-		require.Equal(t, reads+1, reader.reads.Load())
+		require.Equal(t, 200, call().Status)
 		run.Stop(nil)
-		synctest.Wait()
-		assert.Zero(t, reader.closes.Load(), "the native reader is still in use")
-		reader.results <- socketRead{
-			Snapshot: native.Snapshot{
-				TCPSent: 999,
-			},
-		}
 		<-done
-		assert.Nil(t, run.Failure())
-		assert.EqualValues(t, 1, reader.closes.Load())
-		assert.Nil(t, c.MetricStore())
 		c.Cleanup(t.Context())
-		assert.Empty(t, output.String(), "a Function-only job must emit no chart or metric frames")
-		assert.Equal(t, unavailable, call())
-		assert.EqualValues(t, 1, reader.closes.Load())
+		require.Equal(t, 503, call().Status)
+		assert.Empty(t, output.String())
 	})
+}
+
+// Vary each counter by a different known multiple so transposed columns fail.
+func writeTestMIB(t *testing.T, prefix string, value, gauge int) {
+	t.Helper()
+	dir := filepath.Join(prefix, "proc/1/net")
+	require.NoError(t, os.MkdirAll(dir, 0755))
+	snmp := fmt.Sprintf("Tcp: InSegs OutSegs InErrs ActiveOpens CurrEstab PassiveOpens EstabResets RetransSegs\nTcp: %d %d %d %d %d %d %d %d\nUdp: InDatagrams OutDatagrams InErrors NoPorts\nUdp: %d %d %d %d\n",
+		value, 2*value, 3*value, 4*value, gauge, 5*value, 6*value, 7*value, 8*value, 9*value, 10*value, 11*value)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "snmp"), []byte(snmp), 0600))
+	const snmp6 = "Udp6InDatagrams 20\nUdp6OutDatagrams 20\nUdp6InErrors 20\nUdp6NoPorts 20\n"
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "snmp6"), []byte(snmp6), 0600))
 }
 
 func TestSocketStartupFailure(t *testing.T) {
@@ -286,10 +164,11 @@ func TestSocketStartupFailure(t *testing.T) {
 				Register(reg, pidpublish.New())
 				creator, _ := reg.Lookup("socket")
 				c := creator.CreateV2().(*Collector)
+				c.CollectPIDs = true
 				run := jobruntime.NewManagedRun(t.Context(), nil)
-				reader := &socketReader{}
+				reader := &pidReader{}
 				attachErr := errors.New("probe attachment failed")
-				c.open = func(collectPIDs bool) (native.Reader, error) {
+				c.open = func() (native.Reader, error) {
 					if cancel {
 						run.Stop(nil)
 						return reader, nil
@@ -300,44 +179,20 @@ func TestSocketStartupFailure(t *testing.T) {
 				require.NoError(t, job.AutoDetectionManaged(t.Context()))
 				<-startTestJob(job, run)
 				assert.False(t, job.IsRunning())
-				assert.Zero(t, reader.reads.Load())
 
 				if cancel {
 					assert.Nil(t, run.Failure())
-					assert.EqualValues(t, 1, reader.closes.Load())
+					assert.EqualValues(t, 1, reader.closes)
 				} else {
 					require.ErrorIs(t, run.StartupErr(), attachErr)
-					require.ErrorContains(t, run.StartupErr(), "attach socket probes")
-					assert.Zero(t, reader.closes.Load())
+					require.ErrorContains(t, run.StartupErr(), "attach socket PID probes")
+					assert.Zero(t, reader.closes)
 				}
 				job.Cleanup()
 			})
 		})
 	}
 }
-
-type socketRead = ebpftest.ReadResult[native.Snapshot]
-
-type socketReader struct {
-	refreshErr error
-	refreshes  atomic.Int32
-	results    chan socketRead
-	reads      atomic.Int32
-	closes     atomic.Int32
-}
-
-func (r *socketReader) RefreshTargets() error {
-	r.refreshes.Add(1)
-	return r.refreshErr
-}
-
-func (r *socketReader) Read() (native.Snapshot, error) {
-	r.reads.Add(1)
-	input := <-r.results
-	return input.Snapshot, input.Err
-}
-
-func (r *socketReader) Close() { r.closes.Add(1) }
 
 func newTestJob(c *Collector, creator collectorapi.Creator, out io.Writer) *jobruntime.JobV2 {
 	return jobruntime.NewJobV2(jobruntime.JobV2Config{

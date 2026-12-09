@@ -4,6 +4,35 @@ Use this record when evaluating changes to `ebpf-dev.plugin`. The December 2026 
 
 The [kernel coverage matrix and runnable workloads](tests/kernelcoverage/README.md) cover supported kernels and expected attachment failures. Add new measurements here with the tested revision, kernel and architecture, workload, independent reference, result and limits. When a fix lands, keep the failing baseline and identify the revision that changed the result.
 
+## Host TCP and UDP protocol counters
+
+On Debian 13 amd64 (Linux 6.12), the development `network-protocols` Function
+on revision `838ddd97b4` reported zero established endpoints, established
+resets, UDP receive errors and datagrams with no listener during positive
+workloads. The underlying probes measured socket calls across the machine.
+The corrected socket job reads the monitored PID 1's transport counters.
+The replay put the plugin process in a different network namespace from the
+workload and sampled the workload namespace independently through procfs and
+`ss`. The table shows totals observed over each workload. The Function serves
+a gauge for endpoints and per-second rates for events.
+
+| Debian workload | Kernel and Function result |
+| --- | --- |
+| Hold 60 IPv4 and 60 IPv6 loopback connections | 240 established endpoints |
+| Abort 60 connections | 120 established endpoint resets. Another 180 refused opens produced zero established resets. |
+| Send to closed UDP ports | 4,500 IPv4 and 4,500 IPv6 no-port events, with zero receive errors |
+| Overflow small UDP receive buffers | 8,982 receive errors from 9,000 sends |
+| Call an empty UDP socket | 9,000 failed reads, zero delivered datagrams |
+| Send and receive corked TCP data | 12 segments in each direction during 12,000 writes and 12,000 reads |
+| Send to a closed UDP port only in the plugin's own namespace | 1,300 no-port events there, zero in the monitored namespace |
+
+IPv4-mapped UDP counted once. A half-closed endpoint still counted in
+`CLOSE_WAIT`, and the retransmission rate matched the kernel under controlled
+loopback loss. At the stock cadence one UDP no-port event produced 0.100/s.
+With PID collection enabled, the live Function returned 503 when the monitored
+procfs disappeared. After recovery, it returned the current gauge immediately
+and the measured idle rate on the next sample.
+
 ## PID transport under bursts
 
 The December 4–5 backend comparisons used 16-vCPU Debian 13 amd64 guests on Linux 6.12.111. The installed Agent ran either the development plugin or the shipped `ebpf-go.plugin`. The shipped loader selected its per-CPU hash on Debian even with arena requested. Both measured arms therefore saw `ID=ubuntu` in a private mount namespace on the same Debian kernel and userspace. Each run verified the actual map types and hook targets. This comparison exercised the shipped arena implementation explicitly.

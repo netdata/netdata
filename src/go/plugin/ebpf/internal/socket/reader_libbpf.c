@@ -2,14 +2,15 @@
 //go:build linux && (amd64 || arm64) && cgo && netdata_ebpf_libbpf
 
 #include <bpf/btf.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
 #include "netdata_socket.elf.h"
 
 #include "../bpf_object.h"
-#include "../percpu_array.h"
 #include "../pidmap/maps.h"
+#include "counters.h"
 #include "reader_libbpf.h"
 
 enum socket_target {
@@ -20,7 +21,6 @@ enum socket_target {
 
 enum socket_attachment {
     SOCKET_KPROBE,
-    SOCKET_KRETPROBE,
     SOCKET_RAW_TRACEPOINT,
     SOCKET_FENTRY,
     SOCKET_FEXIT,
@@ -28,39 +28,34 @@ enum socket_attachment {
 
 static const struct {
     const char *symbol;
-    const char *host_program;
-    const char *pid_program;
+    const char *program;
     enum socket_attachment attachment;
     enum socket_target target;
 } socket_probes[] = {
-    {"sock_recv_length", NULL, "socket_pid_recv_length", SOCKET_RAW_TRACEPOINT, REQUIRED_TARGET},
-    {"sock_send_length", NULL, "socket_pid_send_length", SOCKET_RAW_TRACEPOINT, REQUIRED_TARGET},
-    {"sock_splice_read", NULL, "socket_pid_splice_read", SOCKET_FEXIT, REQUIRED_TARGET},
-    {"tcp_getsockopt", NULL, "socket_pid_tcp_getsockopt_exit", SOCKET_FEXIT, REQUIRED_TARGET},
-    {"tcp_getsockopt", NULL, "socket_pid_tcp_getsockopt_enter", SOCKET_FENTRY, REQUIRED_TARGET},
-    {"__sys_getsockopt", NULL, "socket_pid_getsockopt_exit", SOCKET_FEXIT, REQUIRED_TARGET},
-    {"tcp_cleanup_rbuf", "tcp_cleanup_rbuf", "socket_pid_tcp_cleanup_rbuf", SOCKET_KPROBE, REQUIRED_TARGET},
+    {"sock_recv_length", "socket_pid_recv_length", SOCKET_RAW_TRACEPOINT, REQUIRED_TARGET},
+    {"sock_send_length", "socket_pid_send_length", SOCKET_RAW_TRACEPOINT, REQUIRED_TARGET},
+    {"sock_splice_read", "socket_pid_splice_read", SOCKET_FEXIT, REQUIRED_TARGET},
+    {"tcp_getsockopt", "socket_pid_tcp_getsockopt_exit", SOCKET_FEXIT, REQUIRED_TARGET},
+    {"tcp_getsockopt", "socket_pid_tcp_getsockopt_enter", SOCKET_FENTRY, REQUIRED_TARGET},
+    {"__sys_getsockopt", "socket_pid_getsockopt_exit", SOCKET_FEXIT, REQUIRED_TARGET},
+    {"tcp_cleanup_rbuf", "socket_pid_tcp_cleanup_rbuf", SOCKET_KPROBE, REQUIRED_TARGET},
     // Activate zero-copy entry after all its observations are installed.
-    {"__sys_getsockopt", NULL, "socket_pid_getsockopt_enter", SOCKET_FENTRY, REQUIRED_TARGET},
-    {"inet_csk_accept", "inet_csk_accept", "inet_csk_accept", SOCKET_KRETPROBE, REQUIRED_TARGET},
-    {"tcp_sendmsg", "tcp_sendmsg", "socket_pid_tcp_sendmsg", SOCKET_KPROBE, REQUIRED_TARGET},
-    {"tcp_close", "tcp_close", "socket_pid_tcp_close", SOCKET_KPROBE, REQUIRED_TARGET},
-    {"tcp_retransmit_skb", "tcp_retransmit_skb", "tcp_retransmit_skb", SOCKET_KPROBE, REQUIRED_TARGET},
-    {"tcp_v4_connect", "tcp_v4_connect", "socket_pid_tcp_v4_connect", SOCKET_KPROBE, REQUIRED_TARGET},
-    {"tcp_v6_connect", "tcp_v6_connect", "socket_pid_tcp_v6_connect", SOCKET_KPROBE, IPV6_TARGET},
-    {"udp_recvmsg", "udp_recvmsg", "socket_pid_udp_recvmsg", SOCKET_KPROBE, REQUIRED_TARGET},
-    {"udp_sendpage", "udp_sendpage", "socket_pid_udp_sendpage", SOCKET_KPROBE, OPTIONAL_TARGET},
-    {"udpv6_recvmsg", "udpv6_recvmsg", "socket_pid_udp_recvmsg", SOCKET_KPROBE, IPV6_TARGET},
-    {"inet_sendmsg", "inet_sendmsg", "socket_pid_inet_sendmsg", SOCKET_KPROBE, REQUIRED_TARGET},
-    {"inet6_sendmsg", "inet6_sendmsg", "socket_pid_inet_sendmsg", SOCKET_KPROBE, IPV6_TARGET},
+    {"__sys_getsockopt", "socket_pid_getsockopt_enter", SOCKET_FENTRY, REQUIRED_TARGET},
+    {"tcp_sendmsg", "socket_pid_tcp_sendmsg", SOCKET_KPROBE, REQUIRED_TARGET},
+    {"tcp_close", "socket_pid_tcp_close", SOCKET_KPROBE, REQUIRED_TARGET},
+    {"tcp_v4_connect", "socket_pid_tcp_v4_connect", SOCKET_KPROBE, REQUIRED_TARGET},
+    {"tcp_v6_connect", "socket_pid_tcp_v6_connect", SOCKET_KPROBE, IPV6_TARGET},
+    {"udp_recvmsg", "socket_pid_udp_recvmsg", SOCKET_KPROBE, REQUIRED_TARGET},
+    {"udp_sendpage", "socket_pid_udp_sendpage", SOCKET_KPROBE, OPTIONAL_TARGET},
+    {"udpv6_recvmsg", "socket_pid_udp_recvmsg", SOCKET_KPROBE, IPV6_TARGET},
+    {"inet_sendmsg", "socket_pid_inet_sendmsg", SOCKET_KPROBE, REQUIRED_TARGET},
+    {"inet6_sendmsg", "socket_pid_inet_sendmsg", SOCKET_KPROBE, IPV6_TARGET},
 };
 
 #define SOCKET_PROBE_COUNT (sizeof(socket_probes) / sizeof(*socket_probes))
 
 struct nd_socket_reader {
     struct bpf_object *object;
-    struct bpf_map *global;
-    struct nd_percpu_u64_array scratch;
     struct bpf_program *programs[SOCKET_PROBE_COUNT];
     struct bpf_link *links[SOCKET_PROBE_COUNT];
     bool missing_ipv6;
@@ -74,7 +69,6 @@ void nd_socket_close(struct nd_socket_reader *reader)
     for (size_t i = 0; i < SOCKET_PROBE_COUNT; i++)
         bpf_link__destroy(reader->links[i]);
     bpf_object__close(reader->object);
-    free(reader->scratch.cpu_values);
     free(reader);
 }
 
@@ -152,57 +146,38 @@ done:
     return status;
 }
 
-static int socket_zerocopy_map(struct bpf_object *object, bool enabled, const char **operation, const char **target)
+static int socket_zerocopy_map(struct bpf_object *object, const char **operation, const char **target)
 {
-    *operation = enabled ? "validate socket PID zero-copy state map" : "exclude unused socket zero-copy state map";
+    *operation = "validate socket PID zero-copy state map";
     *target = "socket_zerocopy";
     struct bpf_map *map = bpf_object__find_map_by_name(object, *target);
     if (!map)
         return -ENOENT;
 
-    if (!enabled)
-        return bpf_map__set_autocreate(map, false);
-
     if (bpf_map__type(map) != BPF_MAP_TYPE_TASK_STORAGE || bpf_map__key_size(map) != sizeof(int) ||
-        bpf_map__value_size(map) != 2 * sizeof(uint64_t) || bpf_map__max_entries(map) ||
+        bpf_map__value_size(map) != sizeof(struct nd_socket_zerocopy) || bpf_map__max_entries(map) ||
         bpf_map__map_flags(map) != BPF_F_NO_PREALLOC)
         return -EINVAL;
     return 0;
 }
 
-static int socket_select_programs(struct nd_socket_reader *reader, bool collect_pids,
-                                  const char **operation, const char **target)
+static int socket_select_programs(struct nd_socket_reader *reader, const char **operation, const char **target)
 {
-    struct bpf_program *program;
-    *operation = "disable embedded probe";
-    *target = NULL;
-    bpf_object__for_each_program(program, reader->object) {
-        int status = bpf_program__set_autoload(program, false);
-        if (status)
-            return status;
-    }
-
     for (size_t i = 0; i < SOCKET_PROBE_COUNT; i++) {
-        const char *name = collect_pids ? socket_probes[i].pid_program : socket_probes[i].host_program;
-        if (!name)
-            continue;
+        const char *name = socket_probes[i].program;
 
         *operation = "select embedded probe";
         *target = name;
-        program = bpf_object__find_program_by_name(reader->object, name);
+        struct bpf_program *program = bpf_object__find_program_by_name(reader->object, name);
         if (!program)
             return -ENOENT;
-
-        int status = bpf_program__set_autoload(program, true);
-        if (status)
-            return status;
 
         const enum socket_attachment attachment = socket_probes[i].attachment;
         if (attachment == SOCKET_FENTRY || attachment == SOCKET_FEXIT) {
             *operation = attachment == SOCKET_FENTRY ? "resolve required socket PID fentry target" :
                                                        "resolve required socket PID fexit target";
             *target = socket_probes[i].symbol;
-            status = bpf_program__set_attach_target(program, 0, *target);
+            int status = bpf_program__set_attach_target(program, 0, *target);
             if (status)
                 return status;
         }
@@ -220,9 +195,6 @@ static struct bpf_link *socket_attach_program(struct bpf_program *program, enum 
         case SOCKET_KPROBE:
             *operation = "attach kprobe";
             return bpf_program__attach_kprobe(program, false, name);
-        case SOCKET_KRETPROBE:
-            *operation = "attach kretprobe";
-            return bpf_program__attach_kprobe(program, true, name);
         case SOCKET_RAW_TRACEPOINT:
             *operation = "attach required socket PID completion tracepoint";
             return bpf_program__attach_raw_tracepoint(program, name);
@@ -246,7 +218,7 @@ static int socket_attach(struct nd_socket_reader *reader, bool ipv6_only, const 
     for (size_t i = 0; i < SOCKET_PROBE_COUNT; i++) {
         const enum socket_target scope = socket_probes[i].target;
         struct bpf_program *program = reader->programs[i];
-        if (!program || reader->links[i] || (ipv6_only && scope != IPV6_TARGET))
+        if (reader->links[i] || (ipv6_only && scope != IPV6_TARGET))
             continue;
 
         const char *name = socket_probes[i].symbol;
@@ -275,7 +247,7 @@ static int socket_attach(struct nd_socket_reader *reader, bool ipv6_only, const 
     return first_error;
 }
 
-int nd_socket_open(struct nd_socket_reader **out, bool collect_pids, int *counts_fd,
+int nd_socket_open(struct nd_socket_reader **out, int *counts_fd,
                    const char **operation, const char **target)
 {
     *out = NULL;
@@ -295,39 +267,25 @@ int nd_socket_open(struct nd_socket_reader **out, bool collect_pids, int *counts
         goto fail;
     }
 
-    *operation = "validate tbl_socket_host map";
-    reader->global = bpf_object__find_map_by_name(object, "tbl_socket_host");
-    if (!nd_percpu_u64_array_matches(reader->global, ND_SOCKET_COUNTERS)) {
-        status = -EINVAL;
-        goto fail;
-    }
-
     struct bpf_map *pid = bpf_object__find_map_by_name(object, "socket_pid_counts");
-    *operation = collect_pids ? "validate socket_pid_counts map" : "exclude unused socket_pid_counts map";
-    status = nd_pid_map_prepare(pid, collect_pids, ND_SOCKET_PID_COUNTERS);
+    *operation = "validate socket_pid_counts map";
+    status = nd_pid_map_prepare(pid, true, ND_SOCKET_PID_COUNTERS);
     if (status)
         goto fail;
 
-    if (collect_pids) {
-        status = socket_pid_tracepoints(operation, target);
-        if (status)
-            goto fail;
-    }
-
-    status = socket_zerocopy_map(object, collect_pids, operation, target);
+    status = socket_pid_tracepoints(operation, target);
     if (status)
         goto fail;
 
-    status = socket_select_programs(reader, collect_pids, operation, target);
+    status = socket_zerocopy_map(object, operation, target);
     if (status)
         goto fail;
 
-    status = nd_percpu_u64_array_init(&reader->scratch, operation);
+    status = socket_select_programs(reader, operation, target);
     if (status)
         goto fail;
 
-    *operation = collect_pids ? "load required socket PID completion hooks (socket length tracepoints and BTF fentry/fexit)" :
-                                "load socket host probes (requires kernel BTF for struct sock.sk_protocol)";
+    *operation = "load required socket PID completion hooks (socket length tracepoints and BTF fentry/fexit)";
     status = bpf_object__load(object);
     if (status)
         goto fail;
@@ -336,14 +294,12 @@ int nd_socket_open(struct nd_socket_reader **out, bool collect_pids, int *counts
     if (status)
         goto fail;
 
-    if (collect_pids) {
-        *operation = "get socket_pid_counts map fd";
-        status = bpf_map__fd(pid);
-        if (status < 0)
-            goto fail;
-        *counts_fd = status;
-    }
+    *operation = "get socket_pid_counts map fd";
+    status = bpf_map__fd(pid);
+    if (status < 0)
+        goto fail;
 
+    *counts_fd = status;
     *out = reader;
     return 0;
 
@@ -369,16 +325,4 @@ int nd_socket_refresh_targets(struct nd_socket_reader *reader, const char **targ
 
     const char *operation;
     return socket_attach(reader, true, &operation, target);
-}
-
-int nd_socket_read(struct nd_socket_reader *reader, struct nd_socket_snapshot *out, uint32_t *failed_key)
-{
-    struct nd_socket_snapshot snapshot;
-    int status = nd_percpu_u64_array_read(&reader->scratch, reader->global,
-                                         snapshot.counters, ND_SOCKET_COUNTERS, failed_key);
-    if (status)
-        return status;
-
-    *out = snapshot;
-    return 0;
 }

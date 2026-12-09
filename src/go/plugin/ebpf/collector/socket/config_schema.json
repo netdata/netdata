@@ -6,7 +6,7 @@
     "properties": {
       "update_every": {
         "title": "Update every",
-        "description": "Time in seconds between samples of host TCP and UDP activity. The default is 10 seconds.",
+        "description": "Time in seconds between samples of TCP and UDP counters from the monitored host network namespace. The default is 10 seconds.",
         "type": "integer",
         "minimum": 1,
         "maximum": 9223372036,
@@ -14,7 +14,7 @@
       },
       "collect_pids": {
         "title": "Collect per-process activity",
-        "description": "Publish per-process TCP and UDP activity for cgroup and service charts and the network-connections Function. This mode requires kernel hooks that report completed TCP transfers. The default collects host totals only.",
+        "description": "Publish per-process TCP and UDP activity for cgroup and service charts and the network-connections Function. This mode requires kernel hooks that report completed TCP transfers. With this option off, the job reads host protocol counters from procfs without attaching socket probes.",
         "type": "boolean",
         "default": false
       }

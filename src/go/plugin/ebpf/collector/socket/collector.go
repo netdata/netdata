@@ -8,14 +8,17 @@ import (
 	_ "embed"
 	"fmt"
 	"math"
+	"runtime"
 	"sync"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/pkg/pluginconfig"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket/socketfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidtracker"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/protocol"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -63,13 +66,12 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	open       func(bool) (native.Reader, error)
+	open       func() (native.Reader, error)
 	startPIDs  func(int) (pidOutput, error)
 	pidSources pidtracker.Sources
 
-	mu           sync.RWMutex
-	sample       native.Snapshot
-	sampleWindow time.Duration
+	mu     sync.RWMutex
+	sample protocol.Sample
 }
 
 func (c *Collector) Configuration() any               { return c.Config }
@@ -97,16 +99,22 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	reader, err := c.open(c.CollectPIDs)
-	if err != nil {
-		return fmt.Errorf("attach socket probes: %w", err)
+	// The development socket job is available on the two native socket targets.
+	if !c.CollectPIDs && runtime.GOARCH != "amd64" && runtime.GOARCH != "arm64" {
+		return fmt.Errorf("socket requires Linux amd64 or arm64 (built for %s/%s)", runtime.GOOS, runtime.GOARCH)
 	}
-	defer reader.Close()
-	if err := ctx.Err(); err != nil {
-		return err
-	}
+	var reader native.Reader
 	var pids pidtracker.Collection
 	if c.CollectPIDs {
+		var err error
+		reader, err = c.open()
+		if err != nil {
+			return fmt.Errorf("attach socket PID probes: %w", err)
+		}
+		defer reader.Close()
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		pids, err = c.openPIDTracker(reader)
 		if err != nil {
 			return err
@@ -116,100 +124,46 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 			return err
 		}
 	}
+
+	protocols := protocol.NewSampler(pluginconfig.HostPrefix())
 	ready()
-	return c.sampleLoop(ctx, reader, pids)
-}
-
-func (c *Collector) sampleLoop(ctx context.Context, reader native.Reader, pids pidtracker.Collection) error {
-	// Function-only jobs skip Collect. The runner owns both the probes and
-	// the sampling cadence, independently of requests for the latest sample.
-	var prev native.Snapshot
-	var lastRead time.Time
-	sampleHost := func() {
+	ticker := time.NewTicker(time.Duration(c.UpdateEvery) * time.Second)
+	defer ticker.Stop()
+	for {
+		current := protocols.Sample()
 		if ctx.Err() != nil {
-			return
+			return ctx.Err()
 		}
-		if err := reader.RefreshTargets(); err != nil {
-			c.Limit("socket-attach", 1, time.Minute).Warningf("refresh socket probes: %v", err)
-		}
-		current, err := reader.Read()
-		if ctx.Err() != nil {
-			return
-		}
-		if err != nil {
-			c.mu.Lock()
-			c.sampleWindow = 0
-			c.mu.Unlock()
-			c.Limit("socket-read", 1, time.Minute).Warningf("read socket counters: %v", err)
-			return
-		}
-		now := time.Now()
-		var delta native.Snapshot
-		window := time.Duration(c.UpdateEvery) * time.Second
-		if !lastRead.IsZero() {
-			delta = snapshotDelta(current, prev)
-			window = now.Sub(lastRead)
-		}
-		prev, lastRead = current, now
-
 		c.mu.Lock()
-		c.sample, c.sampleWindow = delta, window
+		c.sample = current
 		c.mu.Unlock()
-	}
 
-	sample := func() {
-		sampleHost()
-		if pids != nil && ctx.Err() == nil {
+		if pids != nil {
+			if err := reader.RefreshTargets(); err != nil {
+				c.Limit("socket-attach", 1, time.Minute).Warningf("refresh socket PID probes: %v", err)
+			}
 			if err := pids.Collect(ctx); err != nil && ctx.Err() == nil {
 				c.Limit("socket-pids", 1, time.Minute).Warningf("collect socket PID counters: %v", err)
 			}
 		}
-	}
-	sample()
-	ticker := time.NewTicker(time.Duration(c.UpdateEvery) * time.Second)
-	defer ticker.Stop()
-	for {
+
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			sample()
 		}
 	}
 }
 
-func (c *Collector) LatestSample() (native.Snapshot, time.Duration) {
+// LatestSample returns the last completed collection without polling procfs.
+func (c *Collector) LatestSample() protocol.Sample {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
-	return c.sample, c.sampleWindow
+	return c.sample
 }
 
 func (c *Collector) Cleanup(context.Context) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.sample, c.sampleWindow = native.Snapshot{}, 0
-}
-
-func snapshotDelta(current, previous native.Snapshot) native.Snapshot {
-	return native.Snapshot{
-		TCPReceived:    counterDelta(current.TCPReceived, previous.TCPReceived),
-		TCPSent:        counterDelta(current.TCPSent, previous.TCPSent),
-		TCPErrors:      counterDelta(current.TCPErrors, previous.TCPErrors),
-		TCPClose:       counterDelta(current.TCPClose, previous.TCPClose),
-		TCPRetransmits: counterDelta(current.TCPRetransmits, previous.TCPRetransmits),
-		TCPConnectIPv4: counterDelta(current.TCPConnectIPv4, previous.TCPConnectIPv4),
-		TCPConnectIPv6: counterDelta(current.TCPConnectIPv6, previous.TCPConnectIPv6),
-		TCPAccepted:    counterDelta(current.TCPAccepted, previous.TCPAccepted),
-		UDPReceived:    counterDelta(current.UDPReceived, previous.UDPReceived),
-		UDPSent:        counterDelta(current.UDPSent, previous.UDPSent),
-		UDPErrors:      counterDelta(current.UDPErrors, previous.UDPErrors),
-		UDPAccepted:    counterDelta(current.UDPAccepted, previous.UDPAccepted),
-	}
-}
-
-func counterDelta(current, previous uint64) uint64 {
-	if current < previous {
-		return 0
-	}
-	return current - previous
+	c.sample = protocol.Sample{}
 }
