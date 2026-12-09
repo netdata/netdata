@@ -34,6 +34,7 @@ type JobConfig struct {
 	Out                     io.Writer
 	CleanupOut              io.Writer // terminal cleanup sink; defaults to Out
 	UpdateEvery             int
+	CollectionOffset        time.Duration
 	AutoDetectEvery         int
 	Priority                int
 	IsStock                 bool
@@ -87,7 +88,7 @@ func NewJob(cfg JobConfig) *Job {
 			cfg.Labels,
 		),
 		stopCtrl:                newStopController(),
-		tick:                    make(chan int),
+		ticks:                   newCollectionTicks(cfg.CollectionOffset),
 		buf:                     &buf,
 		api:                     netdataapi.New(&buf),
 		vnode:                   cfg.Vnode,
@@ -142,7 +143,7 @@ type Job struct {
 
 	selfMetrics jobSelfMetrics
 	charts      *collectorapi.Charts
-	tick        chan int
+	ticks       collectionTicks
 	out         io.Writer
 	cleanupOut  io.Writer
 	buf         *bytes.Buffer
@@ -349,9 +350,15 @@ func (j *Job) applyVnodeSnapshot(snapshot VnodeSnapshot) {
 
 // Tick Tick.
 func (j *Job) Tick(clock int) {
-	enqueueTickWithSkipLog(
-		j.tick,
-		clock,
+	j.TickAt(clock, time.Now())
+}
+
+func (j *Job) TickAt(clock int, at time.Time) {
+	j.ticks.send(
+		collectionTick{
+			clock: clock,
+			at:    at,
+		},
 		j.functionOnly,
 		j.updateEvery,
 		int(j.retries.Load()),
@@ -389,23 +396,31 @@ func (j *Job) StartManaged(run *ManagedRun) {
 		j.stopCtrl.markStopped()
 		j.Info("stopped")
 	}()
-
-LOOP:
+	var delay collectionDelay
+	var lastRunStopped time.Time
+	defer delay.stop()
+	runCtx := run.Context()
 	for {
-		select {
-		case <-j.stopCtrl.stopCh:
-			break LOOP
-		case <-run.Context().Done():
-			break LOOP
-		case t := <-j.tick:
-			if !j.functionOnly && j.shouldCollect(t) {
-				markRunStartWithResumeLog(&j.skipTracker, j.Logger)
-
-				j.runOnce()
-
-				j.skipTracker.MarkRunStop(time.Now())
-			}
+		tick, ok := j.ticks.wait(runCtx, j.stopCtrl.stopCh)
+		if !ok {
+			return
 		}
+		if j.functionOnly {
+			continue
+		}
+		if j.ticks.hasOffset() && j.ticks.skipOverlapping(tick, lastRunStopped, j.updateEvery, &j.skipTracker, j.Logger) {
+			continue
+		}
+		if !j.shouldCollect(tick.clock) {
+			continue
+		}
+		if j.ticks.hasOffset() && !delay.wait(runCtx, j.stopCtrl.stopCh, tick.at) {
+			return
+		}
+		markRunStartWithResumeLog(&j.skipTracker, j.Logger)
+		j.runOnce()
+		lastRunStopped = time.Now()
+		j.skipTracker.MarkRunStop(lastRunStopped)
 	}
 }
 
@@ -415,7 +430,7 @@ func (j *Job) Stop() {
 }
 
 func (j *Job) shouldCollect(clock int) bool {
-	return shouldCollectWithPenalty(clock, j.updateEvery, int(j.retries.Load()))
+	return j.ticks.due(clock, j.updateEvery, int(j.retries.Load()))
 }
 
 func (j *Job) disableAutoDetection() {

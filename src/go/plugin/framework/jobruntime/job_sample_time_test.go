@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -265,6 +266,323 @@ func TestJobV1ChartSampleTimes(t *testing.T) {
 			job.runOnce()
 			assert.Empty(t, collectorSampleTimes(out.String(), "test_job"))
 		})
+	})
+}
+
+func TestJobCollectionOffset(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const offset = 150 * time.Millisecond
+				start := time.Now()
+				calls := make(chan time.Duration, 4)
+				durations := []time.Duration{900 * time.Millisecond, 1200 * time.Millisecond, 1900 * time.Millisecond, 0}
+				collect := func() {
+					calls <- time.Since(start)
+					if len(durations) > 0 {
+						time.Sleep(durations[0])
+						durations = durations[1:]
+					}
+				}
+				output := make(chan map[string]string, 4)
+				out := writeFunc(func(frame []byte) (int, error) {
+					if samples := collectorSampleTimes(string(frame), "test_job"); len(samples) > 0 {
+						output <- samples
+					}
+					return len(frame), nil
+				})
+				checkStart := func(elapsed time.Duration) {
+					t.Helper()
+					require.Len(t, calls, 1)
+					require.Equal(t, elapsed, <-calls)
+				}
+				checkSample := func(elapsed time.Duration) {
+					t.Helper()
+					require.Len(t, output, 1)
+					for _, end := range <-output {
+						assert.Equal(t, endAt(start.Add(elapsed)), end)
+					}
+				}
+
+				job := newOffsetTestJob(version, 1, offset, out, func() bool {
+					collect()
+					return true
+				})
+
+				require.NoError(t, job.AutoDetectionManaged(context.Background()))
+				run := NewManagedRun(context.Background(), nil)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					job.StartManaged(run)
+				}()
+				defer func() { run.Stop(nil); <-done }()
+				synctest.Wait()
+
+				// Job dispatch is late. Its deadline remains relative to the original tick.
+				time.Sleep(50 * time.Millisecond)
+				job.TickAt(0, start)
+				synctest.Wait()
+				require.Empty(t, calls)
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+				checkStart(offset)
+
+				time.Sleep(time.Second - offset)
+				job.TickAt(1, time.Now()) // busy at the tick, free before the scheduled start
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+				require.Empty(t, calls)
+				checkSample(offset)
+				time.Sleep(offset - 100*time.Millisecond)
+				synctest.Wait()
+				checkStart(time.Second + offset)
+
+				time.Sleep(time.Second - offset)
+				job.TickAt(2, time.Now()) // the previous collection spans this scheduled start
+				time.Sleep(time.Second)
+				synctest.Wait()
+				require.Empty(t, calls)
+				checkSample(time.Second + offset)
+
+				job.TickAt(3, time.Now())
+				synctest.Wait()
+				require.Empty(t, calls)
+				time.Sleep(offset)
+				synctest.Wait()
+				checkStart(3*time.Second + offset)
+
+				// Two ticks arrive while the third run is busy. The first deadline is
+				// missed, and collection resumes at the second deadline.
+				time.Sleep(time.Second - offset)
+				job.TickAt(4, time.Now())
+				time.Sleep(time.Second)
+				job.TickAt(5, time.Now())
+				time.Sleep(100 * time.Millisecond)
+				synctest.Wait()
+				require.Empty(t, calls)
+				checkSample(3*time.Second + offset)
+				time.Sleep(offset - 100*time.Millisecond)
+				synctest.Wait()
+				checkStart(5*time.Second + offset)
+				checkSample(5*time.Second + offset)
+
+				time.Sleep(time.Second - offset)
+				job.TickAt(6, time.Now())
+				synctest.Wait()
+				run.Stop(nil)
+				<-done
+				require.Empty(t, calls)
+			})
+		})
+	}
+}
+
+func TestJobCollectionPhase(t *testing.T) {
+	for _, version := range []string{"v1", "v2"} {
+		t.Run(version, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				start := time.Now()
+				calls := make(chan time.Duration, 4)
+				// The whole seconds of the offset select the ticks; the rest
+				// delays the collection after each selected tick, measured from
+				// when that tick arrives.
+				job := newOffsetTestJob(version, 5, 2250*time.Millisecond, io.Discard, func() bool {
+					calls <- time.Since(start)
+					return true
+				})
+				require.NoError(t, job.AutoDetectionManaged(context.Background()))
+				run := NewManagedRun(context.Background(), nil)
+				done := make(chan struct{})
+				go func() {
+					defer close(done)
+					job.StartManaged(run)
+				}()
+				defer func() { run.Stop(nil); <-done }()
+				synctest.Wait()
+
+				for clock := range 13 {
+					var late time.Duration
+					if clock == 2 {
+						late = 300 * time.Millisecond // a scheduler pause delays the first selected tick
+					}
+					time.Sleep(late)
+					job.TickAt(clock, time.Now())
+					time.Sleep(time.Second - late)
+					synctest.Wait()
+				}
+
+				require.Len(t, calls, 3)
+				for _, want := range []time.Duration{2550 * time.Millisecond, 7250 * time.Millisecond, 12250 * time.Millisecond} {
+					require.Equal(t, want, <-calls)
+				}
+			})
+		})
+	}
+}
+
+func TestJobCollectionOffsetAfterRetryRecovery(t *testing.T) {
+	tests := map[string]struct {
+		interval  int
+		offset    time.Duration
+		firstTick int
+		lastTick  int
+		recovery  time.Duration
+		wantTicks []int
+	}{
+		"recovery between base tick and deadline": {
+			interval:  1,
+			offset:    150 * time.Millisecond,
+			firstTick: 0,
+			lastTick:  7,
+			recovery:  900 * time.Millisecond,
+			wantTicks: []int{0, 1, 2, 3, 4, 6, 7},
+		},
+		"recovery before the deadline of a phase-shifted tick": {
+			interval:  11,
+			offset:    2500 * time.Millisecond,
+			firstTick: 255,
+			lastTick:  344,
+			recovery:  36700 * time.Millisecond,
+			// The phase is 2 ticks. Five failures make the retry period 38
+			// ticks, so the sixth attempt waits for tick 306. The run recovers
+			// after tick 343 arrives and before its deadline, and that tick is
+			// due at normal cadence. Tick 344 is due only at retry cadence.
+			wantTicks: []int{255, 266, 277, 288, 299, 306, 343},
+		},
+	}
+	for name, test := range tests {
+		for _, version := range []string{"v1", "v2"} {
+			t.Run(name+"/"+version, func(t *testing.T) {
+				synctest.Test(t, func(t *testing.T) {
+					start := time.Now()
+					calls := make(chan time.Duration, 8)
+					attempt := 0
+					job := newOffsetTestJob(version, test.interval, test.offset, io.Discard, func() bool {
+						attempt++
+						calls <- time.Since(start)
+						if attempt == 6 {
+							time.Sleep(test.recovery)
+						}
+						return attempt >= 6
+					})
+					require.NoError(t, job.AutoDetectionManaged(context.Background()))
+					run := NewManagedRun(context.Background(), nil)
+					done := make(chan struct{})
+					go func() {
+						defer close(done)
+						job.StartManaged(run)
+					}()
+					defer func() { run.Stop(nil); <-done }()
+					synctest.Wait()
+
+					for clock := test.firstTick; clock <= test.lastTick; clock++ {
+						job.TickAt(clock, time.Now())
+						time.Sleep(time.Second)
+						synctest.Wait()
+					}
+
+					require.Len(t, calls, len(test.wantTicks))
+					for _, tick := range test.wantTicks {
+						require.Equal(t, time.Duration(tick-test.firstTick)*time.Second+test.offset%time.Second, <-calls)
+					}
+				})
+			})
+		}
+	}
+}
+
+func TestCollectionOffsetRetainsDelayedBroadcasts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const offset = 150 * time.Millisecond
+		start := time.Now()
+		calls := make(chan time.Duration, 4)
+		first := true
+		job := newOffsetTestJob("v1", 1, offset, io.Discard, func() bool {
+			calls <- time.Since(start)
+			if first {
+				first = false
+				time.Sleep(900 * time.Millisecond)
+			}
+			return true
+		})
+		require.NoError(t, job.AutoDetectionManaged(context.Background()))
+		run := NewManagedRun(context.Background(), nil)
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			job.StartManaged(run)
+		}()
+		defer func() { run.Stop(nil); <-done }()
+		synctest.Wait()
+
+		job.TickAt(0, start)
+		// A paused scheduler can broadcast several successive heartbeats close
+		// together, even though the ticker aligned their original wake-ups.
+		time.Sleep(950 * time.Millisecond)
+		job.TickAt(1, time.Now())
+		time.Sleep(20 * time.Millisecond)
+		job.TickAt(2, time.Now())
+		time.Sleep(34 * time.Millisecond)
+		job.TickAt(3, time.Now())
+		time.Sleep(96 * time.Millisecond)
+		synctest.Wait()
+
+		require.Len(t, calls, 2)
+		require.Equal(t, offset, <-calls)
+		require.Equal(t, 1100*time.Millisecond, <-calls)
+	})
+}
+
+type offsetTestJob interface {
+	AutoDetectionManaged(context.Context) error
+	StartManaged(*ManagedRun)
+	TickAt(int, time.Time)
+}
+
+func newOffsetTestJob(version string, interval int, offset time.Duration, out io.Writer, collect func() bool) offsetTestJob {
+	if version == "v1" {
+		charts := v1SampleTimeCharts()
+		return NewJob(JobConfig{
+			PluginName:       "go.d",
+			ModuleName:       "test",
+			Name:             "job",
+			FullName:         "test_job",
+			UpdateEvery:      interval,
+			CollectionOffset: offset,
+			Out:              out,
+			Module: &collectorapi.MockCollectorV1{
+				ChartsFunc: func() *collectorapi.Charts { return &charts },
+				CollectFunc: func(context.Context) map[string]int64 {
+					if !collect() {
+						return nil
+					}
+					return map[string]int64{"value": 7, "sparse": 1}
+				},
+			},
+		})
+	}
+
+	store := metrix.NewCollectorStore()
+	return NewJobV2(JobV2Config{
+		PluginName:       "go.d",
+		ModuleName:       "test",
+		Name:             "job",
+		FullName:         "test_job",
+		UpdateEvery:      interval,
+		CollectionOffset: offset,
+		Out:              out,
+		Module: &mockModuleV2{
+			store:    store,
+			template: chartTemplateV2BusyIdle(),
+			collectFunc: func(context.Context) error {
+				if !collect() {
+					return errors.New("scrape failed")
+				}
+				store.Write().SnapshotMeter("apache").Gauge("workers_busy").Observe(7)
+				return nil
+			},
+		},
 	})
 }
 

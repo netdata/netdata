@@ -26,16 +26,22 @@ const (
 	codeNoConnection
 )
 
-func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
+func (c *Collector) prepareRequest(ctx context.Context) (*http.Request, error) {
 	req, err := web.NewHTTPRequest(ctx, c.RequestConfig)
 	if err != nil {
 		return nil, fmt.Errorf("error on creating HTTP requests to %s : %v", c.RequestConfig.URL, err)
 	}
 
-	if c.CookieFile != "" {
-		if err := c.readCookieFile(ctx); err != nil {
-			return nil, fmt.Errorf("error on reading cookie file '%s': %v", c.CookieFile, err)
-		}
+	if err := c.readCookieFile(ctx); err != nil {
+		return nil, fmt.Errorf("error on reading cookie file '%s': %v", c.CookieFile, err)
+	}
+	return req, nil
+}
+
+func (c *Collector) collect(ctx context.Context) (map[string]int64, error) {
+	req, err := c.prepareRequest(ctx)
+	if err != nil {
+		return nil, err
 	}
 
 	start := time.Now()

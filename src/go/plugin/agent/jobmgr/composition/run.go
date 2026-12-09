@@ -22,6 +22,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/dyncfg"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/hostoutput"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/runtimecomp"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/vnodes"
 )
@@ -278,22 +279,23 @@ func newRunGeneration(
 		}
 	}
 	jobs, err := joboutput.NewFactory(joboutput.FactoryConfig{
-		Epoch:           config.Generation,
-		PluginName:      config.Jobs.PluginName,
-		Attempts:        config.Attempts,
-		Modules:         config.Modules,
-		Frames:          config.Frames,
-		CleanupOutput:   config.CleanupOutput,
-		ConfigModules:   configModules,
-		Runtime:         config.Jobs.Runtime,
-		Publication:     config.Publication,
-		Vnode:           vnodeConfig.Lookup,
-		VnodeOwnership:  vnodeConfig.Ownership,
-		HandlerStager:   functionJobs,
-		HandlerAttacher: functionJobs,
-		Scheduler:       scheduler,
-		Observer:        metrics,
-		Ownership:       ownership,
+		Epoch:            config.Generation,
+		PluginName:       config.Jobs.PluginName,
+		CollectionOffset: jobruntime.CollectionOffset,
+		Attempts:         config.Attempts,
+		Modules:          config.Modules,
+		Frames:           config.Frames,
+		CleanupOutput:    config.CleanupOutput,
+		ConfigModules:    configModules,
+		Runtime:          config.Jobs.Runtime,
+		Publication:      config.Publication,
+		Vnode:            vnodeConfig.Lookup,
+		VnodeOwnership:   vnodeConfig.Ownership,
+		HandlerStager:    functionJobs,
+		HandlerAttacher:  functionJobs,
+		Scheduler:        scheduler,
+		Observer:         metrics,
+		Ownership:        ownership,
 	})
 	if err != nil {
 		return nil, err

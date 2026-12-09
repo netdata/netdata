@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -133,38 +134,59 @@ func TestCollector_Cleanup(t *testing.T) {
 	assert.NotPanics(t, func() { collr.Cleanup(context.Background()) })
 }
 
-func TestCollector_Check(t *testing.T) {
-	tests := map[string]struct {
-		prepare  func() (collr *Collector, cleanup func())
-		wantFail bool
-	}{
-		"success case":       {wantFail: false, prepare: prepareSuccessCase},
-		"timeout case":       {wantFail: false, prepare: prepareTimeoutCase},
-		"redirect success":   {wantFail: false, prepare: prepareRedirectSuccessCase},
-		"redirect fail":      {wantFail: false, prepare: prepareRedirectFailCase},
-		"bad status case":    {wantFail: false, prepare: prepareBadStatusCase},
-		"bad content case":   {wantFail: false, prepare: prepareBadContentCase},
-		"no connection case": {wantFail: false, prepare: prepareNoConnectionCase},
-		"cookie auth case":   {wantFail: false, prepare: prepareCookieAuthCase},
+func TestCollector_CheckDefersHTTPRequest(t *testing.T) {
+	var requests atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(srv.Close)
+
+	ctx := context.Background()
+	c := New()
+	c.URL = srv.URL
+	c.UpdateEvery = 5
+	require.NoError(t, c.Init(ctx))
+	t.Cleanup(func() { c.Cleanup(ctx) })
+	require.NoError(t, c.Check(ctx))
+	require.Zero(t, requests.Load())
+
+	metrics := c.Collect(ctx)
+	assert.EqualValues(t, 1, requests.Load())
+	assert.EqualValues(t, 1, metrics["success"])
+	assert.EqualValues(t, 5, metrics["in_state"])
+
+	require.NoError(t, c.Test(ctx))
+	assert.EqualValues(t, 2, requests.Load())
+
+	c.Method = "invalid method"
+	assert.Error(t, c.Check(ctx))
+	assert.EqualValues(t, 2, requests.Load())
+}
+
+func TestCollector_Test(t *testing.T) {
+	tests := map[string]func() (*Collector, func()){
+		"success case":       prepareSuccessCase,
+		"timeout case":       prepareTimeoutCase,
+		"redirect success":   prepareRedirectSuccessCase,
+		"redirect fail":      prepareRedirectFailCase,
+		"bad status case":    prepareBadStatusCase,
+		"bad content case":   prepareBadContentCase,
+		"no connection case": prepareNoConnectionCase,
+		"cookie auth case":   prepareCookieAuthCase,
 	}
 
-	for name, test := range tests {
+	for name, prepare := range tests {
 		t.Run(name, func(t *testing.T) {
-			collr, cleanup := test.prepare()
+			collr, cleanup := prepare()
 			collr.statCookieFile = testutil.New().Stat
 			collr.openCookieFile = testutil.New().Open
-			defer cleanup()
+			t.Cleanup(cleanup)
 
 			require.NoError(t, collr.Init(context.Background()))
-
-			if test.wantFail {
-				assert.Error(t, collr.Check(context.Background()))
-			} else {
-				assert.NoError(t, collr.Check(context.Background()))
-			}
+			require.NoError(t, collr.Test(context.Background()))
 		})
 	}
-
 }
 
 func TestCollector_Collect(t *testing.T) {

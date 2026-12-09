@@ -62,7 +62,7 @@ func TestFactoryStoreFirstRegistrationToWire(t *testing.T) {
 			clock := 0
 			require.Eventually(t, func() bool {
 				clock++
-				generation.resources.candidateJob.Tick(clock)
+				generation.resources.candidateJob.TickAt(clock, time.Now())
 				return strings.Contains(output.String(), "CHART 'module_job.")
 			}, 2*time.Second, 10*time.Millisecond)
 			require.NoError(t, generation.Stop(context.Background()))

@@ -3,10 +3,14 @@
 package jobruntime
 
 import (
+	"context"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"github.com/cespare/xxhash/v2"
 
 	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -138,8 +142,19 @@ func consumeAutoDetectTry(autoDetectTries *int) {
 	}
 }
 
-func shouldCollectWithPenalty(clock, updateEvery, retries int) bool {
-	return clock%(updateEvery+penaltyFromRetries(retries, updateEvery)) == 0
+// maxCollectionSpread caps the window a job's start offset falls in. It bounds
+// how long a job with a long interval waits for its first collection.
+const maxCollectionSpread = time.Minute
+
+// CollectionOffset returns the fixed start offset the job manager assigns to a
+// scheduled job: a hash of its full name below min(updateEvery, 1 minute). The
+// offset stays the same while the name and the interval do.
+func CollectionOffset(fullName string, updateEvery int) time.Duration {
+	if updateEvery <= 0 {
+		return 0
+	}
+	window := min(time.Duration(updateEvery)*time.Second, maxCollectionSpread)
+	return time.Duration(xxhash.Sum64String(fullName) % uint64(window))
 }
 
 func penaltyFromRetries(retries, updateEvery int) int {
@@ -150,38 +165,207 @@ func penaltyFromRetries(retries, updateEvery int) int {
 	return v
 }
 
-func enqueueTickWithSkipLog(
-	tick chan int,
-	clock int,
+type collectionTick struct {
+	clock   int
+	at      time.Time
+	retries int // retry state when broadcast, used only to report missed ticks
+}
+
+// collectionDelay is owned by a single job loop and allocates its timer on demand.
+type collectionDelay struct {
+	timer *time.Timer
+}
+
+func (d *collectionDelay) wait(ctx context.Context, stop <-chan struct{}, deadline time.Time) bool {
+	if delay := time.Until(deadline); delay > 0 {
+		if d.timer == nil {
+			d.timer = time.NewTimer(delay)
+		} else {
+			d.timer.Reset(delay)
+		}
+		select {
+		case <-ctx.Done():
+			return false
+		case <-stop:
+			return false
+		case <-d.timer.C:
+		}
+	}
+
+	// Cancellation and the deadline can become ready on the same select.
+	select {
+	case <-ctx.Done():
+		return false
+	case <-stop:
+		return false
+	default:
+		return true
+	}
+}
+
+func (d *collectionDelay) stop() {
+	if d.timer != nil {
+		d.timer.Stop()
+	}
+}
+
+// collectionTicks delivers scheduler ticks to one job loop. A job's offset
+// splits into whole ticks (phase), which select the ticks it collects on, and a
+// sub-second delay after such a tick. Jobs with an offset retain each tick only
+// while its deadline is live; zero-offset jobs use unbuffered delivery.
+type collectionTicks struct {
+	phase  int
+	delay  time.Duration
+	direct chan collectionTick
+
+	wake    chan struct{}
+	mu      sync.Mutex
+	pending []collectionTick
+}
+
+func newCollectionTicks(offset time.Duration) collectionTicks {
+	if offset <= 0 {
+		return collectionTicks{
+			direct: make(chan collectionTick),
+		}
+	}
+	return collectionTicks{
+		phase: int(offset / time.Second),
+		delay: offset % time.Second,
+		wake:  make(chan struct{}, 1),
+		// A deadline is less than one tick away: the queue holds the current
+		// tick, the next one, and one more when broadcasts bunch up.
+		pending: make([]collectionTick, 0, 3),
+	}
+}
+
+func (q *collectionTicks) hasOffset() bool {
+	return q.direct == nil
+}
+
+// due reports whether the job collects on clock. The phase moves the job's
+// ticks within the period; the retry penalty lengthens the period.
+func (q *collectionTicks) due(clock, updateEvery, retries int) bool {
+	return (clock-q.phase)%(updateEvery+penaltyFromRetries(retries, updateEvery)) == 0
+}
+
+func (q *collectionTicks) send(
+	tick collectionTick,
 	functionOnly bool,
 	updateEvery int,
 	retries int,
-	skipTracker *tickstate.SkipTracker,
+	tracker *tickstate.SkipTracker,
 	log *logger.Logger,
 ) {
-	select {
-	case tick <- clock:
-	default:
-		if functionOnly || !shouldCollectWithPenalty(clock, updateEvery, retries) {
-			return
-		}
-
-		skip := skipTracker.MarkSkipped()
-		if skip.RunStarted.IsZero() {
-			log.Infof("skipping data collection: waiting for first collection to start (interval %ds)", updateEvery)
-			return
-		}
-		if skip.Count >= 2 {
-			log.Warningf(
-				"skipping data collection: previous run is still in progress for %s (skipped %d times in a row, interval %ds)",
-				time.Since(skip.RunStarted),
-				skip.Count,
-				updateEvery,
-			)
-			return
-		}
-		log.Infof("skipping data collection: previous run is still in progress for %s (interval %ds)", time.Since(skip.RunStarted), updateEvery)
+	if functionOnly {
+		return
 	}
+	if !q.hasOffset() {
+		select {
+		case q.direct <- tick:
+		default:
+			if q.due(tick.clock, updateEvery, retries) {
+				logSkippedCollection(tracker.MarkSkipped(), log, updateEvery, tick.at)
+			}
+		}
+		return
+	}
+
+	// A running collection can change the retry cadence. Keep all live
+	// heartbeats and let the job choose its next eligible tick when free.
+	broadcastAt := tick.at
+	tick.at = broadcastAt.Add(q.delay)
+	tick.retries = retries
+	var skipped tickstate.SkipSnapshot
+	var skippedAt time.Time
+	q.mu.Lock()
+	expired := 0
+	for _, previous := range q.pending {
+		if !previous.at.Before(broadcastAt) {
+			break
+		}
+		if q.due(previous.clock, updateEvery, previous.retries) {
+			skipped = tracker.MarkSkipped()
+			skippedAt = previous.at
+		}
+		expired++
+	}
+	q.pending = append(slices.Delete(q.pending, 0, expired), tick)
+	q.notify()
+	q.mu.Unlock()
+	if skipped.Count > 0 {
+		logSkippedCollection(skipped, log, updateEvery, skippedAt)
+	}
+}
+
+func (q *collectionTicks) wait(ctx context.Context, stop <-chan struct{}) (collectionTick, bool) {
+	for {
+		select {
+		case <-ctx.Done():
+			return collectionTick{}, false
+		case <-stop:
+			return collectionTick{}, false
+		case tick := <-q.direct:
+			return tick, true
+		case <-q.wake:
+			q.mu.Lock()
+			if len(q.pending) == 0 {
+				q.mu.Unlock()
+				continue
+			}
+			tick := q.pending[0]
+			q.pending = slices.Delete(q.pending, 0, 1)
+			if len(q.pending) > 0 {
+				q.notify()
+			}
+			q.mu.Unlock()
+			return tick, true
+		}
+	}
+}
+
+// notify coalesces notifications. The pending slice, guarded by mu, carries the ticks.
+func (q *collectionTicks) notify() {
+	select {
+	case q.wake <- struct{}{}:
+	default:
+	}
+}
+
+// skipOverlapping drops a tick if the preceding run was still active at its
+// scheduled start. Report the skip using the retry cadence at broadcast.
+func (q *collectionTicks) skipOverlapping(
+	tick collectionTick,
+	finished time.Time,
+	updateEvery int,
+	tracker *tickstate.SkipTracker,
+	log *logger.Logger,
+) bool {
+	if !finished.After(tick.at) {
+		return false
+	}
+	if q.due(tick.clock, updateEvery, tick.retries) {
+		logSkippedCollection(tracker.MarkSkipped(), log, updateEvery, tick.at)
+	}
+	return true
+}
+
+func logSkippedCollection(skip tickstate.SkipSnapshot, log *logger.Logger, updateEvery int, at time.Time) {
+	if skip.RunStarted.IsZero() {
+		log.Infof("skipping data collection: waiting for first collection to start (interval %ds)", updateEvery)
+		return
+	}
+	elapsed := max(0, at.Sub(skip.RunStarted))
+	if skip.Count >= 2 {
+		log.Warningf(
+			"skipping data collection: previous run is still in progress for %s (skipped %d times in a row, interval %ds)",
+			elapsed,
+			skip.Count,
+			updateEvery,
+		)
+		return
+	}
+	log.Infof("skipping data collection: previous run is still in progress for %s (interval %ds)", elapsed, updateEvery)
 }
 
 func markRunStartWithResumeLog(skipTracker *tickstate.SkipTracker, log *logger.Logger) {

@@ -181,7 +181,9 @@ func NewProcess(config Config) (*Process, error) {
 		return nil, errors.New("jobmgr composition: discovery identity differs from plugin")
 	}
 	if len(modules) == 0 {
-		build = agentdiscovery.BuildContext{Identity: build.Identity}
+		build = agentdiscovery.BuildContext{
+			Identity: build.Identity,
+		}
 	}
 	build.Registry = defaults
 	build.DyncfgOutput = nil

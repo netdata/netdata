@@ -33,7 +33,7 @@ type RuntimeJob interface {
 	AutoDetectionEvery() int
 	RetryAutoDetection() bool
 	CleanupRejected()
-	Tick(int)
+	TickAt(int, time.Time)
 }
 
 type ProcessHandlerLifecycle interface {
@@ -72,6 +72,9 @@ type FactoryConfig struct {
 	Runtime       runtimecomp.Service                           // V2 runtime service dependency
 	Publication   *hostoutput.Publisher                         // shared host metadata publisher for V1 and V2 jobs
 	Vnode         func(string) (jobruntime.VnodeSnapshot, bool) // vnode snapshot lookup by name
+
+	CollectionOffset func(jobName string, updateEvery int) time.Duration // optional periodic start offset
+
 	// VnodeOwnership reads a configured vnode's identity GUID and ha option.
 	VnodeOwnership  func(string) (guid string, ha *ownershipunit.Option, ok bool)
 	HandlerStager   JobHandlerStager          // run-detached Function-handler staging
@@ -539,21 +542,22 @@ func (f *Factory) buildV1(
 		return nil, nil, redactLifecycle, err
 	}
 	jobConfig := jobruntime.JobConfig{
-		Publication:     f.config.Publication,
-		PluginName:      f.config.PluginName,
-		Name:            config.Name(),
-		ModuleName:      config.Module(),
-		FullName:        config.FullName(),
-		Source:          factoryLogSource(config),
-		Module:          module,
-		Labels:          factoryLabels(config),
-		Out:             outputGate,
-		CleanupOut:      f.config.CleanupOutput,
-		UpdateEvery:     config.UpdateEvery(),
-		AutoDetectEvery: config.AutoDetectionRetry(),
-		Priority:        config.Priority(),
-		IsStock:         config.SourceType() == confgroup.TypeStock,
-		FunctionOnly:    functionOnly,
+		Publication:      f.config.Publication,
+		PluginName:       f.config.PluginName,
+		Name:             config.Name(),
+		ModuleName:       config.Module(),
+		FullName:         config.FullName(),
+		Source:           factoryLogSource(config),
+		Module:           module,
+		Labels:           factoryLabels(config),
+		Out:              outputGate,
+		CleanupOut:       f.config.CleanupOutput,
+		UpdateEvery:      config.UpdateEvery(),
+		CollectionOffset: f.collectionOffset(config, functionOnly),
+		AutoDetectEvery:  config.AutoDetectionRetry(),
+		Priority:         config.Priority(),
+		IsStock:          config.SourceType() == confgroup.TypeStock,
+		FunctionOnly:     functionOnly,
 	}
 	if redactLifecycle {
 		jobConfig.LifecycleErrorSanitizer = redactResolvedLifecycleError
@@ -566,6 +570,13 @@ func (f *Factory) buildV1(
 		jobConfig.VnodeLookup = vnodeStage.Lookup
 	}
 	return jobruntime.NewJob(jobConfig), storeSnapshot, redactLifecycle, nil
+}
+
+func (f *Factory) collectionOffset(config confgroup.Config, functionOnly bool) time.Duration {
+	if functionOnly || f.config.CollectionOffset == nil {
+		return 0
+	}
+	return f.config.CollectionOffset(config.FullName(), config.UpdateEvery())
 }
 
 func (f *Factory) buildV2(
@@ -618,21 +629,22 @@ func (f *Factory) buildV2(
 		return nil, nil, nil, redactLifecycle, err
 	}
 	jobConfig := jobruntime.JobV2Config{
-		PluginName:      f.config.PluginName,
-		Name:            config.Name(),
-		ModuleName:      config.Module(),
-		FullName:        config.FullName(),
-		Source:          factoryLogSource(config),
-		Module:          module,
-		Labels:          factoryLabels(config),
-		Out:             outputGate,
-		CleanupOut:      f.config.CleanupOutput,
-		UpdateEvery:     config.UpdateEvery(),
-		AutoDetectEvery: config.AutoDetectionRetry(),
-		IsStock:         config.SourceType() == confgroup.TypeStock,
-		FunctionOnly:    functionOnly,
-		StoreFirst:      creator.StoreFirst,
-		Publication:     f.config.Publication,
+		PluginName:       f.config.PluginName,
+		Name:             config.Name(),
+		ModuleName:       config.Module(),
+		FullName:         config.FullName(),
+		Source:           factoryLogSource(config),
+		Module:           module,
+		Labels:           factoryLabels(config),
+		Out:              outputGate,
+		CleanupOut:       f.config.CleanupOutput,
+		UpdateEvery:      config.UpdateEvery(),
+		CollectionOffset: f.collectionOffset(config, functionOnly),
+		AutoDetectEvery:  config.AutoDetectionRetry(),
+		IsStock:          config.SourceType() == confgroup.TypeStock,
+		FunctionOnly:     functionOnly,
+		StoreFirst:       creator.StoreFirst,
+		Publication:      f.config.Publication,
 	}
 	if f.runtimeStaging {
 		// Assigned only when staged: a nil *stagedRuntimeService would be a

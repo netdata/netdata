@@ -99,6 +99,26 @@ retain that inventory; the next nonempty admission on a different host replaces 
 Host changes stage materialized reset in the plan attempt. Rejected output preserves the old host's state, and old-host
 retirements are never sent to the new host. Function-only jobs do not require a chart provider.
 
+## Periodic Collection Offsets
+
+The job manager sends the same tick to its scheduled jobs and gives each job a fixed offset, so jobs with one interval
+do not all collect at the same second.
+
+- Policy: `CollectionOffset` hashes the job's full name below `min(update_every, 1 minute)`. Composition passes it to
+  the job factory for every Go plugin; function-only jobs get no offset. The offset changes only with the name or the
+  interval.
+- Phase: the whole seconds of the offset select the ticks a job collects on, those where
+  `(clock - phase) % period == 0`; the period is `update_every` plus any retry penalty. The scheduler clock starts at
+  zero, so a job ready at plugin start collects within `min(update_every, 1 minute)`.
+- Delay: the sub-second rest of the offset delays the run after its tick. The job loop owns the cancellable timer, so
+  waiting does not block the scheduler or keep a retired job alive.
+- Busy jobs: a job with an offset retains ticks while busy until their deadlines pass. New ticks expire passed
+  deadlines, even if broadcasts bunch up after a scheduler pause. When a run finishes, the job drops ticks whose
+  deadline the run overlapped and checks later ticks with the updated retry cadence. Only a collection that starts can
+  produce a sample timestamp.
+- Agent storage: the Agent stores samples in `update_every`-aligned slots whatever the phase (counters are
+  interpolated, gauges keep the newest value), so the phase changes when a value is read, not where it is stored.
+
 ## Chart Sample Times
 
 Every chart sample a job writes (V1 and V2 collector charts, the job self charts) ends with the run's start time,
@@ -108,17 +128,17 @@ at that time and computes the interval since the chart's previous sample from th
 their collection time whatever happened in between: failed runs, charts a run did not observe, rejected host scopes,
 scrapes slower than the update interval, chart redefinitions.
 
-- A chart's times increase while the wall clock does: a job's runs are sequential, and a recreated job's first run
-  comes at least one tick after the old job's last.
+- A job's runs are sequential. A replacement starts collecting after the previous job's last run has finished.
 - Times are never adjusted. The Agent ignores a sample whose time is not after the chart's last collection time: after
   a wall-clock step back it drops the stale samples and, since its own clock is behind the chart too, restarts the
   chart's counter rates at the next sample it accepts (one empty point, not one point carrying the growth of the step).
 - Known equal times, where the Agent keeps the first sample: two engine charts whose IDs sanitize to one wire chart
   both send the run's time; a runtime component finalized right after a tick can get the tick's time on a coarse wall
   clock (Windows).
-- The time is the run start, taken after the tick: a whole second plus scheduling delay, never truncated to whole
-  seconds (a time exactly on the update grid makes the Agent turn one missed sample into a gap). Each run renders its
-  `END` line once (`netdataapi.NewSampleTime`); `chartemit` rejects a plan with chart updates and no time.
+- The timestamp is taken at the actual run start, after the eligible tick and any assigned collection offset. It
+  retains subsecond precision (a time exactly on the update grid makes the Agent turn one missed sample into a gap).
+  Each run renders its `END` line once (`netdataapi.NewSampleTime`); `chartemit` rejects a plan with chart updates
+  and no time.
 - Health: a chart's `$last_collected_t` is the run start of its last sample (on a chart's first sample, and after an
   Agent reset, the `update_every` boundary it aligns to); per-dimension `_last_collected_t` stays the Agent's receipt
   time. Streaming v1 children forward intervals (now derived from collection times), so a v1 parent still re-anchors to
