@@ -10,8 +10,8 @@ On Debian 13 amd64 (Linux 6.12), the development `network-protocols` Function
 on revision `838ddd97b4` reported zero established endpoints, established
 resets, UDP receive errors and datagrams with no listener during positive
 workloads. The underlying probes measured socket calls across the machine.
-The corrected socket job reads the monitored PID 1's transport counters.
-The replay put the plugin process in a different network namespace from the
+At `21e1cdb675`, the development socket job read the monitored PID 1's
+transport counters directly. The replay put the plugin process in a different network namespace from the
 workload and sampled the workload namespace independently through procfs and
 `ss`. The table shows totals observed over each workload. The Function serves
 a gauge for endpoints and per-second rates for events.
@@ -28,10 +28,32 @@ a gauge for endpoints and per-second rates for events.
 
 IPv4-mapped UDP counted once. A half-closed endpoint still counted in
 `CLOSE_WAIT`, and the retransmission rate matched the kernel under controlled
-loopback loss. At the stock cadence one UDP no-port event produced 0.100/s.
-With PID collection enabled, the live Function returned 503 when the monitored
+loopback loss. At the socket job's 10-second cadence one UDP no-port event produced 0.100/s.
+With PID collection enabled, this version returned 503 when the monitored
 procfs disappeared. After recovery, it returned the current gauge immediately
 and the measured idle rate on the next sample.
+
+### Linux proc.plugin provider
+
+On Debian 13 amd64, Linux 6.12.111, the native Agent at `fe982f9be8` passed
+the same 19 workload phases twice. With the Agent and workload in the same
+network namespace, the development eBPF socket job published PID rows and
+the Agent advertised one `network-protocols` Function. In the split run,
+eBPF was disabled. The TCP and UDP rows matched independent PID 1 kernel
+counters through both runs.
+
+| Debian check | Observation |
+| --- | --- |
+| Agent in a different network namespace | 60 IPv4 and 60 IPv6 connections produced 240 established endpoints in the Function while the Agent namespace had zero. The table excluded 1,300 UDP no-port events generated in the Agent namespace. |
+| Chart source differs from the host Function | The normal chart in the Agent namespace showed zero when the host Function showed 120 endpoints. With a custom chart input, the chart showed 77 and the Function still showed 120. Nine existing chart definitions matched the baseline Agent. |
+| One event and a procfs outage at a 10-second collection interval | The no-port rate was 0.10006/s. Data returned 503 during the outage and `info` returned 200. On recovery, the first sample showed two endpoints and blank rates. The next showed the measured idle rate of zero. |
+
+The tests called the Function through the Agent's streaming interface with a
+same-Space identity. Both data and metadata responses had zero cache expiry.
+Anonymous HTTP and streaming calls and a signed-in caller outside the Space
+were denied. The native sampler regression also verified that a matching
+chart read is reused even when the file changes before the Function sample
+is published, and that each IP family uses its own read interval.
 
 ## PID transport under bursts
 
