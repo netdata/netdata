@@ -866,12 +866,18 @@ void rrdcalc_unlink_and_delete_all_rrdset_alerts(RRDSET *st) {
     RRDHOST *host = st->rrdhost;
     RRDCALC *rc, *last = NULL;
 
+    // archiving the host destroys this index and leaves NULL behind, after rrdcalc_delete_all() has already
+    // unlinked every alert; a chart released later (a query still held it) has nothing left to unlink
+    DICTIONARY *dict = host->rrdcalc_root_index;
+    if(unlikely(!dict))
+        return;
+
     // Acquire the host alert dictionary write lock to exclude the health
     // thread (which mutates rc fields under foreach_rrdcalc_in_rrdhost_read),
     // then walk only this chart's alert list to keep the work O(chart-alerts).
     // The lock is recursive, so dictionary_del_advanced() inside the loop
     // re-enters safely.
-    dictionary_write_lock(host->rrdcalc_root_index);
+    dictionary_write_lock(dict);
     rw_spinlock_write_lock(&st->alerts.spinlock);
 
     while((rc = st->alerts.base)) {
@@ -885,7 +891,7 @@ void rrdcalc_unlink_and_delete_all_rrdset_alerts(RRDSET *st) {
     }
 
     rw_spinlock_write_unlock(&st->alerts.spinlock);
-    dictionary_write_unlock(host->rrdcalc_root_index);
+    dictionary_write_unlock(dict);
 }
 
 void rrdcalc_delete_all(RRDHOST *host) {
