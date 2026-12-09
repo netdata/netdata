@@ -101,6 +101,46 @@ impl TickVector {
         }
     }
 
+    fn copy_checked(
+        input: &Self,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        let mut output = Self::with_capacity(input.time_ms, input.samples.len(), account);
+        for sample in &input.samples {
+            let source = match &sample.value {
+                TickValue::Selected(point) => {
+                    let Some(point) = point else {
+                        output.samples.push(TickSample {
+                            ordinal: sample.ordinal,
+                            value: TickValue::Selected(None),
+                            source_time_ms: sample.source_time_ms,
+                            source_start_time_ms: sample.source_start_time_ms,
+                            drop_name: sample.drop_name,
+                        });
+                        continue;
+                    };
+                    point.parts().2.value.as_ref()
+                }
+                TickValue::Computed(parts) => parts.value.as_ref(),
+            };
+            let value = OwnedValue::copy_from_checked(
+                source,
+                control,
+                account,
+                MemoryKind::Workspace,
+            )?;
+            output.samples.push(TickSample {
+                ordinal: sample.ordinal,
+                value: TickValue::Computed(ValueParts::new(value, account)),
+                source_time_ms: sample.source_time_ms,
+                source_start_time_ms: sample.source_start_time_ms,
+                drop_name: sample.drop_name,
+            });
+        }
+        Ok(output)
+    }
+
     pub(super) fn set_request_time(&mut self, time_ms: i64) {
         self.time_ms = time_ms;
     }
@@ -206,7 +246,8 @@ where
             Self::Absence(state) => state.output.as_ref().expect("absence output"),
             Self::Conversion(state) => state.output.as_ref().expect("conversion output"),
             Self::Histogram(state) => state.output.as_ref().expect("histogram output"),
-            Self::Map(_) | Self::Scalar(_) => unreachable!("operator has no owned vector"),
+            Self::Map(state) => state.output.as_ref().expect("map output"),
+            Self::Scalar(_) => unreachable!("scalar has no vector output"),
         }
     }
 
@@ -222,7 +263,8 @@ where
             Self::Absence(state) => state.output.as_mut().expect("absence output"),
             Self::Conversion(state) => state.output.as_mut().expect("conversion output"),
             Self::Histogram(state) => state.output.as_mut().expect("histogram output"),
-            Self::Map(_) | Self::Scalar(_) => unreachable!("operator has no owned vector"),
+            Self::Map(state) => state.output.as_mut().expect("map output"),
+            Self::Scalar(_) => unreachable!("scalar has no vector output"),
         }
     }
 
@@ -236,7 +278,7 @@ where
                 .take()
                 .expect("produced computed aggregate vector"),
             Self::Rule(state) => state.output.take().expect("produced rule vector"),
-            Self::Map(_) => unreachable!("maps transform their input vector"),
+            Self::Map(state) => state.output.take().expect("produced map vector"),
             Self::Absence(state) => state.output.take().expect("produced absence vector"),
             Self::Scalar(_) => unreachable!("scalar has no vector output"),
             Self::Conversion(state) => state.output.take().expect("produced conversion vector"),
@@ -251,7 +293,7 @@ where
             Self::Aggregate(state) => state.output = Some(output),
             Self::ComputedAggregate(state) => state.output = Some(output),
             Self::Rule(state) => state.output = Some(output),
-            Self::Map(_) => unreachable!("maps transform their input vector"),
+            Self::Map(state) => state.output = Some(output),
             Self::Absence(state) => state.output = Some(output),
             Self::Scalar(_) => unreachable!("scalar has no vector output"),
             Self::Conversion(state) => state.output = Some(output),
@@ -473,6 +515,7 @@ struct MapState {
     labels: Option<MapLabels>,
     scalar_values: AccountedVec<(NodeId, f64)>,
     input_names: AccountedVec<AccountedVec<u8>>,
+    output: Option<TickVector>,
 }
 
 impl MapState {
@@ -483,6 +526,7 @@ impl MapState {
             labels: None,
             scalar_values: AccountedVec::new(account, MemoryKind::Workspace),
             input_names: AccountedVec::new(account, MemoryKind::Workspace),
+            output: None,
         }
     }
 
@@ -1354,6 +1398,30 @@ impl<'q> Graph<'q> {
                 let Produced::Vector(owner) = input.expect("map input") else {
                     unreachable!("map requires vector input")
                 };
+                if nodes[owner].fixed && !nodes[index].fixed {
+                    // A dynamic map must not rewrite the fixed child's cached values for the next tick.
+                    let mut output = TickVector::copy_checked(
+                        inputs[owner].output(),
+                        run.control,
+                        run.account,
+                    )?;
+                    let mut resume = |_: usize, _: ResumePoint<ValueParts>|
+                     -> Result<(), ExecutionError> {
+                        unreachable!("independent map values need no selector resume")
+                    };
+                    state.evaluate(
+                        operator,
+                        nodes[index].projection,
+                        &mut output,
+                        time,
+                        effects[index].as_mut().expect("prepared map effects"),
+                        run.control,
+                        run.account,
+                        &mut resume,
+                    )?;
+                    state.output = Some(output);
+                    return Ok(Produced::Vector(index));
+                }
                 let mut direct_members = None;
                 let input = match &mut inputs[owner] {
                     RuntimeState::Selector(selector) => {
