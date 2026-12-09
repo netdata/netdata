@@ -1001,7 +1001,7 @@ static enum iis_extra_group_result do_iis_extra_group(
 
     iis_extra_mark_all_unseen(group);
 
-    if (group == &cache_group && object->NumInstances <= 0) {
+    if (group == &cache_group && object->NumInstances == PERF_NO_INSTANCES) {
         struct iis_extra_instance *state = dictionary_set(group->instances, "global", NULL, group->instance_size);
         if (!state->initialized) {
             struct iis_extra_iterator iterator = {0};

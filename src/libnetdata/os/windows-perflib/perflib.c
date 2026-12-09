@@ -635,7 +635,9 @@ static PERF_COUNTER_BLOCK *getObjectTypeCounterBlock(
     PERF_DATA_BLOCK *pDataBlock,
     PERF_OBJECT_TYPE *pObjectType
 ) {
-    if(unlikely(!pObjectType))
+    // Only objects without instances have an object-level counter block. In an object with instances (even zero
+    // of them) the bytes after the definitions are instance records or the next object, not counters.
+    if(unlikely(!pObjectType || pObjectType->NumInstances != PERF_NO_INSTANCES))
         return NULL;
 
     PERF_COUNTER_BLOCK *pCounterBlock = (PERF_COUNTER_BLOCK *)((PBYTE)pObjectType + pObjectType->DefinitionLength);
@@ -916,10 +918,15 @@ PERF_INSTANCE_DEFINITION *perflibForEachInstance(PERF_DATA_BLOCK *pDataBlock, PE
     if(!ObjectTypeHasInstances(pDataBlock, pObjectType))
         return NULL;
 
-    return getInstance(pDataBlock, pObjectType,
-                       lastInstance ?
-                           getInstanceCounterBlock(pDataBlock, pObjectType, lastInstance) :
-                           NULL );
+    PERF_COUNTER_BLOCK *lastCounterBlock = NULL;
+    if(lastInstance) {
+        // a NULL block would make getInstance() restart at the first instance
+        lastCounterBlock = getInstanceCounterBlock(pDataBlock, pObjectType, lastInstance);
+        if(!lastCounterBlock)
+            return NULL;
+    }
+
+    return getInstance(pDataBlock, pObjectType, lastCounterBlock);
 }
 
 // Dedup for the "giving up on metric" log line. One COUNTER_DATA exists per
@@ -1008,6 +1015,16 @@ static bool perflib_get_counter(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *p
     if(unlikely(!pObjectType))
         goto failed; // missing object (not a missing counter) — do not park on it
 
+    if(unlikely(object_scope && pObjectType->NumInstances != PERF_NO_INSTANCES)) {
+        // The object keeps its counters in instances: an object-scope read has no data to return. This is a
+        // caller bug (it must read an instance), not a missing counter, so it is not parked.
+        nd_log_limit_static_global_var(erl, 60, 0);
+        nd_log_limit(&erl, NDLS_COLLECTORS, NDLP_ERR,
+                     "WINDOWS: PERFLIB: object-scope read of '%s' on object '%s', which has instances",
+                     cd->key, RegistryFindNameByID(pObjectType->ObjectNameTitleIndex));
+        goto failed;
+    }
+
     bool parked = cd->failures >= PERFLIB_MAX_FAILURES_TO_FIND_METRIC;
     if(unlikely(perflib_counter_backoff_skip(cd)))
         goto failed;
@@ -1071,6 +1088,127 @@ bool perflibGetInstanceCounter(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pO
 
 bool perflibGetObjectCounter(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, COUNTER_DATA *cd) {
     return perflib_get_counter(pDataBlock, pObjectType, NULL, true, cd);
+}
+
+// ----------------------------------------------------------------------------
+// Unit test: object-scope reads must not return data from an object that has instances.
+
+#define PERFLIB_UT_ALIGN(x) (((x) + 7) & ~(size_t)7)
+
+// Appends an object with one RAWCOUNT counter (title index 1000, counter block offset 8). With instances >= 0 it
+// writes that many instance records (each with a counter block); with PERF_NO_INSTANCES it writes one object-level
+// counter block. Every instance header's ParentObjectInstance (offset 8) holds 0xDEAD, the bytes an object-scope
+// read used to return.
+static size_t perflib_ut_add_object(BYTE *buf, size_t pos, LONG instances, DWORD value) {
+    PERF_OBJECT_TYPE *po = (PERF_OBJECT_TYPE *)(buf + pos);
+    PERF_COUNTER_DEFINITION *pcd = (PERF_COUNTER_DEFINITION *)(buf + pos + sizeof(*po));
+    po->HeaderLength = sizeof(*po);
+    po->DefinitionLength = sizeof(*po) + sizeof(*pcd);
+    po->NumCounters = 1;
+    po->NumInstances = instances;
+    pcd->ByteLength = sizeof(*pcd);
+    pcd->CounterNameTitleIndex = 1000;
+    pcd->CounterType = PERF_COUNTER_RAWCOUNT;
+    pcd->CounterSize = sizeof(DWORD);
+    pcd->CounterOffset = 8;
+
+    size_t p = pos + po->DefinitionLength;
+    for(LONG i = 0; i < (instances == PERF_NO_INSTANCES ? 1 : instances); i++) {
+        if(instances != PERF_NO_INSTANCES) {
+            PERF_INSTANCE_DEFINITION *pi = (PERF_INSTANCE_DEFINITION *)(buf + p);
+            pi->ByteLength = (DWORD)PERFLIB_UT_ALIGN(sizeof(*pi) + 4);
+            pi->ParentObjectInstance = 0xDEAD;
+            pi->UniqueID = PERF_NO_UNIQUE_ID;
+            pi->NameOffset = sizeof(*pi);
+            pi->NameLength = 4; // L"X"
+            ((WCHAR *)(buf + p + sizeof(*pi)))[0] = L'X';
+            p += pi->ByteLength;
+        }
+        PERF_COUNTER_BLOCK *pcb = (PERF_COUNTER_BLOCK *)(buf + p);
+        pcb->ByteLength = 16;
+        *(DWORD *)(buf + p + 8) = value;
+        p += pcb->ByteLength;
+    }
+
+    po->TotalByteLength = (DWORD)(p - pos);
+    return p;
+}
+
+int perflib_object_scope_unittest(void) {
+    static uint64_t storage[256];
+    BYTE *buf = (BYTE *)storage;
+    memset(storage, 0, sizeof(storage));
+
+    PERF_DATA_BLOCK *pdb = (PERF_DATA_BLOCK *)buf;
+    memcpy(pdb->Signature, L"PERF", sizeof(pdb->Signature));
+    pdb->HeaderLength = (DWORD)PERFLIB_UT_ALIGN(sizeof(*pdb));
+    pdb->NumObjectTypes = 3;
+
+    size_t pos = pdb->HeaderLength;
+    PERF_OBJECT_TYPE *instanced = (PERF_OBJECT_TYPE *)(buf + pos);
+    pos = perflib_ut_add_object(buf, pos, 1, 1234);
+    PERF_OBJECT_TYPE *plain = (PERF_OBJECT_TYPE *)(buf + pos);
+    pos = perflib_ut_add_object(buf, pos, PERF_NO_INSTANCES, 5678);
+    PERF_OBJECT_TYPE *empty = (PERF_OBJECT_TYPE *)(buf + pos);
+    pos = perflib_ut_add_object(buf, pos, 0, 0);
+    pdb->TotalByteLength = (DWORD)pos;
+
+    int errors = 0;
+    COUNTER_DATA cd = { .key = "perflib unittest counter", .id = 1000 };
+
+    // a wrong-scope read fails every time and is not parked as a missing counter
+    for(int i = 0; i < PERFLIB_MAX_FAILURES_TO_FIND_METRIC + 2; i++) {
+        if(perflibGetObjectCounter(pdb, instanced, &cd)) {
+            fprintf(stderr, "perflib object scope unittest: object read of an object with instances returned %llu\n",
+                    (unsigned long long)cd.current.Data);
+            errors++;
+            break;
+        }
+    }
+    if(cd.failures || cd.backoff) {
+        fprintf(stderr, "perflib object scope unittest: wrong-scope reads parked the counter (failures %u, backoff %u)\n",
+                (unsigned)cd.failures, (unsigned)cd.backoff);
+        errors++;
+    }
+
+    // the same COUNTER_DATA then reads the instance
+    PERF_INSTANCE_DEFINITION *pi = perflibForEachInstance(pdb, instanced, NULL);
+    if(!pi || !perflibGetInstanceCounter(pdb, instanced, pi, &cd) || cd.current.Data != 1234) {
+        fprintf(stderr, "perflib object scope unittest: instance read failed or returned %llu, expected 1234\n",
+                (unsigned long long)cd.current.Data);
+        errors++;
+    }
+
+    cd = (COUNTER_DATA){ .key = "perflib unittest counter", .id = 1000 };
+    if(!perflibGetObjectCounter(pdb, plain, &cd) || cd.current.Data != 5678) {
+        fprintf(stderr, "perflib object scope unittest: object read failed or returned %llu, expected 5678\n",
+                (unsigned long long)cd.current.Data);
+        errors++;
+    }
+
+    cd = (COUNTER_DATA){ .key = "perflib unittest counter", .id = 1000 };
+    if(perflibGetObjectCounter(pdb, empty, &cd)) {
+        fprintf(stderr, "perflib object scope unittest: object read of an object with zero instances succeeded\n");
+        errors++;
+    }
+
+    // an instance whose counter block is invalid ends the iteration instead of restarting it
+    // (needs the instance found above; its absence is already counted as an error)
+    if(pi) {
+        PERF_COUNTER_BLOCK *pcb = (PERF_COUNTER_BLOCK *)((BYTE *)pi + pi->ByteLength);
+        DWORD saved = pcb->ByteLength;
+        pcb->ByteLength = pdb->TotalByteLength;
+        PERF_INSTANCE_DEFINITION *next = perflibForEachInstance(pdb, instanced, pi);
+        pcb->ByteLength = saved;
+        if(next) {
+            fprintf(stderr, "perflib object scope unittest: iteration past an invalid counter block returned an instance\n");
+            errors++;
+        }
+    }
+
+    if(!errors)
+        fprintf(stderr, "perflib object scope unittest: 5 cases passed\n");
+    return errors;
 }
 
 PERF_DATA_BLOCK *perflibGetPerformanceData(DWORD id) {
