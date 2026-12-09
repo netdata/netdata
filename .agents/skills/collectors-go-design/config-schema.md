@@ -80,7 +80,7 @@ Voice, for every channel:
   use one vocabulary. The `Tab / Subgroup` form exists because a tab can only group whole top-level properties, so a
   doc group that refines a nested concern (query timing, tag filters) cannot be its own tab. Call `collecttest.AssertConfigSchemaMatchesMetadata` from the collector's tests: a tabbed
   collector whose options or descriptions you change MUST opt in (a mechanical fleet sweep is not such a change); a
-  schema without tabs cannot opt in until the helper handles the flat layout. Derive groups from the collector's own
+  form without tabs MAY opt in (section 8). Derive groups from the collector's own
   keys; do not copy a neighbour's tab list.
 - Objects (sections) MUST carry `title` and `description` like any field: the section header is the first thing the
   operator reads. Optional advanced sections MAY set `"ui:collapsible": true`.
