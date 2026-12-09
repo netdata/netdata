@@ -41,7 +41,9 @@ func (c *Collector) initPinger() (pinger.Client, error) {
 	if timeout.Milliseconds() == 0 {
 		return nil, errors.New("zero ping timeout")
 	}
+	echo := c.EchoConfig
 	return c.newPinger(pinger.Config{
+		Echo: &echo,
 		Probe: pinger.ProbeConfig{
 			Network:    c.Network,
 			Interface:  c.Interface,

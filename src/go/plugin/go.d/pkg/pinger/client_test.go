@@ -30,7 +30,7 @@ type fakeRunner struct {
 	lastCtx context.Context
 }
 
-func (r *fakeRunner) probe(ctx context.Context, host string, cfg ProbeConfig) (*probing.Statistics, error) {
+func (r *fakeRunner) probe(ctx context.Context, host string, cfg ProbeConfig) (*probeStats, error) {
 	r.mu.Lock()
 	r.called = append(r.called, host)
 	r.lastCfg = cfg
@@ -63,7 +63,10 @@ func (r *fakeRunner) probe(ctx context.Context, host string, cfg ProbeConfig) (*
 	default:
 	}
 
-	return res.stats, res.err
+	if res.err != nil || res.stats == nil {
+		return nil, res.err
+	}
+	return &probeStats{Statistics: res.stats}, nil
 }
 
 func TestClient_ProbeDoesNotMutateState(t *testing.T) {

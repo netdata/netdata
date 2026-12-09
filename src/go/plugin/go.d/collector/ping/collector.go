@@ -38,6 +38,7 @@ func New() *Collector {
 
 	return &Collector{
 		Config: Config{
+			EchoConfig: pinger.EchoConfig{PayloadSize: pinger.DefaultPayloadSize},
 			ProbeConfig: pinger.ProbeConfig{
 				Network:    "ip",
 				Privileged: true,
@@ -60,6 +61,7 @@ type Config struct {
 	Vnode                 string   `yaml:"vnode,omitempty" json:"vnode"`
 	UpdateEvery           int      `yaml:"update_every,omitempty" json:"update_every"`
 	Hosts                 []string `yaml:"hosts" json:"hosts"`
+	pinger.EchoConfig     `yaml:",inline" json:",inline"`
 	pinger.ProbeConfig    `yaml:",inline" json:",inline"`
 	pinger.AnalysisConfig `yaml:",inline" json:",inline"`
 }

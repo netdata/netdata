@@ -4,6 +4,7 @@ package pinger
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -15,8 +16,13 @@ import (
 	probing "github.com/prometheus-community/pro-bing"
 )
 
+type probeStats struct {
+	*probing.Statistics
+	localMTUErrors int
+}
+
 type probeRunner interface {
-	probe(ctx context.Context, host string, cfg ProbeConfig) (*probing.Statistics, error)
+	probe(ctx context.Context, host string, cfg ProbeConfig) (*probeStats, error)
 }
 
 // ipResolver is the part of *net.Resolver the runner uses.
@@ -26,18 +32,20 @@ type ipResolver interface {
 }
 
 type defaultRunner struct {
+	echo     *EchoConfig
 	log      *logger.Logger
 	resolver ipResolver
 }
 
-func newDefaultRunner(log *logger.Logger) *defaultRunner {
+func newDefaultRunner(log *logger.Logger, echo *EchoConfig) *defaultRunner {
 	return &defaultRunner{
+		echo:     echo,
 		log:      log,
 		resolver: net.DefaultResolver,
 	}
 }
 
-func (r *defaultRunner) probe(ctx context.Context, host string, cfg ProbeConfig) (*probing.Statistics, error) {
+func (r *defaultRunner) probe(ctx context.Context, host string, cfg ProbeConfig) (*probeStats, error) {
 	deadline := time.Now().Add(cfg.Timeout)
 
 	ipAddr, err := r.resolve(ctx, deadline, cfg.Network, host)
@@ -73,7 +81,25 @@ func (r *defaultRunner) probe(ctx context.Context, host string, cfg ProbeConfig)
 	// refused with EACCES), so silence it with a no-op logger, never nil.
 	pr.SetLogger(probing.NoopLogger{})
 
-	if err := pr.RunWithContext(ctx); err != nil {
+	var result probeStats
+	var mtuSendErr error
+	if r.echo != nil {
+		pr.Size = r.echo.PayloadSize
+		pr.SetDoNotFragment(r.echo.DoNotFragment)
+		pr.OnSendError = func(_ *probing.Packet, err error) {
+			if errors.Is(err, errMessageTooLarge) {
+				mtuSendErr = err
+				result.localMTUErrors++
+				// pro-bing counts successful writes. A rejected write also uses one
+				// configured attempt. This callback runs in its send loop.
+				pr.Count--
+			}
+		}
+	}
+
+	// pro-bing returns the first write error, but continues after later ones.
+	err = pr.RunWithContext(ctx)
+	if err != nil && !errors.Is(err, mtuSendErr) {
 		runErr := fmt.Errorf("ip %q iface %q: %w", pr.IPAddr(), pr.InterfaceName, err)
 		return nil, &ProbeError{
 			Host:  host,
@@ -82,11 +108,11 @@ func (r *defaultRunner) probe(ctx context.Context, host string, cfg ProbeConfig)
 		}
 	}
 
-	stats := pr.Statistics()
+	result.Statistics = pr.Statistics()
 
-	r.log.Debugf("ping stats for host %q (ip %q): %+v", host, pr.IPAddr(), stats)
+	r.log.Debugf("ping stats for host %q (ip %q): %+v", host, pr.IPAddr(), result.Statistics)
 
-	return stats, nil
+	return &result, nil
 }
 
 // resolve picks the address net.ResolveIPAddr would, but within ctx and the

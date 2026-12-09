@@ -49,6 +49,20 @@
         "minimum": 1,
         "default": 5
       },
+      "payload_size": {
+        "title": "Payload size",
+        "description": "ICMP echo payload in bytes, excluding the IP and ICMP headers.",
+        "type": "integer",
+        "minimum": 24,
+        "maximum": 65507,
+        "default": 24
+      },
+      "do_not_fragment": {
+        "title": "Do not fragment",
+        "description": "Prevent fragmentation of outgoing probes. Both ping modes support this setting on Linux only. When disabled, the kernel uses its default fragmentation policy.",
+        "type": "boolean",
+        "default": false
+      },
       "interval": {
         "title": "Interval",
         "description": "Timeout between sending ping packets, in seconds.",

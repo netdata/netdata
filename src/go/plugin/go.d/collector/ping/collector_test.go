@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -20,6 +21,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/go.d/pkg/pinger"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v2"
 )
 
 var (
@@ -88,6 +90,8 @@ func TestCollector_InitPassesSharedPingerConfig(t *testing.T) {
 	collr.Interface = "eth0"
 	collr.Privileged = false
 	collr.Packets = 7
+	collr.PayloadSize = 8972
+	collr.DoNotFragment = true
 	collr.Interval = confopt.Duration(200 * time.Millisecond)
 	collr.JitterEWMASamples = 32
 	collr.JitterSMAWindow = 20
@@ -99,6 +103,7 @@ func TestCollector_InitPassesSharedPingerConfig(t *testing.T) {
 	require.NoError(t, collr.Init(context.Background()))
 
 	assert.Equal(t, pinger.Config{
+		Echo: &pinger.EchoConfig{PayloadSize: 8972, DoNotFragment: true},
 		Probe: pinger.ProbeConfig{
 			Network:    "ip6",
 			Interface:  "eth0",
@@ -112,6 +117,51 @@ func TestCollector_InitPassesSharedPingerConfig(t *testing.T) {
 			JitterSMAWindow:   20,
 		},
 	}, gotCfg)
+}
+
+// DynCfg exports user configuration through a zero-valued Config before a
+// new collector reads it. Omitted payload settings must survive that round trip.
+func TestCollector_LegacyConfigKeepsEchoDefaults(t *testing.T) {
+	var config Config
+	require.NoError(t, yaml.Unmarshal([]byte("hosts: [127.0.0.1]\nupdate_every: 1\nprivileged: true\n"), &config))
+	exported, err := yaml.Marshal(config)
+	require.NoError(t, err)
+	c := New()
+	require.NoError(t, yaml.Unmarshal(exported, &c.Config))
+	require.NoError(t, c.Init(t.Context()))
+	assert.Equal(t, 24, c.PayloadSize)
+	assert.False(t, c.DoNotFragment)
+}
+
+func TestCollector_InitEchoOptions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		size      int
+		df        bool
+		wantError string
+	}{
+		"zero":          {size: 0, wantError: "payload_size"},
+		"below minimum": {size: 23, wantError: "payload_size"},
+		"minimum":       {size: 24},
+		"maximum":       {size: 65507},
+		"above maximum": {size: 65508, wantError: "payload_size"},
+		"jumbo with DF": {size: 8972, df: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			collr := New()
+			collr.Config = validConfig()
+			collr.UpdateEvery = 1
+			collr.PayloadSize = tc.size
+			collr.DoNotFragment = tc.df
+			err := collr.Init(context.Background())
+			if tc.df && runtime.GOOS != "linux" {
+				require.ErrorContains(t, err, "do_not_fragment is supported only on Linux")
+			} else if tc.wantError != "" {
+				require.ErrorContains(t, err, tc.wantError)
+			} else {
+				require.NoError(t, err)
+			}
+		})
+	}
 }
 
 func TestCollector_Cleanup(t *testing.T) {
@@ -212,6 +262,44 @@ func TestCollector_Collect(t *testing.T) {
 			assertMetricValue(t, collr.MetricStore().Read(metrix.ReadRaw()), "packets_recv", labels, 5)
 			assertMetricValue(t, collr.MetricStore().Read(metrix.ReadRaw()), "packets_sent", labels, 5)
 			assertMetricValue(t, collr.MetricStore().Read(metrix.ReadRaw()), "packet_loss", labels, 0)
+		})
+	}
+}
+
+func TestCollector_LocalMTUErrors(t *testing.T) {
+	const host = "192.0.2.1"
+	client := &mockClient{}
+	collr := newCollectorWithMockClient(t, client)
+	collr.Hosts = []string{host}
+	client.byHost = map[string]probeResult{host: {sample: pinger.Sample{LocalMTUErrors: 1}}}
+	require.NoError(t, collr.Check(context.Background()))
+	cc := mustCycleController(t, collr.MetricStore())
+	labels := metrix.Labels{"host": host}
+	for _, tc := range []struct {
+		name     string
+		sample   pinger.Sample
+		wantLoss bool
+	}{
+		{name: "first send rejected", sample: pinger.Sample{LocalMTUErrors: 1}},
+		{name: "partial send", sample: pinger.Sample{LocalMTUErrors: 2, PacketsSent: 2, PacketsRecv: 1, PacketLossPct: 50}, wantLoss: true},
+		{name: "sent without reply", sample: pinger.Sample{PacketsSent: 1, PacketLossPct: 100}, wantLoss: true},
+		{name: "recovered", sample: sampleForHost(host), wantLoss: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client.setResult(host, probeResult{sample: tc.sample})
+			cc.BeginCycle()
+			require.NoError(t, collr.Collect(context.Background()))
+			require.NoError(t, cc.CommitCycleSuccess())
+			r := collr.MetricStore().Read(metrix.ReadRaw())
+			assertMetricValue(t, r, "local_mtu_errors", labels, float64(tc.sample.LocalMTUErrors))
+			assertMetricValue(t, r, "packets_sent", labels, float64(tc.sample.PacketsSent))
+			assertMetricValue(t, r, "packets_recv", labels, float64(tc.sample.PacketsRecv))
+			if tc.wantLoss {
+				assertMetricValue(t, r, "packet_loss", labels, tc.sample.PacketLossPct*1000)
+			} else {
+				_, ok := r.Value("packet_loss", labels)
+				assert.False(t, ok)
+			}
 		})
 	}
 }

@@ -112,6 +112,16 @@ modules:
               default_value: 5
               required: false
               group: Ping Settings
+            - name: payload_size
+              description: "ICMP echo payload in bytes, excluding the IP and ICMP headers. Range: 24 to 65507."
+              default_value: 24
+              required: false
+              group: Ping Settings
+            - name: do_not_fragment
+              description: "Prevent fragmentation of outgoing probes. Both ping modes support this setting on Linux only. When disabled, the kernel uses its default fragmentation policy."
+              default_value: no
+              required: false
+              group: Ping Settings
             - name: interval
               description: Interval between sending ping packets.
               default_value: 100ms
@@ -156,6 +166,16 @@ modules:
                     hosts:
                       - 192.0.2.0
                       - 192.0.2.1
+            - name: Check a 9000-byte IPv4 path on Linux
+              description: The 8972-byte payload plus the standard IPv4 and ICMP headers fills a 9000-byte packet. Run a separate job with the default payload to compare ordinary reachability.
+              config: |
+                jobs:
+                  - name: jumbo_ipv4
+                    network: ip4
+                    hosts:
+                      - 192.0.2.1
+                    payload_size: 8972
+                    do_not_fragment: yes
             - name: Multi-instance
               description: |
                 > **Note**: When you define multiple jobs, their names must be unique.
@@ -176,6 +196,9 @@ modules:
     troubleshooting:
       problems:
         list:
+          - name: Large probes fail
+            description: |
+              The local MTU errors chart counts send attempts the Agent host rejected because the packet was too large. Check the outgoing interface MTU and the path MTU known to the kernel. Packet loss covers only requests actually sent. If the first write is rejected, the host has a local MTU error and a gap in packet loss. If a request leaves the host and receives no reply, it counts toward packet loss.
           - name: Frequent ping timeouts
             description: |
               The ping collector has no dedicated timeout setting. The per-host ping timeout is derived from `update_every` (approximately 90% of it when `update_every` is `1`, otherwise ~95%), and every host must complete all of its `packets` within that window. Resolving a host name counts toward the window, so a slow or unreachable DNS server shortens it or fails the probe with a lookup `i/o timeout`.
@@ -260,3 +283,9 @@ modules:
               dimensions:
                 - name: received
                 - name: sent
+            - name: ping.host_local_mtu_errors
+              description: Ping packets rejected locally as too large
+              unit: packets
+              chart_type: line
+              dimensions:
+                - name: too_large

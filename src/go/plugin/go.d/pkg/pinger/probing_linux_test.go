@@ -7,6 +7,7 @@ package pinger
 import (
 	"context"
 	"errors"
+	"net"
 	"os"
 	"syscall"
 	"testing"
@@ -39,6 +40,46 @@ func TestProbe_UnprivilegedBroadcastDestination(t *testing.T) {
 	}
 	require.NoError(t, err)
 	assert.Equal(t, int64(1), sample.PacketsSent)
+}
+
+// A test namespace with a 9000-byte loopback MTU exercises both sides of
+// the jumbo boundary. Ordinary Linux loopback usually fits all IPv4 payloads.
+func TestProbe_LoopbackMTU(t *testing.T) {
+	iface, err := net.InterfaceByName("lo")
+	require.NoError(t, err)
+	const headers = 20 + 8
+	for name, tc := range map[string]struct {
+		payload  int
+		rejected bool
+	}{
+		"fits":               {payload: min(8972, iface.MTU-headers)},
+		"one byte too large": {payload: iface.MTU - headers + 1, rejected: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if tc.payload < DefaultPayloadSize || tc.payload > 65507 {
+				t.Skipf("loopback MTU %d puts this case outside the supported payload range", iface.MTU)
+			}
+			client, err := New(Config{
+				Probe: ProbeConfig{Network: "ip4", Packets: 1, Interval: confopt.Duration(50 * time.Millisecond), Timeout: time.Second},
+				Echo:  &EchoConfig{PayloadSize: tc.payload, DoNotFragment: true},
+			}, nil)
+			require.NoError(t, err)
+			sample, err := client.Probe(t.Context(), "127.0.0.1")
+			if icmpSocketNotPermitted(err) {
+				t.Skipf("unprivileged ICMP sockets are not permitted: %v", err)
+			}
+			require.NoError(t, err)
+			if tc.rejected {
+				assert.Equal(t, int64(1), sample.LocalMTUErrors)
+				assert.Zero(t, sample.PacketsSent)
+				assert.Zero(t, sample.PacketsRecv)
+			} else {
+				assert.Zero(t, sample.LocalMTUErrors)
+				assert.Equal(t, int64(1), sample.PacketsSent)
+				assert.Equal(t, int64(1), sample.PacketsRecv)
+			}
+		})
+	}
 }
 
 func icmpSocketNotPermitted(err error) bool {

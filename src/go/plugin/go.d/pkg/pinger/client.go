@@ -23,7 +23,7 @@ type client struct {
 }
 
 func New(cfg Config, log *logger.Logger) (Client, error) {
-	return newClient(cfg, log, newDefaultRunner(ensureLogger(log)))
+	return newClient(cfg, log, newDefaultRunner(ensureLogger(log), cfg.Echo))
 }
 
 func newClient(cfg Config, log *logger.Logger, runner probeRunner) (*client, error) {
@@ -77,7 +77,9 @@ func (c *client) probe(ctx context.Context, host string, track bool) (Sample, er
 		}
 	}
 
-	return deriveSample(host, stats, track, c.state, c.cfg.Analysis), nil
+	sample := deriveSample(host, stats.Statistics, track, c.state, c.cfg.Analysis)
+	sample.LocalMTUErrors = int64(stats.localMTUErrors)
+	return sample, nil
 }
 
 func ensureLogger(log *logger.Logger) *logger.Logger {

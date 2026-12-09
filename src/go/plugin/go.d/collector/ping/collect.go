@@ -17,7 +17,10 @@ func (c *Collector) collect(ctx context.Context) error {
 
 		mx.packetsRecv.WithLabelValues(host).Observe(float64(sample.PacketsRecv))
 		mx.packetsSent.WithLabelValues(host).Observe(float64(sample.PacketsSent))
-		mx.packetLoss.WithLabelValues(host).Observe(sample.PacketLossPct * 1000)
+		mx.localMTUErrors.WithLabelValues(host).Observe(float64(sample.LocalMTUErrors))
+		if sample.PacketsSent > 0 {
+			mx.packetLoss.WithLabelValues(host).Observe(sample.PacketLossPct * 1000)
+		}
 
 		if sample.RTT.Valid {
 			mx.minRTT.WithLabelValues(host).Observe(float64(sample.RTT.Min.Microseconds()))
