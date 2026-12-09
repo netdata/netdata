@@ -367,6 +367,22 @@
 - Unittest: fix checks that could pass incorrectly ([#25266](https://github.com/netdata/netdata/issues/25266))
 - Feat(health): alert on Azure file share quota usage ([#25299](https://github.com/netdata/netdata/issues/25299))
 - Regenerate integrations docs ([#25300](https://github.com/netdata/netdata/issues/25300))
+- Aclk, service: avoid stale node info from offline children ([#24813](https://github.com/netdata/netdata/issues/24813))
+- Streaming: release chart id references when discarding replication slots ([#25298](https://github.com/netdata/netdata/issues/25298))
+- Streaming: truncate the stream path when a sender disconnects ([#24967](https://github.com/netdata/netdata/issues/24967))
+- Tests: run the ndsudo template-binding checks in Linux CI ([#25099](https://github.com/netdata/netdata/issues/25099))
+- Database: keep the first sample after a collection gap as the baseline ([#25235](https://github.com/netdata/netdata/issues/25235))
+- Network Policy Server (NPS) (windows.plugin), takeover [#24648](https://github.com/netdata/netdata/issues/24648) ([#25306](https://github.com/netdata/netdata/issues/25306))
+- Feat(otelcol): run native OpenTelemetry Collector pipelines as Netdata jobs ([#25295](https://github.com/netdata/netdata/issues/25295))
+- Build(deps): bump golang.org/x/net from 0.53.0 to 0.55.0 in /tests/otelcol ([#25312](https://github.com/netdata/netdata/issues/25312))
+- Feat(ebpf): add per-node DNS traffic, latency and observation-loss charts ([#25303](https://github.com/netdata/netdata/issues/25303))
+- Ci(otelcol): automate bundled Collector updates ([#25313](https://github.com/netdata/netdata/issues/25313))
+- Fix(go.d/snmp): separate FortiGate probe charts by member and VDOM ([#25314](https://github.com/netdata/netdata/issues/25314))
+- Regenerate integrations docs ([#25310](https://github.com/netdata/netdata/issues/25310))
+- Build(deps): bump google.golang.org/grpc from 1.82.1 to 1.83.2 in /tests/otelcol ([#25311](https://github.com/netdata/netdata/issues/25311))
+- Fix(ebpf): publish OOM victim counts after one baseline ([#25309](https://github.com/netdata/netdata/issues/25309))
+- Feat(ebpf): add opt-in DNS query history ([#25304](https://github.com/netdata/netdata/issues/25304))
+- Feat(otelcol): allow the Linux worker to bind privileged syslog ports ([#25315](https://github.com/netdata/netdata/issues/25315))
 
 ## [2.13.0] - 2026-11-19
 
