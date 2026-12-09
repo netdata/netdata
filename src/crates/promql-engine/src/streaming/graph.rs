@@ -2059,12 +2059,15 @@ impl<'q> Graph<'q> {
                     Some(&AllocationContext::new(account, MemoryKind::Workspace)),
                 );
                 for index in 0..self.nodes.len() {
-                    bound.push(
-                        self.nodes[index]
+                    let initial = match &states[index] {
+                        // Membership is empty until bind_input; child cardinality is not a resolved watermark.
+                        RuntimeState::ComputedAggregate(_) => 0,
+                        _ => self.nodes[index]
                             .children
                             .first()
                             .map_or(0, |input| Self::cardinality(&self.nodes, &states, *input)),
-                    );
+                    };
+                    bound.push(initial);
                 }
                 let mut outer = plan.outer.map(|spec| {
                     spec.open_dynamic(

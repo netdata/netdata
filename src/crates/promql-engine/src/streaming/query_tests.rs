@@ -4814,6 +4814,96 @@ fn general_aggregate_rebinds_generated_and_histogram_parent_identities() {
 }
 
 #[test]
+fn computed_aggregates_bind_the_initial_child_cardinality() {
+    let control = Control::default();
+    let engine = Engine::default();
+
+    let query = engine
+        .compile(
+            b"count(topk(1000,counter_total))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(3, 17, 2);
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
+    observations.assert_memory_released();
+    provider.assert_closed();
+    drop(query);
+
+    let query = engine
+        .compile(
+            b"count(topk(1000,counter_total @ 1))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(3, 17, 2);
+    let (answer, observations) = collect(&query, &provider, range(2000, 4000, 1000), true);
+    assert_eq!(
+        floats(&answer.series[0]),
+        [
+            (2000, 2f64.to_bits()),
+            (3000, 2f64.to_bits()),
+            (4000, 2f64.to_bits()),
+        ]
+    );
+    observations.assert_memory_released();
+    provider.assert_closed();
+    drop(query);
+
+    fn late_counter(_: usize) -> Sample {
+        Sample {
+            time_ms: 2000,
+            start_time_ms: 0,
+            value: SampleValue::Float(2.0),
+        }
+    }
+    let query = engine
+        .compile(
+            b"count(topk(1000,counter_total))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(1, 17, 2);
+    for series in &mut provider.series {
+        series.source.sample = late_counter;
+    }
+    let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000), true);
+    assert_eq!(floats(&answer.series[0]), [(2000, 2f64.to_bits())]);
+    observations.assert_memory_released();
+    provider.assert_closed();
+    drop(query);
+
+    let query = engine
+        .compile(
+            b"count(quantile by(instance)(0.5,counter_total))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(3, 17, 2);
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
+    observations.assert_memory_released();
+    provider.assert_closed();
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn count_values_subquery_allocates_fixed_rings_on_first_appearance() {
     let control = Control::default();
     let engine = Engine::default();
