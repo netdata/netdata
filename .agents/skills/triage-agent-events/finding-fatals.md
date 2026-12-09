@@ -149,7 +149,8 @@ holder. A `[holder: ...]` suffix carries what the lock knows:
   block. A held writer gets `[writer tid=N 'NAME' S wchan]`.
   With no writer you get `[readers: ...]`, which lists up to two
   threads recorded as read holders (the waiter itself first,
-  marked `(this thread)`, which means an R->W upgrade) plus
+  marked `(this thread)`: on a write lock fatal that is an
+  R->W upgrade self-deadlock) plus
   `+K more`, or `[readers: none recorded]`. Name, state and
   wchan come from `/proc` on Linux only (other OSes print the
   tid), and a tid that has exited shows as `(gone)`.
@@ -159,9 +160,9 @@ holder. A `[holder: ...]` suffix carries what the lock knows:
     so a backoff spin on another lock; I/O and poll symbols =
     waiting on a disk or a socket. State `R` = running, so
     the thread is busy rather than blocked.
-  - Only 4 distinct read locks per thread are recorded, so a
-    `none recorded` reader can still exist. Treat the block as
-    a sample.
+  - Only the first 8 read holds of a thread are recorded (each
+    recursion level counts), so a `none recorded` reader can
+    still exist. Treat the block as a sample.
 - No suffix: plain spinlock, waitq, or an older agent.
 
 `Failed to initialize SQLite` (`rrd_init`, metadata database) is

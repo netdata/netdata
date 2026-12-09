@@ -78,37 +78,39 @@ static int rw_spinlock_reader_registry_unittest(void) {
         RW_SPINLOCK lock = RW_SPINLOCK_INITIALIZER;
         struct rw_test_reader r = { .lock = &lock, .name = "rwtest[rd]", .unlock_before_exit = true };
         pthread_t th;
-        RW_TEST(rw_test_reader_start(&th, &r), "reader thread started");
+        bool started = rw_test_reader_start(&th, &r);
+        RW_TEST(started, "reader thread started");
+        if(started) {
+            uint32_t tids[2] = { 0 };
+            size_t found = rw_spinlock_readers_sample(&lock, tids, _countof(tids), &self_holds);
+            RW_TEST(found == 1 && tids[0] == r.tid && !self_holds, "other thread's read hold is recorded");
 
-        uint32_t tids[2] = { 0 };
-        size_t found = rw_spinlock_readers_sample(&lock, tids, _countof(tids), &self_holds);
-        RW_TEST(found == 1 && tids[0] == r.tid && !self_holds, "other thread's read hold is recorded");
-
-        rw_spinlock_deadlock_holder_details(buf, sizeof(buf), &lock, self, 0);
-        snprintfz(needle, sizeof(needle), " [readers: tid=%u", r.tid);
-        RW_TEST(strncmp(buf, needle, strlen(needle)) == 0 && buf[strlen(buf) - 1] == ']', "details name the reader");
+            rw_spinlock_deadlock_holder_details(buf, sizeof(buf), &lock, self, 0);
+            snprintfz(needle, sizeof(needle), " [readers: tid=%u", r.tid);
+            RW_TEST(strncmp(buf, needle, strlen(needle)) == 0 && buf[strlen(buf) - 1] == ']', "details name the reader");
 #if defined(OS_LINUX)
-        RW_TEST(strstr(buf, "'rwtest[rd]'") != NULL, "details carry the reader's thread name");
+            RW_TEST(strstr(buf, "'rwtest[rd]'") != NULL, "details carry the reader's thread name");
 #endif
 
-        // the writer form describes another thread too
-        rw_spinlock_deadlock_holder_details(buf, sizeof(buf), &lock, self, r.tid);
-        snprintfz(needle, sizeof(needle), " [writer tid=%u", r.tid);
-        RW_TEST(strncmp(buf, needle, strlen(needle)) == 0, "details describe the writer");
+            // the writer form describes another thread too
+            rw_spinlock_deadlock_holder_details(buf, sizeof(buf), &lock, self, r.tid);
+            snprintfz(needle, sizeof(needle), " [writer tid=%u", r.tid);
+            RW_TEST(strncmp(buf, needle, strlen(needle)) == 0, "details describe the writer");
 #if defined(OS_LINUX)
-        RW_TEST(strstr(buf, "'rwtest[rd]'") != NULL, "writer details carry the thread name");
+            RW_TEST(strstr(buf, "'rwtest[rd]'") != NULL, "writer details carry the thread name");
 #endif
 
-        // a writer that is this thread adds nothing (the holder text already says "this thread")
-        rw_spinlock_deadlock_holder_details(buf, sizeof(buf), &lock, self, self);
-        RW_TEST(buf[0] == '\0', "no details for a self-held write lock");
+            // a writer that is this thread adds nothing (the holder text already says "this thread")
+            rw_spinlock_deadlock_holder_details(buf, sizeof(buf), &lock, self, self);
+            RW_TEST(buf[0] == '\0', "no details for a self-held write lock");
 
-        rw_test_reader_stop(th, &r);
-        RW_TEST(rw_test_readers(&lock, &self_holds) == 0 && !self_holds, "released read hold is gone");
+            rw_test_reader_stop(th, &r);
+            RW_TEST(rw_test_readers(&lock, &self_holds) == 0 && !self_holds, "released read hold is gone");
 
-        rw_spinlock_deadlock_holder_details(buf, sizeof(buf), &lock, self, 0);
-        RW_TEST(strcmp(buf, " [readers: none recorded]") == 0, "details say when no reader is recorded");
-        RW_TEST(lock.counter == 0, "lock free after the reader test");
+            rw_spinlock_deadlock_holder_details(buf, sizeof(buf), &lock, self, 0);
+            RW_TEST(strcmp(buf, " [readers: none recorded]") == 0, "details say when no reader is recorded");
+            RW_TEST(lock.counter == 0, "lock free after the reader test");
+        }
     }
 
     // ----------------------------------------------------------------------
@@ -209,13 +211,16 @@ static int rw_spinlock_reader_registry_unittest(void) {
         RW_SPINLOCK lock = RW_SPINLOCK_INITIALIZER;
         struct rw_test_reader r = { .lock = &lock, .name = "rwtest-exit", .unlock_before_exit = false };
         pthread_t th;
-        RW_TEST(rw_test_reader_start(&th, &r), "exiting reader started");
-        RW_TEST(rw_test_readers(&lock, &self_holds) == 1, "exiting reader recorded");
-        rw_test_reader_stop(th, &r);
-        RW_TEST(rw_test_readers(&lock, &self_holds) == 0, "thread exit retires the record");
-        RW_TEST(lock.counter == 1, "the real reader count is left alone");
-        rw_spinlock_read_unlock(&lock);
-        RW_TEST(lock.counter == 0, "lock released by hand");
+        bool started = rw_test_reader_start(&th, &r);
+        RW_TEST(started, "exiting reader started");
+        if(started) {
+            RW_TEST(rw_test_readers(&lock, &self_holds) == 1, "exiting reader recorded");
+            rw_test_reader_stop(th, &r);
+            RW_TEST(rw_test_readers(&lock, &self_holds) == 0, "thread exit retires the record");
+            RW_TEST(lock.counter == 1, "the real reader count is left alone");
+            rw_spinlock_read_unlock(&lock);
+            RW_TEST(lock.counter == 0, "lock released by hand");
+        }
     }
 
 #if !defined(OS_WINDOWS)
@@ -225,19 +230,21 @@ static int rw_spinlock_reader_registry_unittest(void) {
         RW_SPINLOCK lock = RW_SPINLOCK_INITIALIZER;
         struct rw_test_reader r = { .lock = &lock, .name = "rwtest-fork", .unlock_before_exit = true };
         pthread_t th;
-        RW_TEST(rw_test_reader_start(&th, &r), "fork reader started");
-        rw_spinlock_read_lock(&lock);
+        bool started = rw_test_reader_start(&th, &r);
+        RW_TEST(started, "fork reader started");
+        if(started) {
+            rw_spinlock_read_lock(&lock);
 
-        pid_t pid = fork();
-        if(pid == 0) {
-            bool child_self;
-            size_t others = rw_test_readers(&lock, &child_self);
-            uint32_t child_tid = (uint32_t)gettid_cached();
-            char child_buf[RW_SPINLOCK_DEADLOCK_MESSAGE_MAX], child_needle[64];
-            rw_spinlock_deadlock_holder_details(child_buf, sizeof(child_buf), &lock, child_tid, 0);
-            snprintfz(child_needle, sizeof(child_needle), " [readers: tid=%u (this thread)]", child_tid);
-            _exit((others == 0 && child_self && child_tid == (uint32_t)os_gettid() &&
-                   strcmp(child_buf, child_needle) == 0) ? 0 : 1);
+            pid_t pid = fork();
+            if(pid == 0) {
+                bool child_self;
+                size_t others = rw_test_readers(&lock, &child_self);
+                uint32_t child_tid = (uint32_t)gettid_cached();
+                char child_buf[RW_SPINLOCK_DEADLOCK_MESSAGE_MAX], child_needle[64];
+                rw_spinlock_deadlock_holder_details(child_buf, sizeof(child_buf), &lock, child_tid, 0);
+                snprintfz(child_needle, sizeof(child_needle), " [readers: tid=%u (this thread)]", child_tid);
+                _exit((others == 0 && child_self && child_tid == (uint32_t)os_gettid() &&
+                       strcmp(child_buf, child_needle) == 0) ? 0 : 1);
         }
 
         int status = -1;
@@ -249,6 +256,7 @@ static int rw_spinlock_reader_registry_unittest(void) {
         rw_spinlock_read_unlock(&lock);
         rw_test_reader_stop(th, &r);
         RW_TEST(lock.counter == 0, "lock free after the fork test");
+        }
     }
 #endif
 
@@ -262,8 +270,12 @@ static int rw_spinlock_reader_registry_unittest(void) {
             { .lock = &lock, .name = "rwtest-long-name-3", .unlock_before_exit = true },
         };
         pthread_t th[3];
-        for(size_t i = 0; i < 3; i++)
-            RW_TEST(rw_test_reader_start(&th[i], &r[i]), "long-name reader started");
+        bool started[3], all_started = true;
+        for(size_t i = 0; i < 3; i++) {
+            started[i] = rw_test_reader_start(&th[i], &r[i]);
+            RW_TEST(started[i], "long-name reader started");
+            all_started = all_started && started[i];
+        }
         rw_spinlock_read_lock(&lock);
 
         char holder[256];
@@ -277,11 +289,13 @@ static int rw_spinlock_reader_registry_unittest(void) {
 
         size_t len = strlen(buf);
         RW_TEST(len <= 511 && buf[len - 1] == ']', "worst-case fatal message fits and ends complete");
-        RW_TEST(strstr(buf, "(this thread)") != NULL && strstr(buf, "more]") != NULL, "worst case lists self and counts the rest");
+        if(all_started)
+            RW_TEST(strstr(buf, "(this thread)") != NULL && strstr(buf, "more]") != NULL, "worst case lists self and counts the rest");
 
         rw_spinlock_read_unlock(&lock);
         for(size_t i = 0; i < 3; i++)
-            rw_test_reader_stop(th[i], &r[i]);
+            if(started[i])
+                rw_test_reader_stop(th[i], &r[i]);
         RW_TEST(lock.counter == 0, "lock free after the length test");
     }
 

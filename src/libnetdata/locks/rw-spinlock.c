@@ -73,8 +73,9 @@ void rw_spinlock_deadlock_holder_format(char *dst, size_t dst_size,
 // - Locks are mostly released in reverse order, so lock is a push and unlock usually pops the top; an out-of-order
 //   unlock removes its entry from deeper in the stack.
 // - Only the owning thread writes its row; the entries are published with relaxed atomics so the detector can sample
-//   them. A sample is a diagnostic, not a proof: a row retired and reused while the detector reads it can pair a tid
-//   with a lock that belongs to the row's next owner.
+//   them. A row's tid is published, followed by a full fence, before the row's first entry; the detector reads the tid
+//   before and after the entries and skips the row if it changed, so it does not pair one owner's tid with the next
+//   owner's lock when a row is reused.
 // - A thread holding more than RW_READERS_SLOTS read locks does not record the extra ones, and an unlock that finds no
 //   entry for its lock is ignored. So a thread never has more entries for a lock than read holds of it: the stack can
 //   miss a holder, never name a wrong one.
@@ -128,7 +129,8 @@ static void rw_readers_atfork_child(void) {
 
     for(size_t r = 0; r < RW_READERS_ROWS; r++) {
         RW_READER_ROW *row = &rw_readers[r];
-        if(row == me)
+        // retired rows are already clear: do not write (and copy) the pages of the whole table in every child
+        if(row == me || !__atomic_load_n(&row->in_use, __ATOMIC_RELAXED))
             continue;
 
         rw_reader_row_clear(row);
@@ -175,6 +177,8 @@ static NEVER_INLINE RW_READER_ROW *rw_reader_claim(void) {
 
         rw_reader_row_clear(row);
         __atomic_store_n(&row->tid, (uint32_t)gettid_cached(), __ATOMIC_RELAXED);
+        // the tid is visible before any entry of this owner (see rw_spinlock_readers_sample())
+        __atomic_thread_fence(__ATOMIC_SEQ_CST);
         rw_reader_me = row;
         return row;
     }
@@ -241,6 +245,9 @@ size_t rw_spinlock_readers_sample(RW_SPINLOCK *rw_spinlock, uint32_t *tids, size
         if(!__atomic_load_n(&row->in_use, __ATOMIC_RELAXED))
             continue;
 
+        uint32_t tid = __atomic_load_n(&row->tid, __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+
         bool holds = false;
         for(size_t i = 0; i < RW_READERS_SLOTS; i++) {
             if(__atomic_load_n(&row->held[i], __ATOMIC_RELAXED) == rw_spinlock) {
@@ -256,8 +263,9 @@ size_t rw_spinlock_readers_sample(RW_SPINLOCK *rw_spinlock, uint32_t *tids, size
             continue;
         }
 
-        uint32_t tid = __atomic_load_n(&row->tid, __ATOMIC_RELAXED);
-        if(!tid)
+        // the row was retired or reused while we read it: the entry may not be this tid's
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if(!tid || __atomic_load_n(&row->tid, __ATOMIC_RELAXED) != tid)
             continue;
 
         if(found < max)
