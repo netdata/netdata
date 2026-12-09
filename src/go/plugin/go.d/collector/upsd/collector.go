@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 )
 
@@ -18,20 +19,21 @@ var configSchema string
 func init() {
 	collectorapi.Register("upsd", collectorapi.Creator{
 		JobConfigSchema: configSchema,
-		Create:          func() collectorapi.CollectorV1 { return New() },
+		CreateV2:        func() collectorapi.CollectorV2 { return New() },
 		Config:          func() any { return &Config{} },
 	})
 }
 
 func New() *Collector {
+	store := metrix.NewCollectorStore()
 	return &Collector{
 		Config: Config{
 			Address: "127.0.0.1:3493",
 			Timeout: confopt.Duration(time.Second * 2),
 		},
 		newUpsdConn: newUpsdConn,
-		charts:      &collectorapi.Charts{},
-		upsUnits:    make(map[string]bool),
+		store:       store,
+		metrics:     newUPSMetrics(store),
 	}
 }
 
@@ -49,12 +51,13 @@ type Collector struct {
 	collectorapi.Base
 	Config `yaml:",inline" json:""`
 
-	charts *collectorapi.Charts
+	store   metrix.CollectorStore
+	metrics upsMetrics
 
 	conn        upsdConn
 	newUpsdConn func(Config) upsdConn
 
-	upsUnits map[string]bool
+	units map[string]*unitCharts
 }
 
 func (c *Collector) Configuration() any {
@@ -70,30 +73,29 @@ func (c *Collector) Init(context.Context) error {
 }
 
 func (c *Collector) Check(context.Context) error {
-	mx, err := c.collect()
+	units, err := c.readUnits()
 	if err != nil {
 		return err
 	}
-	if len(mx) == 0 {
+	if !hasReadings(units) {
 		return errors.New("no metrics collected")
 	}
 	return nil
 }
 
-func (c *Collector) Charts() *collectorapi.Charts {
-	return c.charts
-}
+func (c *Collector) MetricStore() metrix.CollectorStore { return c.store }
 
-func (c *Collector) Collect(context.Context) map[string]int64 {
-	mx, err := c.collect()
+func (c *Collector) Collect(context.Context) error {
+	units, err := c.readUnits()
 	if err != nil {
-		c.Error(err)
+		return err
 	}
-
-	if len(mx) == 0 {
-		return nil
+	// A complete empty inventory removes all UPSs. An unreadable inventory must let the stale-data alert age.
+	if len(units) > 0 && !hasReadings(units) {
+		return errors.New("no metrics collected")
 	}
-	return mx
+	c.observeUnits(units)
+	return nil
 }
 
 func (c *Collector) Cleanup(context.Context) {

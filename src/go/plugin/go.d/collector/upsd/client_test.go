@@ -121,3 +121,21 @@ func TestUpsdClient_commandErrorsDoNotLeakCredentials(t *testing.T) {
 		})
 	}
 }
+
+func TestUpsdClient_IncompleteList(t *testing.T) {
+	for name, tc := range map[string]struct {
+		command string
+		lines   []string
+	}{
+		"truncated inventory": {commandListUPS, []string{"BEGIN LIST UPS"}},
+		"truncated readings":  {"LIST VAR lab", []string{"BEGIN LIST VAR lab", "VAR lab ups.load \"35\""}},
+		"missing opener":      {commandListUPS, []string{"END LIST UPS"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := upsdClient{conn: &fakeSocket{responses: map[string][]string{"LIST": tc.lines}}}
+			_, err := c.sendCommand(tc.command)
+			require.Error(t, err)
+			assert.NotErrorIs(t, err, errUpsdCommand)
+		})
+	}
+}

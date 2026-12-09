@@ -84,13 +84,10 @@ func (c *upsdClient) upsUnits() ([]upsUnit, error) {
 
 	var upsNames []string
 
-	for _, v := range resp {
-		if !strings.HasPrefix(v, "UPS ") {
-			continue
-		}
+	for _, v := range resp[1 : len(resp)-1] {
 		parts := splitLine(v)
-		if len(parts) < 2 {
-			continue
+		if len(parts) < 2 || parts[0] != "UPS" || parts[1] == "" {
+			return nil, errors.New("invalid UPS entry in LIST UPS response")
 		}
 		name := parts[1]
 		upsNames = append(upsNames, name)
@@ -155,6 +152,10 @@ func (c *upsdClient) sendCommand(cmd string) ([]string, error) {
 		return nil, fmt.Errorf("no response to command '%s'", redactCommand(cmd))
 	}
 
+	// The socket reader also returns nil on EOF. A partial list cannot establish device removal.
+	if strings.HasPrefix(cmd, "LIST ") && (resp[0] != "BEGIN "+cmd || resp[len(resp)-1] != endLine) {
+		return nil, fmt.Errorf("incomplete response to command '%s'", cmd)
+	}
 	return resp, nil
 }
 
