@@ -47,7 +47,7 @@ modules:
             - Each host has about 95% of `update_every` (90% when `update_every` is `1`) to resolve its name, send its `packets` requests, and receive the replies. Replies that arrive later count as lost.
             - `do_not_fragment` works only on Linux. On other systems, a job that enables it does not start.
             - On macOS, the raw-socket buffers (`net.inet.raw.maxdgram` and `net.inet.raw.recvspace`, 8192 bytes by default) limit `payload_size` to about 8 KB. A larger request is not sent and counts as a local MTU error; a reply that does not fit the receive buffer counts as lost.
-            - On Windows, keep `privileged` at `yes`: Windows has no unprivileged ICMP sockets, and raw ones need no extra permission.
+            - On Windows, keep `privileged` at `yes`: Windows has no unprivileged ICMP sockets. The Netdata service runs as LocalSystem, which can open raw ones.
         performance_impact:
           description: ""
     setup:

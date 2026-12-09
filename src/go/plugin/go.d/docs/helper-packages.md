@@ -613,7 +613,8 @@ When:
 - a collector needs ICMP-style probing;
 - it needs shared latency/jitter derivation;
 - it sends large or do-not-fragment echo requests: set `Config.Echo` and report `Sample.LocalMTUErrors`. Without
-  `Echo`, a request the local kernel rejects as too large fails the probe.
+  `Echo`, a request the local kernel rejects as too large fails the probe. `DoNotFragment` works only on Linux:
+  `pinger.New` rejects it elsewhere.
 
 Why:
 

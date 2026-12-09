@@ -180,7 +180,6 @@ func TestDefaultRunner_ProbeBoundsNameResolution(t *testing.T) {
 	}
 }
 
-// fakeResolver answers with fixed results and records which lookup ran.
 // A write rejected as too large is counted and gives up one of the configured packets, so
 // the probe still ends once the rest are sent. Other write errors are left to pro-bing.
 func TestCountLocalMTUErrors(t *testing.T) {
@@ -211,6 +210,7 @@ func TestCountLocalMTUErrors(t *testing.T) {
 	}
 }
 
+// fakeResolver answers with fixed results and records which lookup ran.
 type fakeResolver struct {
 	ips    []net.IP
 	addrs  []net.IPAddr
