@@ -286,7 +286,12 @@ func addField(values counters, seen map[string]bool, key, raw string) {
 		return
 	}
 	seen[key] = true
-	if value, err := strconv.ParseUint(raw, 10, 64); err == nil {
+	bits := 64
+	if key == "CurrEstab" {
+		// A negative per-CPU sum can appear as an unsigned value in procfs.
+		bits = 63
+	}
+	if value, err := strconv.ParseUint(raw, 10, bits); err == nil {
 		values[key] = value
 	}
 }

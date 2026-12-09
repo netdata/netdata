@@ -78,7 +78,7 @@ func TestSampleClearsOnlyInvalidMeasurements(t *testing.T) {
 	f.sampleAfter(0)
 
 	f.write("proc/1/net/snmp", `Tcp: InSegs OutSegs InErrs CurrEstab
-Tcp: invalid 101 2 7
+Tcp: invalid 101 2 18446744073709551615
 Udp: InDatagrams OutDatagrams InErrors NoPorts
 Udp: 151 82 8 29
 `)
@@ -87,6 +87,9 @@ Udp6OutDatagrams 55
 Udp6NoPorts malformed
 `)
 	got := f.sampleAfter(time.Second)
+	if got.TCPEstablished != nil {
+		t.Fatalf("unrepresentable endpoint count: %d", *got.TCPEstablished)
+	}
 	if !got.Available || got.Family != familyDual {
 		t.Fatalf("partial sample flags: %+v", got)
 	}

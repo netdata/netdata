@@ -1,12 +1,17 @@
 # Test development eBPF readers on Linux
 
-The development plugin requires kernel BTF at `/sys/kernel/btf/vmlinux`.
+The native probe tests require kernel BTF at `/sys/kernel/btf/vmlinux`.
+The host-only socket Function reads procfs and can run without kernel BTF.
 The file workload exercises cachestat, dcstat and fd with PID collection off and on. A worker
 writes and reads 128 files on ext4, looks up missing names, and issues invalid
 closes. Each reader must observe the expected activity on the host. A PID-enabled
 reader must also attribute it to the worker.
 
 ## Verified guests
+
+The host socket checks in this table exercised the earlier BPF probes. The
+[host protocol replay](../../validation-findings.md#host-tcp-and-udp-protocol-counters)
+covers the current procfs implementation.
 
 | Kernel | Architecture | Result |
 | --- | --- | --- |

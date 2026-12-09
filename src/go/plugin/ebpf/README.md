@@ -6,9 +6,9 @@ filesystem synchronization calls (`sync`), MD array flush requests (`mdflush`),
 block request latency (`disk`), filesystem method latency (`filesystem`),
 OOM victim marks (`oomkill`), VFS operations (`vfs`), System V shared-memory calls (`shm`), task lifecycle events (`process`), logical swap requests (`swap`), interrupt handler time (`softirq`, `hardirq`),
 TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
-Each collector runs as a singleton job with its own update interval. All jobs
-require the running kernel to expose readable BTF at `/sys/kernel/btf/vmlinux`.
-An enabled job reports a startup error if it cannot use kernel BTF. The shipped
+Each collector runs as a singleton job with its own update interval. The host-only
+socket job reads procfs. Jobs that attach eBPF probes require readable kernel BTF
+at `/sys/kernel/btf/vmlinux` and report a startup error if it is unavailable. The shipped
 `ebpf-go.plugin` and `ebpf.plugin` have their own kernel requirements.
 
 | Context | Dimensions | Unit |
@@ -497,7 +497,8 @@ Active opens include attempts that later fail. Passive opens count new kernel
 connections, which may still be waiting for the application to accept them.
 The established gauge counts local endpoints in `ESTABLISHED` or `CLOSE_WAIT`.
 A loopback connection can contribute two endpoints. The reset rate counts
-connections leaving those states through a reset.
+local endpoints that transition directly from either state to `CLOSE`,
+including local aborts and timeouts.
 
 The UDP row combines IPv4 and IPv6 datagrams. IPv4-mapped traffic counts once.
 Receive errors and datagrams addressed to a closed port have separate columns.

@@ -90,7 +90,7 @@ var protocolColumns = map[string]any{
 	"ConnActive":        numberColumn(5, "Active TCP Opens", "opens/s", funcapi.FieldTypeFloat),
 	"ConnEstablished":   numberColumn(6, "TCP Endpoints in ESTABLISHED or CLOSE_WAIT", "connections", funcapi.FieldTypeInteger),
 	"ConnPassive":       numberColumn(7, "Passive TCP Opens", "opens/s", funcapi.FieldTypeFloat),
-	"ConnReset":         numberColumn(8, "Established Connection Resets", "resets/s", funcapi.FieldTypeFloat),
+	"ConnReset":         numberColumn(8, "TCP Endpoints Closing Directly from ESTABLISHED or CLOSE_WAIT", "resets/s", funcapi.FieldTypeFloat),
 	"SegsTotal":         numberColumn(9, "Received + Sent TCP Segments", "segments/s", funcapi.FieldTypeFloat),
 	"SegsRetransmitted": numberColumn(10, "Retransmitted Segments", "segments/s", funcapi.FieldTypeFloat),
 	"DatagramsNoPort":   numberColumn(11, "Datagrams with No Port", "datagrams/s", funcapi.FieldTypeFloat),
