@@ -798,11 +798,11 @@ bool rrdcalc_add_from_prototype(RRDHOST *host, RRDSET *st, RRD_ALERT_PROTOTYPE *
 
     __atomic_store_n(&host->health.alert_status_snapshot.valid, 0, __ATOMIC_RELEASE);
     dictionary_set_advanced(dict, key, (ssize_t)key_len, NULL, sizeof(RRDCALC), &tmp);
-    dictionary_write_unlock(dict);
 
     if(tmp.react_action != RRDCALC_REACT_NEW)
         ret = false;
 
+    dictionary_write_unlock(dict);
     return ret;
 }
 
@@ -887,13 +887,22 @@ void rrdcalc_delete_all(RRDHOST *host) {
 }
 
 void rrdcalc_host_disconnected(RRDHOST *host, RRDCALC_DISCONNECT_REASON reason) {
-    dictionary_write_lock(host->rrdcalc_root_index);
+    // archiving the host destroys this index and leaves NULL behind, after its alerts are already gone
+    DICTIONARY *dict = host->rrdcalc_root_index;
+    if(unlikely(!dict)) {
+        host->health.enabled = false;
+        return;
+    }
+
+    dictionary_write_lock(dict);
     host->health.enabled = false;
     __atomic_store_n(&host->health.alert_status_snapshot.valid, 0, __ATOMIC_RELEASE);
 
-    // Only streamed children receive the reconnect grace period. Vnodes use ordinary removal timing.
-    rrdcalc_delete_all_flagged(host, reason == RRDCALC_DISCONNECT_CHILD ? HEALTH_ENTRY_FLAG_CHILD_DISCONNECTED : 0);
-    dictionary_write_unlock(host->rrdcalc_root_index);
+    // A streamed child that disconnects and a vnode whose plugin exited usually come back within minutes (restart,
+    // update), so their REMOVED transitions get the reconnect grace period. A stale vnode has stopped being seen
+    // for its whole stale_after timeout: it uses ordinary removal timing.
+    rrdcalc_delete_all_flagged(host, reason == RRDCALC_DISCONNECT_VNODE_STALE ? 0 : HEALTH_ENTRY_FLAG_HOST_DISCONNECTED);
+    dictionary_write_unlock(dict);
 
     // We just deleted every alert of this host, so we must also ask health to re-create them when
     // collection resumes. We cannot rely on chart re-registration to do it: rrdset_conflict_callback()

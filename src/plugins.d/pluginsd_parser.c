@@ -278,7 +278,8 @@ static void pluginsd_vnode_offline(RRDHOST *host, STREAM_HANDSHAKE reason, uint3
     // Publish both status bits together (rrdhost_status_ingest() derives the ingest type from a single
     // snapshot of them); the transition mutex keeps new writers out until cleanup ends.
     rrdhost_flag_clear(host, RRDHOST_FLAG_VIRTUAL_HOST | RRDHOST_FLAG_COLLECTOR_ONLINE);
-    rrdcalc_host_disconnected(host, RRDCALC_DISCONNECT_VNODE);
+    rrdcalc_host_disconnected(host, reason == STREAM_HANDSHAKE_SND_VNODE_IS_STALE ?
+                                        RRDCALC_DISCONNECT_VNODE_STALE : RRDCALC_DISCONNECT_VNODE_PLUGIN_EXIT);
     if(reason == STREAM_HANDSHAKE_SND_VNODE_IS_STALE)
         nd_log_daemon(NDLP_INFO, "VNODE: Marking node \"%s\" as STALE, last seen %u seconds ago",
                       rrdhost_hostname(host), seen_seconds_ago);
