@@ -1119,13 +1119,18 @@ impl Plan {
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         let scan = self.series_scan();
+        let fixed = self.fixed.map(|fixed| fixed.lookup_ms);
         while member.through.is_none_or(|t| t < time) {
-            let tick = match member.through {
-                None => self.first,
-                Some(previous) => previous
-                    .checked_add(self.schedule.step_ms)
-                    .filter(|tick| *tick <= time)
-                    .ok_or(StorageError::Invalid("invalid group window schedule"))?,
+            let tick = if let Some(fixed) = fixed {
+                fixed
+            } else {
+                match member.through {
+                    None => self.first,
+                    Some(previous) => previous
+                        .checked_add(self.schedule.step_ms)
+                        .filter(|tick| *tick <= time)
+                        .ok_or(StorageError::Invalid("invalid group window schedule"))?,
+                }
             };
             scan.advance_tick(reader, tick, &mut member.input.decoder, row)?;
             let next = tick.checked_add(self.schedule.step_ms);
@@ -1188,9 +1193,14 @@ impl Plan {
                         }
                     }
                 };
-                member.state.pending.put(tick, value);
+                member.state.pending.put(fixed.map_or(tick, |_| time), value);
             }
-            member.examined(ordinal, tick, discard_pending, run)?;
+            member.examined(
+                ordinal,
+                fixed.map_or(tick, |_| self.last.max(tick)),
+                discard_pending,
+                run,
+            )?;
             if let Some(released) = released
                 && reader.keep_from().is_some_and(|first| first <= released)
             {

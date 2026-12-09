@@ -507,9 +507,6 @@ impl Plan {
                     arguments,
                 } = &arena[node].expression
                 {
-                    if function.name == "histogram_quantiles" {
-                        return Err(unsupported().into());
-                    }
                     if let Some(histogram) = crate::histogram_call::Function::parse(function.name) {
                         graph_maps.push((ast, graph::MapOperator::HistogramCall(histogram)));
                         node = arena.unparenthesized(
@@ -569,25 +566,6 @@ impl Plan {
         } else {
             None
         };
-        if graph_maps
-            .iter()
-            .any(|(_, map)| matches!(map, graph::MapOperator::ToScalar | graph::MapOperator::Sort(_)))
-            || (aggregate.is_some()
-                && graph_maps.iter().any(|(_, map)| {
-                    matches!(
-                        map,
-                        graph::MapOperator::Value(maps::Map::Function(
-                            PointwiseFunction::HistogramCount
-                                | PointwiseFunction::HistogramSum
-                                | PointwiseFunction::HistogramAvg
-                                | PointwiseFunction::HistogramStdVar
-                                | PointwiseFunction::HistogramStdDev
-                        ))
-                    )
-                }))
-        {
-            return Err(unsupported().into());
-        }
         if let Some(node) = graph_leaf {
             let Expr::Selector(selector) = &arena[node].expression else {
                 unreachable!("raw graph leaf")
@@ -623,7 +601,7 @@ impl Plan {
             };
             let graph_grid = if outer.is_some() { inner_grid } else { grid };
             let span = graph_grid.end_ms.checked_sub(graph_grid.start_ms);
-            if !matches!(series_root, SeriesRoot::Values)
+            if !matches!(series_root, SeriesRoot::Values | SeriesRoot::Absent(_))
                 || lookback_ms < 0
                 || offset_ns != 0
                 || (fixed_lookup.is_none() && !plain_time(&selector.modifiers, offset_ns))
@@ -834,7 +812,27 @@ impl Plan {
         } else {
             0
         };
-        let operator = if instant || fixed {
+        let fixed_window = if aggregate.is_some() && fixed {
+            let header = prepared.evaluator_header();
+            let source = Grid::from(prepared.scope_header(selector, header));
+            if source.start_ms != source.end_ms
+                || !crate::evaluator::supports_selector_clock(
+                    selector,
+                    &s.modifiers,
+                    prepared,
+                    false,
+                    range_ns / 1_000_000,
+                    source,
+                )
+            {
+                return Err(unsupported().into());
+            }
+            let offset_ns = prepared.adjusted_offset(selector, &s.modifiers, source.start_ms);
+            Some(source.start_ms - offset_ns / 1_000_000)
+        } else {
+            None
+        };
+        let operator = if (instant || fixed) && aggregate.is_none() {
             let fixed_prediction =
                 fixed && function == RangeFunction::Numeric(NumericRangeFunction::PredictLinear);
             let root_invariant = prepared.flags().invariants[query.expression.root.0];
@@ -915,7 +913,7 @@ impl Plan {
                 mapped_profile,
             );
             if (!typed_maps && !ordinary_maps)
-                || !plain_time(&s.modifiers, offset_ns)
+                || (!plain_time(&s.modifiers, offset_ns) && !(aggregate.is_some() && fixed))
                 || (aggregate.is_some()
                     && !s.matchers.iter().flatten().any(|m| {
                         m.kind == MatchType::Equal && &*m.name == b"__name__" && !m.value.is_empty()
@@ -974,7 +972,10 @@ impl Plan {
             maps,
             parameter_nodes,
             aggregate,
-            fixed: None,
+            fixed: fixed_window.map(|lookup_ms| FixedRaw {
+                lookup_ms,
+                copies: inner_grid.steps().expect("checked grouped window grid"),
+            }),
             outer,
             map_grid,
             schedule,

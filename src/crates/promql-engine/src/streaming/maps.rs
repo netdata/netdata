@@ -175,7 +175,7 @@ impl<'a> MapEffects<'a> {
                         unreachable!()
                     };
                     let slot = self.notes_at(depth)?;
-                    if !matches!(slot, Some(MapNotes::SingletonTrim(_, _))) {
+                    if !matches!(slot, Some(MapNotes::SingletonTrim(n, _)) if *n == node) {
                         *slot = Some(MapNotes::SingletonTrim(node, [None; 2]));
                     }
                 }
