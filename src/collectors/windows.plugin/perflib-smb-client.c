@@ -398,14 +398,8 @@ static void smb_client_charts_update(struct smb_client_share *share)
 
 static void smb_client_shares_remove(bool all, usec_t now_ut)
 {
-    struct smb_client_share *share;
-    dfe_start_write(smb_client_shares, share)
-    {
-        if (all || share->last_collected < now_ut)
-            dictionary_del(smb_client_shares, share_dfe.name);
-    }
-    dfe_done(share);
-    dictionary_garbage_collect(smb_client_shares);
+    perflib_dictionary_remove_stale(
+        smb_client_shares, offsetof(struct smb_client_share, last_collected), now_ut, all);
 }
 
 static void do_smb_client_shares(PERF_DATA_BLOCK *pDataBlock, int update_every)

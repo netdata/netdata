@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "windows_plugin.h"
+#include "windows-internals.h"
 
 #define CONFIG_SECTION_PERFLIB_MSMQ "plugin:windows:PerflibMSMQ"
 #define MSMQ_DEFAULT_INDIVIDUAL_QUEUES 100
@@ -303,27 +304,9 @@ static void msmq_chart_other(
         "Other (aggregated)");
 }
 
-static void msmq_queues_evict_unseen(usec_t now_ut)
+static void msmq_queues_evict(usec_t now_ut, bool all)
 {
-    struct msmq_queue *mq;
-    dfe_start_write(msmq_queues, mq)
-    {
-        if (mq->last_collected != now_ut)
-            dictionary_del(msmq_queues, mq_dfe.name);
-    }
-    dfe_done(mq);
-    dictionary_garbage_collect(msmq_queues);
-}
-
-static void msmq_queues_evict_all(void)
-{
-    struct msmq_queue *mq;
-    dfe_start_write(msmq_queues, mq)
-    {
-        dictionary_del(msmq_queues, mq_dfe.name);
-    }
-    dfe_done(mq);
-    dictionary_garbage_collect(msmq_queues);
+    perflib_dictionary_remove_stale(msmq_queues, offsetof(struct msmq_queue, last_collected), now_ut, all);
 }
 
 static void msmq_other_charts_obsolete(void)
@@ -340,7 +323,7 @@ static void do_msmq(PERF_DATA_BLOCK *pDataBlock, int update_every)
     PERF_OBJECT_TYPE *pObjectType = perflibFindObjectTypeByName(pDataBlock, "MSMQ Queue");
     if (!pObjectType) {
         // The query succeeded without the object, so no queues remain in this snapshot.
-        msmq_queues_evict_all();
+        msmq_queues_evict(0, true);
         msmq_other_charts_obsolete();
         return;
     }
@@ -477,7 +460,7 @@ static void do_msmq(PERF_DATA_BLOCK *pDataBlock, int update_every)
 
     // A failed name decode still allows fresh values, but cannot prove which queues disappeared.
     if (complete)
-        msmq_queues_evict_unseen(now_ut);
+        msmq_queues_evict(now_ut, false);
 }
 
 int do_PerflibMSMQ(int update_every, usec_t dt __maybe_unused)

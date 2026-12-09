@@ -523,14 +523,7 @@ static int printer_sample_compare(const void *a, const void *b)
 
 static void printers_evict_unseen(usec_t now_ut)
 {
-    struct printer *p;
-    dfe_start_write(printers, p)
-    {
-        if (p->last_seen != now_ut)
-            dictionary_del(printers, p_dfe.name);
-    }
-    dfe_done(p);
-    dictionary_garbage_collect(printers);
+    perflib_dictionary_remove_stale(printers, offsetof(struct printer, last_seen), now_ut, false);
 }
 
 int do_GetPrinters(int update_every, usec_t dt __maybe_unused)

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "windows_plugin.h"
+#include "windows-internals.h"
 #include "libnetdata/os/windows-wmi/windows-wmi.h"
 #include "libnetdata/sanitizers/chart_id_and_name.h"
 #include "nrpc/nrpc.h"
@@ -440,14 +441,7 @@ static void fsrm_publish(struct fsrm_row *rows, size_t count, int update_every)
     }
 
     // Only a complete enumeration proves which quotas were removed.
-    struct fsrm_quota *q;
-    dfe_start_write(fsrm_quotas, q)
-    {
-        if (q->last_collected != now_ut)
-            dictionary_del(fsrm_quotas, q_dfe.name);
-    }
-    dfe_done(q);
-    dictionary_garbage_collect(fsrm_quotas);
+    perflib_dictionary_remove_stale(fsrm_quotas, offsetof(struct fsrm_quota, last_collected), now_ut, false);
 
     fsrm_last_success_ut = now_ut;
     netdata_mutex_unlock(&fsrm_mutex);

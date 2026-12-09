@@ -202,29 +202,48 @@ COUNTER_DATA *perflib_worker_state_counters(PERFLIB_WORKER_STATE *worker)
     return (COUNTER_DATA *)((uint8_t *)worker->data + perflib_worker_counters_offset(worker->counter_count));
 }
 
-void perflib_worker_state_mark_all_unseen(DICTIONARY *workers)
+void perflib_dictionary_remove_stale(DICTIONARY *dict, size_t last_collected_offset, usec_t now_ut, bool all)
 {
-    if (!workers)
+    if (!dict)
         return;
 
-    PERFLIB_WORKER_STATE *worker;
-    dfe_start_write(workers, worker) worker->seen = false;
-    dfe_done(worker);
+    void *item;
+    dfe_start_write(dict, item)
+    {
+        const usec_t *last_collected = (const usec_t *)((const uint8_t *)item + last_collected_offset);
+        if (all || *last_collected != now_ut)
+            dictionary_del(dict, item_dfe.name);
+    }
+    dfe_done(item);
+    dictionary_garbage_collect(dict);
 }
 
-void perflib_worker_state_remove_unseen(DICTIONARY *workers)
+void perflib_dictionary_mark_unseen(DICTIONARY *dict, size_t seen_offset)
 {
-    if (!workers)
+    if (!dict)
         return;
 
-    PERFLIB_WORKER_STATE *worker;
-    dfe_start_write(workers, worker)
+    void *item;
+    dfe_start_write(dict, item)
     {
-        if (!worker->seen)
-            dictionary_del(workers, worker_dfe.name);
+        *(bool *)((uint8_t *)item + seen_offset) = false;
     }
-    dfe_done(worker);
-    dictionary_garbage_collect(workers);
+    dfe_done(item);
+}
+
+void perflib_dictionary_remove_unseen(DICTIONARY *dict, size_t seen_offset)
+{
+    if (!dict)
+        return;
+
+    void *item;
+    dfe_start_write(dict, item)
+    {
+        if (!*(const bool *)((const uint8_t *)item + seen_offset))
+            dictionary_del(dict, item_dfe.name);
+    }
+    dfe_done(item);
+    dictionary_garbage_collect(dict);
 }
 
 RRDDIM *perflib_rrddim_add(

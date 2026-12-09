@@ -3958,16 +3958,7 @@ static bool do_physical_disk(PERF_DATA_BLOCK *pDataBlock, int update_every, usec
     disk_wmi_post(now_ut);
 
     // cleanup - delete callback will handle resource cleanup
-    {
-        struct physical_disk *d;
-        dfe_start_write(dict, d)
-        {
-            if (d->last_collected < now_ut)
-                dictionary_del(dict, d_dfe.name);
-        }
-        dfe_done(d);
-        dictionary_garbage_collect(dict);
-    }
+    perflib_dictionary_remove_stale(dict, offsetof(struct physical_disk, last_collected), now_ut, false);
 
     return true;
 }
