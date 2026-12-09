@@ -741,7 +741,7 @@ impl<C: SampleCursor> PageVector<C> {
         }
     }
 
-    fn page(&mut self, control: &Control) -> Result<Option<PageSamples<'_>>, StorageError> {
+    fn page(&mut self, control: &Control, replay: bool) -> Result<Option<PageSamples<'_>>, StorageError> {
         let mut resources = self.cursor.resources();
         let page = self.cursor.next(control, &mut resources)?;
         let Some(page) = page else {
@@ -787,7 +787,7 @@ impl<C: SampleCursor> PageVector<C> {
                     self.forward.position = 0;
                     self.replay_touched = false;
                 }
-                let Some(page) = self.page(control)? else {
+                let Some(page) = self.page(control, replay)? else {
                     if replay {
                         self.replay.acquired = false;
                         self.replay.next_at = None;
@@ -862,6 +862,26 @@ impl<C: SampleCursor> PageVector<C> {
             }));
         }
     }
+    fn forward_page_current(&self) -> bool {
+        if !self.forward.acquired {
+            return false;
+        }
+        let Some(page) = self.cursor.current_page() else {
+            return false;
+        };
+        if self.forward.position >= page.len() {
+            return false;
+        }
+        if self.forward.position == 0 {
+            return self
+                .forward
+                .next_at
+                .is_none_or(|next| page.sample(0).time_ms >= next);
+        }
+        self.forward.last.is_some_and(|last| {
+            page.sample(self.forward.position - 1).time_ms == last
+        })
+    }
 }
 
 impl<C: SampleCursor> VectorCursor for PageVector<C> {
@@ -876,7 +896,7 @@ impl<C: SampleCursor> VectorCursor for PageVector<C> {
         until_ms: i64,
         control: &Control,
     ) -> Result<CursorNext<'_>, StorageError> {
-        if self.replay_touched {
+        if self.replay_touched && !self.forward_page_current() {
             self.forward.acquired = false;
         }
         self.point(until_ms, control, false)
@@ -889,8 +909,7 @@ impl<C: SampleCursor> VectorCursor for PageVector<C> {
         self.forward.from_ms = from_ms;
         // A release behind the forward position advances only the retained bound; it never rewinds
         // the forward decoder. Re-acquire only when the retained page cannot reach the new bound.
-        let covered = !self.replay_touched
-            && self.forward.acquired
+        let covered = self.forward_page_current()
             && self
                 .cursor
                 .current_page()

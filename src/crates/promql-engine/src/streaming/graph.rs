@@ -987,7 +987,11 @@ impl<'q> Graph<'q> {
                     plan.selector = child;
                     None
                 }
-                Expr::Call { .. } if matches!(plan.operator, Operator::Window(_)) => None,
+                Expr::Call { .. } | Expr::Binary { .. }
+                    if matches!(plan.operator, Operator::Window(_)) =>
+                {
+                    None
+                }
                 _ => {
                     return Err(EvaluationError::Unsupported(
                         "streaming evaluator does not cover this expression",

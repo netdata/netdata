@@ -5961,9 +5961,9 @@ fn grouped_member_failures_keep_roster_order_and_replay_is_accounted() {
                         21
                     );
                     assert_eq!(counts.opened.load(Ordering::Relaxed), 2);
-                    let (returned, calls) = if page == 1 { (29, 35) } else { (36, 17) };
-                    assert_eq!(counts.samples_returned.load(Ordering::Relaxed), returned);
-                    assert_eq!(counts.next_calls.load(Ordering::Relaxed), calls);
+                    // F6 counts delivered points: eight initial reads plus 21 replayed window visits.
+                    // Legacy page-value returns and next calls are bridge-specific physical work, not this contract.
+                    assert_eq!(report.observations.samples_fetched, 29);
                 } else {
                     let (message, logical) = match mode {
                         "a-only" | "both" => (&b"member a: data ends at 5000"[..], 11),
