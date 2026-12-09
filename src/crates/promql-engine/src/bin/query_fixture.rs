@@ -998,3 +998,55 @@ fn main() -> Result<(), Error> {
     out.flush()?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vector_release_preserves_logical_bounds_across_sparse_gaps() {
+        let points = [
+            Sample {
+                time_ms: 2_700_000,
+                start_time_ms: 0,
+                value: SampleValue::Float(1.0),
+            },
+            Sample {
+                time_ms: 3_000_000,
+                start_time_ms: 0,
+                value: SampleValue::Float(2.0),
+            },
+        ];
+        let control = Control::default();
+        let mut cursor = FixtureVector {
+            points: &points,
+            page_size: 17,
+            fault: None,
+            opening_end: 3_000_000,
+            from_ms: 2_700_000,
+            forward: 0,
+            from: 0,
+            to: None,
+            replay: 0,
+            replay_first: 0,
+            failed: None,
+            pins: BTreeSet::new(),
+            loaded: None,
+        };
+        cursor.release(2_700_001, &control).unwrap();
+        assert_eq!((cursor.from_ms, cursor.from), (2_700_001, 1));
+        cursor.release(2_940_001, &control).unwrap();
+        assert_eq!((cursor.from_ms, cursor.from), (2_940_001, 1));
+        cursor.release(2_800_001, &control).unwrap();
+        assert_eq!((cursor.from_ms, cursor.from), (2_940_001, 1));
+        assert!(matches!(
+            cursor.window(2_800_001, &control),
+            Err(StorageError::Invalid("replay before retained lower bound"))
+        ));
+        cursor.window(2_940_001, &control).unwrap();
+        let CursorNext::Point(point) = cursor.next(3_000_000, &control).unwrap() else {
+            panic!("retained successor was not delivered");
+        };
+        assert_eq!(point.sample.time_ms, 3_000_000);
+    }
+}

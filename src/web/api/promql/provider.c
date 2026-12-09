@@ -726,7 +726,7 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
         RRDENG_READ_ERROR failure = {0};
         if(!rrdeng_reader_window_release(span->reader, first, &operation, &failure))
             return reader_error(cursor, &frame, failure, error);
-        cursor->forward.page_retained = false;
+        // Prefix folding preserves the forward decoder and any page that still covers its successor.
         cursor->from.page_retained = false;
         cursor->replay.page_retained = false;
         flush_span_work(cursor, span);

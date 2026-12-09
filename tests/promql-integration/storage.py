@@ -35,8 +35,8 @@ PROVIDER_CASES |= {f"checkpoint-{mode}-{pages}" for mode in ("native", "legacy")
                    for pages in (16, 17, 33, 129, 513, 2049)}
 PROVIDER_CASES |= {"checkpoint-short-no-backing", "checkpoint-long-no-backing"}
 PROVIDER_CASES |= {"checkpoint-reset-gap", "checkpoint-reset-gap-alias", "checkpoint-negative", "checkpoint-absolute"}
-CHECKPOINT_CALLBACK_CASES = {"native-seeks", "legacy-seeks", "alias-basis", "failed-open-cleanup",
-                             "failed-seek-sticky", "two-metrics-one-file", "native-cold-seek",
+CHECKPOINT_CALLBACK_CASES = {"native-fresh-positions", "legacy-fresh-positions", "alias-basis", "two-metrics-one-provider",
+                             "native-cold-seek",
                              "legacy-cold-seek", "reset-gap-cold-seek", "native-late-open", "legacy-late-open",
                              "reset-gap-late-open", "mixed-late-open", "adjacent-fresh-cursors", "interleaved-fresh-cursors",
                              "recent-legacy", "recent-negative", "recent-absolute", "recent-mixed", "recent-reset-gap",

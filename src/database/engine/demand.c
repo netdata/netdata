@@ -1203,6 +1203,14 @@ failed:
 
 bool rrdeng_reader_point(RRDENG_READER *reader, uint32_t position, STORAGE_POINT *point,
                         const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+    // The legacy demand API retains per-point cancellation; bounded replay polls at operation boundaries.
+    *error = reader->error;
+    if(error->code) return false;
+    if(!rrdeng_read_operation_poll(operation)) {
+        error->code = RRDENG_READ_CANCELLED;
+        reader->error = *error;
+        return false;
+    }
     struct page_details *pd = reader->pdc->demand_page;
     return read_point(reader, &reader->page, &reader->cursor, pd,
                       pd && pd->datafile.ptr ? pd->datafile.ptr->fileno : 0, position, point, operation, error);

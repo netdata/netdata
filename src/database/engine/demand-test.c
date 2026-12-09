@@ -8,6 +8,7 @@
 #include <stdarg.h>
 
 // One atomic write per JSON record keeps concurrent raw writers from interleaving receipts.
+// Flush and lock stdio before bypassing it so buffered printf records cannot overtake a receipt.
 static void fixture_json(const char *format, ...) {
     char record[4096];
     va_list args;
@@ -15,11 +16,14 @@ static void fixture_json(const char *format, ...) {
     int length = vsnprintf(record, sizeof(record), format, args);
     va_end(args);
     fatal_assert(length >= 0 && length < (int)sizeof(record));
+    flockfile(stdout);
+    fatal_assert(fflush(stdout) == 0);
     ssize_t written;
     do {
         written = write(STDOUT_FILENO, record, (size_t)length);
     } while(written < 0 && errno == EINTR);
     fatal_assert(written == length);
+    funlockfile(stdout);
 }
 
 #define FIXTURE_POINTS 257U
