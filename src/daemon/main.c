@@ -360,7 +360,6 @@ static int health_config_unittest_with_dyncfg(void) {
     dyncfg_shutdown();
     return rc;
 }
-#endif // ENABLE_UNITTESTS
 
 static int health_rematch_unittest_with_dyncfg(void) {
     nrpc_inflight_calls_create();
@@ -369,6 +368,7 @@ static int health_rematch_unittest_with_dyncfg(void) {
     dyncfg_shutdown();
     return rc;
 }
+#endif // ENABLE_UNITTESTS
 
 static void fatal_status_file_save(void) {
     daemon_status_file_update_status(DAEMON_STATUS_NONE);

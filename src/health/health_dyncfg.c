@@ -755,9 +755,15 @@ static size_t dyncfg_health_remove_all_rrdcalc_of_prototype(STRING *alert_name) 
         if(!host->health.enabled || !rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH))
             continue;
 
+        // archiving the host destroys this index and leaves NULL behind (a reconnect enables health before it
+        // recreates it): there is nothing to remove
+        DICTIONARY *dict = host->rrdcalc_root_index;
+        if(unlikely(!dict))
+            continue;
+
         // deleting records a REMOVED transition from the alert's configuration, which a concurrent re-match may be
         // updating under this (recursive) lock
-        dictionary_write_lock(host->rrdcalc_root_index);
+        dictionary_write_lock(dict);
         RRDCALC *rc;
         foreach_rrdcalc_in_rrdhost_reentrant(host, rc) {
             if(rc->config.name != alert_name)
@@ -767,8 +773,8 @@ static size_t dyncfg_health_remove_all_rrdcalc_of_prototype(STRING *alert_name) 
             removed++;
         }
         foreach_rrdcalc_in_rrdhost_done(rc);
-        dictionary_write_unlock(host->rrdcalc_root_index);
-        dictionary_garbage_collect(host->rrdcalc_root_index);
+        dictionary_write_unlock(dict);
+        dictionary_garbage_collect(dict);
     }
     dfe_done(host);
 
