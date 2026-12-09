@@ -4,22 +4,9 @@
     "type": "object",
     "title": "Ping collector configuration.",
     "properties": {
-      "update_every": {
-        "title": "Update every",
-        "description": "Data collection interval, measured in seconds.",
-        "type": "integer",
-        "minimum": 1,
-        "default": 5
-      },
-      "privileged": {
-        "title": "Privileged mode",
-        "description": "If set, sends raw ICMP ping packets; otherwise, sends unprivileged UDP ping packets (require [additional configuration](https://github.com/netdata/netdata/tree/master/src/go/plugin/go.d/collector/ping#overview)).",
-        "type": "boolean",
-        "default": true
-      },
       "hosts": {
-        "title": "Network hosts",
-        "description": "List of network hosts (IP addresses or domain names) to send ping packets.",
+        "title": "Hosts",
+        "description": "Hosts to ping, as IP addresses or host names.",
         "type": [
           "array",
           "null"
@@ -32,8 +19,8 @@
         "uniqueItems": true
       },
       "network": {
-        "title": "Network",
-        "description": "The protocol version used for resolving the specified hosts IP addresses.",
+        "title": "IP version",
+        "description": "IP version used to resolve and ping the hosts.",
         "type": "string",
         "default": "ip",
         "enum": [
@@ -42,16 +29,29 @@
           "ip6"
         ]
       },
+      "privileged": {
+        "title": "Privileged mode",
+        "description": "Send echo requests through raw ICMP sockets. When disabled, use unprivileged ICMP sockets.",
+        "type": "boolean",
+        "default": true
+      },
       "packets": {
         "title": "Packets",
-        "description": "Number of ping packets to send for each host.",
+        "description": "Echo requests sent to each host per collection interval.",
         "type": "integer",
         "minimum": 1,
         "default": 5
       },
+      "interval": {
+        "title": "Packet interval",
+        "description": "Time between echo requests to the same host, in seconds.",
+        "type": "number",
+        "minimum": 0.1,
+        "default": 0.1
+      },
       "payload_size": {
         "title": "Payload size",
-        "description": "ICMP echo payload in bytes, excluding the IP and ICMP headers.",
+        "description": "Data carried by each echo request, in bytes, without the IP and ICMP headers.",
         "type": "integer",
         "minimum": 24,
         "maximum": 65507,
@@ -59,40 +59,47 @@
       },
       "do_not_fragment": {
         "title": "Do not fragment",
-        "description": "Prevent fragmentation of outgoing probes. Both ping modes support this setting on Linux only. When disabled, the kernel uses its default fragmentation policy.",
+        "description": "Send echo requests that routers and the local kernel must not fragment. Linux only.",
         "type": "boolean",
         "default": false
       },
-      "interval": {
-        "title": "Interval",
-        "description": "Timeout between sending ping packets, in seconds.",
-        "type": "number",
-        "minimum": 0.1,
-        "default": 0.1
-      },
       "interface": {
-        "title": "Interface",
-        "description": "The network device name (e.g., `eth0`, `wlan0`) used as the source for ICMP echo requests.",
+        "title": "Source interface",
+        "description": "Network interface to send echo requests from. Leave empty to let routing choose.",
         "type": "string",
         "default": ""
       },
       "jitter_ewma_samples": {
         "title": "Jitter EWMA samples",
-        "description": "EWMA smoothing factor for jitter calculation. Higher values result in smoother but slower-responding jitter metrics.",
+        "description": "Smoothing span of the `ewma` jitter, in collections. Higher values smooth more and react more slowly.",
         "type": "integer",
         "minimum": 1,
         "default": 16
       },
       "jitter_sma_window": {
         "title": "Jitter SMA window",
-        "description": "Number of iterations for calculating Simple Moving Average jitter.",
+        "description": "Number of recent collections averaged into the `sma` jitter.",
         "type": "integer",
         "minimum": 1,
         "default": 10
       },
+      "update_every": {
+        "title": "Update every",
+        "description": "Data collection interval, in seconds.",
+        "type": "integer",
+        "minimum": 1,
+        "default": 5
+      },
+      "autodetection_retry": {
+        "title": "Detection retry",
+        "description": "How often to retry the initial connection when the job fails to start, in seconds. Zero disables retries.",
+        "type": "integer",
+        "minimum": 0,
+        "default": 0
+      },
       "vnode": {
-        "title": "Vnode",
-        "description": "Associates this data collection job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
+        "title": "Virtual node",
+        "description": "Associates this job with a [Virtual Node](https://learn.netdata.cloud/docs/netdata-agent/configuration/organize-systems-metrics-and-alerts#virtual-nodes).",
         "type": "string"
       }
     },
@@ -101,24 +108,85 @@
     ]
   },
   "uiSchema": {
-    "vnode": {
-      "ui:placeholder": "To use this option, first create a Virtual Node and then reference its name here."
-    },
-    "update_every": {
-      "ui:help": "Sets the frequency at which a specified number of ping packets (determined by 'packets') are sent to designated hosts. The ping collector has no separate timeout option: the per-host ping timeout is derived from this value (~90% of it when update_every is 1, ~95% otherwise). Increasing update_every gives each host more time to reply and reduces ping timeouts."
-    },
-    "network": {
-      "ui:help": "`ip` selects IPv4 or IPv6 based on system configuration, `ipv4` forces resolution to IPv4 addresses, and `ipv6` forces resolution to IPv6 addresses.",
-      "ui:widget": "radio",
-      "ui:options": {
-        "inline": true
-      }
-    },
-    "interval": {
-      "ui:help": "Accepts decimals for precise control (e.g., type 1.5 for 1.5 seconds)."
+    "ui:flavour": "tabs",
+    "ui:options": {
+      "tabs": [
+        {
+          "title": "Target",
+          "fields": [
+            "hosts",
+            "network"
+          ]
+        },
+        {
+          "title": "Probes",
+          "fields": [
+            "privileged",
+            "packets",
+            "interval",
+            "payload_size",
+            "do_not_fragment",
+            "interface"
+          ]
+        },
+        {
+          "title": "Jitter",
+          "fields": [
+            "jitter_ewma_samples",
+            "jitter_sma_window"
+          ]
+        },
+        {
+          "title": "Collection",
+          "fields": [
+            "update_every",
+            "autodetection_retry"
+          ]
+        },
+        {
+          "title": "Virtual Node",
+          "fields": [
+            "vnode"
+          ]
+        }
+      ]
     },
     "hosts": {
       "ui:listFlavour": "list"
+    },
+    "network": {
+      "ui:widget": "radio",
+      "ui:options": {
+        "inline": true,
+        "enumNames": [
+          "Any",
+          "IPv4",
+          "IPv6"
+        ]
+      },
+      "ui:help": "With `ip`, a host name that resolves to both versions is pinged over IPv4. `ip4` and `ip6` resolve and ping only that version."
+    },
+    "privileged": {
+      "ui:help": "Raw sockets need the `CAP_NET_RAW` capability on Linux, which Netdata installation grants to `go.d.plugin`.\n\nOn Linux, unprivileged sockets work only when the Netdata group is in the `net.ipv4.ping_group_range` sysctl range. They do not work on Windows."
+    },
+    "interval": {
+      "ui:help": "A host must receive all of its `packets` replies within the collection interval, so keep `packets` multiplied by this interval well below `update_every`."
+    },
+    "payload_size": {
+      "ui:help": "To check that a path carries large packets, set the payload to its MTU minus the headers, 28 bytes for IPv4 and 48 for IPv6: 8972 or 8952 for a 9000-byte MTU. Enable **Do not fragment** too: otherwise the kernel fragments a large request, and it succeeds on a path that drops large packets."
+    },
+    "do_not_fragment": {
+      "ui:help": "A request larger than the outgoing interface MTU, or than a path MTU the kernel has learned for the host, is not sent: it counts on the local MTU errors chart and not as packet loss. A request a router drops because it is too large counts as lost, and the kernel learns that path MTU from the router's reply when one arrives."
+    },
+    "interface": {
+      "ui:placeholder": "eth0"
+    },
+    "update_every": {
+      "ui:help": "Each collection pings every host. A host's requests and replies must complete within about 95% of this interval, or 90% when it is 1 second, host name resolution included; later replies count as lost. Raise it for slow or distant hosts."
+    },
+    "vnode": {
+      "ui:placeholder": "my-vnode",
+      "ui:help": "Charts of this job appear under the Virtual Node instead of this host. Define the Virtual Node in `vnodes.conf` first, then enter its name here."
     }
   }
 }

@@ -18,6 +18,7 @@ func (c *Collector) collect(ctx context.Context) error {
 		mx.packetsRecv.WithLabelValues(host).Observe(float64(sample.PacketsRecv))
 		mx.packetsSent.WithLabelValues(host).Observe(float64(sample.PacketsSent))
 		mx.localMTUErrors.WithLabelValues(host).Observe(float64(sample.LocalMTUErrors))
+		// Loss is measured over sent requests; when every write was rejected, there is none.
 		if sample.PacketsSent > 0 {
 			mx.packetLoss.WithLabelValues(host).Observe(sample.PacketLossPct * 1000)
 		}

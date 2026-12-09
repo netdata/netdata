@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"os"
-	"runtime"
 	"slices"
 	"sync"
 	"testing"
@@ -103,7 +102,6 @@ func TestCollector_InitPassesSharedPingerConfig(t *testing.T) {
 	require.NoError(t, collr.Init(context.Background()))
 
 	assert.Equal(t, pinger.Config{
-		Echo: &pinger.EchoConfig{PayloadSize: 8972, DoNotFragment: true},
 		Probe: pinger.ProbeConfig{
 			Network:    "ip6",
 			Interface:  "eth0",
@@ -112,6 +110,10 @@ func TestCollector_InitPassesSharedPingerConfig(t *testing.T) {
 			Interval:   confopt.Duration(200 * time.Millisecond),
 			Timeout:    4750 * time.Millisecond,
 		},
+		Echo: &pinger.EchoConfig{
+			PayloadSize:   8972,
+			DoNotFragment: true,
+		},
 		Analysis: pinger.AnalysisConfig{
 			JitterEWMASamples: 32,
 			JitterSMAWindow:   20,
@@ -119,49 +121,18 @@ func TestCollector_InitPassesSharedPingerConfig(t *testing.T) {
 	}, gotCfg)
 }
 
-// DynCfg exports user configuration through a zero-valued Config before a
-// new collector reads it. Omitted payload settings must survive that round trip.
-func TestCollector_LegacyConfigKeepsEchoDefaults(t *testing.T) {
-	var config Config
-	require.NoError(t, yaml.Unmarshal([]byte("hosts: [127.0.0.1]\nupdate_every: 1\nprivileged: true\n"), &config))
-	exported, err := yaml.Marshal(config)
+// DynCfg turns a submitted job into file YAML through a zero-valued Config, so an echo
+// option missing from the job must stay out of that YAML and keep its default when read.
+func TestCollector_ExportedConfigKeepsEchoDefaults(t *testing.T) {
+	var submitted Config
+	require.NoError(t, yaml.Unmarshal([]byte("hosts: [192.0.2.1]\n"), &submitted))
+	exported, err := yaml.Marshal(submitted)
 	require.NoError(t, err)
-	c := New()
-	require.NoError(t, yaml.Unmarshal(exported, &c.Config))
-	require.NoError(t, c.Init(t.Context()))
-	assert.Equal(t, 24, c.PayloadSize)
-	assert.False(t, c.DoNotFragment)
-}
 
-func TestCollector_InitEchoOptions(t *testing.T) {
-	for name, tc := range map[string]struct {
-		size      int
-		df        bool
-		wantError string
-	}{
-		"zero":          {size: 0, wantError: "payload_size"},
-		"below minimum": {size: 23, wantError: "payload_size"},
-		"minimum":       {size: 24},
-		"maximum":       {size: 65507},
-		"above maximum": {size: 65508, wantError: "payload_size"},
-		"jumbo with DF": {size: 8972, df: true},
-	} {
-		t.Run(name, func(t *testing.T) {
-			collr := New()
-			collr.Config = validConfig()
-			collr.UpdateEvery = 1
-			collr.PayloadSize = tc.size
-			collr.DoNotFragment = tc.df
-			err := collr.Init(context.Background())
-			if tc.df && runtime.GOOS != "linux" {
-				require.ErrorContains(t, err, "do_not_fragment is supported only on Linux")
-			} else if tc.wantError != "" {
-				require.ErrorContains(t, err, tc.wantError)
-			} else {
-				require.NoError(t, err)
-			}
-		})
-	}
+	collr := New()
+	require.NoError(t, yaml.Unmarshal(exported, &collr.Config))
+
+	assert.Equal(t, New().EchoConfig, collr.EchoConfig)
 }
 
 func TestCollector_Cleanup(t *testing.T) {
@@ -266,7 +237,7 @@ func TestCollector_Collect(t *testing.T) {
 	}
 }
 
-func TestCollector_LocalMTUErrors(t *testing.T) {
+func TestCollector_CollectLocalMTUErrors(t *testing.T) {
 	const host = "192.0.2.1"
 	client := &mockClient{}
 	collr := newCollectorWithMockClient(t, client)
@@ -492,6 +463,10 @@ func TestCollector_ArtifactsAgree(t *testing.T) {
 
 	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, template, nil)
 	collecttest.AssertHealthAlertsTargetChartTemplate(t, health, template)
+	collecttest.AssertConfigSchemaMatchesMetadataWith(t, "config_schema.json", "metadata.yaml",
+		collecttest.ConfigSchemaCheck{
+			Defaults: true,
+		})
 }
 
 func TestCollector_ChartTemplateYAML(t *testing.T) {

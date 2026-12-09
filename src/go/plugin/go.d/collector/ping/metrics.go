@@ -23,10 +23,10 @@ type hostMetrics struct {
 	meanJitter     metrix.SnapshotGaugeVec
 	ewmaJitter     metrix.SnapshotGaugeVec
 	smaJitter      metrix.SnapshotGaugeVec
-	localMTUErrors metrix.SnapshotGaugeVec
 	packetLoss     metrix.SnapshotGaugeVec
 	packetsRecv    metrix.SnapshotGaugeVec
 	packetsSent    metrix.SnapshotGaugeVec
+	localMTUErrors metrix.SnapshotGaugeVec
 
 	// rtt is a cumulative count of echo replies by round-trip time in milliseconds.
 	rtt metrix.StatefulHistogramVec
@@ -45,10 +45,10 @@ func newHostMetrics(store metrix.CollectorStore) hostMetrics {
 		meanJitter:     snapshot.Gauge("mean_jitter"),
 		ewmaJitter:     snapshot.Gauge("ewma_jitter"),
 		smaJitter:      snapshot.Gauge("sma_jitter"),
-		localMTUErrors: snapshot.Gauge("local_mtu_errors"),
 		packetLoss:     snapshot.Gauge("packet_loss"),
 		packetsRecv:    snapshot.Gauge("packets_recv"),
 		packetsSent:    snapshot.Gauge("packets_sent"),
+		localMTUErrors: snapshot.Gauge("local_mtu_errors"),
 		rtt:            stateful.Histogram("rtt", metrix.WithHistogramBounds(rttBucketBoundsMs...)),
 	}
 }

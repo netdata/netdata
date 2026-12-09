@@ -163,7 +163,7 @@ func TestDefaultRunner_ProbeBoundsNameResolution(t *testing.T) {
 			cfg.Timeout = tc.timeout
 
 			start := time.Now()
-			stats, err := r.probe(tc.ctx(), "host.example", cfg)
+			stats, err := r.probe(tc.ctx(), "host.example", cfg, nil)
 			end := time.Now()
 
 			assert.Nil(t, stats)
