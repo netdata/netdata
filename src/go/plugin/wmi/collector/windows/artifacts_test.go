@@ -22,9 +22,15 @@ func TestChartTemplateAndMetadata(t *testing.T) {
 	collecttest.AssertMetadataDocumentsChartTemplate(t, metadata, chartTemplateYAML, nil)
 	// The ping charts reuse the go.d ping collector's contexts for its alerts,
 	// which state their own units (ms, %, up/down), so only targets are checked.
+	// WMI sends default-size probes, so it has no local MTU errors chart.
 	ping, err := os.ReadFile("../../../../../health/health.d/ping.conf")
 	require.NoError(t, err)
-	collecttest.AssertHealthAlertsTargetChartTemplate(t, ping, chartTemplateYAML)
+	pingAlerts := slices.DeleteFunc(collecttest.ParseHealthAlerts(ping), func(alert collecttest.HealthAlert) bool {
+		return alert.On == "ping.host_local_mtu_errors"
+	})
+	charts, err := collecttest.ChartTemplateCharts(chartTemplateYAML)
+	require.NoError(t, err)
+	assert.NoError(t, collecttest.CheckHealthAlertsTargetCharts(pingAlerts, charts, collecttest.HealthAlertsCheck{}))
 	// WMI's own alerts on the host's charts. The clock offset alert converts
 	// the chart's milliseconds to seconds, so the documentation check covers
 	// the time sync alert only.
