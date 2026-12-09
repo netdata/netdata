@@ -495,6 +495,7 @@ impl MapState {
         effects: &mut MapEffects<'_>,
         control: &Control,
         account: &QueryAccounting,
+        resume: &mut impl FnMut(usize, ResumePoint<ValueParts>) -> Result<(), ExecutionError>,
     ) -> Result<(), ExecutionError> {
         // Admission excludes dynamic operands, so fixed maps compute once and then repeat.
         if self.fixed && self.fixed_complete {
@@ -572,7 +573,13 @@ impl MapState {
             match mapped {
                 Some(value) => {
                     if let SelectorValue::Owned(value) = value {
-                        sample.value = TickValue::Computed(value);
+                        let previous = std::mem::replace(
+                            &mut sample.value,
+                            TickValue::Computed(value),
+                        );
+                        if let TickValue::Selected(Some(point)) = previous {
+                            resume(ordinal, point)?;
+                        }
                     }
                     sample.source_time_ms = time;
                     sample.source_start_time_ms = 0;
@@ -582,7 +589,13 @@ impl MapState {
                     }
                     retained += 1;
                 }
-                None => {}
+                None => {
+                    if let TickValue::Selected(point) = &mut sample.value
+                        && let Some(point) = point.take()
+                    {
+                        resume(ordinal, point)?;
+                    }
+                }
             }
         }
         input.samples.truncate(retained);
@@ -1129,13 +1142,24 @@ impl<'q> Graph<'q> {
             };
             let mut children = child_nodes(&[parent], account);
             children.extend_from_slice(&parameter_nodes);
+            let fixed_node = prepared.flags().invariants[ast.0]
+                || (fixed
+                    && matches!(
+                        &operation,
+                        Operation::Map(MapOperator::Value(map))
+                            if !map.dynamic()
+                                && !matches!(
+                                    map,
+                                    maps::Map::Function(crate::pointwise::PointwiseFunction::Timestamp)
+                                )
+                    ));
             nodes.push(Node {
                 ast,
                 children,
                 metadata: None,
                 operation,
                 projection,
-                fixed: prepared.flags().invariants[ast.0],
+                fixed: fixed_node,
                 label_operation,
                 histogram,
                 rule: None,
@@ -1329,14 +1353,33 @@ impl<'q> Graph<'q> {
                 let Produced::Vector(owner) = input.expect("map input") else {
                     unreachable!("map requires vector input")
                 };
+                let mut direct_members = None;
+                let input = match &mut inputs[owner] {
+                    RuntimeState::Selector(selector) => {
+                        let (output, members) = selector.map_output();
+                        direct_members = Some(members);
+                        output
+                    }
+                    other => other.output_mut(),
+                };
+                let mut resume = |ordinal: usize,
+                                  point: ResumePoint<ValueParts>|
+                 -> Result<(), ExecutionError> {
+                    direct_members
+                        .as_deref_mut()
+                        .ok_or(ExecutionError::Internal)?[ordinal]
+                        .restore_mapped(point);
+                    Ok(())
+                };
                 state.evaluate(
                     operator,
                     nodes[index].projection,
-                    inputs[owner].output_mut(),
+                    input,
                     time,
                     effects[index].as_mut().expect("prepared map effects"),
                     run.control,
                     run.account,
+                    &mut resume,
                 )?;
                 Ok(Produced::Vector(owner))
             }

@@ -256,6 +256,14 @@ impl Member<'_, RawSelector> {
         debug_assert!(self.input.seed.is_none());
         self.input.seed = Some(state);
     }
+
+    pub(super) fn restore_mapped(&mut self, point: crate::instant_select::ResumePoint<ValueParts>) {
+        self.input
+            .seed
+            .as_mut()
+            .expect("selector resume state")
+            .restore_selected(point);
+    }
 }
 
 impl PendingValue {
@@ -518,6 +526,18 @@ where
 
     pub(super) fn len(&self) -> usize {
         self.members.len()
+    }
+
+    pub(super) fn map_output(
+        &mut self,
+    ) -> (
+        &mut super::graph::TickVector,
+        &mut [Member<'r, RawSelector>],
+    ) {
+        (
+            self.output.as_mut().expect("selector output"),
+            &mut self.members,
+        )
     }
 
     fn restore_output(

@@ -506,15 +506,19 @@ impl Plan {
                     function: Some(function),
                     arguments,
                 } = &arena[node].expression
-                    && let Some(histogram) = crate::histogram_call::Function::parse(function.name)
                 {
-                    graph_maps.push((ast, graph::MapOperator::HistogramCall(histogram)));
-                    node = arena.unparenthesized(
-                        arguments[histogram.vector_argument()],
-                        control,
-                        account,
-                    )?;
-                    continue;
+                    if function.name == "histogram_quantiles" {
+                        return Err(unsupported().into());
+                    }
+                    if let Some(histogram) = crate::histogram_call::Function::parse(function.name) {
+                        graph_maps.push((ast, graph::MapOperator::HistogramCall(histogram)));
+                        node = arena.unparenthesized(
+                            arguments[histogram.vector_argument()],
+                            control,
+                            account,
+                        )?;
+                        continue;
+                    }
                 }
                 let mut owner = AccountedVec::new(account, MemoryKind::Workspace);
                 let Some(child) =
@@ -565,6 +569,25 @@ impl Plan {
         } else {
             None
         };
+        if graph_maps
+            .iter()
+            .any(|(_, map)| matches!(map, graph::MapOperator::ToScalar | graph::MapOperator::Sort(_)))
+            || (aggregate.is_some()
+                && graph_maps.iter().any(|(_, map)| {
+                    matches!(
+                        map,
+                        graph::MapOperator::Value(maps::Map::Function(
+                            PointwiseFunction::HistogramCount
+                                | PointwiseFunction::HistogramSum
+                                | PointwiseFunction::HistogramAvg
+                                | PointwiseFunction::HistogramStdVar
+                                | PointwiseFunction::HistogramStdDev
+                        ))
+                    )
+                }))
+        {
+            return Err(unsupported().into());
+        }
         if let Some(node) = graph_leaf {
             let Expr::Selector(selector) = &arena[node].expression else {
                 unreachable!("raw graph leaf")

@@ -438,9 +438,9 @@ fn prime_matrix<'a, C: VectorCursor>(
             released_through = scanned_to;
         }
         else {
-            // Start the retained replay at the actual first member without moving forward state.
+            // Keep the first point replayable without publishing it before its evaluation tick.
             window_raw(&mut cursor, bounds.start_ms, &mut row)?;
-            scanned_to = Some(first);
+            scanned_to = first.checked_sub(1);
         }
     }
     let mut result = MatrixStream::new(

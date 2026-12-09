@@ -3036,6 +3036,32 @@ fn moving_smoothed_rates_complete_on_the_widened_clock_and_share_a_bracket() {
 }
 
 #[test]
+fn anchored_windows_do_not_publish_before_the_first_sample() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut options = EngineOptions::default();
+    options.parser.extended_range_selectors = true;
+    let query = engine
+        .compile(
+            b"increase(counter_total[2s] anchored)",
+            options,
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(3, 17, 1);
+    let request = range(0, 5000, 1000);
+    let (expected, reference) = collect(&query, &provider, request, false);
+    let (answer, observations) = collect(&query, &provider, request, true);
+    assert_eq!(answer.series.len(), expected.series.len());
+    for (actual, expected) in answer.series.iter().zip(&expected.series) {
+        assert_eq!(floats(actual), floats(expected));
+    }
+    observations.assert_memory_released();
+    reference.assert_memory_released();
+    provider.assert_closed();
+}
+
+#[test]
 fn moving_anchored_transitions_expire_a_shared_predecessor_at_each_ticks_left_edge() {
     fn sample(index: usize) -> Sample {
         let (time_ms, value) = [
@@ -4229,6 +4255,31 @@ fn general_map_dynamic_scalar_children_and_native_parameters() {
     observations.assert_memory_released();
     provider.assert_closed();
     engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn general_map_repeats_lookback_value_at_range_end() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(b"abs(counter_total)", EngineOptions::default(), &control)
+        .unwrap();
+    let provider = FixtureProvider::new(3, 17, 2);
+    let (answer, observations) = collect(&query, &provider, range(2000, 3500, 500), true);
+    assert_eq!(answer.series.len(), 2);
+    for series in &answer.series {
+        assert_eq!(
+            floats(series),
+            [
+                (2000, 2f64.to_bits()),
+                (2500, 2f64.to_bits()),
+                (3000, 3f64.to_bits()),
+                (3500, 3f64.to_bits()),
+            ]
+        );
+    }
+    observations.assert_memory_released();
+    provider.assert_closed();
 }
 
 #[test]
