@@ -5,7 +5,6 @@ package dnshistory
 
 import (
 	"context"
-	"math"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -44,24 +43,28 @@ type Store struct {
 
 	// The gate linearizes lifecycle transitions with the small, nonblocking
 	// channel send. No I/O or recorder work runs under the gate.
-	gate            sync.Mutex
-	current         atomic.Pointer[Run]
-	generation      uint64
-	skipped         skippedRuns
-	closed          bool
-	queue           chan message
-	changed         chan struct{}
-	stop            chan struct{}
-	done            chan struct{}
-	queries         chan coverageQuery
-	verifiedThrough atomic.Int64
-	durableCursor   atomic.Uint64
-	queryFiles      atomic.Pointer[queryView]
+	gate             sync.Mutex
+	current          atomic.Pointer[Run]
+	generation       uint64
+	policy           eventjournal.Policy
+	offSince         int64
+	wallHigh         int64
+	captureRecoverAt int64
+	proof            Proof
+	closed           bool
+	queue            chan message
+	changed          chan struct{}
+	stop             chan struct{}
+	done             chan struct{}
+	queries          chan coverageQuery
+	durableCursor    atomic.Uint64
+	queryFiles       atomic.Pointer[eventjournal.QueryView]
 }
 
 type coverageQuery struct {
 	after, before int64
-	proof         int64
+	proof         Proof
+	checkProof    bool
 	reply         chan Coverage
 }
 
@@ -96,8 +99,13 @@ func (s *Store) Dir() string { return s.dir }
 // Run is owned by the process composition and called once. Cancellation closes
 // admission before the worker drains. Finalize waits for the drain separately.
 func (s *Store) Run(ctx context.Context) {
-	startedAt := s.now().UnixMicro()
-	go s.work(startedAt)
+	s.gate.Lock()
+	if s.current.Load() == nil && s.offSince == 0 {
+		s.offSince = s.now().UnixMicro()
+		s.wallHigh = s.offSince
+	}
+	s.gate.Unlock()
+	go s.work()
 	<-ctx.Done()
 	s.gate.Lock()
 	defer s.gate.Unlock()
@@ -129,13 +137,18 @@ func (s *Store) notify() {
 // Coverage returns evidence from the owner, with a bounded wait even if
 // storage is stalled. The input window is half-open Unix microseconds.
 func (s *Store) Coverage(ctx context.Context, afterUsec, beforeUsec int64) Coverage {
-	return s.CoverageAt(ctx, afterUsec, beforeUsec, math.MaxInt64)
+	return s.requestCoverage(ctx, coverageQuery{after: afterUsec, before: beforeUsec})
 }
 
-// VerifiedThrough returns the exclusive upper bound of a durable checkpoint.
-// Read it before opening the journal files to keep proof of coverage aligned
-// with the rows that the query could see.
-func (s *Store) VerifiedThrough() int64 { return s.verifiedThrough.Load() }
+// Proof captures the published coverage claim before opening journal files.
+func (s *Store) Proof() Proof {
+	s.gate.Lock()
+	defer s.gate.Unlock()
+	return s.proofLocked()
+}
+
+// QueryView identifies the stream files available to a Logs scan.
+func (s *Store) QueryView() *eventjournal.QueryView { return s.queryFiles.Load() }
 
 // DurableCursor is the highest journal realtime confirmed by the writer.
 // It remains safe as a paging anchor after eviction and clock rollback.
@@ -151,16 +164,15 @@ func (s *Store) confirmJournalCursor(tail uint64) {
 // CoverageAt only certifies checkpoints already durable at the beginning of
 // the query. A checkpoint that catches up while the query is running can
 // certify future queries, and may contain rows the current query never saw.
-func (s *Store) CoverageAt(ctx context.Context, afterUsec, beforeUsec, proofUsec int64) Coverage {
+func (s *Store) CoverageAt(ctx context.Context, afterUsec, beforeUsec int64, proof Proof) Coverage {
+	return s.requestCoverage(ctx, coverageQuery{after: afterUsec, before: beforeUsec, proof: proof, checkProof: true})
+}
+
+func (s *Store) requestCoverage(ctx context.Context, query coverageQuery) Coverage {
 	if ctx.Err() != nil {
 		return s.unconfirmedCoverage()
 	}
-	query := coverageQuery{
-		after:  afterUsec,
-		before: beforeUsec,
-		proof:  proofUsec,
-		reply:  make(chan Coverage, 1),
-	}
+	query.reply = make(chan Coverage, 1)
 	ctx, cancel := context.WithTimeout(ctx, queryBudget)
 	defer cancel()
 	select {

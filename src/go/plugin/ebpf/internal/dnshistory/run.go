@@ -15,30 +15,18 @@ type Run struct {
 	store      *Store
 	generation uint64
 	start      int64
+	safeAfter  int64
 	policy     eventjournal.Policy
 	startup    bool
 
-	// Admission and retirement hold Store.gate. The worker reads active
-	// admission state under that gate or after the retired run is handed off.
-	dropped                   uint64
-	droppedEarliest           int64
-	rejectedCheckpointOverlap int64 // earliest wall sample or pending deadline from a rejected checkpoint
-	end                       int64
-	lastSample                *checkpoint
-	tracked                   bool        // protected by Store.gate
-	preceding                 skippedRuns // immutable after the first queued message or worker claim
-}
-
-// Consecutive runs that ended without the worker seeing them share one
-// bounded aggregate. It belongs to the next claimed run, or to the off
-// transition if the worker catches up before any new run starts.
-type skippedRuns struct {
-	generation      uint64
-	after, before   int64
-	earliestOverlap int64
-	losses          Losses
-	captureLoss     captureLossHorizon
-	policy          eventjournal.Policy
+	// These fields are protected by Store.gate. Checkpoints copy their
+	// outstanding guard into the queue before clearing it for the next sample.
+	revision           uint64
+	last               checkpoint
+	lastReply          int64
+	wallHigh           int64
+	missedStartThrough int64
+	gap                captureGap
 }
 
 type message struct {
@@ -48,30 +36,45 @@ type message struct {
 }
 
 type checkpoint struct {
-	queued             bool
-	at                 int64
-	verifiedThrough    int64
-	socketStatsThrough int64
-	stats              dns.Stats
-	dropped            uint64
-	droppedEarliest    int64
-	unqueuedOverlap    int64
+	at              int64
+	verifiedThrough int64
+	stats           captureCounters
+	revision        uint64
+	gap             captureGap
 }
 
-func (p checkpoint) overlapStart() int64 {
-	if p.verifiedThrough > 0 {
-		return min(p.at, p.verifiedThrough)
-	}
-	return p.at
+type captureCounters struct {
+	socketDrops, pendingSkips, reassemblyDiscards uint64
 }
 
-// Called under the admission gate or after retirement.
-func (r *Run) earliestUnqueuedOverlap() int64 {
-	earliest := r.rejectedCheckpointOverlap
-	if r.droppedEarliest > 0 && (earliest == 0 || r.droppedEarliest < earliest) {
-		return r.droppedEarliest
+type captureGap struct {
+	clockThrough          int64
+	firstRejectedDeadline int64
+	recoverAt             int64
+	reason                string
+}
+
+func (g *captureGap) note(reason string, recoverAt int64) {
+	if g.reason == "" || recoverAt >= g.recoverAt {
+		g.reason = reason
 	}
-	return earliest
+	g.recoverAt = max(g.recoverAt, recoverAt)
+}
+
+func (g captureGap) why() string {
+	if g.clockThrough > 0 {
+		return ReasonClockOverlap
+	}
+	return g.reason
+}
+
+func afterUsec(at int64) int64 {
+	return min(at, math.MaxInt64-1) + 1
+}
+
+func afterQueryDeadline(at int64) int64 {
+	const width = dns.QueryTimeoutUsec + 1
+	return min(at, math.MaxInt64-width) + width
 }
 
 // BeginStartup records a gap until capture starts, history is turned off,
@@ -103,11 +106,19 @@ func (s *Store) beginLocked(run *Run) *Run {
 		return run
 	}
 	now := s.now().UnixMicro()
-	s.generation++
-	run.generation, run.start = s.generation, now
-	if old := s.current.Swap(run); old != nil {
+	if old := s.current.Load(); old != nil {
 		s.retire(old, now)
 	}
+	s.generation++
+	run.generation, run.start, run.wallHigh = s.generation, now, now
+	// A question whose start was outside this capture can still complete on
+	// its timeout deadline. Also exclude wall times revisited by a later run.
+	run.safeAfter = max(afterQueryDeadline(now), afterUsec(s.wallHigh), s.captureRecoverAt)
+	if finitePolicy(run.policy) {
+		s.policy = run.policy
+	}
+	s.offSince = 0
+	s.current.Store(run)
 	s.notify()
 	return run
 }
@@ -115,7 +126,7 @@ func (s *Store) beginLocked(run *Run) *Run {
 // Record runs synchronously under the capture lock. The transaction contains
 // only value fields and an immutable parsed DNS name.
 func (r *Run) Record(e dns.Event) {
-	r.offer(message{run: r, event: e})
+	r.offer(message{run: r, event: e}, 0)
 }
 
 // Checkpoint queues the wall sample and the proof boundary supplied by capture.
@@ -123,85 +134,88 @@ func (r *Run) Checkpoint(sample dns.HistoryCheckpoint) {
 	r.offer(message{
 		run: r,
 		checkpoint: &checkpoint{
-			at:                 sample.AtUsec,
-			verifiedThrough:    sample.VerifiedThroughUsec,
-			socketStatsThrough: sample.SocketStatsThroughUsec,
-			stats:              sample.Stats,
+			at:              sample.AtUsec,
+			verifiedThrough: min(sample.AtUsec, sample.VerifiedThroughUsec),
+			stats: captureCounters{
+				socketDrops:        sample.Stats.SocketDrops,
+				pendingSkips:       sample.Stats.PendingSkips,
+				reassemblyDiscards: sample.Stats.ReassemblyDiscards,
+			},
 		},
-	})
+	}, sample.SocketStatsThroughUsec)
 }
 
-func (r *Run) offer(m message) {
+func (r *Run) offer(m message, socketStatsThrough int64) {
 	s := r.store
 	s.gate.Lock()
 	defer s.gate.Unlock()
 	if s.current.Load() != r {
 		return
 	}
-	if m.checkpoint != nil {
-		m.checkpoint.dropped = r.dropped
-		m.checkpoint.droppedEarliest = r.droppedEarliest
-		if previous := r.lastSample; previous != nil && !previous.queued {
-			// Its cumulative socket losses remain outstanding, even if the wall
-			// clock has moved back since the rejected statistics sample.
-			m.checkpoint.socketStatsThrough = max(m.checkpoint.socketStatsThrough, previous.socketStatsThrough)
+	// All producers hold gate. The worker can only make more space.
+	room := len(s.queue) < cap(s.queue)
+	if p := m.checkpoint; p != nil {
+		if p.at < r.wallHigh || p.verifiedThrough < r.last.verifiedThrough {
+			r.noteClockOverlap()
 		}
-		r.lastSample = m.checkpoint
-	}
-	// All producers hold gate. The worker can only make more space, so
-	// publishing a new run's control evidence before the send is safe.
-	if len(s.queue) < cap(s.queue) {
-		s.claim(r)
-		if m.checkpoint != nil {
-			m.checkpoint.queued = true
-			m.checkpoint.unqueuedOverlap = r.earliestUnqueuedOverlap()
-			r.droppedEarliest = 0
-			r.rejectedCheckpointOverlap = 0
+		if r.last.stats != p.stats {
+			through := p.at
+			if r.last.stats.socketDrops != p.stats.socketDrops {
+				through = max(through, socketStatsThrough)
+			}
+			recoverAt := afterQueryDeadline(through)
+			r.missedStartThrough = max(r.missedStartThrough, recoverAt)
+			r.noteGap(ReasonCaptureLossTail, recoverAt)
 		}
-		s.queue <- m
-	} else if m.checkpoint != nil {
-		boundary := m.checkpoint.overlapStart()
-		if boundary > 0 && (r.rejectedCheckpointOverlap == 0 || boundary < r.rejectedCheckpointOverlap) {
-			r.rejectedCheckpointOverlap = boundary
+		r.last = *p
+		r.wallHigh = max(r.wallHigh, p.at)
+		if !room {
+			// A rejected sample may have been the only evidence of a clock
+			// repeat or capture loss. Carry the guard to the next admitted one.
+			r.noteGap(ReasonKnownLoss, p.at)
+			return
 		}
+		p.revision, p.gap = r.revision, r.gap
+		r.gap = captureGap{}
 	} else {
-		r.dropped++
-		old := r.droppedEarliest
-		if m.event.TimestampUsec > 0 && (old == 0 || m.event.TimestampUsec < old) {
-			r.droppedEarliest = m.event.TimestampUsec
+		e := m.event
+		at := e.TimestampUsec
+		if at <= 0 {
+			r.noteGap(ReasonKnownLoss, r.wallHigh)
+		} else if at < r.last.verifiedThrough || (!e.TimedOut && at < max(r.last.at, r.lastReply)) {
+			r.noteClockOverlap()
+		}
+		if !e.TimedOut {
+			r.lastReply = at
+		}
+		r.wallHigh = max(r.wallHigh, at)
+		if !room {
+			if e.TimedOut && at > 0 && (r.gap.firstRejectedDeadline == 0 || at < r.gap.firstRejectedDeadline) {
+				r.gap.firstRejectedDeadline = at
+			}
+			r.noteGap(ReasonKnownLoss, afterUsec(at))
+			return
 		}
 	}
+	s.queue <- m
 }
 
-func (s *Store) claim(r *Run) {
-	if !r.tracked {
-		r.tracked = true
-		r.preceding = s.skipped
-		s.skipped = skippedRuns{}
-	}
+func (r *Run) noteClockOverlap() {
+	r.revision++
+	r.gap.clockThrough = max(r.gap.clockThrough, r.wallHigh)
+}
+
+func (r *Run) noteGap(reason string, recoverAt int64) {
+	r.revision++
+	r.gap.note(reason, recoverAt)
 }
 
 func (s *Store) retire(r *Run, end int64) {
-	r.end = end
-	if r.tracked {
-		return
-	}
-	missed := &s.skipped
-	after, before := min(r.start, end), max(r.start, end)
-	if before == after && before < math.MaxInt64 {
-		before++
-	}
-	if missed.generation == 0 || after < missed.after {
-		missed.after = after
-	}
-	missed.before = max(missed.before, before)
-	missed.generation, missed.policy = r.generation, r.policy
-	missed.losses.QueueRejected += r.dropped
-	if earliest := r.earliestUnqueuedOverlap(); earliest > 0 && (missed.earliestOverlap == 0 || earliest < missed.earliestOverlap) {
-		missed.earliestOverlap = earliest
-	}
-	if sample := r.lastSample; sample != nil {
-		missed.captureLoss.merge(missed.losses.addCapture(*sample, dns.Stats{}))
+	s.wallHigh = max(s.wallHigh, r.wallHigh, end)
+	s.captureRecoverAt = max(s.captureRecoverAt, r.missedStartThrough)
+	s.offSince = end
+	if end < s.wallHigh {
+		s.offSince = afterUsec(s.wallHigh)
 	}
 }
 

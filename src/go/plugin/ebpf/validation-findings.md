@@ -1013,6 +1013,35 @@ data. Positive Logs queries and DynCfg job changes used an isolated development 
 granted the required access. The fixture used the Agent HTTP API and synthetic loopback traffic.
 Production sign-in, the browser UI and Kubernetes networking were outside this run.
 
+#### Latest known-good recording window
+
+Debian 13 amd64 replays at `1f7021c852` and `3472a28ff8` compared retained rows with the recorder's answer
+about coverage. The fixture used the Agent's Logs Function, DNS charts and synthetic loopback traffic.
+
+| Check | Result |
+|---|---|
+| Healthy traffic | Nine replies and one timeout matched the incident fixture. A separate burst returned all 1,200 rows. |
+| Disable and re-enable | A control query had one row and verified coverage before disable. The same row remained searchable once while off and after re-enable. An empty filter for the old interval returned `unknown`. A full search of a fresh quiet interval returned `verified` with zero matches. |
+| Restart | All ten incident rows remained searchable. Both the matching search and an empty filter for the same interval returned `unknown`. |
+| Journal open failure | The charts counted 200 replies while history storage was unavailable. After recovery the old interval returned `unknown`, one new control row appeared, and a fresh quiet interval was verified. |
+| Queue overflow | The charts counted all 8,000 replies. At `3472a28ff8` the workload search matched 4,094 rows. The journal held 4,095 including the recovery marker. A search spanning the loss returned `partial`, including for a filter with zero matches. An earlier retained control was searchable once with `unknown` coverage. The recorder could verify a fresh quiet interval after recovery. |
+| Retention | A 20-second age limit removed a control row while the job was off. A 16 MiB byte limit removed an old control during load. Both rows remained absent after restart, with `unknown` coverage. |
+
+A real-journal regression at `9449398a27` also exercised a clock correction across a restart.
+Removing a previous run's future-dated archive left earlier coverage `unknown`, and the next
+healthy interval could be verified. In the normal-time byte-limit control at the same revision,
+16 bursts of 1,200 replies evicted the old marker. The Function reported `expired` while
+recording, then `unknown` after restart. The marker was absent in both searches.
+
+The historical loss counts in the December 7 experiment above describe that build.
+The latest-window recorder reports the state of the selected interval and omits the historical loss fields.
+
+A separate microbenchmark on an Apple M4 Pro measured queue admission with the same synthetic DNS
+row in six alternating runs per revision. Against `df7f9facd0`, accepted admission took 23.01 vs
+25.05 ns per row at `1f7021c852` (p = 0.065). Rejecting a row when full took 11.52 vs 14.71 ns
+(p = 0.002). The recorder invalidates the current window as soon as it rejects a row. Both paths
+used zero allocations per row in both revisions.
+
 ### DNS-over-TCP replay with reordering and incomplete handshakes
 
 We replayed the saved Debian capture through the DNS packet decoder from `49d2640da4` in #25234. The original 150 packets covered ten distinct TCP connections. The client and server had confirmed 26 replies, including six segmented replies and six small follow-ups on the same connection. All ten opening handshakes were present, and payloads arrived contiguously in each direction.

@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
+
+	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 
 	"github.com/netdata/netdata/go/plugins/pkg/safefile"
 )
@@ -69,30 +72,63 @@ func (s *ownerCursorState) checkpoint() error {
 // Size remains an SDK policy. Enable it only around a maintenance call so
 // implicit retention inside SDK open/append cannot unlink a cursor file
 // before the checkpoint succeeds.
-func (s *sdkSink) enableOwnerSizeIfNeeded() (bool, error) {
+func (s *sdkSink) enableOwnerSizeIfNeeded() (*sdkjournal.RootRetentionInventory, error) {
 	if s.ownerMaxSize == 0 {
-		return false, nil
+		return nil, nil
 	}
 	inventory, err := s.log.InspectRootRetention()
 	if err != nil || inventory.Bytes <= s.ownerMaxSize {
-		return false, err
+		return nil, err
 	}
 	if err := s.ownerCursor.checkpoint(); err != nil {
-		return false, err
+		return nil, err
 	}
-	return true, s.log.SetRootRetentionPolicy(s.log.RootRetentionPolicy().WithMaxBytes(s.ownerMaxSize))
+	if err := s.log.SetRootRetentionPolicy(s.log.RootRetentionPolicy().WithMaxBytes(s.ownerMaxSize)); err != nil {
+		return nil, err
+	}
+	return &inventory, nil
 }
 
 func (s *sdkSink) enforceOwnerSize() error {
-	enabled, err := s.enableOwnerSizeIfNeeded()
-	if !enabled || err != nil {
+	before, err := s.enableOwnerSizeIfNeeded()
+	if before == nil || err != nil {
 		return err
 	}
-	err = s.log.EnforceRetention()
+	result, err := s.log.MaintainRootRetention(time.Now())
 	s.checkRetention = false
+	if result.DeletedFiles > 0 && result.InventoryValid {
+		s.recordByteEvictions(before.Files, result.Inventory.Files)
+	}
 	policy := s.log.RootRetentionPolicy()
 	policy.MaxBytes = nil
 	return errors.Join(err, s.log.SetRootRetentionPolicy(policy))
+}
+
+func (s *sdkSink) recordByteEvictions(before, after []sdkjournal.RootRetentionFile) {
+	// The SDK can archive an active file during maintenance. Its machine
+	// and archive naming fields survive that rename.
+	remaining := make(map[retentionFileKey]struct{}, len(after))
+	for _, file := range after {
+		if file.Entries > 0 {
+			remaining[retentionKey(file)] = struct{}{}
+		}
+	}
+	for _, file := range before {
+		if file.Entries == 0 {
+			continue
+		}
+		if _, present := remaining[retentionKey(file)]; present {
+			continue
+		}
+		var through uint64
+		if r := s.observedAge; r != nil {
+			if bounds, known := r.cachedArchiveRange(file); known {
+				through = bounds.LatestUsec
+				delete(r.archives, file.Path)
+			}
+		}
+		s.recordEviction(retentionKey(file), file.Entries, through)
+	}
 }
 
 func (s *sdkSink) closeLog() error {

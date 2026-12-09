@@ -46,15 +46,15 @@ func TestStreamDirectoryRetriesFailedNamespaceSync(t *testing.T) {
 	require.Equal(t, []string{root, parent}, synced)
 }
 
-func TestStoreReplacesOversizedLedgerAndResumesRecording(t *testing.T) {
+func TestStoreReplacesOversizedPolicyFileAndResumesRecording(t *testing.T) {
 	dir := testDir(t)
 	require.NoError(t, os.MkdirAll(dir, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, stateName), make([]byte, maxStateSize+1), 0o600))
 	c := newClock()
 	store := storeWithJournal(dir, c, 8)
 	startStore(t, store)
-	start := c.now().UnixMicro()
 	run := store.Begin(defaultPolicy())
+	start := c.afterWarmup()
 	observed := c.step(time.Second)
 	run.Record(transaction(observed, "recovered.example"))
 	finish := c.step(time.Second)
@@ -64,7 +64,7 @@ func TestStoreReplacesOversizedLedgerAndResumesRecording(t *testing.T) {
 	require.NotNil(t, result.Retained)
 	require.EqualValues(t, 1, result.Retained.Rows)
 	require.Equal(t, StateUnknown, store.Coverage(t.Context(), start-2, start-1).State)
-	_, err := readLedger(dir)
+	_, err := readStoredPolicy(dir)
 	require.NoError(t, err)
 }
 
@@ -119,9 +119,8 @@ func TestStoreOpenStallAndRecoveryAreIsolatedFromCapture(t *testing.T) {
 	beforeRecovery := c.step(time.Second)
 	run.checkpointAt(beforeRecovery, dns.Stats{SocketDrops: 3, PendingSkips: 2})
 	failed := s.Coverage(t.Context(), start, beforeRecovery)
-	require.Equal(t, StatePartial, failed.State)
-	require.Len(t, failed.Intervals, 1)
-	assert.Equal(t, Losses{SocketDrops: 3, PendingSkips: 2, QueueRejected: 10, RecorderRejected: 2}, failed.Intervals[0].Losses)
+	require.NotEqual(t, StateVerified, failed.State)
+	require.Nil(t, failed.Retained)
 
 	recoveredAt := c.step(retryInterval + time.Second)
 	run.Record(transaction(recoveredAt, "recovered.example"))
@@ -129,13 +128,13 @@ func TestStoreOpenStallAndRecoveryAreIsolatedFromCapture(t *testing.T) {
 	run.checkpointAt(finish, dns.Stats{SocketDrops: 3, PendingSkips: 2})
 	recovered := s.Coverage(t.Context(), beforeRecovery, finish)
 	require.Equal(t, StateUnknown, recovered.State)
-	assert.Equal(t, ReasonStorage, recovered.Reason)
 	require.NotNil(t, recovered.Retained)
 	assert.Equal(t, uint64(1), recovered.Retained.Rows)
 	assert.Equal(t, recoveredAt, recovered.Retained.FirstObservedUsec)
+	healthyStart := c.step(10 * time.Second)
 	healthyEnd := c.step(time.Second)
 	run.checkpointAt(healthyEnd, dns.Stats{SocketDrops: 3, PendingSkips: 2})
-	assert.Equal(t, StateVerified, s.Coverage(t.Context(), finish, healthyEnd).State)
+	assert.Equal(t, StateVerified, s.Coverage(t.Context(), healthyStart, healthyEnd).State)
 }
 
 type failInventoryAfterWrite struct {
@@ -172,17 +171,21 @@ func TestStoreAmbiguousWriteIsNotRetried(t *testing.T) {
 	}
 	stop := startStore(t, s)
 
-	start := c.now().UnixMicro()
 	run := s.Begin(defaultPolicy())
+	start := c.afterWarmup()
+	first := c.step(time.Second)
+	run.checkpointAt(first, dns.Stats{})
+	healthy := s.Coverage(t.Context(), start, first)
+	require.Equal(t, StateVerified, healthy.State)
+	require.NotNil(t, healthy.Retained)
+	require.Zero(t, healthy.Retained.Rows)
 	observed := c.step(time.Second)
 	run.Record(transaction(observed, "in-doubt.example"))
 	firstEnd := c.step(time.Second)
 	run.checkpointAt(firstEnd, dns.Stats{})
 	uncertain := s.Coverage(t.Context(), start, firstEnd)
 	require.Equal(t, StateUnknown, uncertain.State)
-	require.Equal(t, ReasonUncertainWrites, uncertain.Reason)
-	require.Len(t, uncertain.Intervals, 1)
-	assert.Equal(t, uint64(1), uncertain.Intervals[0].Losses.UncertainWrites)
+	require.Nil(t, uncertain.Retained)
 
 	newEvent := c.step(retryInterval + time.Second)
 	run.Record(transaction(newEvent, "healthy.example"))
@@ -190,7 +193,6 @@ func TestStoreAmbiguousWriteIsNotRetried(t *testing.T) {
 	run.checkpointAt(finish, dns.Stats{})
 	recovered := s.Coverage(t.Context(), firstEnd, finish)
 	require.Equal(t, StateUnknown, recovered.State)
-	assert.Equal(t, ReasonStorage, recovered.Reason)
 	require.NotNil(t, recovered.Retained)
 	assert.Equal(t, uint64(2), recovered.Retained.Rows)
 	stop()
@@ -199,9 +201,8 @@ func TestStoreAmbiguousWriteIsNotRetried(t *testing.T) {
 	startStore(t, restarted)
 	uncertain = restarted.Coverage(t.Context(), start, firstEnd)
 	require.Equal(t, StateUnknown, uncertain.State)
-	assert.Equal(t, ReasonUncertainWrites, uncertain.Reason)
-	require.Len(t, uncertain.Intervals, 1)
-	assert.Equal(t, uint64(1), uncertain.Intervals[0].Losses.UncertainWrites)
+	require.NotNil(t, uncertain.Retained)
+	assert.EqualValues(t, 2, uncertain.Retained.Rows)
 }
 
 func TestStoreQuietRecoveryDoesNotVerifyAStorageOutage(t *testing.T) {
@@ -233,10 +234,10 @@ func TestStoreQuietRecoveryDoesNotVerifyAStorageOutage(t *testing.T) {
 	run.checkpointAt(end, dns.Stats{})
 	interrupted := s.Coverage(t.Context(), start, end)
 	assert.Equal(t, StateUnknown, interrupted.State)
-	assert.Equal(t, ReasonStorage, interrupted.Reason)
+	healthy := c.step(10 * time.Second)
 	nextEnd := c.step(time.Second)
 	run.checkpointAt(nextEnd, dns.Stats{})
-	quiet := s.Coverage(t.Context(), end, nextEnd)
+	quiet := s.Coverage(t.Context(), healthy, nextEnd)
 	assert.Equal(t, StateVerified, quiet.State)
 }
 
@@ -259,10 +260,11 @@ func TestStoreCrashLeavesUncheckpointedTimeUnknown(t *testing.T) {
 		s := storeWithJournal(dir, c, 8)
 		startStore(t, s)
 		run := s.Begin(policy)
+		confirmed := c.afterWarmup()
 		run.Record(transaction(c.step(time.Second), "verified.example"))
 		checkpoint := c.step(time.Second)
 		run.checkpointAt(checkpoint, dns.Stats{})
-		require.Equal(t, StateVerified, s.Coverage(t.Context(), start, checkpoint).State)
+		require.Equal(t, StateVerified, s.Coverage(t.Context(), confirmed, checkpoint).State)
 
 		at := c.step(time.Second)
 		run.Record(transaction(at, "uncheckpointed.example"))
@@ -280,15 +282,15 @@ func TestStoreCrashLeavesUncheckpointedTimeUnknown(t *testing.T) {
 	output, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", output)
 
-	before := c.step(4 * time.Second)
+	before := c.afterWarmup() + (4 * time.Second).Microseconds()
+	c.usec.Store(before)
 	s := storeWithJournal(dir, c, 8)
 	startStore(t, s)
-	checkpoint := start + (2 * time.Second).Microseconds()
-	verified := s.Coverage(t.Context(), start, checkpoint)
-	require.Equal(t, StateVerified, verified.State)
-	require.NotNil(t, verified.Retained)
-	assert.Equal(t, uint64(2), verified.Retained.Rows)
-	assert.Zero(t, verified.Retained.LastObservedUsec)
+	checkpoint := start + dns.QueryTimeoutUsec + 1 + (2 * time.Second).Microseconds()
+	previous := s.Coverage(t.Context(), checkpoint-1, checkpoint)
+	require.Equal(t, StateUnknown, previous.State)
+	require.NotNil(t, previous.Retained)
+	assert.Equal(t, uint64(2), previous.Retained.Rows)
 
 	unknown := s.Coverage(t.Context(), checkpoint, before)
 	assert.Equal(t, StateUnknown, unknown.State)

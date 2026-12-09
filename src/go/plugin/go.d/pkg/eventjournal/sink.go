@@ -29,6 +29,8 @@ type sdkSink struct {
 	ownerCursor         *ownerCursorState
 	ownerMaxSize        uint64
 	observedAge         *observedAgeRetention
+	evictions           retentionEvictions
+	inventoriedFiles    map[retentionFileKey]uint64
 	binaryEncodedFields atomic.Uint64
 }
 
@@ -171,18 +173,6 @@ func openSDKSink(
 	return sink, nil
 }
 
-// ObservedRange contains the earliest and latest source times in a journal file.
-type ObservedRange struct {
-	EarliestUsec, LatestUsec uint64
-}
-
-// RetentionInventory describes the files behind a flushed writer. Observed
-// contains the source time range of each populated file with observed-time retention.
-type RetentionInventory struct {
-	sdkjournal.RootRetentionInventory
-	Observed map[string]ObservedRange
-}
-
 func (s *sdkSink) inspectRetention() (RetentionInventory, error) {
 	root, err := s.log.InspectRootRetention()
 	if err != nil {
@@ -208,6 +198,12 @@ func (s *sdkSink) inspectRetention() (RetentionInventory, error) {
 			}
 		}
 	}
+	inventory.EvictedRows = s.evictions.rows
+	inventory.EvictedThroughUsec = s.evictions.through
+	if s.ownerCursor != nil {
+		inventory.ContinuityLost = s.sampleContinuity(root.Files)
+	}
+	s.evictions = retentionEvictions{}
 	return inventory, nil
 }
 

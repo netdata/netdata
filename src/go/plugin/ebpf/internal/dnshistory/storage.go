@@ -46,19 +46,21 @@ func (w *worker) ensureWriter(create bool) {
 		}
 	}
 
-	policy := w.state.Policy
-	if finitePolicy(w.policy) {
-		policy = w.policy
+	policy := w.policy
+	if !finitePolicy(policy) {
+		policy = w.stored.Policy
 	}
 	if !finitePolicy(policy) {
 		policy = defaultPolicy()
 	}
-	w.state.Policy = policy
-	// Persist the policy before opening the stream. A process killed during
-	// first open or reconfiguration still leaves a finite idle retention policy.
-	if !w.persist() {
-		w.failedStorage()
-		return
+	// Persist before opening the stream so an interrupted first open or
+	// reconfiguration still leaves a finite policy for idle retention.
+	if w.stored.Version != policyVersion || w.stored.Policy != policy {
+		if err := savePolicy(w.store.dir, policy); err != nil {
+			w.failedStorage()
+			return
+		}
+		w.stored = storedPolicy{Version: policyVersion, Policy: policy}
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), openBudget)
 	defer cancel()
@@ -70,9 +72,6 @@ func (w *worker) ensureWriter(create bool) {
 	w.writer = writer
 	w.absent, w.storageFailed = false, false
 	w.refresh()
-	if w.writer != nil {
-		w.publishProof()
-	}
 }
 
 func (w *worker) load(create bool) error {
@@ -93,89 +92,32 @@ func (w *worker) load(create bool) error {
 	if !locked {
 		return errors.New("DNS history recorder already owned")
 	}
-	state, err := readLedger(dir)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errInvalidLedger) {
+	stored, err := readStoredPolicy(dir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, errInvalidPolicy) {
 		_ = locker.Unlock(ownerLockName)
 		return err
 	}
-	if err := pruneLedgerTemps(dir); err != nil {
+	if err := prunePolicyTemps(dir); err != nil {
 		_ = locker.Unlock(ownerLockName)
 		return err
 	}
-	if err == nil {
-		last := latestEvidence(state.Intervals)
-		w.lastEvent = max(w.lastEvent, last)
-		state.clockOverlap(w.start, last)
-		state.clockOverlap(w.state.ClockAfter, w.state.ClockBefore)
-		state.CaptureLoss.merge(w.state.CaptureLoss)
-		for _, bucket := range w.state.OlderLosses {
-			state.addOlderLoss(bucket)
-		}
-		for _, evidence := range w.state.OverlappingLosses {
-			state.addOverlappingLoss(evidence)
-		}
-		// The ledger clips intervals against the previous owner's durable evidence
-		// and preserves the original ranges of overlapping loss counters.
-		for _, evidence := range w.state.Intervals {
-			state.add(evidence)
-		}
-		w.state = state
-	}
-	w.state.Version = stateVersion
+	w.stored = stored
 	w.absent = false
 	w.lease = locker
 	w.storageFailed = false
 	return nil
 }
 
-func latestEvidence(intervals []Interval) int64 {
-	if len(intervals) == 0 {
-		return 0
-	}
-	return intervals[len(intervals)-1].BeforeUsec
-}
-
-func (w *worker) persist() bool {
-	if w.lease == nil {
-		return false
-	}
-	before := w.store.now().Add(-w.state.Policy.MaxDuration).UnixMicro()
-	if w.state.Policy.MaxDuration > 0 {
-		w.state.prune(before)
-	}
-	if err := w.state.save(w.store.dir); err != nil {
-		w.storageFailed = true
-		w.checkpointStorageFault = w.run != nil
-		return false
-	}
-	w.storageFailed = w.writer == nil
-	if !w.storageFailed {
-		w.publishProof()
-	}
-	return true
-}
-
-func (w *worker) publishProof() {
-	for i := len(w.state.Intervals) - 1; i >= 0; i-- {
-		if w.state.Intervals[i].State == StateVerified {
-			w.store.verifiedThrough.Store(w.state.Intervals[i].BeforeUsec)
-			return
-		}
-	}
-	w.store.verifiedThrough.Store(0)
-}
-
 func (w *worker) failedStorage() {
 	w.storageFailed = true
-	w.checkpointStorageFault = w.run != nil
+	w.writeFault = w.run.recording()
 	w.retryAt = w.store.now().Add(retryInterval)
 	w.retained = nil
+	w.breakWindow(ReasonStorage, w.lastAt, max(w.lastAt, afterUsec(w.latestWrite)))
 }
 
 func (w *worker) writerFailed() {
 	w.failedStorage()
-	w.losses.UncertainWrites += w.pending
-	w.pending = 0
 	w.closeWriter()
 }
 
@@ -185,6 +127,8 @@ func (w *worker) closeWriter() {
 			w.failedStorage()
 		}
 		w.writer = nil
+		w.wrote = 0
+		w.retentionBaseline = false
 	}
 }
 

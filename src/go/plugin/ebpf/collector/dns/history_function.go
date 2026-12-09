@@ -4,11 +4,7 @@ package dns
 
 import (
 	"context"
-	"encoding/json"
-	"math"
 	"strconv"
-
-	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/dnshistory"
@@ -17,8 +13,7 @@ import (
 
 const historyMethod = "query-history"
 const historyFunction = "dns:" + historyMethod
-const reasonIncompleteQuery = "journal_scan_incomplete"
-const reasonAmbiguousPaging = "journal_paging_ambiguous"
+const reasonIncompleteQuery = string(eventjournal.ScanIncomplete)
 const historyHelp = "Search retained DNS replies and unanswered queries by observed time, client, resolver and name. DNS query history is recorded only when enabled in the DNS job."
 
 // NewHistory creates the process-owned store shared by the DNS job and its Logs Function.
@@ -86,84 +81,69 @@ func (h *historyHandler) HandleRaw(ctx context.Context, req funcapi.RawMethodReq
 		h.store.Coverage(ctx, 0, 0)
 		view = h.store.QueryView()
 	}
-	proof := h.store.VerifiedThrough()
-	response, paths := h.readHistory(ctx, req)
-	if response.Status == 503 {
-		// The SDK has no normalized query window when the stream is unavailable.
+	proof := h.store.Proof()
+	scan := eventjournal.ReadWithLiveMetadata(ctx, req, h.HandleRawWithFiles)
+	if scan.Response.Status == 503 {
 		return unavailableHistory(h.store.Coverage(ctx, 0, 0))
 	}
-	raw := response.RawResponse
-	echo, ok := raw["_request"].(map[string]any)
+	after, end, ok := scan.Window()
 	if !ok {
-		return response
-	}
-	after, okAfter := echo["after_usec"].(uint64)
-	before, okBefore := echo["before_usec"].(uint64)
-	if !okAfter || !okBefore {
-		return response
-	}
-	// SDK bounds include both endpoints. Coverage uses half-open intervals.
-	end := min(before, uint64(math.MaxInt64-1)) + 1
-	coverage := h.store.CoverageAt(ctx, int64(after), int64(end), proof)
-	refreshedView := h.store.QueryView()
-	if view == nil || (!view.MatchesFiles(paths) && !refreshedView.MatchesFiles(paths)) ||
-		(coverage.Retained == nil && coverage.Reason != dnshistory.ReasonRecorderBusy) {
-		// A scan may race rotation or find paths outside the recorder's
-		// inventory. Only publish results for a validated file set.
-		return funcapi.RawResponse(map[string]any{
-			"status": 503, "errorMessage": "DNS history could not verify the retained journal files. Retry the query.",
-			"dns_coverage": dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: dnshistory.ReasonStorage, Recording: coverage.Recording},
-		})
-	}
-	if echo["info"] != true && coverage.Reason == dnshistory.ReasonRecorderBusy {
-		// The SDK can read an append before it is durable. Even data-only
-		// pages without a last_modified value can expose a new row cursor.
-		stats, _ := raw["_stats"].(map[string]any)
-		scan, ok := stats["sdk_explorer"].(sdkjournal.ExplorerStats)
-		if !ok || scan.LastRealtimeUsec > h.store.DurableCursor() {
-			return funcapi.RawResponse(map[string]any{
-				"status": 503, "errorMessage": "DNS history could not confirm the journal cursor. Retry the query.",
-				"dns_coverage": coverage,
-			})
+		// A tail fallback can race a new append before it has a query window.
+		if raw := scan.Response.RawResponse; raw["status"] == 503 {
+			raw["dns_coverage"] = dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: reasonIncompleteQuery}
 		}
+		return scan.Response
 	}
-	if echo["info"] != true && (view.PagingAmbiguous(after) || refreshedView.PagingAmbiguous(after)) {
+	coverage := h.store.CoverageAt(ctx, after, end, proof)
+	refreshed := h.store.QueryView()
+	busy := coverage.Reason == dnshistory.ReasonRecorderBusy
+	if coverage.Retained == nil && !busy {
+		refreshed = nil
+	}
+	issue := scan.Check(view, refreshed, h.store.DurableCursor(), busy)
+	switch issue {
+	case eventjournal.ScanUnverifiedFiles, eventjournal.ScanAmbiguousPaging, eventjournal.ScanUnconfirmedCursor:
+		coverage.State = dnshistory.StateUnknown
+		if issue == eventjournal.ScanAmbiguousPaging {
+			coverage.Reason = string(issue)
+		} else if issue == eventjournal.ScanUnverifiedFiles {
+			coverage.Reason = dnshistory.ReasonStorage
+		}
 		return funcapi.RawResponse(map[string]any{
 			"status":       503,
-			"errorMessage": "DNS query history cannot be paged safely. The retained files may have overlapping journal times.",
-			"dns_coverage": dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: reasonAmbiguousPaging, Recording: coverage.Recording},
+			"errorMessage": issue.Message(),
+			"dns_coverage": coverage,
 		})
-	}
-	describeHistoryCoverage(raw, echo, coverage, view != refreshedView)
-	return response
-}
-
-func unavailableHistory(coverage dnshistory.Coverage) *funcapi.FunctionResponse {
-	if coverage.StreamAbsent {
-		coverage.State, coverage.Reason = dnshistory.StateDisabled, dnshistory.ReasonDisabled
-	} else {
-		coverage = dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: dnshistory.ReasonStorage, Recording: coverage.Recording}
-	}
-	return funcapi.RawResponse(map[string]any{"status": 503, "errorMessage": coverageText(coverage), "dns_coverage": coverage})
-}
-
-func describeHistoryCoverage(raw, echo map[string]any, coverage dnshistory.Coverage, filesChanged bool) {
-	files, _ := raw["_journal_files"].(map[string]any)
-	skipped, _ := files["skipped"].(uint64)
-	fileErrors, _ := files["errors"].([]string)
-	if raw["partial"] == true || skipped > 0 || len(fileErrors) > 0 || filesChanged {
-		raw["partial"] = true
+	case eventjournal.ScanIncomplete:
+		scan.Response.RawResponse["partial"] = true
 		if coverage.State == dnshistory.StateVerified {
 			coverage.State, coverage.Reason = dnshistory.StatePartial, reasonIncompleteQuery
 		}
 	}
+	describeHistoryCoverage(scan.Response.RawResponse, coverage, scan.EmptySearch())
+	return scan.Response
+}
+
+func unavailableHistory(coverage dnshistory.Coverage) *funcapi.FunctionResponse {
+	if coverage.StreamAbsent {
+		// With no files the SDK cannot normalize the requested time window.
+		return funcapi.RawResponse(map[string]any{
+			"status":       503,
+			"errorMessage": "There is no retained DNS journal. Enable query_history.enabled in the DNS job to record future queries.",
+			"dns_coverage": coverage,
+		})
+	}
+	coverage = dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: dnshistory.ReasonStorage, Recording: coverage.Recording}
+	return funcapi.RawResponse(map[string]any{"status": 503, "errorMessage": coverageText(coverage), "dns_coverage": coverage})
+}
+
+func describeHistoryCoverage(raw map[string]any, coverage dnshistory.Coverage, emptySearch bool) {
 	// Recording evidence and retention can change without another journal row.
 	raw["expires"] = 0
 	raw["dns_coverage"] = coverage
 	if coverage.State == dnshistory.StateVerified {
-		rows, hasRows := raw["data"].([]any)
-		if hasRows && len(rows) == 0 && echo["info"] != true && echo["data_only"] != true && (raw["message"] == nil || raw["message"] == "OK") {
-			raw["message"] = map[string]any{"title": "No matching DNS queries", "description": "The recorder covered the selected interval. No retained transactions match these filters.", "status": "info"}
+		if emptySearch && (raw["message"] == nil || raw["message"] == "OK") {
+			raw["message"] = map[string]any{"title": "No matching DNS queries", "description": "The current recording covered this interval. No DNS transactions matched these filters.", "status": "info"}
 		}
 		return
 	}
@@ -187,75 +167,6 @@ func describeHistoryCoverage(raw, echo map[string]any, coverage dnshistory.Cover
 	raw["partial"] = true
 }
 
-// Checkpoints and retention can change without a new row. Bypass the SDK's
-// journal-only freshness check while preserving its exclusive tail anchor.
-func (h *historyHandler) readHistory(ctx context.Context, req funcapi.RawMethodRequest) (*funcapi.FunctionResponse, []string) {
-	read := h.HandleRawWithFiles
-	var fields map[string]any
-	if req.Info || json.Unmarshal(req.Payload, &fields) != nil {
-		return read(ctx, req)
-	}
-	since := historyQueryUint64(fields["if_modified_since"])
-	if since == 0 {
-		return read(ctx, req)
-	}
-
-	tail := fields["data_only"] == true && fields["tail"] == true
-	if tail {
-		// In the SDK a nonzero watermark selects tail paging. The first
-		// microsecond of the Unix epoch predates every DNS history file.
-		if historyQueryUint64(fields["anchor"]) == 0 {
-			fields["anchor"] = since
-		}
-		fields["if_modified_since"] = 1
-	} else {
-		delete(fields, "if_modified_since")
-	}
-	req.Payload, _ = json.Marshal(fields)
-	response, paths := read(ctx, req)
-
-	if tail && response.RawResponse["status"] == uint64(304) {
-		delete(fields, "if_modified_since")
-		req.Payload, _ = json.Marshal(fields)
-		response, paths = read(ctx, req)
-		// No file matched the tail scan. If one appeared during this fallback
-		// its ordinary page has different anchor semantics. Ask for a retry.
-		if rows, _ := response.RawResponse["data"].([]any); len(rows) > 0 {
-			return funcapi.RawResponse(map[string]any{
-				"status": 503, "errorMessage": "DNS history changed during the query. Retry the selected window.",
-				"dns_coverage": dnshistory.Coverage{State: dnshistory.StateUnknown, Reason: reasonIncompleteQuery},
-			}), paths
-		}
-	}
-	if echo, ok := response.RawResponse["_request"].(map[string]any); ok {
-		echo["if_modified_since"] = since
-		if tail {
-			preserveTail(response.RawResponse, echo, since)
-		}
-	}
-	return response, paths
-}
-
-// The journal SDK decodes JSON numbers as float64 before converting to uint64.
-func historyQueryUint64(value any) uint64 {
-	if number, ok := value.(float64); ok && number >= 0 && number <= float64(math.MaxUint64) {
-		return uint64(number)
-	}
-	return 0
-}
-
-// The dashboard continues polling after the last row it received. Without
-// this watermark an idle tail replaces its accumulated rows on the next poll.
-func preserveTail(raw, echo map[string]any, since uint64) {
-	echo["tail"] = true
-	if anchor, _ := echo["anchor"].(uint64); anchor != 0 {
-		echo["direction"] = "backward"
-	}
-	if rows, ok := raw["data"].([]any); ok && len(rows) == 0 {
-		raw["last_modified"] = since
-	}
-}
-
 func coverageText(c dnshistory.Coverage) string {
 	switch c.State {
 	case dnshistory.StateDisabled:
@@ -266,10 +177,10 @@ func coverageText(c dnshistory.Coverage) string {
 		if c.Reason == reasonIncompleteQuery {
 			return "The journal scan was incomplete. Repeat the query to search all retained files."
 		}
-		return "Part of this time window lacks complete DNS evidence. Retained rows are shown. Check the recording intervals and loss counters."
+		return "DNS recording was incomplete for this interval. Retained matches are shown."
 	}
 	if c.Reason == dnshistory.ReasonStorage {
 		return "DNS query history storage is unavailable. Coverage for this time window is unknown."
 	}
-	return "The recorder has no durable evidence of complete capture for this time window."
+	return "Recording coverage for this interval is unknown. Retained matches are shown."
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-package dnshistory
+package eventjournal
 
 import (
 	"cmp"
@@ -11,38 +11,35 @@ import (
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
 )
 
-type queryView struct {
+// QueryView identifies the files available to a Logs scan and the ranges safe for paging.
+type QueryView struct {
 	pathDigest             [sha256.Size]byte
 	identityDigest         [sha256.Size]byte
 	pagingAmbiguousThrough uint64
 }
 
-// QueryView identifies the recorder files available to a Logs scan. It is nil
-// until the writer has opened the stream and inspected the retained files.
-func (s *Store) QueryView() *queryView { return s.queryFiles.Load() }
-
-// PagingAmbiguous reports whether a window could include duplicate journal
+// pagingAmbiguous reports whether a window could include duplicate journal
 // timestamps. An observed time can never exceed its journal timestamp.
-func (v *queryView) PagingAmbiguous(after uint64) bool {
+func (v *QueryView) pagingAmbiguous(after uint64) bool {
 	return v != nil && v.pagingAmbiguousThrough != 0 && after <= v.pagingAmbiguousThrough
 }
 
-func (s *Store) observeQueryFiles(files []sdkjournal.RootRetentionFile) {
-	next := queryView{
+// WithFiles returns the same view when appends leave the validated file set unchanged.
+func (v *QueryView) WithFiles(files []sdkjournal.RootRetentionFile) *QueryView {
+	next := QueryView{
 		pathDigest:             digestFilePaths(len(files), func(i int) string { return files[i].Path }),
 		identityDigest:         digestFileIdentities(files),
 		pagingAmbiguousThrough: pagingAmbiguousThrough(files),
 	}
-	// Preserve pointer identity when a scan can still use the same file set.
-	if current := s.QueryView(); current == nil || *current != next {
-		published := next
-		s.queryFiles.Store(&published)
+	if v != nil && *v == next {
+		return v
 	}
+	return &next
 }
 
-// MatchesFiles checks the paths from the SDK scan against the validated
+// matchesFiles checks the paths from the SDK scan against the validated
 // inventory. The SDK supplies both lists in lexical path order.
-func (v *queryView) MatchesFiles(paths []string) bool {
+func (v *QueryView) matchesFiles(paths []string) bool {
 	return v != nil && v.pathDigest == digestFilePaths(len(paths), func(i int) string { return paths[i] })
 }
 

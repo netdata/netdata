@@ -543,6 +543,11 @@ it through a logs Function, such as received SNMP traps.
   dashboard can offer a comparison (`compare_with`). `LogsConfig.FieldNames` gives fields display names for their
   columns, facets and histograms; responses then set `show_ids` to false, and requests keep using the field keys.
   `LogsConfig.RowLinks` declares row links (`row_links`) on data responses that have the columns they read.
+- A Logs Function with live metadata can call `ReadWithLiveMetadata` around `HandleRawWithFiles`.
+  It preserves an idle tail's cursor while allowing metadata to change between appends. For an
+  observed-time search, validate the scan against the writer's file view before and after the
+  read. A complete journal scan establishes what matched the retained files. Each producer
+  supplies its own evidence that recording covered the selected interval.
 - Host identity: open each stream with the host from `HostIdentity.Fresh` and stamp that stream's entries with the
   same host's monotonic clock. Use `HostIdentity.CachedFallback` only when no stream host exists, such as when the
   journal is disabled or a `SharedWriter` owns the stream.

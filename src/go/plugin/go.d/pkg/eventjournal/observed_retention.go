@@ -134,19 +134,35 @@ func (s *sdkSink) pruneClosed(dir, source string, now time.Time) error {
 	return errors.Join(expiry.archiveErr, s.removeAgeExpired(expiry.archives))
 }
 
-func (s *sdkSink) removeAgeExpired(paths []string) error {
-	if len(paths) > 0 {
-		if err := s.ownerCursor.checkpoint(); err != nil {
-			return errors.Join(err, s.observedAge.syncRemoved())
-		}
+func (s *sdkSink) removeAgeExpired(files []ageExpiredArchive) (err error) {
+	r := s.observedAge
+	defer func() { err = errors.Join(err, r.syncRemoved()) }()
+	if len(files) == 0 {
+		return nil
 	}
-	return s.observedAge.removeExpired(paths)
+	if err := s.ownerCursor.checkpoint(); err != nil {
+		return err
+	}
+	for _, file := range files {
+		if err := os.Remove(file.path); err != nil {
+			return fmt.Errorf("remove age-expired journal %s: %w", file.path, err)
+		}
+		s.recordEviction(file.key, file.rows, file.through)
+		r.pendingSync[filepath.Dir(file.path)] = struct{}{}
+	}
+	return nil
 }
 
 type observedAgeExpiry struct {
-	archives   []string
+	archives   []ageExpiredArchive
 	active     bool
 	archiveErr error
+}
+
+type ageExpiredArchive struct {
+	key           retentionFileKey
+	path          string
+	rows, through uint64
 }
 
 func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionInventory, now time.Time) (observedAgeExpiry, error) {
@@ -180,7 +196,11 @@ func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionIn
 			// Saved realtime is an upper bound on the source timestamp.
 			// Files already old by that clock need no index I/O.
 			if file.TailRealtime <= cutoff {
-				expiry.archives = append(expiry.archives, file.Path)
+				through := file.TailRealtime
+				if cached, ok := r.cachedArchiveRange(file); ok {
+					through = cached.LatestUsec
+				}
+				expiry.archives = append(expiry.archives, ageExpiredArchive{retentionKey(file), file.Path, file.Entries, through})
 				continue
 			}
 			bounds, err := r.archiveRange(file)
@@ -189,7 +209,7 @@ func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionIn
 				continue
 			}
 			if bounds.LatestUsec <= cutoff {
-				expiry.archives = append(expiry.archives, file.Path)
+				expiry.archives = append(expiry.archives, ageExpiredArchive{retentionKey(file), file.Path, file.Entries, bounds.LatestUsec})
 			} else {
 				archives[file.Path] = bounds
 			}
@@ -205,8 +225,7 @@ func (r *observedAgeRetention) expiredFiles(inventory sdkjournal.RootRetentionIn
 // A sealed file's indexed observation range is immutable. Reuse it across
 // inventory requests and age sweeps until the file leaves the inventory.
 func (r *observedAgeRetention) archiveRange(file sdkjournal.RootRetentionFile) (archivedObservedRange, error) {
-	cached, ok := r.archives[file.Path]
-	if ok && cached.headSeqnum == file.HeadSeqnum && cached.tailSeqnum == file.TailSeqnum && cached.tailRealtime == file.TailRealtime {
+	if cached, ok := r.cachedArchiveRange(file); ok {
 		return cached, nil
 	}
 	bounds, err := readObservedRange(file.Path)
@@ -216,9 +235,14 @@ func (r *observedAgeRetention) archiveRange(file sdkjournal.RootRetentionFile) (
 	if r.archives == nil {
 		r.archives = make(map[string]archivedObservedRange)
 	}
-	cached = archivedObservedRange{file.HeadSeqnum, file.TailSeqnum, file.TailRealtime, bounds}
+	cached := archivedObservedRange{file.HeadSeqnum, file.TailSeqnum, file.TailRealtime, bounds}
 	r.archives[file.Path] = cached
 	return cached, nil
+}
+
+func (r *observedAgeRetention) cachedArchiveRange(file sdkjournal.RootRetentionFile) (archivedObservedRange, bool) {
+	cached, ok := r.archives[file.Path]
+	return cached, ok && cached.headSeqnum == file.HeadSeqnum && cached.tailSeqnum == file.TailSeqnum && cached.tailRealtime == file.TailRealtime
 }
 
 func readObservedRange(path string) (bounds observedRange, err error) {
@@ -242,17 +266,6 @@ func readObservedRange(path string) (bounds observedRange, err error) {
 		return bounds, fmt.Errorf("read journal observed age %s: missing source realtime", path)
 	}
 	return bounds, nil
-}
-
-func (r *observedAgeRetention) removeExpired(paths []string) (err error) {
-	defer func() { err = errors.Join(err, r.syncRemoved()) }()
-	for _, path := range paths {
-		if err := os.Remove(path); err != nil {
-			return fmt.Errorf("remove age-expired journal %s: %w", path, err)
-		}
-		r.pendingSync[filepath.Dir(path)] = struct{}{}
-	}
-	return nil
 }
 
 func (r *observedAgeRetention) syncRemoved() (err error) {
