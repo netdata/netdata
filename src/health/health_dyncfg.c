@@ -755,26 +755,35 @@ static size_t dyncfg_health_remove_all_rrdcalc_of_prototype(STRING *alert_name) 
         if(!host->health.enabled || !rrdhost_flag_check(host, RRDHOST_FLAG_INITIALIZED_HEALTH))
             continue;
 
-        // archiving the host destroys this index and leaves NULL behind (a reconnect enables health before it
-        // recreates it): there is nothing to remove
-        DICTIONARY *dict = host->rrdcalc_root_index;
-        if(unlikely(!dict))
+        // archiving the host destroys its alert index under the write side of metadata_lifetime_lock: pin the host
+        // (as the health loop does) so the index cannot be freed while it is used here; a host being archived fails
+        // the pin and has nothing left to remove
+        rrd_rdlock();
+        bool pinned = rrdhost_find_by_guid(host_dfe.name) == host && rrdhost_pin_try(host);
+        rrd_rdunlock();
+        if(unlikely(!pinned))
             continue;
 
-        // deleting records a REMOVED transition from the alert's configuration, which a concurrent re-match may be
-        // updating under this (recursive) lock
-        dictionary_write_lock(dict);
-        RRDCALC *rc;
-        foreach_rrdcalc_in_rrdhost_reentrant(host, rc) {
-            if(rc->config.name != alert_name)
-                continue;
+        // an archived host keeps a NULL index until a reconnect recreates it, after it has enabled health again
+        DICTIONARY *dict = host->rrdcalc_root_index;
+        if(likely(dict)) {
+            // deleting records a REMOVED transition from the alert's configuration, which a concurrent re-match may
+            // be updating under this (recursive) lock
+            dictionary_write_lock(dict);
+            RRDCALC *rc;
+            foreach_rrdcalc_in_rrdhost_reentrant(host, rc) {
+                if(rc->config.name != alert_name)
+                    continue;
 
-            rrdcalc_unlink_and_delete(host, rc, false);
-            removed++;
+                rrdcalc_unlink_and_delete(host, rc, false);
+                removed++;
+            }
+            foreach_rrdcalc_in_rrdhost_done(rc);
+            dictionary_write_unlock(dict);
+            dictionary_garbage_collect(dict);
         }
-        foreach_rrdcalc_in_rrdhost_done(rc);
-        dictionary_write_unlock(dict);
-        dictionary_garbage_collect(dict);
+
+        rrdhost_pin_release(host);
     }
     dfe_done(host);
 
