@@ -1772,7 +1772,7 @@ impl Plan {
             // Fixed input has one lookup; its watermark also completes the failure-only drain.
             member.examined(
                 ordinal,
-                fixed.map_or(tick, |_| self.last.max(tick)),
+                fixed.map_or(tick, |_| time.max(tick)),
                 discard_pending,
                 run,
             )?;
@@ -1897,7 +1897,7 @@ impl Plan {
             }
             member.examined(
                 ordinal,
-                fixed.map_or(tick, |_| self.last.max(tick)),
+                fixed.map_or(tick, |_| time.max(tick)),
                 discard_pending,
                 run,
             )?;
