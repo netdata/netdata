@@ -819,36 +819,19 @@ int ctx_unittest(void)
 // literal, and still report which dimensions are hidden.
 int ctx_dimension_list_dqs_unittest(void)
 {
-    sqlite3 *database = NULL;
     sqlite3_stmt *res = NULL;
     int errors = 0;
 
-    if (sqlite3_open(":memory:", &database) != SQLITE_OK) {
-        fprintf(stderr, "DIMENSION LIST DQS TEST: cannot open an in-memory database\n");
-        sqlite3_close_v2(database);
+    sqlite3 *database = sqlite_unittest_open_without_dqs(
+        "DIMENSION LIST DQS TEST",
+        "CREATE TABLE chart(chart_id blob PRIMARY KEY, host_id blob, type text, id text, context text); "
+        "CREATE TABLE dimension(dim_id blob PRIMARY KEY, chart_id blob, id text, name text, "
+        "algorithm int, options text); "
+        "INSERT INTO chart VALUES (x'01', x'aa', 'system', 'cpu', 'system.cpu'); "
+        "INSERT INTO dimension VALUES (x'11', x'01', 'user', 'user', 0, NULL); "
+        "INSERT INTO dimension VALUES (x'12', x'01', 'idle', 'idle', 0, 'hidden');");
+    if (!database)
         return 1;
-    }
-
-    int dqs_dml = -1, dqs_ddl = -1;
-    if (sqlite3_db_config(database, SQLITE_DBCONFIG_DQS_DML, 0, &dqs_dml) != SQLITE_OK ||
-        sqlite3_db_config(database, SQLITE_DBCONFIG_DQS_DDL, 0, &dqs_ddl) != SQLITE_OK || dqs_dml || dqs_ddl) {
-        fprintf(stderr, "DIMENSION LIST DQS TEST: cannot disable double-quoted string literals\n");
-        sqlite3_close_v2(database);
-        return 1;
-    }
-
-    if (sqlite3_exec(database,
-                     "CREATE TABLE chart(chart_id blob PRIMARY KEY, host_id blob, type text, id text, context text); "
-                     "CREATE TABLE dimension(dim_id blob PRIMARY KEY, chart_id blob, id text, name text, "
-                     "algorithm int, options text); "
-                     "INSERT INTO chart VALUES (x'01', x'aa', 'system', 'cpu', 'system.cpu'); "
-                     "INSERT INTO dimension VALUES (x'11', x'01', 'user', 'user', 0, NULL); "
-                     "INSERT INTO dimension VALUES (x'12', x'01', 'idle', 'idle', 0, 'hidden');",
-                     NULL, NULL, NULL) != SQLITE_OK) {
-        fprintf(stderr, "DIMENSION LIST DQS TEST: cannot create the fixture: %s\n", sqlite3_errmsg(database));
-        sqlite3_close_v2(database);
-        return 1;
-    }
 
     if (sqlite3_prepare_v2(database, CTX_GET_DIMENSION_LIST, -1, &res, 0) != SQLITE_OK) {
         fprintf(stderr, "DIMENSION LIST DQS TEST: prepare failed: %s\n", sqlite3_errmsg(database));

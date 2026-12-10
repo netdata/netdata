@@ -201,6 +201,7 @@ void sqlite_library_shutdown(void);
 void sql_close_database(sqlite3 *database, const char *database_name);
 void sql_close_thread_db_safe(sqlite3 **database);
 void sqlite_close_databases(void);
+sqlite3 *sqlite_unittest_open_without_dqs(const char *test_name, const char *fixture_sql);
 int sqlite_lease_unittest(void);
 // Runs the real sqlite_close_databases() and sqlite_library_shutdown(): it MUST be the last SQLite work of its
 // process (the end of -W unittest, or -W sqlite-lease-test).
