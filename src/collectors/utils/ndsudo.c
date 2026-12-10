@@ -6,10 +6,10 @@
 #include <errno.h>
 #include <limits.h>
 #include <sys/stat.h>
-#ifdef __linux__
+#if defined(__linux__)
 #include <sys/vfs.h>
 #define NDSUDO_FUSE_SUPER_MAGIC 0x65735546UL
-#else
+#elif defined(__APPLE__) || defined(__FreeBSD__)
 #include <sys/param.h>
 #include <sys/mount.h>
 #endif
@@ -575,14 +575,20 @@ static bool path_has_extended_acl(const char *path, bool *has_acl) {
 
 // On FUSE, ownership and permissions are reported by its daemon, so they are not trusted.
 static bool path_is_on_fuse(const char *path, bool *on_fuse) {
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
     struct statfs sfs;
     if (statfs(path, &sfs) != 0)
         return false;
 
-#ifdef __linux__
+#if defined(__linux__)
     *on_fuse = ((unsigned long)sfs.f_type == NDSUDO_FUSE_SUPER_MAGIC);
 #else
     *on_fuse = (strstr(sfs.f_fstypename, "fuse") != NULL);
+#endif
+#else
+    // elsewhere (Windows/MSYS2) ndsudo is not setuid, so the caller gains nothing
+    (void)path;
+    *on_fuse = false;
 #endif
     return true;
 }
