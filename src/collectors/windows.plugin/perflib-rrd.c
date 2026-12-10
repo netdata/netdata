@@ -672,6 +672,77 @@ double perflibCalculateValue(RAW_DATA *current, RAW_DATA *previous) {
 }
 */
 
+static bool perflib_chart_dims_fit(const struct perflib_chart *c, const char *type)
+{
+    if (likely(c->dim_count <= PERFLIB_CHART_MAX_DIMS))
+        return true;
+
+    nd_log_limit_static_thread_var(erl, 3600, 0);
+    nd_log_limit(
+        &erl,
+        NDLS_COLLECTORS,
+        NDLP_ERR,
+        "perflib chart '%s.%s' has %zu dimensions, more than %d; not collected",
+        c->type ? c->type : type,
+        c->id ? c->id : "",
+        c->dim_count,
+        PERFLIB_CHART_MAX_DIMS);
+    return false;
+}
+
+// Creates the chart and its dimensions on first use (dimensions, then the label, so the label precedes the first
+// rrdset_done()), then writes values[] (typed dimensions write their counter). The caller completes the sample.
+static RRDSET *perflib_chart_write(
+    const struct perflib_chart *c,
+    RRDSET **st,
+    RRDDIM **rd[],
+    COUNTER_DATA *cd[],
+    const char *type,
+    const char *id,
+    const char *module,
+    const char *label_key,
+    const char *label_value,
+    const collected_number *values,
+    int update_every,
+    bool *created)
+{
+    *created = false;
+    if (unlikely(!*st)) {
+        *st = rrdset_create_localhost(
+            c->type ? c->type : type,
+            id,
+            NULL,
+            c->family,
+            c->context,
+            c->title,
+            c->units,
+            PLUGIN_WINDOWS_NAME,
+            module,
+            c->priority,
+            update_every,
+            c->chart_type);
+
+        for (size_t d = 0; d < c->dim_count; d++) {
+            const struct perflib_chart_dim *dim = &c->dims[d];
+            *rd[d] = dim->typed ?
+                         perflib_rrddim_add(*st, dim->id, dim->name, dim->multiplier, dim->divisor, cd[d]) :
+                         rrddim_add(*st, dim->id, dim->name, dim->multiplier, dim->divisor, dim->algorithm);
+        }
+
+        if (label_key)
+            rrdlabels_add((*st)->rrdlabels, label_key, label_value, RRDLABEL_SRC_AUTO);
+        *created = true;
+    }
+
+    for (size_t d = 0; d < c->dim_count; d++) {
+        if (c->dims[d].typed)
+            perflib_rrddim_set_by_pointer(*st, *rd[d], cd[d]);
+        else
+            rrddim_set_by_pointer(*st, *rd[d], values[d]);
+    }
+    return *st;
+}
+
 void perflib_charts_collect(
     struct perflib_chart *charts,
     size_t count,
@@ -684,19 +755,8 @@ void perflib_charts_collect(
 {
     for (size_t i = 0; i < count; i++) {
         struct perflib_chart *c = &charts[i];
-        if (unlikely(c->dim_count > PERFLIB_CHART_MAX_DIMS)) {
-            nd_log_limit_static_thread_var(erl, 3600, 0);
-            nd_log_limit(
-                &erl,
-                NDLS_COLLECTORS,
-                NDLP_ERR,
-                "perflib chart '%s.%s' has %zu dimensions, more than %d; not collected",
-                type,
-                c->id,
-                c->dim_count,
-                PERFLIB_CHART_MAX_DIMS);
+        if (!perflib_chart_dims_fit(c, type))
             continue;
-        }
 
         bool ok = true;
         for (size_t d = 0; d < c->dim_count; d++) {
@@ -715,29 +775,145 @@ void perflib_charts_collect(
                 values[d] = (collected_number)c->dims[d].cd.current.Data;
         }
 
-        if (unlikely(!c->st)) {
-            c->st = rrdset_create_localhost(
-                type,
-                c->id,
-                NULL,
-                c->family,
-                c->context,
-                c->title,
-                c->units,
-                PLUGIN_WINDOWS_NAME,
-                module,
-                c->priority,
-                update_every,
-                c->chart_type);
-
-            for (size_t d = 0; d < c->dim_count; d++) {
-                struct perflib_chart_dim *dim = &c->dims[d];
-                dim->rd = rrddim_add(c->st, dim->id, NULL, dim->multiplier, dim->divisor, dim->algorithm);
-            }
+        RRDDIM **rd[PERFLIB_CHART_MAX_DIMS];
+        COUNTER_DATA *cd[PERFLIB_CHART_MAX_DIMS];
+        for (size_t d = 0; d < c->dim_count; d++) {
+            rd[d] = &c->dims[d].rd;
+            cd[d] = &c->dims[d].cd;
         }
 
-        for (size_t d = 0; d < c->dim_count; d++)
-            rrddim_set_by_pointer(c->st, c->dims[d].rd, values[d]);
-        rrdset_done(c->st);
+        bool created;
+        rrdset_done(
+            perflib_chart_write(c, &c->st, rd, cd, type, c->id, module, NULL, NULL, values, update_every, &created));
     }
+}
+
+static void perflib_instance_charts_alloc(
+    const struct perflib_instance_chart_set *set,
+    struct perflib_instance_charts *state)
+{
+    size_t dims = 0;
+    for (size_t i = 0; i < set->count; i++)
+        dims += set->charts[i].dim_count;
+
+    state->set = set;
+    state->st = callocz(set->count ? set->count : 1, sizeof(*state->st));
+    state->rd = callocz(dims ? dims : 1, sizeof(*state->rd));
+    state->cd = callocz(dims ? dims : 1, sizeof(*state->cd));
+
+    size_t k = 0;
+    for (size_t i = 0; i < set->count; i++) {
+        for (size_t d = 0; d < set->charts[i].dim_count; d++)
+            state->cd[k++] = set->charts[i].dims[d].cd;
+    }
+}
+
+RRDSET *perflib_instance_chart_update(
+    const struct perflib_instance_chart_set *set,
+    struct perflib_instance_charts *state,
+    size_t chart_index,
+    const char *id,
+    const char *label_value,
+    const struct perflib_instance *inst,
+    int update_every,
+    bool *created)
+{
+    *created = false;
+    if (unlikely(chart_index >= set->count || (!set->read && !inst->pi)))
+        return NULL;
+
+    if (unlikely(!state->set))
+        perflib_instance_charts_alloc(set, state);
+    else if (unlikely(state->set != set))
+        return NULL;
+
+    const struct perflib_chart *c = &set->charts[chart_index];
+    if (!perflib_chart_dims_fit(c, set->type))
+        return NULL;
+
+    size_t first = 0;
+    for (size_t i = 0; i < chart_index; i++)
+        first += set->charts[i].dim_count;
+    COUNTER_DATA *counters = &state->cd[first];
+
+    bool ok = true;
+    for (size_t d = 0; d < c->dim_count; d++) {
+        if (!counters[d].key)
+            continue;
+
+        bool read = set->read ? set->read(inst, &counters[d]) :
+                                perflibGetInstanceCounter(inst->pDataBlock, inst->pObjectType, inst->pi, &counters[d]);
+        if (!read)
+            ok = false;
+    }
+    if (!ok)
+        return NULL;
+
+    collected_number values[PERFLIB_CHART_MAX_DIMS];
+    if (c->instance_values) {
+        if (!c->instance_values(c, inst, counters, values))
+            return NULL;
+    } else {
+        for (size_t d = 0; d < c->dim_count; d++)
+            values[d] = (collected_number)counters[d].current.Data;
+    }
+
+    RRDDIM **rd[PERFLIB_CHART_MAX_DIMS];
+    COUNTER_DATA *cd[PERFLIB_CHART_MAX_DIMS];
+    for (size_t d = 0; d < c->dim_count; d++) {
+        rd[d] = &state->rd[first + d];
+        cd[d] = &counters[d];
+    }
+
+    return perflib_chart_write(
+        c,
+        &state->st[chart_index],
+        rd,
+        cd,
+        set->type,
+        id,
+        set->module,
+        set->label_key,
+        label_value,
+        values,
+        update_every,
+        created);
+}
+
+void perflib_instance_charts_collect(
+    const struct perflib_instance_chart_set *set,
+    struct perflib_instance_charts *state,
+    const char *instance_id,
+    const char *label_value,
+    const struct perflib_instance *inst,
+    int update_every)
+{
+    const char *prefix = set->id_prefix ? set->id_prefix : "";
+    for (size_t i = 0; i < set->count; i++) {
+        char id[RRD_ID_LENGTH_MAX + 1];
+        if (set->chart_id)
+            set->chart_id(set, &set->charts[i], instance_id, id, sizeof(id));
+        else if (set->charts[i].id)
+            snprintfz(id, RRD_ID_LENGTH_MAX, "%s%s_%s", prefix, instance_id, set->charts[i].id);
+        else
+            snprintfz(id, RRD_ID_LENGTH_MAX, "%s%s", prefix, instance_id);
+
+        bool created;
+        RRDSET *st = perflib_instance_chart_update(set, state, i, id, label_value, inst, update_every, &created);
+        if (st)
+            rrdset_done(st);
+    }
+}
+
+void perflib_instance_charts_release(struct perflib_instance_charts *state)
+{
+    for (size_t i = 0; state->set && i < state->set->count; i++) {
+        if (state->st[i])
+            rrdset_is_obsolete___safe_from_collector_thread(state->st[i]);
+    }
+
+    freez(state->st);
+    freez(state->rd);
+    freez(state->cd);
+    memset(state, 0, sizeof(*state));
 }
