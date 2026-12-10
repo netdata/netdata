@@ -109,11 +109,17 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
               "CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16")
     endif()
 
+    # otel-plugin and netflow-plugin share most of their dependencies. Give them identical RUSTFLAGS: when both build
+    # into one cargo target directory, any difference makes cargo compile every shared dependency a second time.
+    set(_nd_rust_plugin_rustflags "")
+    if(STATIC_BUILD)
+      list(APPEND _nd_rust_plugin_rustflags "-C" "target-feature=+crt-static")
+    endif()
+    list(APPEND _nd_rust_plugin_rustflags ${_nd_rust_link_flags})
+
     if(ENABLE_PLUGIN_OTEL)
-      if(STATIC_BUILD)
-        corrosion_add_target_rustflags(otel-plugin --cfg=tracing_unstable "-C" "target-feature=+crt-static" ${_nd_rust_link_flags})
-      else()
-        corrosion_add_target_rustflags(otel-plugin --cfg=tracing_unstable ${_nd_rust_link_flags})
+      if(_nd_rust_plugin_rustflags)
+        corrosion_add_target_rustflags(otel-plugin ${_nd_rust_plugin_rustflags})
       endif()
 
       if(_nd_rust_release_env)
@@ -122,26 +128,20 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
     endif()
 
     if(ENABLE_PLUGIN_NETFLOW)
-      set(NETFLOW_PLUGIN_RUSTFLAGS "")
       set(NETFLOW_PLUGIN_ENV_VARS
               "NETDATA_BUILD_CACHE_DIR=${CACHE_DIR}"
               "NETDATA_BUILD_LIB_DIR=${VARLIB_DIR}"
               "NETDATA_BUILD_STOCK_DATA_DIR=${STOCK_DATA_DIR}"
               ${_nd_rust_release_env})
 
-      if(STATIC_BUILD)
-        list(APPEND NETFLOW_PLUGIN_RUSTFLAGS "-C" "target-feature=+crt-static")
-      endif()
-
-      list(APPEND NETFLOW_PLUGIN_RUSTFLAGS ${_nd_rust_link_flags})
-
-      if(NETFLOW_PLUGIN_RUSTFLAGS)
-        corrosion_add_target_rustflags(netflow-plugin ${NETFLOW_PLUGIN_RUSTFLAGS})
+      if(_nd_rust_plugin_rustflags)
+        corrosion_add_target_rustflags(netflow-plugin ${_nd_rust_plugin_rustflags})
       endif()
 
       corrosion_set_env_vars(netflow-plugin ${NETFLOW_PLUGIN_ENV_VARS})
     endif()
 
     unset(_nd_rust_release_env)
+    unset(_nd_rust_plugin_rustflags)
     unset(_nd_rust_link_flags)
 endif()
