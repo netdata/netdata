@@ -80,8 +80,8 @@ github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.15 h1:g2qcH0dUfjjigOI+HQ
 github.com/aws/aws-sdk-go-v2/internal/endpoints/v2 v2.8.15/go.mod h1:yGE7vsxRwTs6YBSYcE1j/KNA7EmAGEgBX+TAH0AAvk0=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.15 h1:XKIkHY7yRHnTJrixMmcA1qIm3qenDe/vmOtf/xiuWYE=
 github.com/aws/aws-sdk-go-v2/internal/v4a v1.5.15/go.mod h1:HqYW3gHCQl0tF6dO7kXgc0wFe1Yng0hgCEI7Xa3rK54=
-github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.77.0 h1:f86xATFmfqP3Btpf7qZtbu2FtMhpeTGZJ8cZIfYFdyc=
-github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.77.0/go.mod h1:4sSQlkYHYI6WSp6y7KoS6MbuySSyz01MixpUv3kMwUg=
+github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.77.1 h1:NkCoy+12wgTA8g4y5WSkJuWS6OHFDbIMTaG1WSAqwyI=
+github.com/aws/aws-sdk-go-v2/service/cloudwatch v1.77.1/go.mod h1:n38JhfJmYd2PsIT0kD2fa96ocWc3y7O908ad4nG1+Dw=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.27 h1:2jIfOe8ZuoStxOkRtVU45zxgvt/qeIRChhm2USOS6g8=
 github.com/aws/aws-sdk-go-v2/service/internal/accept-encoding v1.13.27/go.mod h1:LpMjYa8iT3kMkAxsVCGfyXkBDOOKsziY6S2wSpEvY70=
 github.com/aws/aws-sdk-go-v2/service/internal/checksum v1.11.15 h1:jRCwllodRzOfdUZnty07OPuAl/Z3VFg+G/0KnAAZgqE=
