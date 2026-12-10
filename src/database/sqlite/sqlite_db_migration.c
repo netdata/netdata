@@ -424,7 +424,7 @@ static int do_migration_v14_v15(sqlite3 *database)
 {
     return execute_on_matching_names(
         database,
-        "SELECT name FROM sqlite_schema WHERE type = \"index\" AND name LIKE \"aclk_alert_index@_%\" ESCAPE \"@\"",
+        "SELECT name FROM sqlite_schema WHERE type = 'index' AND name LIKE 'aclk_alert_index@_%' ESCAPE '@'",
         "DROP INDEX IF EXISTS \"%w\"; ",
         "drop unused indices");
 }
@@ -433,7 +433,7 @@ static int do_migration_v15_v16(sqlite3 *database)
 {
     return execute_on_matching_names(
         database,
-        "SELECT name FROM sqlite_schema WHERE type = \"table\" AND name LIKE \"aclk_alert_%\"",
+        "SELECT name FROM sqlite_schema WHERE type = 'table' AND name LIKE 'aclk_alert_%'",
         "ANALYZE \"%w\"; ",
         "analyze aclk_alert tables");
 }
@@ -604,4 +604,73 @@ int perform_context_database_migration(sqlite3 *database, int target_version)
 int perform_ml_database_migration(sqlite3 *database, int target_version)
 {
     return migrate_database(database, target_version, "ml", ml_migration_action);
+}
+
+// Run a query that returns one integer, on a connection without double-quoted string literals.
+static int64_t dqs_unittest_query_int(sqlite3 *database, const char *sql)
+{
+    sqlite3_stmt *res = NULL;
+    int64_t value = -1;
+
+    if (sqlite3_prepare_v2(database, sql, -1, &res, 0) != SQLITE_OK)
+        return -1;
+    if (sqlite3_step(res) == SQLITE_ROW)
+        value = sqlite3_column_int64(res, 0);
+    sqlite3_finalize(res);
+    return value;
+}
+
+// The v14->v16 migrations must work on an SQLite built with SQLITE_DQS=0, which rejects "x" as a string literal.
+int sql_migration_dqs_unittest(void)
+{
+    sqlite3 *database = NULL;
+    int errors = 0;
+
+    if (sqlite3_open(":memory:", &database) != SQLITE_OK) {
+        fprintf(stderr, "MIGRATION DQS TEST: cannot open an in-memory database\n");
+        sqlite3_close_v2(database);
+        return 1;
+    }
+
+    int dqs_dml = -1, dqs_ddl = -1;
+    if (sqlite3_db_config(database, SQLITE_DBCONFIG_DQS_DML, 0, &dqs_dml) != SQLITE_OK ||
+        sqlite3_db_config(database, SQLITE_DBCONFIG_DQS_DDL, 0, &dqs_ddl) != SQLITE_OK || dqs_dml || dqs_ddl) {
+        fprintf(stderr, "MIGRATION DQS TEST: cannot disable double-quoted string literals\n");
+        sqlite3_close_v2(database);
+        return 1;
+    }
+
+    // aclk_alert_indexz1 only matches if the escaped '_' in the v14->v15 pattern is lost
+    if (sqlite3_exec(database,
+                     "CREATE TABLE aclk_alert_x(id INT); INSERT INTO aclk_alert_x VALUES (1), (2); "
+                     "CREATE INDEX aclk_alert_index_1 ON aclk_alert_x(id); "
+                     "CREATE INDEX aclk_alert_indexz1 ON aclk_alert_x(id);",
+                     NULL, NULL, NULL) != SQLITE_OK) {
+        fprintf(stderr, "MIGRATION DQS TEST: cannot create the fixture: %s\n", sqlite3_errmsg(database));
+        sqlite3_close_v2(database);
+        return 1;
+    }
+
+    if (do_migration_v14_v15(database)) {
+        fprintf(stderr, "MIGRATION DQS TEST: v14->v15 failed: %s\n", sqlite3_errmsg(database));
+        errors++;
+    }
+    else if (dqs_unittest_query_int(database, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'aclk_alert_index_1'") != 0 ||
+             dqs_unittest_query_int(database, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'aclk_alert_indexz1'") != 1) {
+        fprintf(stderr, "MIGRATION DQS TEST: v14->v15 dropped the wrong indexes\n");
+        errors++;
+    }
+
+    if (do_migration_v15_v16(database)) {
+        fprintf(stderr, "MIGRATION DQS TEST: v15->v16 failed: %s\n", sqlite3_errmsg(database));
+        errors++;
+    }
+    else if (dqs_unittest_query_int(database, "SELECT COUNT(*) FROM sqlite_stat1 WHERE tbl = 'aclk_alert_x'") <= 0) {
+        fprintf(stderr, "MIGRATION DQS TEST: v15->v16 did not analyze aclk_alert_x\n");
+        errors++;
+    }
+
+    sqlite3_close_v2(database);
+    fprintf(stderr, "MIGRATION DQS TEST: %s\n", errors ? "FAILED" : "passed");
+    return errors ? 1 : 0;
 }

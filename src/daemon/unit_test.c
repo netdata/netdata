@@ -4,6 +4,7 @@
 #include "web/api/formatters/rrd2json.h"
 #include "web/api/queries/query-internal.h"
 #include "database/contexts/rrdcontext-internal.h"
+#include "database/sqlite/sqlite_db_migration.h"
 #include "unit_test_bridge.h"
 #ifdef OS_WINDOWS
 #include "win_system-info.h"
@@ -3668,6 +3669,10 @@ int test_sqlite(void) {
 
     fprintf(stderr,"SQLite is OK\n");
     (void) sqlite3_close_v2(db_mt);
+
+    if (sql_migration_dqs_unittest() || ctx_dimension_list_dqs_unittest())
+        return 1;
+
     return sqlite_lease_unittest();
 }
 
