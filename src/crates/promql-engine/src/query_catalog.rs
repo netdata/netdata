@@ -448,7 +448,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         series.get(ordinal).map(|series| visit(&series.value))
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn roster_view(&self, node: NodeId) -> RosterView<'_, 'q, Q> {
         RosterView {
             sites: self.sites.borrow(),

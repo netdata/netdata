@@ -1,6 +1,41 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Per-chain runtime shared by the root graph and recursive Binary children.
 use super::*;
+#[path = "binary.rs"]
+pub(crate) mod binary;
+pub(crate) use binary::BinaryState;
+
+pub(super) struct ChainResources<'r> {
+    progress: PrimaryProgress<'r>,
+    pub(super) notes: AnnotationBuilder,
+}
+
+pub(super) struct ChainTables<'r> {
+    descriptor_nodes: AccountedVec<Option<AccountedVec<crate::evaluator_roster::GroupDescriptor>>>,
+    membership_nodes: AccountedVec<Option<AccountedVec<group::Membership<'r>>>>,
+}
+
+impl<'r> ChainResources<'r> {
+    pub(super) fn new(graph: &Graph<'_>, account: &'r QueryAccounting) -> Self {
+        Self {
+            progress: PrimaryProgress::new(
+                account,
+                0,
+                !graph.fixed && graph.root_plan.outer.is_none(),
+            ),
+            notes: AnnotationBuilder::new(account),
+        }
+    }
+}
+
+impl<'r> ChainTables<'r> {
+    pub(super) fn new(account: &QueryAccounting) -> Self {
+        Self {
+            descriptor_nodes: AccountedVec::new(account, MemoryKind::Workspace),
+            membership_nodes: AccountedVec::new(account, MemoryKind::Workspace),
+        }
+    }
+}
 
 pub(super) struct GraphRun<'r, 'q, Q>
 where
@@ -22,6 +57,7 @@ where
     outer: Option<subquery::Consumer<'r>>,
     outer_positions: AccountedVec<usize>,
     skip: bool,
+    complete: bool,
 }
 
 impl<'r, 'q, Q> GraphRun<'r, 'q, Q>
@@ -30,22 +66,41 @@ where
     crate::query_catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    pub(super) fn new(
+    pub(super) fn new<'a>(
         graph: &'r mut Graph<'q>,
-        plan: &'r Plan,
-        progress: &'r PrimaryProgress,
         compiled: &'r CompiledQuery,
         catalog: &'r Catalog<'q, Q>,
         scope: EvaluationScope<'r>,
         control: &'r Control,
         account: &'r QueryAccounting,
-        notes: &'r mut AnnotationBuilder,
-        roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
-        descriptor_nodes: &'r mut AccountedVec<
-            Option<AccountedVec<crate::evaluator_roster::GroupDescriptor>>,
-        >,
-        membership_nodes: &'r mut AccountedVec<Option<AccountedVec<group::Membership<'r>>>>,
-    ) -> Result<Self, ExecutionError> {
+        resources: &mut std::slice::IterMut<'r, ChainResources<'a>>,
+        tables: &mut std::slice::IterMut<'r, ChainTables<'r>>,
+        rosters: &mut std::slice::Iter<'r, crate::query_catalog::RosterView<'r, 'q, Q>>,
+        nested: bool,
+    ) -> Result<Self, ExecutionError>
+    where
+        'a: 'r,
+    {
+        let Graph {
+            nodes,
+            root,
+            map_grid,
+            fixed,
+            root_plan: plan,
+            binary,
+        } = graph;
+        let has_binary = binary.is_some();
+        let ChainResources { progress, notes } =
+            resources.next().expect("one resource owner per graph");
+        let ChainTables {
+            descriptor_nodes,
+            membership_nodes,
+        } = tables.next().expect("one table owner per graph");
+        let roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>] = if binary.is_some() {
+            &[]
+        } else {
+            &**rosters.next().expect("one roster view per direct graph")
+        };
         scope
             .prepared
             .activate(scope.prepared.evaluator_header(), control, account)?;
@@ -75,7 +130,7 @@ where
         let mut outer_positions = AccountedVec::new(account, MemoryKind::Workspace);
         let mut skip = false;
         {
-            let produces_on_empty = graph.nodes.iter().any(|node| {
+            let produces_on_empty = nodes.iter().any(|node| {
                 matches!(
                     node.operation,
                     Operation::Absence
@@ -84,16 +139,16 @@ where
                         | Operation::Map(MapOperator::HistogramCall(_))
                 )
             });
-            if roster.is_empty() && !produces_on_empty {
+            if !has_binary && !nested && roster.is_empty() && !produces_on_empty {
                 skip = true;
             } else {
                 let mut members = None;
                 let mut window_members = None;
-                for index in 0..graph.nodes.len() {
-                    match graph.nodes[index].operation {
+                for index in 0..nodes.len() {
+                    match nodes[index].operation {
                         Operation::Selector(_)
                             if plan.aggregate.is_none()
-                                || graph.nodes.iter().any(|parent| {
+                                || nodes.iter().any(|parent| {
                                     matches!(parent.operation, Operation::Map(_))
                                         && parent
                                             .children
@@ -102,13 +157,13 @@ where
                                 }) =>
                         {
                             debug_assert!(
-                                graph.nodes[index].children.is_empty(),
+                                nodes[index].children.is_empty(),
                                 "selector must remain a leaf"
                             );
                             let (selected, membership) =
                                 plan.prepare_selector_members::<Q>(&roster, &mut run)?;
                             members = Some(selected);
-                            graph.nodes[index].metadata = Some(0);
+                            nodes[index].metadata = Some(0);
                             descriptor_nodes.push(None);
                             membership_nodes.push(Some(membership));
                         }
@@ -118,12 +173,12 @@ where
                         }
                         Operation::Rule
                             if matches!(
-                                graph.nodes[graph.nodes[index].children[0]].operation,
+                                nodes[nodes[index].children[0]].operation,
                                 Operation::Selector(_) | Operation::Window(_)
                             ) =>
                         {
-                            let input = graph.nodes[index].children[0];
-                            let membership = match &graph.nodes[input].operation {
+                            let input = nodes[index].children[0];
+                            let membership = match &nodes[input].operation {
                                 Operation::Selector(_) => {
                                     let (selected, membership) =
                                         plan.prepare_selector_members::<Q>(&roster, &mut run)?;
@@ -141,22 +196,22 @@ where
                                 }
                                 _ => unreachable!("direct rule leaf"),
                             };
-                            graph.nodes[input].metadata = Some(index);
+                            nodes[input].metadata = Some(index);
                             descriptor_nodes.push(None);
                             membership_nodes.push(Some(membership));
                         }
                         Operation::Aggregate => {
-                            let input = graph.nodes[index].children[0];
+                            let input = nodes[index].children[0];
                             let direct = matches!(
-                                graph.nodes[input].operation,
+                                nodes[input].operation,
                                 Operation::Selector(_) | Operation::Window(_)
                             );
                             let (mut descriptors, membership) = if direct {
-                                match &graph.nodes[input].operation {
+                                match &nodes[input].operation {
                                     Operation::Selector(_) => {
                                         let (descriptors, selected, membership) =
                                             plan.prepare_group_members::<group::RawSelector, Q>(
-                                                graph.nodes[index].ast,
+                                                nodes[index].ast,
                                                 &roster,
                                                 &mut run,
                                                 (),
@@ -170,7 +225,7 @@ where
                                         };
                                         let (descriptors, selected, membership) =
                                             plan.prepare_group_members::<group::WindowInput, Q>(
-                                                graph.nodes[index].ast,
+                                                nodes[index].ast,
                                                 &roster,
                                                 &mut run,
                                                 operator,
@@ -182,12 +237,12 @@ where
                                 }
                             } else if let Some(children) = descriptor_nodes[input].as_deref() {
                                 plan.prepare_computed_group_members(
-                                    graph.nodes[index].ast,
+                                    nodes[index].ast,
                                     children,
                                     &mut run,
                                 )?
                             } else {
-                                graph.nodes[index].metadata = None;
+                                nodes[index].metadata = None;
                                 descriptor_nodes.push(None);
                                 membership_nodes.push(None);
                                 continue;
@@ -196,9 +251,9 @@ where
                                 for descriptor in &mut *descriptors {
                                     descriptor.labels.reset_checked(account, control)?;
                                 }
-                                graph.nodes[input].metadata = Some(index);
+                                nodes[input].metadata = Some(index);
                             }
-                            graph.nodes[index].metadata = Some(index);
+                            nodes[index].metadata = Some(index);
                             descriptor_nodes.push(Some(descriptors));
                             membership_nodes.push(Some(membership));
                         }
@@ -209,21 +264,25 @@ where
                     }
                 }
                 let mut rule_specs = AccountedVec::new(account, MemoryKind::Workspace);
-                for node in &mut graph.nodes {
+                for node in nodes.iter_mut() {
                     rule_specs.push(node.rule.take());
                 }
-                for (index, node) in graph.nodes.iter().enumerate() {
+                let mut binary = match binary {
+                    Some(spec) => Some(&mut **spec),
+                    None => None,
+                };
+                for (index, node) in nodes.iter().enumerate() {
                     let state = match &node.operation {
                         Operation::Selector(_) => {
-                            let histogram_input = graph.nodes.iter().any(|parent| {
+                            let histogram_input = nodes.iter().any(|parent| {
                                 matches!(
                                     parent.operation,
                                     Operation::Map(MapOperator::HistogramCall(_))
                                 ) && parent.children.first().is_some_and(|child| *child == index)
                             });
                             let deferred_map_input = compiled.options.delayed_name_removal
-                                && graph.map_grid.start_ms == graph.map_grid.end_ms
-                                && graph.nodes.iter().any(|parent| {
+                                && map_grid.start_ms == map_grid.end_ms
+                                && nodes.iter().any(|parent| {
                                     matches!(parent.operation, Operation::Map(_))
                                         && parent
                                             .children
@@ -262,12 +321,12 @@ where
                         }
                         Operation::Rule => {
                             let rows = Graph::current_descriptors(
-                                &graph.nodes,
+                                &nodes,
                                 &mut states,
                                 &roster,
                                 node.children[0],
                                 0,
-                                graph.nodes[node.children[0]].projection != LabelProjection::All,
+                                nodes[node.children[0]].projection != LabelProjection::All,
                                 control,
                                 account,
                             )?;
@@ -282,8 +341,7 @@ where
                             )?)
                         }
                         Operation::Map(MapOperator::HistogramCall(_)) => {
-                            let members =
-                                Graph::cardinality(&graph.nodes, &states, node.children[0]);
+                            let members = Graph::cardinality(&nodes, &states, node.children[0]);
                             RuntimeState::Histogram(HistogramState::new(
                                 node.histogram.as_ref().expect("histogram specification"),
                                 members,
@@ -294,11 +352,21 @@ where
                         Operation::Map(_) => RuntimeState::Map(MapState::new(
                             node.fixed,
                             compiled.options.delayed_name_removal
-                                && graph.map_grid.start_ms == graph.map_grid.end_ms,
+                                && map_grid.start_ms == map_grid.end_ms,
                             account,
                         )),
-                        Operation::Binary(_) => unreachable!("binary operation is not admitted yet"),
-                    Operation::Absence => RuntimeState::Absence(AbsenceState::new(
+                        Operation::Binary => RuntimeState::Binary(BinaryState::new(
+                            binary.take().expect("binary specification"),
+                            compiled,
+                            catalog,
+                            scope,
+                            control,
+                            account,
+                            resources,
+                            tables,
+                            rosters,
+                        )?),
+                        Operation::Absence => RuntimeState::Absence(AbsenceState::new(
                             plan.root.absence().expect("absence argument"),
                             compiled,
                             control,
@@ -311,23 +379,22 @@ where
                     };
                     states.push(state);
                 }
-                graph.initialize_labels(&mut states, &roster, compiled, control, account)?;
-                for node in &graph.nodes {
+                Graph::initialize_labels(nodes, &mut states, &roster, compiled, control, account)?;
+                for node in nodes.iter() {
                     let effect = match &node.operation {
                         Operation::Map(MapOperator::Value(map)) => {
                             let mut effect = MapEffects::new_graph_request(
                                 std::slice::from_ref(map),
                                 compiled,
-                                graph.map_grid,
+                                *map_grid,
                                 control,
                                 account,
                             );
-                            let members =
-                                Graph::cardinality(&graph.nodes, &states, node.children[0]);
+                            let members = Graph::cardinality(&nodes, &states, node.children[0]);
                             if !node.fixed
                                 && members == 1
                                 && matches!(
-                                    graph.nodes[node.children[0]].operation,
+                                    nodes[node.children[0]].operation,
                                     Operation::Selector(_)
                                 )
                             {
@@ -339,7 +406,7 @@ where
                             &[],
                             compiled,
                             scope.prepared,
-                            graph.map_grid,
+                            *map_grid,
                             control,
                             account,
                         )?),
@@ -347,7 +414,7 @@ where
                     };
                     effects.push(effect);
                 }
-                for node in &graph.nodes {
+                for node in nodes.iter() {
                     if let Operation::Map(MapOperator::Value(map)) = &node.operation {
                         maps::check_histogram_roster(
                             std::slice::from_ref(map),
@@ -358,13 +425,13 @@ where
                         )?;
                     }
                 }
-                for index in 0..graph.nodes.len() {
+                for index in 0..nodes.len() {
                     let initial = match &states[index] {
                         RuntimeState::ComputedAggregate(_) => 0,
-                        _ => graph.nodes[index]
+                        _ => nodes[index]
                             .children
                             .first()
-                            .map_or(0, |input| Graph::cardinality(&graph.nodes, &states, *input)),
+                            .map_or(0, |input| Graph::cardinality(&nodes, &states, *input)),
                     };
                     bound.push(initial);
                 }
@@ -380,36 +447,38 @@ where
                     )
                 });
                 outer_positions = AccountedVec::new(account, MemoryKind::Workspace);
-                let selector_membership = membership_nodes
-                    [graph.nodes[0].metadata.expect("selector membership")]
-                .as_deref()
-                .expect("selector membership table");
-                for state in &mut *states {
-                    match state {
-                        RuntimeState::Selector(state) => state.open_readers(
-                            &plan,
-                            &roster,
-                            scope.data_bounds,
-                            account,
-                            selector_membership,
-                            &mut run,
-                        )?,
-                        RuntimeState::Window(state) => {
-                            let bounds = TimeBounds {
-                                start_ms: (plan.first - plan.schedule.width + 1)
-                                    .max(scope.data_bounds.start_ms),
-                                end_ms: scope.data_bounds.end_ms,
-                            };
-                            state.open_readers(
+                if !has_binary {
+                    let selector_membership = membership_nodes
+                        [nodes[0].metadata.expect("selector membership")]
+                    .as_deref()
+                    .expect("selector membership table");
+                    for state in &mut *states {
+                        match state {
+                            RuntimeState::Selector(state) => state.open_readers(
                                 &plan,
                                 &roster,
-                                bounds,
+                                scope.data_bounds,
                                 account,
                                 selector_membership,
                                 &mut run,
-                            )?;
+                            )?,
+                            RuntimeState::Window(state) => {
+                                let bounds = TimeBounds {
+                                    start_ms: (plan.first - plan.schedule.width + 1)
+                                        .max(scope.data_bounds.start_ms),
+                                    end_ms: scope.data_bounds.end_ms,
+                                };
+                                state.open_readers(
+                                    &plan,
+                                    &roster,
+                                    bounds,
+                                    account,
+                                    selector_membership,
+                                    &mut run,
+                                )?;
+                            }
+                            _ => {}
                         }
-                        _ => {}
                     }
                 }
             }
@@ -418,10 +487,10 @@ where
             run,
             catalog,
             roster,
-            nodes: &graph.nodes,
-            root: graph.root,
-            map_grid: graph.map_grid,
-            fixed: graph.fixed,
+            nodes: &**nodes,
+            root: *root,
+            map_grid: *map_grid,
+            fixed: *fixed,
             states,
             membership_nodes: &*membership_nodes,
             effects,
@@ -429,7 +498,143 @@ where
             outer,
             outer_positions,
             skip,
+            complete: false,
         })
+    }
+
+    pub(super) fn current_descriptors(
+        &mut self,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<AccountedVec<crate::evaluator_roster::Descriptor>, ExecutionError> {
+        Graph::current_descriptors(
+            self.nodes,
+            &mut self.states,
+            self.roster,
+            self.root,
+            0,
+            self.nodes[self.root].projection != LabelProjection::All,
+            control,
+            account,
+        )
+    }
+
+    pub(super) fn cardinality(&self) -> usize {
+        Graph::cardinality(self.nodes, &self.states, self.root)
+    }
+
+    pub(super) fn output(&self, owner: usize) -> &TickVector {
+        self.states[owner].output()
+    }
+
+    pub(super) fn fixed_complete(&self) -> bool {
+        if !self.complete || !self.nodes[self.root].fixed {
+            return false;
+        }
+        match &self.states[self.root] {
+            RuntimeState::Binary(state) => state.fixed_complete(),
+            _ => true,
+        }
+    }
+
+    pub(super) fn sync_resources(&mut self) {
+        for state in &mut *self.states {
+            state.sync_resources();
+        }
+        if let Some(outer) = &mut self.outer {
+            outer.sync_resources();
+        }
+    }
+
+    fn evaluate_tick(&mut self, time: i64, row: &mut Row) -> Result<Produced, ExecutionError> {
+        let produced = Graph::evaluate(
+            self.nodes,
+            &mut self.states,
+            self.roster,
+            self.membership_nodes,
+            &mut self.effects,
+            &mut self.bound,
+            self.root,
+            time,
+            &mut self.run,
+            row,
+        )?;
+        if self.outer.is_none() && self.nodes[self.root].fixed {
+            let index = (time - self.run.plan.first) / self.run.plan.schedule.step_ms;
+            self.run.scope.prepared.statistics_index(
+                self.nodes[self.root].ast,
+                index,
+                self.run.control,
+                self.run.account,
+            )?;
+        }
+        self.complete = true;
+        Ok(produced)
+    }
+
+    fn finish_operators(&mut self) -> Result<(), ExecutionError> {
+        for state in &mut *self.states {
+            match state {
+                RuntimeState::Rule(state) => state.finish(&mut self.run)?,
+                RuntimeState::Binary(state) => state.finish()?,
+                _ => {}
+            }
+        }
+        for effect in &mut *self.effects {
+            if let Some(effect) = effect.take() {
+                effect.finish(self.run.notes)?;
+            }
+        }
+        for node in self.nodes {
+            if matches!(node.operation, Operation::Map(MapOperator::Sort(_)))
+                && self.run.scope.prepared.evaluator_header().start_ms
+                    != self.run.scope.prepared.evaluator_header().end_ms
+            {
+                self.run.notes.add(
+                    AnnotationKind::SortInRangeQuery,
+                    b"",
+                    self.run.compiled.expression.arena[node.ast].span,
+                    &self.run.compiled.expression.source,
+                    self.run.control,
+                    self.run.account,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_work(&mut self) -> Result<(), ExecutionError> {
+        if self.fixed && self.run.plan.outer.is_none() {
+            self.run
+                .account
+                .queryable_samples(crate::statistics::repeated_units(
+                    self.run.progress.units(),
+                    self.run.plan.fixed.expect("fixed graph").copies,
+                    self.run.account,
+                ));
+        }
+        self.catalog.query().forward_range_work(
+            self.run.work.folds,
+            self.run.work.max_windows,
+            self.run.work.max_resets,
+        );
+        let effects = std::mem::replace(
+            &mut self.run.map_effects,
+            MapEffects::new_request(
+                &[],
+                self.run.compiled,
+                self.run.scope.prepared,
+                self.run.plan.map_grid,
+                self.run.control,
+                self.run.account,
+            )?,
+        );
+        effects.finish(self.run.notes)
+    }
+
+    pub(super) fn finish_nested(&mut self) -> Result<(), ExecutionError> {
+        self.finish_operators()?;
+        self.finish_work()
     }
 
     pub(super) fn drive<S: OutputSink>(mut self, sink: &mut S) -> Result<(), ExecutionError> {
@@ -441,18 +646,7 @@ where
             let mut row = Row::new(self.run.control, self.run.account);
             row.begin()?;
             let tick_result = (|| {
-                let produced = Graph::evaluate(
-                    self.nodes,
-                    &mut self.states,
-                    &self.roster,
-                    &self.membership_nodes,
-                    &mut self.effects,
-                    &mut self.bound,
-                    self.root,
-                    time,
-                    &mut self.run,
-                    &mut row,
-                )?;
+                let produced = self.evaluate_tick(time, &mut row)?;
                 if let Some(outer) = self.outer.as_mut() {
                     outer.finish_before(time, &mut row, sink)?;
                     let Produced::Vector(owner) = produced else {
@@ -488,15 +682,6 @@ where
                     })();
                     self.states[owner].restore_output(vector);
                     return publish;
-                }
-                if self.nodes[self.root].fixed {
-                    let index = (time - self.run.plan.first) / self.run.plan.schedule.step_ms;
-                    self.run.scope.prepared.statistics_index(
-                        self.nodes[self.root].ast,
-                        index,
-                        self.run.control,
-                        self.run.account,
-                    )?;
                 }
                 let owner = match produced {
                     Produced::Scalar(value) => {
@@ -584,31 +769,7 @@ where
             outer.finish(sink)?;
             outer.sync_resources();
         }
-        for state in &*self.states {
-            if let RuntimeState::Rule(state) = state {
-                state.finish(&mut self.run)?;
-            }
-        }
-        for effect in self.effects {
-            if let Some(effect) = effect {
-                effect.finish(self.run.notes)?;
-            }
-        }
-        for node in self.nodes {
-            if matches!(node.operation, Operation::Map(MapOperator::Sort(_)))
-                && self.run.scope.prepared.evaluator_header().start_ms
-                    != self.run.scope.prepared.evaluator_header().end_ms
-            {
-                self.run.notes.add(
-                    AnnotationKind::SortInRangeQuery,
-                    b"",
-                    self.run.compiled.expression.arena[node.ast].span,
-                    &self.run.compiled.expression.source,
-                    self.run.control,
-                    self.run.account,
-                )?;
-            }
-        }
+        self.finish_operators()?;
         if let Some(outer) = &self.outer {
             self.catalog.query().forward_range_work(
                 outer.work.folds,
@@ -616,20 +777,6 @@ where
                 outer.work.max_resets,
             );
         }
-        if self.fixed && self.run.plan.outer.is_none() {
-            self.run
-                .account
-                .queryable_samples(crate::statistics::repeated_units(
-                    self.run.progress.units(),
-                    self.run.plan.fixed.expect("fixed graph").copies,
-                    self.run.account,
-                ));
-        }
-        self.catalog.query().forward_range_work(
-            self.run.work.folds,
-            self.run.work.max_windows,
-            self.run.work.max_resets,
-        );
-        self.run.map_effects.finish(self.run.notes)
+        self.finish_work()
     }
 }
