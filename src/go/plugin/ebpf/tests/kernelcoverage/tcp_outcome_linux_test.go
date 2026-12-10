@@ -4,6 +4,7 @@
 package kernelcoverage_test
 
 import (
+	"errors"
 	"os"
 	"testing"
 
@@ -73,6 +74,13 @@ func TestTCPOutcomes(t *testing.T) {
 	want.OtherError++
 	check()
 
+	// Restoring TCP state synthesizes ESTABLISHED without making a connection.
+	restored := openWorkloadSocket(t, unix.AF_INET, unix.IPPROTO_TCP)
+	require.NoError(t, unix.SetsockoptInt(restored, unix.IPPROTO_TCP, unix.TCP_REPAIR, 1))
+	require.NoError(t, unix.Connect(restored, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}, Port: 1}))
+	require.NoError(t, unix.Close(restored))
+	check()
+
 	reader.Close()
 	_, err = reader.Snapshot()
 	require.Error(t, err)
@@ -87,9 +95,7 @@ func TestTCPOutcomeCapacity(t *testing.T) {
 	defer unix.Close(listener)
 	require.NoError(t, unix.Bind(listener, socketLoopback(unix.AF_INET)))
 	// Drop SYNs only at this fixture's listener. No namespace or firewall changes.
-	drop := unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K}
-	filter := unix.SockFprog{Len: 1, Filter: &drop}
-	require.NoError(t, unix.SetsockoptSockFprog(listener, unix.SOL_SOCKET, unix.SO_ATTACH_FILTER, &filter))
+	dropSocketPackets(t, listener)
 	require.NoError(t, unix.Listen(listener, 1))
 	addr, err := unix.Getsockname(listener)
 	require.NoError(t, err)
@@ -134,6 +140,18 @@ func TestTCPOutcomeCapacity(t *testing.T) {
 	require.NoError(t, unix.Shutdown(fds[0], unix.SHUT_RDWR))
 	want.ClosedPending++
 	check()
+	// The canceled attempt can leave ECONNRESET in sk_err. Force the retry
+	// to fail before assigning a source port, without first reading SO_ERROR.
+	port := addr.(*unix.SockaddrInet4).Port
+	err = unix.SetsockoptInt(fds[0], unix.IPPROTO_IP, unix.IP_LOCAL_PORT_RANGE, port<<16|port)
+	if !errors.Is(err, unix.ENOPROTOOPT) {
+		require.NoError(t, err)
+		require.ErrorIs(t, unix.Connect(fds[0], addr), unix.EADDRNOTAVAIL)
+		want.Started++
+		want.LocalError++
+		check()
+		require.NoError(t, unix.SetsockoptInt(fds[0], unix.IPPROTO_IP, unix.IP_LOCAL_PORT_RANGE, 0))
+	}
 	require.ErrorIs(t, unix.Connect(fds[0], addr), unix.EINPROGRESS)
 	want.Started++
 	check()
@@ -150,4 +168,50 @@ func TestTCPOutcomeCapacity(t *testing.T) {
 		want.ClosedPending++
 	}
 	check()
+}
+
+// A simultaneous open can enter SYN_RECV on a locally initiated socket.
+// Closing it there can go directly to FIN_WAIT1 without an ESTABLISHED event.
+func TestTCPOutcomeSimultaneousOpen(t *testing.T) {
+	if os.Getenv("NETDATA_EBPF_TEST_TCP_OUTCOMES") != "1" {
+		t.Skip("requires a quiet privileged development VM")
+	}
+
+	// Discard the first peer's reset, then withhold the final handshake at
+	// the other peer. Both filters belong exclusively to the test sockets.
+	open := func() (int, unix.Sockaddr) {
+		t.Helper()
+		fd := openWorkloadSocket(t, unix.AF_INET, unix.IPPROTO_TCP)
+		require.NoError(t, unix.Bind(fd, socketLoopback(unix.AF_INET)))
+		require.NoError(t, unix.SetNonblock(fd, true))
+		dropSocketPackets(t, fd)
+		address, err := unix.Getsockname(fd)
+		require.NoError(t, err)
+		return fd, address
+	}
+	first, a := open()
+	second, b := open()
+
+	reader, err := tcpoutcome.Open()
+	require.NoError(t, err)
+	defer reader.Close()
+	require.ErrorIs(t, unix.Connect(first, b), unix.EINPROGRESS)
+	require.NoError(t, unix.SetsockoptInt(first, unix.SOL_SOCKET, unix.SO_DETACH_FILTER, 0))
+	require.ErrorIs(t, unix.Connect(second, a), unix.EINPROGRESS)
+	info, err := unix.GetsockoptTCPInfo(first, unix.IPPROTO_TCP, unix.TCP_INFO)
+	require.NoError(t, err)
+	const synRecv = 3
+	require.EqualValues(t, synRecv, info.State)
+	require.NoError(t, unix.Close(first))
+	require.NoError(t, unix.Close(second))
+	got, err := reader.Snapshot()
+	require.NoError(t, err)
+	require.Equal(t, tcpoutcome.Counters{Started: 2, ClosedPending: 2}, got)
+}
+
+func dropSocketPackets(t *testing.T, fd int) {
+	t.Helper()
+	drop := unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K}
+	filter := unix.SockFprog{Len: 1, Filter: &drop}
+	require.NoError(t, unix.SetsockoptSockFprog(fd, unix.SOL_SOCKET, unix.SO_ATTACH_FILTER, &filter))
 }

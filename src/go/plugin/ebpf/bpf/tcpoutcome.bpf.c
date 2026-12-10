@@ -7,7 +7,7 @@
 // Linux UAPI values on the two supported targets.
 enum {
     AF_INET = 2, AF_INET6 = 10, SOL_SOCKET = 1, SO_ERROR = 4,
-    TCP_ESTABLISHED = 1, TCP_SYN_SENT = 2, TCP_SYN_RECV = 3, TCP_CLOSE = 7,
+    TCP_ESTABLISHED = 1, TCP_SYN_SENT = 2, TCP_SYN_RECV = 3, TCP_FIN_WAIT1 = 4, TCP_CLOSE = 7,
     EADDRINUSE = 98, EADDRNOTAVAIL = 99, ENETUNREACH = 101, ENOBUFS = 105,
     ETIMEDOUT = 110, ECONNREFUSED = 111, EHOSTUNREACH = 113, EINPROGRESS = 115,
     ENOMEM = 12,
@@ -15,6 +15,7 @@ enum {
 
 struct sock_common {
     __u16 skc_family;
+    unsigned char skc_state;
 } __attribute__((preserve_access_index));
 
 struct sock {
@@ -23,12 +24,18 @@ struct sock {
     int sk_err_soft;
 } __attribute__((preserve_access_index));
 
+struct tcp_sock {
+    unsigned char repair : 1;
+} __attribute__((preserve_access_index));
+
 struct attempt {
     __u16 family;
     unsigned char returned;
     unsigned char unreachable;
     unsigned char closing;
     unsigned char lost_error;
+    unsigned char initial_soft_error;
+    unsigned char closed_during_connect;
 };
 
 struct {
@@ -75,10 +82,16 @@ static __always_inline int start(__u64 key, __u16 family)
 {
     struct sock *sk = (void *)key;
     // An IPv4-mapped IPv6 connect calls tcp_v4_connect on the same IPv6 socket.
-    if (family == AF_INET && BPF_CORE_READ(sk, __sk_common.skc_family) != AF_INET)
+    if (family == AF_INET && sk->__sk_common.skc_family != AF_INET)
         return 0;
 
-    struct attempt attempt = {.family = family};
+    // TCP_REPAIR restores a socket directly to ESTABLISHED without a handshake.
+    if (BPF_CORE_READ_BITFIELD_PROBED((struct tcp_sock *)sk, repair))
+        return 0;
+
+    // tcp_disconnect can leave an unread error on a reused socket.
+    int soft = sk->sk_err_soft;
+    struct attempt attempt = {.family = family, .initial_soft_error = unreachable(soft) ? soft : 0};
     count_event(&tcp_totals, ND_TCP_STARTED);
     if (bpf_map_update_elem(&tcp_pending, &key, &attempt, BPF_NOEXIST))
         count_event(&tcp_totals, ND_TCP_UNKNOWN);
@@ -96,6 +109,8 @@ static __always_inline int returned(__u64 *ctx, __u16 family)
     int result = (int)ctx[3];
     if (result < 0 && result != -EINPROGRESS)
         finish(key, classify(-result));
+    else if (attempt->closed_during_connect)
+        finish(key, ND_TCP_UNKNOWN);
     else
         attempt->returned = 1;
     return 0;
@@ -126,18 +141,28 @@ int tcp_socket_error(__u64 *ctx)
     if (!attempt)
         return 0;
 
-    struct sock *sk = (void *)key;
-    int error = 0;
-    if (BPF_CORE_READ_INTO(&error, sk, sk_err) ||
-        (!error && BPF_CORE_READ_INTO(&error, sk, sk_err_soft)))
-        attempt->lost_error = 1;
-    else if (unreachable(error))
+    struct sock *sk = (void *)ctx[0];
+    int error = sk->sk_err;
+    if (!error) {
+        error = sk->sk_err_soft;
+        // A matching preexisting error could belong to either attempt.
+        if (error && error == attempt->initial_soft_error) {
+            attempt->lost_error = 1;
+            return 0;
+        }
+    }
+    if (unreachable(error))
         attempt->unreachable = 1;
     return 0;
 }
 
 static __always_inline int closing(__u64 key)
 {
+    struct sock *sk = (void *)key;
+    unsigned char state = sk->__sk_common.skc_state;
+    if (state != TCP_SYN_SENT && state != TCP_SYN_RECV)
+        return 0;
+
     struct attempt *attempt = bpf_map_lookup_elem(&tcp_pending, &key);
     if (attempt)
         attempt->closing = 1;
@@ -161,7 +186,9 @@ SEC("raw_tp/inet_sock_set_state")
 int tcp_transition(__u64 *ctx)
 {
     __u32 old = ctx[1], next = ctx[2];
-    if (next != TCP_ESTABLISHED && !(next == TCP_CLOSE && (old == TCP_SYN_SENT || old == TCP_SYN_RECV)))
+    // A simultaneous active open can close from SYN_RECV through FIN_WAIT1.
+    if (next != TCP_ESTABLISHED && !(old == TCP_SYN_RECV && next == TCP_FIN_WAIT1) &&
+        !(next == TCP_CLOSE && (old == TCP_SYN_SENT || old == TCP_SYN_RECV)))
         return 0;
 
     __u64 key = ctx[0];
@@ -173,19 +200,22 @@ int tcp_transition(__u64 *ctx)
         return 0;
     }
 
-    // A local allocation error can go SYN_SENT -> CLOSE with sk_err still
-    // zero inside tcp_v[46]_connect. Its fexit supplies the actual errno.
+    // Local allocation can fail before TCP clears a previous attempt's
+    // sk_err. The transport return owns errors during connect.
+    if (!attempt->returned) {
+        attempt->closed_during_connect = 1;
+        return 0;
+    }
+
     int error = 0;
     if (BPF_CORE_READ_INTO(&error, (struct sock *)key, sk_err))
         finish(key, ND_TCP_UNKNOWN);
     else if (error)
         finish(key, classify(error));
-    else if (attempt->returned) {
-        if (!attempt->closing || attempt->lost_error)
-            finish(key, ND_TCP_UNKNOWN);
-        else
-            finish(key, attempt->unreachable ? ND_TCP_UNREACHABLE : ND_TCP_CLOSED_PENDING);
-    }
+    else if ((!attempt->closing && next != TCP_FIN_WAIT1) || attempt->lost_error)
+        finish(key, ND_TCP_UNKNOWN);
+    else
+        finish(key, attempt->unreachable ? ND_TCP_UNREACHABLE : ND_TCP_CLOSED_PENDING);
     return 0;
 }
 
