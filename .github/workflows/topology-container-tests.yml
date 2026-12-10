@@ -118,6 +118,9 @@ jobs:
             echo "--- $t OK"
           done
 
+      - name: Validate live TCP queues
+        run: python3 src/collectors/network-viewer.plugin/tests/validate_tcp_queues.py build/network-viewer.plugin
+
       - name: Validate topology fixtures
         run: python3 src/collectors/network-viewer.plugin/tests/validate_topology_container_fixtures.py
 
