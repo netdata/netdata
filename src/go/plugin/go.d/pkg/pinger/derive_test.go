@@ -12,11 +12,11 @@ import (
 
 func TestDeriveSample(t *testing.T) {
 	tests := map[string]struct {
-		stats *probing.Statistics
+		stats *probeStats
 		want  Sample
 	}{
 		"replies": {
-			stats: testStats("host"),
+			stats: &probeStats{Statistics: testStats("host")},
 			want: Sample{
 				Host:          "host",
 				PacketsSent:   5,
@@ -43,16 +43,28 @@ func TestDeriveSample(t *testing.T) {
 			},
 		},
 		"no replies": {
-			stats: &probing.Statistics{
-				PacketsSent: 5,
-				PacketsRecv: 0,
-				PacketLoss:  100,
+			stats: &probeStats{
+				Statistics: &probing.Statistics{
+					PacketsSent: 5,
+					PacketsRecv: 0,
+					PacketLoss:  100,
+				},
 			},
 			want: Sample{
 				Host:          "host",
 				PacketsSent:   5,
 				PacketsRecv:   0,
 				PacketLossPct: 100,
+			},
+		},
+		"first write rejected as too large": {
+			stats: &probeStats{
+				Statistics:     &probing.Statistics{},
+				localMTUErrors: 1,
+			},
+			want: Sample{
+				Host:           "host",
+				LocalMTUErrors: 1,
 			},
 		},
 	}

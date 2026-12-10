@@ -80,7 +80,7 @@ Voice, for every channel:
   use one vocabulary. The `Tab / Subgroup` form exists because a tab can only group whole top-level properties, so a
   doc group that refines a nested concern (query timing, tag filters) cannot be its own tab. Call `collecttest.AssertConfigSchemaMatchesMetadata` from the collector's tests: a tabbed
   collector whose options or descriptions you change MUST opt in (a mechanical fleet sweep is not such a change); a
-  schema without tabs cannot opt in until the helper handles the flat layout. Derive groups from the collector's own
+  form without tabs MAY opt in (section 8). Derive groups from the collector's own
   keys; do not copy a neighbour's tab list.
 - Objects (sections) MUST carry `title` and `description` like any field: the section header is the first thing the
   operator reads. Optional advanced sections MAY set `"ui:collapsible": true`.
@@ -262,10 +262,13 @@ a wrong schema; they never restate a file, and a failure is fixed in the schema,
 The file also asserts that its glob list covers every `config_schema*.json` under `src/go/plugin` except the ibm.d
 generated schemas and `framework/charttpl`, so a new schema outside the list fails the build.
 
-Per-collector tests: opt into `AssertConfigSchemaMatchesMetadata`; test `validate()` by mutating a valid `Config`.
-Do not write tests that restate the schema (`operator-surface.md`, section 5). The section 4 default rule is a drift
+Per-collector tests (the metadata alignment opt-in is in sections 3 and 8): test `validate()` by mutating a valid
+`Config`. Do not write tests that restate the schema (`operator-surface.md`, section 5). The section 4 default rule is a drift
 check under that section, with the constructor as the independent source: decode the embedded schema's `default`
 values into a `Config` and compare it with `New().Config` (`ioping`'s `TestConfigSchemaDefaultsMatchConstructor`).
+When `New()` leaves `update_every` or `autodetection_retry` unset, expect the module `Defaults` or else
+`collectorapi.UpdateEvery`/`AutoDetectionRetry`: `confgroup.Config.ApplyDefaults` writes them into every job before
+decoding (`upsd`'s test).
 
 ## 10. Review Checklist
 

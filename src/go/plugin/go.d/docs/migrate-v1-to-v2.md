@@ -154,6 +154,11 @@ Unless the user approves a breaking change, the migration MUST preserve:
   internal map key with no compatibility requirement.
 - Prefer derived chart IDs and instance labels. Record representative old/new IDs in the migration manifest and
   report the change; preserving contexts/names does not promise continuity for ID-addressed history or consumers.
+- Charts with instance labels render as the base chart ID plus `_` and the sanitized label values, so two base IDs
+  collide when one starts with the other followed by `_`: base `load` for UPS `usage_x` and base `load_usage` for
+  UPS `x` both render `load_usage_x`. Choose base IDs where none starts with another followed by `_`. Test such
+  entities together and assert that each has every expected context: chart coverage alone misses a route that lost
+  the collision.
 - Search for literal and dynamically constructed references to the old IDs. Update affected in-repository consumers,
   examples and tests to use the new IDs or preserved contexts/names. Alert behavior and measurement semantics MUST
   remain compatible; this permission does not authorize dropping an alert dependency.
@@ -188,7 +193,9 @@ clearer.
 
 - `Init(ctx)` MUST perform setup and validation only. It MUST NOT collect the full metric set just to initialize state.
 - `Check(ctx)` SHOULD be a cheap probe when the upstream API supports one. If V1 used full collection for autodetection,
-  preserve the user-visible result while making the V2 path as light as the source allows.
+  preserve the user-visible result while making the V2 path as light as the source allows. If V1 discovers chart
+  capabilities or labels during the probe, retain that information for the first scheduled collection. Test a reading
+  that is present during detection and unavailable on the first poll.
 - `Collect(ctx)` MUST write observations to `metrix` and return an error only when the cycle should abort. Fail-soft
   partial collection must be deliberate, tested, and logged without per-cycle spam.
 - `Cleanup(ctx)` MUST preserve existing cleanup behavior and release any V2 Function or client resources added by the

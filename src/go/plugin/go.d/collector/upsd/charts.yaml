@@ -1,0 +1,312 @@
+version: v1
+context_namespace: upsd
+groups:
+  # Chart IDs end with "_<ups_name>", so no chart ID may start with another chart ID followed by "_":
+  # upsd_ups_load for UPS "usage_x" would collide with upsd_ups_load_usage for UPS "x". The explicit IDs avoid that.
+  - chart_defaults:
+      instances:
+        by_labels: [ups_name]
+      # Keeps the measure_field label that flattened MeasureSet series carry off the charts.
+      label_promotion: [battery_type, device_model, device_serial, device_manufacturer, device_type]
+    groups:
+      - family: ups
+        metrics:
+          - ups_load_value
+          - ups_output_power_value
+          - ups_status_ol
+          - ups_status_ob
+          - ups_status_lb
+          - ups_status_hb
+          - ups_status_rb
+          - ups_status_chrg
+          - ups_status_dischrg
+          - ups_status_bypass
+          - ups_status_cal
+          - ups_status_off
+          - ups_status_over
+          - ups_status_trim
+          - ups_status_boost
+          - ups_status_fsd
+          - ups_status_other
+          - ups_temperature_value
+        charts:
+          - context: ups_load
+            title: UPS load
+            units: percentage
+            type: area
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: ups_load_value
+                name: load
+                options:
+                  divisor: 100
+          - context: ups_load_usage
+            id: upsd_ups_output_power
+            title: UPS load usage (power output)
+            units: Watts
+            priority: 70001
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: ups_output_power_value
+                name: load_usage
+                options:
+                  divisor: 100
+          - context: ups_status
+            title: UPS status
+            units: status
+            priority: 70002
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: ups_status_ol
+                name: on_line
+              - selector: ups_status_ob
+                name: on_battery
+              - selector: ups_status_lb
+                name: low_battery
+              - selector: ups_status_hb
+                name: high_battery
+              - selector: ups_status_rb
+                name: replace_battery
+              - selector: ups_status_chrg
+                name: charging
+              - selector: ups_status_dischrg
+                name: discharging
+              - selector: ups_status_bypass
+                name: bypass
+              - selector: ups_status_cal
+                name: calibration
+              - selector: ups_status_off
+                name: offline
+              - selector: ups_status_over
+                name: overloaded
+              - selector: ups_status_trim
+                name: trim_input_voltage
+              - selector: ups_status_boost
+                name: boost_input_voltage
+              - selector: ups_status_fsd
+                name: forced_shutdown
+              - selector: ups_status_other
+                name: other
+          - context: ups_temperature
+            title: UPS temperature
+            units: Celsius
+            priority: 70003
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: ups_temperature_value
+                name: temperature
+                options:
+                  divisor: 100
+      - family: battery
+        metrics:
+          - battery_charge_value
+          - battery_runtime_value
+          - battery_voltage_value
+          - battery_voltage_nominal_value
+        charts:
+          - context: ups_battery_charge
+            title: UPS Battery charge
+            units: percentage
+            type: area
+            priority: 70004
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: battery_charge_value
+                name: charge
+                options:
+                  divisor: 100
+          - context: ups_battery_estimated_runtime
+            title: UPS Battery estimated runtime
+            units: seconds
+            priority: 70005
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: battery_runtime_value
+                name: runtime
+                options:
+                  divisor: 100
+          - context: ups_battery_voltage
+            title: UPS Battery voltage
+            units: Volts
+            priority: 70006
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: battery_voltage_value
+                name: voltage
+                options:
+                  divisor: 100
+          - context: ups_battery_voltage_nominal
+            id: upsd_ups_battery_nominal_voltage
+            title: UPS Battery voltage nominal
+            units: Volts
+            priority: 70007
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: battery_voltage_nominal_value
+                name: nominal_voltage
+                options:
+                  divisor: 100
+      - family: input
+        metrics:
+          - input_voltage_value
+          - input_voltage_nominal_value
+          - input_current_value
+          - input_current_nominal_value
+          - input_frequency_value
+          - input_frequency_nominal_value
+        charts:
+          - context: ups_input_voltage
+            title: UPS Input voltage
+            units: Volts
+            priority: 70008
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: input_voltage_value
+                name: voltage
+                options:
+                  divisor: 100
+          - context: ups_input_voltage_nominal
+            id: upsd_ups_input_nominal_voltage
+            title: UPS Input voltage nominal
+            units: Volts
+            priority: 70009
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: input_voltage_nominal_value
+                name: nominal_voltage
+                options:
+                  divisor: 100
+          - context: ups_input_current
+            title: UPS Input current
+            units: Ampere
+            priority: 70010
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: input_current_value
+                name: current
+                options:
+                  divisor: 100
+          - context: ups_input_current_nominal
+            id: upsd_ups_input_nominal_current
+            title: UPS Input current nominal
+            units: Ampere
+            priority: 70011
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: input_current_nominal_value
+                name: nominal_current
+                options:
+                  divisor: 100
+          - context: ups_input_frequency
+            title: UPS Input frequency
+            units: Hz
+            priority: 70012
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: input_frequency_value
+                name: frequency
+                options:
+                  divisor: 100
+          - context: ups_input_frequency_nominal
+            id: upsd_ups_input_nominal_frequency
+            title: UPS Input frequency nominal
+            units: Hz
+            priority: 70013
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: input_frequency_nominal_value
+                name: nominal_frequency
+                options:
+                  divisor: 100
+      - family: output
+        metrics:
+          - output_voltage_value
+          - output_voltage_nominal_value
+          - output_current_value
+          - output_current_nominal_value
+          - output_frequency_value
+          - output_frequency_nominal_value
+        charts:
+          - context: ups_output_voltage
+            title: UPS Output voltage
+            units: Volts
+            priority: 70014
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: output_voltage_value
+                name: voltage
+                options:
+                  divisor: 100
+          - context: ups_output_voltage_nominal
+            id: upsd_ups_output_nominal_voltage
+            title: UPS Output voltage nominal
+            units: Volts
+            priority: 70015
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: output_voltage_nominal_value
+                name: nominal_voltage
+                options:
+                  divisor: 100
+          - context: ups_output_current
+            title: UPS Output current
+            units: Ampere
+            priority: 70016
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: output_current_value
+                name: current
+                options:
+                  divisor: 100
+          - context: ups_output_current_nominal
+            id: upsd_ups_output_nominal_current
+            title: UPS Output current nominal
+            units: Ampere
+            priority: 70017
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: output_current_nominal_value
+                name: nominal_current
+                options:
+                  divisor: 100
+          - context: ups_output_frequency
+            title: UPS Output frequency
+            units: Hz
+            priority: 70018
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: output_frequency_value
+                name: frequency
+                options:
+                  divisor: 100
+          - context: ups_output_frequency_nominal
+            id: upsd_ups_output_nominal_frequency
+            title: UPS Output frequency nominal
+            units: Hz
+            priority: 70019
+            lifecycle:
+              expire_after_cycles: 1
+            dimensions:
+              - selector: output_frequency_nominal_value
+                name: nominal_frequency
+                options:
+                  divisor: 100

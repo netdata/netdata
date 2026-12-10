@@ -383,6 +383,15 @@
 - Fix(ebpf): publish OOM victim counts after one baseline ([#25309](https://github.com/netdata/netdata/issues/25309))
 - Feat(ebpf): add opt-in DNS query history ([#25304](https://github.com/netdata/netdata/issues/25304))
 - Feat(otelcol): allow the Linux worker to bind privileged syslog ports ([#25315](https://github.com/netdata/netdata/issues/25315))
+- Refactor(ebpf): simplify DNS query history coverage ([#25317](https://github.com/netdata/netdata/issues/25317))
+- Feat(go.d): spread collection across each interval and defer the first httpcheck request ([#25316](https://github.com/netdata/netdata/issues/25316))
+- Streaming: queue relayed samples before obsolete chart definitions ([#24968](https://github.com/netdata/netdata/issues/24968))
+- Windows.plugin: fix perflib counter reads for objects with instances ([#25308](https://github.com/netdata/netdata/issues/25308))
+- Packaging/windows: update bundled OpenSSL, zstd, zlib and nghttp2 ([#25318](https://github.com/netdata/netdata/issues/25318))
+- Refactor(go.d/upsd): migrate to framework V2 ([#25322](https://github.com/netdata/netdata/issues/25322))
+- Regenerate integrations docs ([#25327](https://github.com/netdata/netdata/issues/25327))
+- Feat(go.d/ping): support jumbo probes and report local MTU errors ([#25324](https://github.com/netdata/netdata/issues/25324))
+- Regenerate integrations docs ([#25329](https://github.com/netdata/netdata/issues/25329))
 
 ## [2.13.0] - 2026-11-19
 

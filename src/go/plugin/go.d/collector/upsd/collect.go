@@ -4,20 +4,37 @@ package upsd
 
 import (
 	"errors"
-	"strconv"
-	"strings"
+
+	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 )
 
-func (c *Collector) collect() (map[string]int64, error) {
+func (c *Collector) collect() error {
+	units, err := c.listUPSUnits()
+	if err != nil {
+		return err
+	}
+	// An empty list is authoritative and retires every UPS. A list whose UPSs report nothing usable aborts the
+	// cycle instead, so the charts keep their last collection time and the stale-data alert can fire.
+	if len(units) > 0 && !anyReading(units) {
+		return errors.New("no metrics collected")
+	}
+	c.updateCharts(units)
+	c.writeMetrics(units)
+	return nil
+}
+
+// listUPSUnits returns every UPS the daemon lists, with its variables. It keeps the connection after a NUT command
+// error and drops it after a transport error, so the next call reconnects.
+func (c *Collector) listUPSUnits() ([]upsUnit, error) {
 	if c.conn == nil {
-		conn, err := c.establishConnection()
+		conn, err := c.connect()
 		if err != nil {
 			return nil, err
 		}
 		c.conn = conn
 	}
 
-	upsUnits, err := c.conn.upsUnits()
+	units, err := c.conn.upsUnits()
 	if err != nil {
 		if !errors.Is(err, errUpsdCommand) {
 			_ = c.conn.disconnect()
@@ -25,156 +42,78 @@ func (c *Collector) collect() (map[string]int64, error) {
 		}
 		return nil, err
 	}
-
-	c.Debugf("found %d UPS units", len(upsUnits))
-
-	mx := make(map[string]int64)
-
-	c.collectUPSUnits(mx, upsUnits)
-
-	return mx, nil
+	c.Debugf("found %d UPS units", len(units))
+	return units, nil
 }
 
-func (c *Collector) establishConnection() (upsdConn, error) {
+func (c *Collector) connect() (upsdConn, error) {
 	conn := c.newUpsdConn(c.Config)
-
 	if err := conn.connect(); err != nil {
 		return nil, err
 	}
-
 	if c.Username != "" && c.Password != "" {
 		if err := conn.authenticate(c.Username, c.Password); err != nil {
 			_ = conn.disconnect()
 			return nil, err
 		}
 	}
-
 	return conn, nil
 }
 
-func (c *Collector) collectUPSUnits(mx map[string]int64, upsUnits []upsUnit) {
-	seen := make(map[string]bool)
+// upsCharts records which charts a listed UPS has. A reading's chart appears when the UPS first reports it and
+// stays, with gaps while the reading is missing, until the UPS leaves the list.
+type upsCharts struct {
+	// labels holds one label set. Writes pass it as labels... so they do not allocate a variadic slice.
+	labels      []metrix.LabelSet
+	readings    [len(readingVariables)]bool
+	outputPower bool
+}
 
-	for _, ups := range upsUnits {
-		seen[ups.name] = true
-		c.Debugf("collecting metrics UPS '%s'", ups.name)
-
-		if !c.upsUnits[ups.name] {
-			c.upsUnits[ups.name] = true
-			c.addUPSCharts(ups)
+func (c *Collector) updateCharts(units []upsUnit) {
+	next := make(map[string]*upsCharts, len(units))
+	for _, ups := range units {
+		charts := c.charts[ups.name]
+		if charts == nil {
+			charts = c.newUPSCharts(ups)
 		}
-
-		writeVar(mx, ups, varBatteryCharge)
-		writeVar(mx, ups, varBatteryRuntime)
-		writeVar(mx, ups, varBatteryVoltage)
-		writeVar(mx, ups, varBatteryVoltageNominal)
-
-		writeVar(mx, ups, varInputVoltage)
-		writeVar(mx, ups, varInputVoltageNominal)
-		writeVar(mx, ups, varInputCurrent)
-		writeVar(mx, ups, varInputCurrentNominal)
-		writeVar(mx, ups, varInputFrequency)
-		writeVar(mx, ups, varInputFrequencyNominal)
-
-		writeVar(mx, ups, varOutputVoltage)
-		writeVar(mx, ups, varOutputVoltageNominal)
-		writeVar(mx, ups, varOutputCurrent)
-		writeVar(mx, ups, varOutputCurrentNominal)
-		writeVar(mx, ups, varOutputFrequency)
-		writeVar(mx, ups, varOutputFrequencyNominal)
-
-		writeVar(mx, ups, varUpsLoad)
-		writeVar(mx, ups, varUpsRealPowerNominal)
-		writeVar(mx, ups, varUpsTemperature)
-		writeUpsLoadUsage(mx, ups)
-		writeUpsStatus(mx, ups)
-	}
-
-	for name := range c.upsUnits {
-		if !seen[name] {
-			delete(c.upsUnits, name)
-			c.removeUPSCharts(name)
+		for i, variable := range readingVariables {
+			charts.readings[i] = charts.readings[i] || variable.always || ups.has(variable.name)
 		}
+		charts.outputPower = charts.outputPower || ups.hasOutputPower()
+		next[ups.name] = charts
 	}
+	c.charts = next
 }
 
-func writeVar(mx map[string]int64, ups upsUnit, v string) {
-	s, ok := ups.vars[v]
-	if !ok {
-		return
+// newUPSCharts starts the record of a newly listed UPS. Its labels keep the values of this first listing.
+func (c *Collector) newUPSCharts(ups upsUnit) *upsCharts {
+	labels := c.metrics.meter.LabelSet(
+		metrix.Label{
+			Key:   "ups_name",
+			Value: ups.name,
+		},
+		metrix.Label{
+			Key:   "battery_type",
+			Value: ups.vars[varBatteryType],
+		},
+		metrix.Label{
+			Key:   "device_model",
+			Value: ups.vars[varDeviceModel],
+		},
+		metrix.Label{
+			Key:   "device_serial",
+			Value: ups.vars[varDeviceSerial],
+		},
+		metrix.Label{
+			Key:   "device_manufacturer",
+			Value: ups.vars[varDeviceMfr],
+		},
+		metrix.Label{
+			Key:   "device_type",
+			Value: ups.vars[varDeviceType],
+		},
+	)
+	return &upsCharts{
+		labels: []metrix.LabelSet{labels},
 	}
-	n, err := strconv.ParseFloat(s, 64)
-	if err != nil {
-		return
-	}
-	mx[prefix(ups)+v] = int64(n * varPrecision)
-}
-
-func writeUpsLoadUsage(mx map[string]int64, ups upsUnit) {
-	if hasVar(ups.vars, varUpsRealPower) {
-		pow, _ := strconv.ParseFloat(ups.vars[varUpsRealPower], 64)
-		mx[prefix(ups)+"ups.load.usage"] = int64(pow * varPrecision)
-		return
-	}
-
-	if !hasVar(ups.vars, varUpsLoad) || !hasVar(ups.vars, varUpsRealPowerNominal) {
-		return
-	}
-	load, err := strconv.ParseFloat(ups.vars[varUpsLoad], 64)
-	if err != nil {
-		return
-	}
-	nomPower, err := strconv.ParseFloat(ups.vars[varUpsRealPowerNominal], 64)
-	if err != nil || nomPower == 0 {
-		return
-	}
-	mx[prefix(ups)+"ups.load.usage"] = int64((load / 100 * nomPower) * varPrecision)
-}
-
-// https://networkupstools.org/docs/developer-guide.chunked/ar01s04.html#_status_data
-var upsStatuses = map[string]bool{
-	"OL":      true,
-	"OB":      true,
-	"LB":      true,
-	"HB":      true,
-	"RB":      true,
-	"CHRG":    true,
-	"DISCHRG": true,
-	"BYPASS":  true,
-	"CAL":     true,
-	"OFF":     true,
-	"OVER":    true,
-	"TRIM":    true,
-	"BOOST":   true,
-	"FSD":     true,
-}
-
-func writeUpsStatus(mx map[string]int64, ups upsUnit) {
-	if !hasVar(ups.vars, varUpsStatus) {
-		return
-	}
-
-	px := prefix(ups) + "ups.status."
-
-	for st := range upsStatuses {
-		mx[px+st] = 0
-	}
-	mx[px+"other"] = 0
-
-	for st := range strings.FieldsSeq(ups.vars[varUpsStatus]) {
-		if _, ok := upsStatuses[st]; ok {
-			mx[px+st] = 1
-		} else {
-			mx[px+"other"] = 1
-		}
-	}
-}
-
-func hasVar(vars map[string]string, v string) bool {
-	_, ok := vars[v]
-	return ok
-}
-
-func prefix(ups upsUnit) string {
-	return "ups_" + ups.name + "_"
 }
