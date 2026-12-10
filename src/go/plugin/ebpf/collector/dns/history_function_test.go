@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	sdkjournal "github.com/netdata/systemd-journal-sdk/go/journal"
@@ -237,6 +238,10 @@ func (r afterJournalRead) HandleRawWithFiles(ctx context.Context, req funcapi.Ra
 
 func TestHistoryFunctionReportsIncompleteScan(t *testing.T) {
 	historyTestEnvironment(t)
+	synctest.Test(t, testHistoryFunctionReportsIncompleteScan)
+}
+
+func testHistoryFunctionReportsIncompleteScan(t *testing.T) {
 	store, stop := startHistoryStore(t)
 	defer stop()
 	policy, err := (HistoryConfig{}).policy()
@@ -265,6 +270,8 @@ func TestHistoryFunctionReportsIncompleteScan(t *testing.T) {
 
 	// An unverified path cannot participate in paging even if it is gone
 	// by the recorder's post-scan inventory.
+	// Drain any pending retention sweep before exposing the invalid file.
+	synctest.Wait()
 	files, err := filepath.Glob(filepath.Join(store.Dir(), "*", "*.journal"))
 	require.NoError(t, err)
 	require.NotEmpty(t, files)
@@ -298,6 +305,10 @@ func writeHistoryArchive(t *testing.T, dir, source string, machine sdkjournal.UU
 
 func TestHistoryFunctionLosesProofWhenArchiveIsReplaced(t *testing.T) {
 	historyTestEnvironment(t)
+	synctest.Test(t, testHistoryFunctionLosesProofWhenArchiveIsReplaced)
+}
+
+func testHistoryFunctionLosesProofWhenArchiveIsReplaced(t *testing.T) {
 	store, stop := startHistoryStore(t)
 	defer stop()
 	policy, err := (HistoryConfig{}).policy()
@@ -318,13 +329,16 @@ func TestHistoryFunctionLosesProofWhenArchiveIsReplaced(t *testing.T) {
 
 	// Replace one sealed row with a different valid, nonoverlapping archive.
 	// The stream has the same number of rows when the recorder samples it again.
+	// Wait for pending retention sweeps. The fake clock stays still during
+	// file replacement, so a new sweep cannot see the intermediate state.
+	synctest.Wait()
 	archives, err := filepath.Glob(filepath.Join(store.Dir(), "*", "dns@*.journal"))
 	require.NoError(t, err)
 	require.Len(t, archives, 1)
 	require.NoError(t, os.Remove(archives[0]))
 	writeHistoryArchive(t, store.Dir(), dnshistory.Source, sdkjournal.UUID{42}, first-time.Second.Microseconds())
 	now := store.Coverage(t.Context(), first, first+1)
-	require.NotNil(t, now.Retained)
+	require.NotNil(t, now.Retained, "coverage after archive replacement: %+v", now)
 	require.EqualValues(t, 2, now.Retained.Rows)
 	after := handler.HandleRaw(t.Context(), req).RawResponse
 	require.EqualValues(t, 200, after["status"])
