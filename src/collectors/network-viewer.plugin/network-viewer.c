@@ -82,9 +82,9 @@ struct sockets_stats {
     DICTIONARY *pid_starttime_cache;
 
     struct {
-        uint32_t tcpi_rtt;
-        uint32_t tcpi_rcv_rtt;
-        uint32_t tcpi_total_retrans;
+        double rtt_ms;
+        double rcv_rtt_ms;
+        double retransmissions;
 #if defined(OS_LINUX)
         double accept_queue;
         double listen_backlog;
@@ -147,6 +147,35 @@ static void network_viewer_add_socket_enrichment_values(
     network_viewer_add_enrichment_value(wb, fields.actor_kind);
 }
 
+
+#if defined(LOCAL_SOCKETS_HAVE_TCP_INFO)
+static void network_viewer_add_tcp_info(struct sockets_stats *st, const LOCAL_SOCKET *n)
+{
+#if defined(OS_LINUX)
+    // A listener's TCP_INFO omits connection statistics even when the payload is full-sized.
+    size_t len = n->state == TCP_LISTEN ? 0 : n->tcp_info_len;
+#define TCP_INFO_VALUE(field) \
+    (len >= offsetof(struct tcp_info, field) + sizeof(n->info.tcp.field) ? (double)n->info.tcp.field : NAN)
+    double rtt_ms = TCP_INFO_VALUE(tcpi_rtt) / USEC_PER_MS;
+    double rcv_rtt_ms = TCP_INFO_VALUE(tcpi_rcv_rtt) / USEC_PER_MS;
+    double retransmissions = TCP_INFO_VALUE(tcpi_total_retrans);
+#undef TCP_INFO_VALUE
+#else
+    double rtt_ms = (double)n->info.tcp.tcpi_rtt / USEC_PER_MS;
+    double rcv_rtt_ms = 0;
+    double retransmissions = 0;
+#endif
+
+    buffer_json_add_array_item_double(st->wb, rtt_ms);
+    buffer_json_add_array_item_double(st->wb, rcv_rtt_ms);
+    buffer_json_add_array_item_double(st->wb, retransmissions);
+
+    // NAN serializes as null and leaves the range unset until a value is available.
+    st->max.rtt_ms = fmax(st->max.rtt_ms, rtt_ms);
+    st->max.rcv_rtt_ms = fmax(st->max.rcv_rtt_ms, rcv_rtt_ms);
+    st->max.retransmissions = fmax(st->max.retransmissions, retransmissions);
+}
+#endif
 
 static void local_socket_to_json_array(struct sockets_stats *st, const LOCAL_SOCKET *n, uint64_t proc_self_net_ns_inode, bool aggregated) {
     if(n->direction == SOCKET_DIRECTION_NONE)
@@ -300,28 +329,7 @@ static void local_socket_to_json_array(struct sockets_stats *st, const LOCAL_SOC
         // buffer_json_add_array_item_uint64(wb, n->net_ns_inode);
 
 #if defined(LOCAL_SOCKETS_HAVE_TCP_INFO)
-        // RTT
-        buffer_json_add_array_item_double(wb, (double)n->info.tcp.tcpi_rtt / (double)USEC_PER_MS);
-        if(st->max.tcpi_rtt < n->info.tcp.tcpi_rtt)
-            st->max.tcpi_rtt = n->info.tcp.tcpi_rtt;
-
-        // Receiver RTT
-#if defined(OS_LINUX)
-        buffer_json_add_array_item_double(wb, (double)n->info.tcp.tcpi_rcv_rtt / (double)USEC_PER_MS);
-        if(st->max.tcpi_rcv_rtt < n->info.tcp.tcpi_rcv_rtt)
-            st->max.tcpi_rcv_rtt = n->info.tcp.tcpi_rcv_rtt;
-#else
-        buffer_json_add_array_item_double(wb, 0.0);
-#endif
-
-        // Retransmissions
-#if defined(OS_LINUX)
-        buffer_json_add_array_item_uint64(wb, n->info.tcp.tcpi_total_retrans);
-        if(st->max.tcpi_total_retrans < n->info.tcp.tcpi_total_retrans)
-            st->max.tcpi_total_retrans = n->info.tcp.tcpi_total_retrans;
-#else
-        buffer_json_add_array_item_uint64(wb, 0);
-#endif
+        network_viewer_add_tcp_info(st, n);
 #endif
 
         // eBPF per-PID socket counters from ebpfgo.plugin shared memory.
@@ -472,8 +480,11 @@ static void local_sockets_cb_to_aggregation(LS_STATE *ls __maybe_unused, const L
         KEEP_THE_BIGGER(t->wqueue, n->wqueue);
 
 #if defined(LOCAL_SOCKETS_HAVE_TCP_INFO)
-        // The current number of consecutive retransmissions that have occurred for the most recently transmitted segment.
 #if defined(OS_LINUX)
+        // Only report an aggregate for fields supplied by every socket in the group.
+        KEEP_THE_SMALLER(t->tcp_info_len, n->tcp_info_len);
+
+        // Consecutive retransmissions of the most recently transmitted segment.
         SUM_THEM_ALL(t->info.tcp.tcpi_retransmits, n->info.tcp.tcpi_retransmits);
 #endif
 
@@ -675,6 +686,9 @@ static BUFFER *network_viewer_result(char *function) {
         .wb = wb,
 #if defined(OS_LINUX)
         // Omit the range maximum when every cell in the column is unavailable.
+        .max.rtt_ms = NAN,
+        .max.rcv_rtt_ms = NAN,
+        .max.retransmissions = NAN,
         .max.accept_queue = NAN,
         .max.listen_backlog = NAN,
         .max.send_queue = NAN,
@@ -1048,7 +1062,7 @@ static BUFFER *network_viewer_result(char *function) {
             // RTT
             buffer_rrdf_table_add_field(wb, field_id++, "RTT", aggregated ? "Max Smoothed Round Trip Time" : "Smoothed Round Trip Time",
                                         RRDF_FIELD_TYPE_DURATION, RRDF_FIELD_VISUAL_VALUE, RRDF_FIELD_TRANSFORM_DURATION_S,
-                                        2, "ms", st.max.tcpi_rtt / USEC_PER_MS, RRDF_FIELD_SORT_DESCENDING, NULL,
+                                        2, "ms", st.max.rtt_ms, RRDF_FIELD_SORT_DESCENDING, NULL,
                                         RRDF_FIELD_SUMMARY_MAX, RRDF_FIELD_FILTER_RANGE,
                                         RRDF_FIELD_OPTS_VISIBLE,
                                         NULL);
@@ -1056,15 +1070,15 @@ static BUFFER *network_viewer_result(char *function) {
             // Asymmetry RTT
             buffer_rrdf_table_add_field(wb, field_id++, "RecvRTT", aggregated ? "Max Receiver ACKs RTT" : "Receiver ACKs RTT",
                                         RRDF_FIELD_TYPE_DURATION, RRDF_FIELD_VISUAL_VALUE, RRDF_FIELD_TRANSFORM_DURATION_S,
-                                        2, "ms", st.max.tcpi_rcv_rtt / USEC_PER_MS, RRDF_FIELD_SORT_DESCENDING, NULL,
+                                        2, "ms", st.max.rcv_rtt_ms, RRDF_FIELD_SORT_DESCENDING, NULL,
                                         RRDF_FIELD_SUMMARY_MAX, RRDF_FIELD_FILTER_RANGE,
                                         RRDF_FIELD_OPTS_VISIBLE,
                                         NULL);
 
-            // Rentrasmissions
+            // Retransmissions
             buffer_rrdf_table_add_field(wb, field_id++, "Retrans", "Total Retransmissions",
                                         RRDF_FIELD_TYPE_INTEGER, RRDF_FIELD_VISUAL_VALUE, RRDF_FIELD_TRANSFORM_NONE,
-                                        0, "packets", st.max.tcpi_total_retrans, RRDF_FIELD_SORT_DESCENDING, NULL,
+                                        0, "packets", st.max.retransmissions, RRDF_FIELD_SORT_DESCENDING, NULL,
                                         RRDF_FIELD_SUMMARY_SUM, RRDF_FIELD_FILTER_RANGE,
                                         RRDF_FIELD_OPTS_VISIBLE,
                                         NULL);

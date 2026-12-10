@@ -115,6 +115,36 @@ static bool test_data_message(void) {
     return expect_result(result, MNL_CB_OK, errno, 0, "socket data message") && calls == 1;
 }
 
+static bool test_short_tcp_info_after_ipv6only(void) {
+    LS_STATE ls = { 0 };
+    local_sockets_init(&ls);
+    ls.tmp_protocol = IPPROTO_TCP;
+
+    char buf[512] = { 0 };
+    struct nlmsghdr *nlh = mnl_nlmsg_put_header(buf);
+    nlh->nlmsg_type = SOCK_DIAG_BY_FAMILY;
+    struct inet_diag_msg *diag = mnl_nlmsg_put_extra_header(nlh, sizeof(*diag));
+    diag->idiag_inode = 123;
+    diag->idiag_family = AF_INET6;
+    diag->idiag_state = TCP_ESTABLISHED;
+    mnl_attr_put_u8(nlh, INET_DIAG_SKV6ONLY, 1);
+
+    // Include smoothed RTT, but end before receiver RTT and total retransmissions.
+    struct tcp_info info = { .tcpi_rtt = 1234 };
+    size_t len = offsetof(struct tcp_info, tcpi_rtt) + sizeof(info.tcpi_rtt);
+    mnl_attr_put(nlh, INET_DIAG_INFO, len, &info);
+    local_sockets_libmnl_cb_data(nlh, &ls);
+
+    SIMPLE_HASHTABLE_SLOT_LOCAL_SOCKET *slot = simple_hashtable_first_read_only_LOCAL_SOCKET(&ls.sockets_hashtable);
+    LOCAL_SOCKET *socket = slot ? SIMPLE_HASHTABLE_SLOT_DATA(slot) : NULL;
+    bool ok = socket && socket->ipv6ony.checked && socket->tcp_info_len == len &&
+              socket->info.tcp.tcpi_rtt == info.tcpi_rtt;
+    local_sockets_cleanup(&ls);
+    if(!ok)
+        fprintf(stderr, "short TCP_INFO after IPV6ONLY lost its length or RTT\n");
+    return ok;
+}
+
 int main(void) {
     bool ok = true;
 
@@ -126,6 +156,7 @@ int main(void) {
     ok = test_nlmsg_error_ack() && ok;
     ok = test_truncated_nlmsg_error() && ok;
     ok = test_data_message() && ok;
+    ok = test_short_tcp_info_after_ipv6only() && ok;
 
     return ok ? 0 : 1;
 }

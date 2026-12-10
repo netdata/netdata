@@ -193,6 +193,10 @@ modules:
             on platforms that expose those TCP details.
 
             On Linux, connections are classified as system or container based on network namespace.
+            Round-trip times and retransmissions are blank for UDP, listening sockets and connections
+            where Linux did not supply the measurement, including when the viewer falls back to procfs.
+            A grouped value is blank if any socket in the group lacks that measurement.
+            A reported zero remains visible.
             On FreeBSD, namespaces are not exposed to userspace and the classification is omitted.
             On macOS, Linux-style namespaces and cgroups are not exposed by the host APIs; sockets
             are host/system scoped and container/service identity falls back to process identity.
