@@ -532,12 +532,13 @@ An IPv4-mapped IPv6 connect counts once as IPv6.
    not track or classify. They may have succeeded. `omitted_details` counts
    classified unsuccessful completions missing from the table. These still
    contribute to their outcome chart. Neither loss counter indicates a peer error.
-   A failed counter read skips a sample. The Agent can interpolate the rate
-   across the missing sample when the cumulative counts return.
+   A failed counter read skips a sample. Check the `failed` dimension of
+   `netdata.plugin_data_collection_status` for the socket job. The Agent
+   can interpolate the rate across the missing sample when counts return.
 
 ### Investigate a recent spike
 
-Open **Functions** on the same node and select `network-connection-failures`.
+Open **Live** on the same node and select `network-connection-failures`.
 Viewing the table requires a signed-in user in the same Space with sensitive
 data access. It can expose addresses and workload names from other namespaces
 on that node. Use `network-connections` to inspect live sockets and
