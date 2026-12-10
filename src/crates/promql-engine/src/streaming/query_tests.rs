@@ -5724,6 +5724,8 @@ fn general_map_classic_and_plural_histogram_calls() {
                 .all(|label| &*label.name != b"__name__" && &*label.name != b"le")
         );
     }
+    drop(answer);
+    drop(query);
     observations.assert_memory_released();
     provider.assert_closed();
 
