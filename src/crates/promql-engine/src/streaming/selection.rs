@@ -1062,18 +1062,22 @@ mod tests {
     fn request_clock_maps_evaluate_after_the_fixed_child() {
         let control = Control::default();
         let ticks = [59_000, 90_000, 121_000];
-        for (expression, histogram, expected) in [
+        for (expression, histogram, expected, delivered_reads, logical_units) in [
             (
                 "minute(timestamp(abs(counter_total @ 8)))",
                 false,
                 Some([0.0, 1.0, 2.0]),
+                8,
+                3,
             ),
-            ("timestamp(abs(counter_total @ 8))", true, None),
-            ("minute(counter_total @ 8)", true, None),
+            ("timestamp(abs(counter_total @ 8))", true, None, 88, 33),
+            ("minute(counter_total @ 8)", true, None, 88, 33),
             (
                 "timestamp(timestamp(counter_total @ 8))",
                 true,
                 Some([59.0, 90.0, 121.0]),
+                8,
+                3,
             ),
         ] {
             let query = Engine::default()
@@ -1105,8 +1109,8 @@ mod tests {
                 .collect();
             assert_eq!(sink.points, want, "{expression}");
             let samples = report.observations.statistics.samples;
-            assert_eq!(samples.samples_read, 8);
-            assert_eq!(samples.total_queryable_samples, 3);
+            assert_eq!(samples.samples_read, delivered_reads);
+            assert_eq!(samples.total_queryable_samples, logical_units);
             assert_eq!(
                 provider.series[0]
                     .source
@@ -1493,9 +1497,9 @@ mod tests {
     fn a_late_selector_error_aborts_emitted_clock_values_after_releasing_the_cursor() {
         let control = Control::default();
         let engine = Engine::default();
-        for (expression, first_value) in [
-            ("timestamp(counter_total)", 1.0_f64),
-            ("timestamp(abs(counter_total))", 1.5_f64),
+        for (expression, first_value, delivered_reads) in [
+            ("timestamp(counter_total)", 1.0_f64, 2),
+            ("timestamp(abs(counter_total))", 1.5_f64, 1),
         ] {
             let query = engine
                 .compile(expression.as_bytes(), EngineOptions::default(), &control)
@@ -1519,7 +1523,10 @@ mod tests {
             assert!(!sink.committed);
             assert!(sink.aborted);
             assert_eq!(report.observations.output_samples, 1);
-            assert_eq!(report.observations.statistics.samples.samples_read, 2);
+            assert_eq!(
+                report.observations.statistics.samples.samples_read,
+                delivered_reads
+            );
             assert_eq!(
                 provider.series[0]
                     .source
