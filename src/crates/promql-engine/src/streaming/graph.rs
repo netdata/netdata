@@ -976,11 +976,36 @@ impl<'q> Graph<'q> {
                 )
                 .into());
             }
-            aggregates.push((root, rule));
-            let child = query
+            let mut child = query
                 .expression
                 .arena
                 .unparenthesized(*child, control, account)?;
+            let mut inner_maps = AccountedVec::new(account, MemoryKind::Workspace);
+            if matches!(plan.operator, Operator::Raw) {
+                while !matches!(
+                    query.expression.arena[child].expression,
+                    Expr::Aggregate { .. } | Expr::Selector(_)
+                ) {
+                    let ast = child;
+                    let Some((operator, next)) =
+                        MapOperator::parse(ast, query, prepared, control, account)?
+                    else {
+                        return Err(EvaluationError::Unsupported(
+                            "streaming evaluator does not cover this expression",
+                        )
+                        .into());
+                    };
+                    if let Some(operator) = operator {
+                        inner_maps.push((ast, operator));
+                    }
+                    child = next;
+                }
+            }
+            debug_assert!(
+                matches!(plan.operator, Operator::Raw) || inner_maps.is_empty(),
+                "window inputs must not become inner maps"
+            );
+            aggregates.push((root, rule, inner_maps));
             aggregate = match &query.expression.arena[child].expression {
                 Expr::Aggregate { .. } => Some(child),
                 Expr::Selector(_) => {
