@@ -164,32 +164,59 @@ func TestFailureTableConcurrentMaximumResponse(t *testing.T) {
 	assert.Nil(t, response.RawResponse)
 }
 
-func TestFailureViewInvalidatedDuringResponse(t *testing.T) {
+func TestFailureViewChangedDuringResponse(t *testing.T) {
 	now := time.Now()
-	deps := &teardownView{view: &tcpoutcome.View{
-		From:      now.Add(-time.Minute),
-		ScanStart: now.Add(-time.Millisecond),
-		Through:   now,
-		Expires:   now.Add(time.Minute),
-		Rows: []tcpoutcome.Row{{
-			Workload: "private-fixture",
-			Address:  netip.MustParseAddr("203.0.113.1"),
-			Outcome:  "refused",
-			Count:    1,
-		}},
-	}}
-	response := New(deps, 10).HandleRaw(t.Context(), authorizedRequest())
-	assert.Equal(t, 503, response.Status)
-	assert.Nil(t, response.RawResponse)
+	sample := func(workload string, through time.Time, count uint64) *tcpoutcome.View {
+		return &tcpoutcome.View{
+			From: through.Add(-time.Minute), ScanStart: through.Add(-time.Millisecond),
+			Through: through, Expires: through.Add(time.Minute),
+			Rows: []tcpoutcome.Row{{
+				Workload: workload, Address: netip.MustParseAddr("203.0.113.1"),
+				Outcome: "refused", Count: count, First: through, Last: through,
+			}},
+		}
+	}
+	old := sample("previous", now.Add(-time.Second), 7)
+	fresh := sample("replacement", now, 2)
+	expired := sample("expired", now.Add(-2*time.Minute), 9)
+
+	t.Run("successful poll", func(t *testing.T) {
+		deps := &publishedViews{old, fresh, fresh}
+		response := New(deps, 10).HandleRaw(t.Context(), authorizedRequest())
+		raw := response.RawResponse
+		require.NotNil(t, raw)
+		require.Equal(t, 200, raw["status"])
+		rows := raw["data"].([][]any)
+		require.Len(t, rows, 1)
+		assert.Equal(t, "replacement", rows[0][0])
+		assert.Equal(t, uint64(2), rows[0][7])
+		columns := raw["columns"].(map[string]any)
+		assert.Equal(t, float64(2), columns["count"].(map[string]any)["max"])
+		coverage := raw["tcp_failure_coverage"].(map[string]any)
+		assert.Equal(t, fresh.Through.UnixMicro(), coverage["through"])
+	})
+	for name, views := range map[string]publishedViews{
+		"cleared":               {old, nil},
+		"expired":               {old, expired},
+		"cleared on retry":      {old, fresh, nil},
+		"another poll on retry": {old, fresh, sample("third", now, 3)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			response := New(&views, 10).HandleRaw(t.Context(), authorizedRequest())
+			assert.Equal(t, 503, response.Status)
+			assert.Nil(t, response.RawResponse)
+		})
+	}
 }
 
-type teardownView struct {
-	view *tcpoutcome.View
-}
+// Each load observes the next publication, then the final view stays current.
+type publishedViews []*tcpoutcome.View
 
-func (d *teardownView) Load() *tcpoutcome.View {
-	view := d.view
-	d.view = nil
+func (v *publishedViews) Load() *tcpoutcome.View {
+	view := (*v)[0]
+	if len(*v) > 1 {
+		*v = (*v)[1:]
+	}
 	return view
 }
 

@@ -79,29 +79,42 @@ func (h *Handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 		return response
 	}
 	view := h.deps.Load()
-	if _, fresh := view.SampleAge(); !fresh {
-		return unavailable()
-	}
-	var bounds rangeBounds
-	data := make([][]any, 0, len(view.Rows))
-	for _, row := range view.Rows {
+	// A healthy poll also replaces the view. Render its rows and coverage
+	// together, but never chase publications indefinitely.
+	for range 2 {
+		if _, fresh := view.SampleAge(); !fresh {
+			return unavailable()
+		}
+		var bounds rangeBounds
+		data := make([][]any, 0, len(view.Rows))
+		for _, row := range view.Rows {
+			if response := canceled(ctx); response != nil {
+				return response
+			}
+			bounds.port = max(bounds.port, float64(row.Port))
+			bounds.count = max(bounds.count, float64(row.Count))
+			bounds.firstSeen = max(bounds.firstSeen, float64(row.First.UnixMilli()))
+			bounds.lastSeen = max(bounds.lastSeen, float64(row.Last.UnixMilli()))
+			data = append(data, tableRow(row))
+		}
 		if response := canceled(ctx); response != nil {
 			return response
 		}
-		bounds.port = max(bounds.port, float64(row.Port))
-		bounds.count = max(bounds.count, float64(row.Count))
-		bounds.firstSeen = max(bounds.firstSeen, float64(row.First.UnixMilli()))
-		bounds.lastSeen = max(bounds.lastSeen, float64(row.Last.UnixMilli()))
-		data = append(data, tableRow(row))
+		age, fresh := view.SampleAge()
+		current := h.deps.Load()
+		if current != view {
+			view = current
+			continue
+		}
+		if !fresh {
+			return unavailable()
+		}
+		return h.table(view, age, data, bounds)
 	}
-	if response := canceled(ctx); response != nil {
-		return response
-	}
-	age, fresh := view.SampleAge()
-	// A failed poll, replacement, or rotation can invalidate the view during rendering.
-	if h.deps.Load() != view || !fresh {
-		return unavailable()
-	}
+	return unavailable()
+}
+
+func (h *Handler) table(view *tcpoutcome.View, age time.Duration, data [][]any, bounds rangeBounds) *funcapi.FunctionResponse {
 	schema := columns
 	if len(data) != 0 {
 		schema = bounds.columns()
