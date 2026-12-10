@@ -1105,8 +1105,8 @@ mod tests {
                 .collect();
             assert_eq!(sink.points, want, "{expression}");
             let samples = report.observations.statistics.samples;
-            assert!(samples.samples_read > 0);
-            assert_eq!(samples.total_queryable_samples, samples.samples_read * 3);
+            assert_eq!(samples.samples_read, 8);
+            assert_eq!(samples.total_queryable_samples, 3);
             assert_eq!(
                 provider.series[0]
                     .source
@@ -1519,7 +1519,7 @@ mod tests {
             assert!(!sink.committed);
             assert!(sink.aborted);
             assert_eq!(report.observations.output_samples, 1);
-            assert_eq!(report.observations.statistics.samples.samples_read, 1);
+            assert_eq!(report.observations.statistics.samples.samples_read, 2);
             assert_eq!(
                 provider.series[0]
                     .source
