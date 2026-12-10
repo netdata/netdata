@@ -110,6 +110,14 @@ A separate invalid-family test exercised the other-error counter.
   gave one unknown outcome for the retry. A fresh, different network error
   on the retry still counted as unreachable. The pending map drained in
   every case.
+- With TCP Fast Open deferring the handshake until the first write, a
+  shutdown and reconnect on the same socket left `ECONNRESET` unread.
+  Closing the retry without writing counted as `other_error` in all three
+  baseline runs. The [retry test](tests/kernelcoverage/tcp_outcome_linux_test.go)
+  now checks that the ambiguous retry counts as unknown, including when the
+  client reads the reset during the retry. Clearing the error before the
+  retry preserved both pending closes. A fresh deferred socket closed once
+  while pending.
 - The 4,097th simultaneous attempt incremented unknown outcomes once.
   Canceling a pending connect freed a slot for a retry on the same descriptor.
   Closing and replacing another socket also worked before the rest drained.

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -19,6 +20,21 @@ import (
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpoutcome"
 )
+
+// Tests close sockets at specific observation points. Also release them if a
+// setup assertion aborts first, without closing a reused descriptor twice.
+func ownTCPDescriptor(t *testing.T, fd int) func() {
+	t.Helper()
+	closeFD := sync.OnceFunc(func() { require.NoError(t, unix.Close(fd)) })
+	t.Cleanup(closeFD)
+	return closeFD
+}
+
+func openTCPSocket(t *testing.T, family int) (int, func()) {
+	t.Helper()
+	fd := openWorkloadSocket(t, family, unix.IPPROTO_TCP)
+	return fd, ownTCPDescriptor(t, fd)
+}
 
 // This observer is deliberately node-wide. Run on a quiet guest with no
 // unrelated outbound connects, including connections from the test driver.
@@ -43,10 +59,10 @@ func TestTCPOutcomes(t *testing.T) {
 		defer unix.Close(listener)
 		require.NoError(t, unix.Bind(listener, socketLoopback(family)))
 		// A bound but non-listening port is reserved for the refusal.
-		client := openWorkloadSocket(t, family, unix.IPPROTO_TCP)
+		client, closeClient := openTCPSocket(t, family)
 		addr := socketDestination(t, listener, client, false)
 		require.ErrorIs(t, unix.Connect(client, addr), unix.ECONNREFUSED)
-		require.NoError(t, unix.Close(client))
+		closeClient()
 		want.Started++
 		want.Refused++
 		check()
@@ -57,14 +73,15 @@ func TestTCPOutcomes(t *testing.T) {
 			clients = append(clients, unix.AF_INET6) // IPv4-mapped destination.
 		}
 		for _, clientFamily := range clients {
-			client = openWorkloadSocket(t, clientFamily, unix.IPPROTO_TCP)
+			client, closeClient := openTCPSocket(t, clientFamily)
 			dest := socketDestination(t, listener, client, family != clientFamily)
 			require.NoError(t, unix.Connect(client, dest))
 			server, _, err := unix.Accept(listener)
 			require.NoError(t, err)
+			closeServer := ownTCPDescriptor(t, server)
 			require.NoError(t, unix.SetsockoptLinger(server, unix.SOL_SOCKET, unix.SO_LINGER, &unix.Linger{Onoff: 1}))
-			require.NoError(t, unix.Close(server))
-			require.NoError(t, unix.Close(client))
+			closeServer()
+			closeClient()
 			want.Started++
 			want.Established++
 			check()
@@ -72,19 +89,19 @@ func TestTCPOutcomes(t *testing.T) {
 	}
 
 	// A malformed family reaches the transport but emits no SYN.
-	client := openWorkloadSocket(t, unix.AF_INET, unix.IPPROTO_TCP)
+	client, closeClient := openTCPSocket(t, unix.AF_INET)
 	err = unix.Connect(client, &unix.SockaddrInet6{Addr: [16]byte{15: 1}, Port: 1})
 	require.ErrorIs(t, err, unix.EAFNOSUPPORT)
-	require.NoError(t, unix.Close(client))
+	closeClient()
 	want.Started++
 	want.OtherError++
 	check()
 
 	// Restoring TCP state synthesizes ESTABLISHED without making a connection.
-	restored := openWorkloadSocket(t, unix.AF_INET, unix.IPPROTO_TCP)
+	restored, closeRestored := openTCPSocket(t, unix.AF_INET)
 	require.NoError(t, unix.SetsockoptInt(restored, unix.IPPROTO_TCP, unix.TCP_REPAIR, 1))
 	require.NoError(t, unix.Connect(restored, &unix.SockaddrInet4{Addr: [4]byte{127, 0, 0, 1}, Port: 1}))
-	require.NoError(t, unix.Close(restored))
+	closeRestored()
 	check()
 
 	reader.Close()
@@ -94,7 +111,7 @@ func TestTCPOutcomes(t *testing.T) {
 
 func TestTCPOutcomeCapacity(t *testing.T) {
 	if os.Getenv("NETDATA_EBPF_TEST_TCP_OUTCOMES") != "1" {
-		t.Skip("requires a quiet privileged development VM and at least 4100 free descriptors")
+		t.Skip("requires a quiet privileged development VM and a recommended file descriptor limit of 8192")
 	}
 
 	listener := openWorkloadSocket(t, unix.AF_INET, unix.IPPROTO_TCP)
@@ -109,23 +126,22 @@ func TestTCPOutcomeCapacity(t *testing.T) {
 	reader, err := tcpoutcome.Open()
 	require.NoError(t, err)
 	defer reader.Close()
-	pending := func() int {
-		t.Helper()
-		fd := openWorkloadSocket(t, unix.AF_INET, unix.IPPROTO_TCP)
-		require.NoError(t, unix.SetNonblock(fd, true))
-		require.ErrorIs(t, unix.Connect(fd, addr), unix.EINPROGRESS)
-		return fd
-	}
-
 	const capacity = 4096
-	var fds []int
+	fds := make([]int, 0, capacity+1)
 	defer func() {
 		for _, fd := range fds {
 			unix.Close(fd)
 		}
 	}()
+	pending := func() {
+		t.Helper()
+		fd := openWorkloadSocket(t, unix.AF_INET, unix.IPPROTO_TCP)
+		fds = append(fds, fd)
+		require.NoError(t, unix.SetNonblock(fd, true))
+		require.ErrorIs(t, unix.Connect(fd, addr), unix.EINPROGRESS)
+	}
 	for range capacity {
-		fds = append(fds, pending())
+		pending()
 	}
 	want := tcpoutcome.Counters{Started: capacity}
 	check := func() {
@@ -135,11 +151,12 @@ func TestTCPOutcomeCapacity(t *testing.T) {
 		require.Equal(t, want, got)
 	}
 	check()
-	overflow := pending()
+	pending()
 	want.Started++
 	want.UnknownOutcomes++
 	check()
-	require.NoError(t, unix.Close(overflow))
+	require.NoError(t, unix.Close(fds[capacity]))
+	fds = fds[:capacity]
 
 	// Cancel and reconnect on the same socket while all other slots stay occupied.
 	// shutdown() on SYN_SENT disconnects without releasing the descriptor.
@@ -165,7 +182,7 @@ func TestTCPOutcomeCapacity(t *testing.T) {
 	fds = fds[1:]
 	want.ClosedPending++
 	check()
-	fds = append(fds, pending())
+	pending()
 	want.Started++
 	check()
 	for len(fds) > 0 {
@@ -185,18 +202,18 @@ func TestTCPOutcomeSimultaneousOpen(t *testing.T) {
 
 	// Discard the first peer's reset, then withhold the final handshake at
 	// the other peer. Both filters belong exclusively to the test sockets.
-	open := func() (int, unix.Sockaddr) {
+	open := func() (int, unix.Sockaddr, func()) {
 		t.Helper()
-		fd := openWorkloadSocket(t, unix.AF_INET, unix.IPPROTO_TCP)
+		fd, closeFD := openTCPSocket(t, unix.AF_INET)
 		require.NoError(t, unix.Bind(fd, socketLoopback(unix.AF_INET)))
 		require.NoError(t, unix.SetNonblock(fd, true))
 		dropSocketPackets(t, fd)
 		address, err := unix.Getsockname(fd)
 		require.NoError(t, err)
-		return fd, address
+		return fd, address, closeFD
 	}
-	first, a := open()
-	second, b := open()
+	first, a, closeFirst := open()
+	second, b, closeSecond := open()
 
 	reader, err := tcpoutcome.Open()
 	require.NoError(t, err)
@@ -204,12 +221,13 @@ func TestTCPOutcomeSimultaneousOpen(t *testing.T) {
 	require.ErrorIs(t, unix.Connect(first, b), unix.EINPROGRESS)
 	require.NoError(t, unix.SetsockoptInt(first, unix.SOL_SOCKET, unix.SO_DETACH_FILTER, 0))
 	require.ErrorIs(t, unix.Connect(second, a), unix.EINPROGRESS)
-	info, err := unix.GetsockoptTCPInfo(first, unix.IPPROTO_TCP, unix.TCP_INFO)
-	require.NoError(t, err)
 	const synRecv = 3
-	require.EqualValues(t, synRecv, info.State)
-	require.NoError(t, unix.Close(first))
-	require.NoError(t, unix.Close(second))
+	require.Eventually(t, func() bool {
+		info, err := unix.GetsockoptTCPInfo(first, unix.IPPROTO_TCP, unix.TCP_INFO)
+		return err == nil && info.State == synRecv
+	}, time.Second, time.Millisecond)
+	closeFirst()
+	closeSecond()
 	got, err := reader.Snapshot()
 	require.NoError(t, err)
 	require.Equal(t, tcpoutcome.Counters{Started: 2, ClosedPending: 2}, got)
@@ -220,6 +238,67 @@ func dropSocketPackets(t *testing.T, fd int) {
 	drop := unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K}
 	filter := unix.SockFprog{Len: 1, Filter: &drop}
 	require.NoError(t, unix.SetsockoptSockFprog(fd, unix.SOL_SOCKET, unix.SO_ATTACH_FILTER, &filter))
+}
+
+// Fast Open can defer the handshake until the first write. Without a write,
+// the retry can still carry ECONNRESET from shutdown of the first attempt.
+func TestTCPOutcomeFastOpenRetry(t *testing.T) {
+	if os.Getenv("NETDATA_EBPF_TEST_TCP_OUTCOMES") != "1" {
+		t.Skip("requires a quiet privileged development VM with client TCP Fast Open")
+	}
+	reserved, _ := openTCPSocket(t, unix.AF_INET)
+	require.NoError(t, unix.Bind(reserved, socketLoopback(unix.AF_INET)))
+	addr, err := unix.Getsockname(reserved)
+	require.NoError(t, err)
+
+	for _, tc := range []struct {
+		name                         string
+		retry, readBefore, readAfter bool
+		want                         tcpoutcome.Counters
+	}{
+		{name: "fresh", want: tcpoutcome.Counters{Started: 1, ClosedPending: 1}},
+		{name: "unread", retry: true, want: tcpoutcome.Counters{Started: 2, ClosedPending: 1, UnknownOutcomes: 1}},
+		{name: "cleared before retry", retry: true, readBefore: true, want: tcpoutcome.Counters{Started: 2, ClosedPending: 2}},
+		{name: "read during retry", retry: true, readAfter: true, want: tcpoutcome.Counters{Started: 2, ClosedPending: 1, UnknownOutcomes: 1}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			reader, err := tcpoutcome.Open()
+			require.NoError(t, err)
+			defer reader.Close()
+			fd, closeFD := openTCPSocket(t, unix.AF_INET)
+			require.NoError(t, unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_FASTOPEN_CONNECT, 1))
+			require.NoError(t, unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_FASTOPEN_NO_COOKIE, 1))
+			connect := func() {
+				t.Helper()
+				require.NoError(t, unix.Connect(fd, addr))
+				info, err := unix.GetsockoptTCPInfo(fd, unix.IPPROTO_TCP, unix.TCP_INFO)
+				require.NoError(t, err)
+				const synSent = 2
+				require.EqualValues(t, synSent, info.State, "Fast Open must defer the handshake")
+			}
+			readReset := func() {
+				t.Helper()
+				code, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
+				require.NoError(t, err)
+				require.EqualValues(t, unix.ECONNRESET, code)
+			}
+			connect()
+			if tc.retry {
+				require.NoError(t, unix.Shutdown(fd, unix.SHUT_RDWR))
+				if tc.readBefore {
+					readReset()
+				}
+				connect()
+				if tc.readAfter {
+					readReset()
+				}
+			}
+			closeFD()
+			got, err := reader.Snapshot()
+			require.NoError(t, err)
+			require.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestTCPOutcomeInheritedError(t *testing.T) {
@@ -264,7 +343,7 @@ add rule inet retry input iifname "lo" tcp dport 29731 drop
 	for _, expire := range []bool{false, true} {
 		before, err := reader.Snapshot()
 		require.NoError(t, err)
-		fd := openWorkloadSocket(t, unix.AF_INET, unix.IPPROTO_TCP)
+		fd, closeFD := openTCPSocket(t, unix.AF_INET)
 		require.NoError(t, unix.SetNonblock(fd, true))
 		require.NoError(t, unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_SYNCNT, 1))
 		addr := socketLoopback(unix.AF_INET).(*unix.SockaddrInet4)
@@ -285,11 +364,13 @@ add rule inet retry input iifname "lo" tcp dport 29731 drop
 		code, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
 		require.NoError(t, err)
 		require.EqualValues(t, unix.EHOSTUNREACH, code, "fixture must preserve the previous error")
-		require.NoError(t, unix.Close(fd))
+		closeFD()
 		after, err := reader.Snapshot()
 		require.NoError(t, err)
-		require.Equal(t, before.Unreachable, after.Unreachable, "silent peer sent no unreachable indication")
-		require.Equal(t, before.UnknownOutcomes+1, after.UnknownOutcomes)
-		require.Equal(t, before.ClosedPending+1, after.ClosedPending)
+		want := before
+		want.Started += 2
+		want.ClosedPending++
+		want.UnknownOutcomes++
+		require.Equal(t, want, after, "silent peer sent no unreachable indication")
 	}
 }
