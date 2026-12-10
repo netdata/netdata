@@ -292,6 +292,89 @@ void rrdmetric_from_rrddim(RRDDIM *rd) {
     rrdmetric_not_collected_rrddim(rd);
 }
 
+static const char *rrdset_receiver_replication_state(RRDSET_FLAGS flags) {
+    if(flags & RRDSET_FLAG_RECEIVER_REPLICATION_FINISHED)
+        return "finished";
+
+    if(flags & RRDSET_FLAG_RECEIVER_REPLICATION_IN_PROGRESS)
+        return "in progress";
+
+    return "none";
+}
+
+// The dimension is linked to a metric that another dimension, or none, owns. The mechanism is not known, so the
+// fatal reports who owns the metric now and the state of the charts involved. Only this fatal path runs it.
+// - No dictionary lookups: a dimension conflict callback runs under the dimension index write lock and reaches
+//   this check (rrddim_set_algorithm()).
+// - The owner is read only under the instance lock, which rrdmetric_rrddim_is_freed() takes to unlink it before
+//   the dimension is freed. The owner's chart flags are read only when the instance links that chart, since
+//   chart teardown unlinks it under the same lock before freeing it.
+// - trylock: a fatal must not wait on a lock.
+// The caller's function and line are recorded, so the crash is attributed as before.
+static NEVER_INLINE_COLD NORETURN void rrdmetric_not_linked_fatal(
+    RRDMETRIC *rm, RRDDIM *rd, RRDDIM *seen, const char *function,
+    const char *caller, unsigned long line) {
+
+    RRDSET *st = rd->rrdset;
+    RRDINSTANCE *ri = rm->ri;
+
+    const char *owner_is = "unknown (instance lock busy)";
+    bool owner_st_flags_known = false;
+    RRDSET_FLAGS owner_st_flags = 0;
+    int instance_linked_to_chart = -1;
+
+    if(spinlock_trylock(&ri->spinlock)) {
+        RRDDIM *owner = rrdmetric_rrddim_atomic_load(rm);
+        RRDSET *ri_st = rrdinstance_rrdset_atomic_load(ri);
+        instance_linked_to_chart = (ri_st == st);
+
+        if(!owner)
+            owner_is = "none";
+        else if(owner == rd)
+            owner_is = "this dimension";
+        else if(owner->rrdset == st)
+            owner_is = "another dimension of this chart";
+        else {
+            owner_is = "a dimension of another chart";
+            if(owner->rrdset && ri_st == owner->rrdset) {
+                owner_st_flags = rrdset_flag_get(owner->rrdset);
+                owner_st_flags_known = true;
+            }
+        }
+
+        spinlock_unlock(&ri->spinlock);
+    }
+
+    RRDSET_FLAGS st_flags = rrdset_flag_get(st);
+
+    char owner_chart[96] = "";
+    if(owner_st_flags_known)
+        snprintfz(owner_chart, sizeof(owner_chart),
+                  " (obsolete %d, indexed %d, delete committed %d, replication %s)",
+                  (owner_st_flags & RRDSET_FLAG_OBSOLETE) ? 1 : 0,
+                  (owner_st_flags & RRDSET_FLAG_INDEXED_ID) ? 1 : 0,
+                  (owner_st_flags & RRDSET_FLAG_DELETE_COMMITTED) ? 1 : 0,
+                  rrdset_receiver_replication_state(owner_st_flags));
+
+    // The status file keeps 511 bytes of the message: the ids are capped and the chart id goes last,
+    // so the diagnostics always fit.
+    netdata_logger_fatal(
+        __FILE__, caller, line,
+        "RRDMETRIC: '%.64s' is not linked to RRDDIM '%.64s' at %s(); "
+        "check saw %s, owner now %s%s; dimension obsolete %d; "
+        "chart obsolete %d, indexed %d, delete committed %d, replication %s, owns the instance %d; "
+        "chart '%.128s'",
+        string2str(rm->id), rrddim_id(rd), function,
+        seen ? "another dimension" : "none", owner_is, owner_chart,
+        rrddim_flag_check(rd, RRDDIM_FLAG_OBSOLETE) ? 1 : 0,
+        (st_flags & RRDSET_FLAG_OBSOLETE) ? 1 : 0,
+        (st_flags & RRDSET_FLAG_INDEXED_ID) ? 1 : 0,
+        (st_flags & RRDSET_FLAG_DELETE_COMMITTED) ? 1 : 0,
+        rrdset_receiver_replication_state(st_flags),
+        instance_linked_to_chart,
+        rrdset_id(st));
+}
+
 #define rrddim_get_rrdmetric(rd) rrddim_get_rrdmetric_with_trace(rd, __FUNCTION__)
 static ALWAYS_INLINE RRDMETRIC *rrddim_get_rrdmetric_with_trace(RRDDIM *rd, const char *function) {
     if(unlikely(!rd->rrdcontexts.rrdmetric)) {
@@ -305,8 +388,9 @@ static ALWAYS_INLINE RRDMETRIC *rrddim_get_rrdmetric_with_trace(RRDDIM *rd, cons
         return NULL;
     }
 
-    if(unlikely(rrdmetric_rrddim_atomic_load(rm) != rd))
-        fatal("RRDMETRIC: '%s' is not linked to RRDDIM '%s' at %s()", string2str(rm->id), rrddim_id(rd), function);
+    RRDDIM *owner = rrdmetric_rrddim_atomic_load(rm);
+    if(unlikely(owner != rd))
+        rrdmetric_not_linked_fatal(rm, rd, owner, function, __FUNCTION__, __LINE__);
 
     return rm;
 }
