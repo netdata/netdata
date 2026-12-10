@@ -3,6 +3,7 @@
 use super::*;
 mod graph_run;
 use crate::{
+    frontend::ast::VectorMatching,
     instant_select::ResumePoint,
     result::{OwnedLabels, OwnedValue},
     statistics::ValueParts,
@@ -154,7 +155,7 @@ struct Node<'q> {
     ast: NodeId,
     children: AccountedVec<usize>,
     metadata: Option<usize>,
-    operation: Operation,
+    operation: Operation<'q>,
     projection: LabelProjection,
     fixed: bool,
     label_operation: Option<AccountedBox<crate::label_functions::LabelOperation<'q>>>,
@@ -227,12 +228,21 @@ fn child_nodes(indices: &[usize], account: &QueryAccounting) -> AccountedVec<usi
     children
 }
 
-enum Operation {
+pub(super) struct BinarySpec<'q> {
+    left: Graph<'q>,
+    right: Graph<'q>,
+    operator: TokenKind,
+    matching: VectorMatching,
+    return_bool: bool,
+}
+
+enum Operation<'q> {
     Selector(Plan),
     Window(Plan),
     Aggregate,
     Rule,
     Map(MapOperator),
+    Binary(BinarySpec<'q>),
     Absence,
     Scalar(streaming_scalar::OperandPlan),
     ToScalar,
@@ -244,6 +254,11 @@ pub(in crate::execution) struct Graph<'q> {
     root: usize,
     map_grid: Grid,
     fixed: bool,
+    root_plan: Plan,
+    progress: PrimaryProgress<'q>,
+    notes: AnnotationBuilder,
+    descriptor_nodes: AccountedVec<Option<AccountedVec<crate::evaluator_roster::GroupDescriptor>>>,
+    membership_nodes: AccountedVec<Option<AccountedVec<group::Membership<'q>>>>,
 }
 
 enum RuntimeState<'d, 'r, 'q, Q>
@@ -1182,8 +1197,10 @@ impl<'q> Graph<'q> {
         prepared: &Prepared<'_>,
         control: &Control,
         root_ast: NodeId,
-        account: &QueryAccounting,
+        account: &'q QueryAccounting,
+        binary_leaf: Option<BinarySpec<'q>>,
     ) -> Result<Self, ExecutionError> {
+        let root_plan = plan.clone();
         let fixed = plan.fixed.is_some();
         let absence = match plan.root {
             SeriesRoot::Absent(argument) => Some(argument),
@@ -1260,15 +1277,18 @@ impl<'q> Graph<'q> {
             };
         }
         let selector = plan.selector;
-        let leaf = match plan.operator {
-            Operator::Raw => Operation::Selector(plan),
-            Operator::Window(_) => Operation::Window(plan),
-            Operator::Single(_) | Operator::Numeric(_) => {
-                return Err(EvaluationError::Unsupported(
-                    "streaming evaluator does not cover this expression",
-                )
-                .into());
-            }
+        let leaf = match binary_leaf {
+            Some(spec) => Operation::Binary(spec),
+            None => match plan.operator {
+                Operator::Raw => Operation::Selector(plan),
+                Operator::Window(_) => Operation::Window(plan),
+                Operator::Single(_) | Operator::Numeric(_) => {
+                    return Err(EvaluationError::Unsupported(
+                        "streaming evaluator does not cover this expression",
+                    )
+                    .into());
+                }
+            },
         };
         let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
         nodes.push(Node {
@@ -1359,6 +1379,9 @@ impl<'q> Graph<'q> {
                     nodes[index].rule.as_ref().is_some_and(rules::Spec::dynamic) || child_dynamic
                 }
                 Operation::Map(MapOperator::HistogramCall(_)) => true,
+                Operation::Binary(spec) => {
+                    spec.left.nodes[spec.left.root].dynamic || spec.right.nodes[spec.right.root].dynamic
+                }
                 Operation::Aggregate | Operation::Map(_) => child_dynamic,
                 Operation::Selector(_)
                 | Operation::Window(_)
@@ -1371,12 +1394,65 @@ impl<'q> Graph<'q> {
         if delayed && nodes[parent].projection == LabelProjection::DropName {
             nodes[parent].projection = LabelProjection::DropReserved;
         }
+        let progress = PrimaryProgress::new(account, 0, !fixed && root_plan.outer.is_none());
         Ok(Self {
             nodes,
             root: parent,
             map_grid,
             fixed,
+            root_plan,
+            progress,
+            notes: AnnotationBuilder::new(account),
+            descriptor_nodes: AccountedVec::new(account, MemoryKind::Workspace),
+            membership_nodes: AccountedVec::new(account, MemoryKind::Workspace),
         })
+    }
+
+    pub(super) fn binary(
+        left: Graph<'q>,
+        right: Graph<'q>,
+        operator: TokenKind,
+        matching: VectorMatching,
+        return_bool: bool,
+        map_grid: Grid,
+        root_ast: NodeId,
+        prepared: &Prepared<'_>,
+        account: &'q QueryAccounting,
+    ) -> Self {
+        let fixed = left.fixed && right.fixed;
+        let mut root_plan = left.root_plan.clone();
+        root_plan.fixed = if fixed { left.root_plan.fixed } else { None };
+        let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
+        nodes.push(Node {
+            ast: root_ast,
+            children: child_nodes(&[], account),
+            metadata: None,
+            operation: Operation::Binary(BinarySpec {
+                left,
+                right,
+                operator,
+                matching,
+                return_bool,
+            }),
+            projection: LabelProjection::All,
+            fixed: fixed && prepared.flags().invariants[root_ast.0],
+            label_operation: None,
+            histogram: None,
+            rule: None,
+            dynamic: false,
+        });
+        let progress = PrimaryProgress::new(account, 0, !fixed && root_plan.outer.is_none());
+        Self {
+            nodes,
+            root: 0,
+            map_grid,
+            fixed,
+            root_plan,
+            progress,
+            notes: AnnotationBuilder::new(account),
+            descriptor_nodes: AccountedVec::new(account, MemoryKind::Workspace),
+            membership_nodes: AccountedVec::new(account, MemoryKind::Workspace),
+        }
     }
 
     #[allow(clippy::too_many_arguments)]

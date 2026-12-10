@@ -297,7 +297,8 @@ where
                                 && graph.map_grid.start_ms == graph.map_grid.end_ms,
                             account,
                         )),
-                        Operation::Absence => RuntimeState::Absence(AbsenceState::new(
+                        Operation::Binary(_) => unreachable!("binary operation is not admitted yet"),
+                    Operation::Absence => RuntimeState::Absence(AbsenceState::new(
                             plan.root.absence().expect("absence argument"),
                             compiled,
                             control,

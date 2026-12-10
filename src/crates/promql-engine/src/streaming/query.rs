@@ -68,7 +68,7 @@ impl<'q> PreparedQuery<'q> {
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
         control: &Control,
-        account: &QueryAccounting,
+        account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
         if let Some(plan) =
             streaming_scalar::ScalarPlan::prepare(query, prepared, control, account)?
@@ -419,7 +419,7 @@ impl Plan {
         mut series_root: SeriesRoot,
         input: NodeId,
         control: &Control,
-        account: &QueryAccounting,
+        account: &'q QueryAccounting,
     ) -> Result<PreparedQuery<'q>, ExecutionError> {
         let unsupported =
             || EvaluationError::Unsupported("streaming evaluator does not cover this expression");
@@ -617,6 +617,7 @@ impl Plan {
                 control,
                 query.expression.root,
                 account,
+                None,
             )?));
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
@@ -959,6 +960,7 @@ impl Plan {
                 control,
                 query.expression.root,
                 account,
+                None,
             )?));
         }
         Ok(PreparedQuery::Windows(plan))
