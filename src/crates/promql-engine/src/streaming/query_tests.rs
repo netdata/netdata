@@ -38,7 +38,11 @@ fn collect_with_account(
     q: &CompiledQuery,
     p: &FixtureProvider,
     request: QueryRequest,
-) -> (CollectedResult, QueryObservations, crate::accounting::QueryAccounting) {
+) -> (
+    CollectedResult,
+    QueryObservations,
+    crate::accounting::QueryAccounting,
+) {
     let control = Control::default();
     let output = EngineAccounting::default().query();
     let mut sink = Collector::new(&output);
@@ -3063,11 +3067,7 @@ fn anchored_windows_do_not_publish_before_the_first_sample() {
     let mut options = EngineOptions::default();
     options.parser.extended_range_selectors = true;
     let query = engine
-        .compile(
-            b"increase(counter_total[2s] anchored)",
-            options,
-            &control,
-        )
+        .compile(b"increase(counter_total[2s] anchored)", options, &control)
         .unwrap();
     let provider = FixtureProvider::new(3, 17, 1);
     let request = range(0, 5000, 1000);
@@ -3925,10 +3925,7 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
         let short_provider = FixtureProvider::new(4, 17, 2);
         let (short_answer, short_observations) =
             collect(&query, &short_provider, range(3000, 3000, 1000), true);
-        assert_eq!(
-            floats(&short_answer.series[0]),
-            [(3000, value.to_bits())]
-        );
+        assert_eq!(floats(&short_answer.series[0]), [(3000, value.to_bits())]);
         assert_eq!(
             short_observations
                 .statistics
@@ -4269,8 +4266,7 @@ fn general_map_dynamic_scalar_children_and_native_parameters() {
     let mut provider = FixtureProvider::new(2, 1, 1);
     provider.series[0].source.sample = native_counter;
     let (expected, _) = collect(&query, &provider, range(1000, 2000, 1000), false);
-    let (answer, observations, output) =
-        collect_with_account(&query, &provider, range(1000, 2000, 1000));
+    let (answer, _, output) = collect_with_account(&query, &provider, range(1000, 2000, 1000));
     assert_eq!(answer.series.len(), 1);
     let expected_values = floats(&expected.series[0]);
     let values = floats(&answer.series[0]);
@@ -4339,6 +4335,8 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
             .iter()
             .any(|label| &*label.name == b"__name__" && &*label.value == b"worker")
     );
+    drop(answer);
+    drop(query);
     observations.assert_memory_released();
     provider.assert_closed();
 
@@ -4364,6 +4362,8 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
             .iter()
             .any(|label| &*label.name == b"__name__" && &*label.value == b"worker")
     );
+    drop(answer);
+    drop(query);
     observations.assert_memory_released();
     provider.assert_closed();
 
@@ -4396,6 +4396,8 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         .flat_map(|series| series.points.iter().map(|point| point.time_ms))
         .collect();
     assert_eq!(times, [1000, 4000]);
+    drop(answer);
+    drop(query);
     observations.assert_memory_released();
     provider.assert_closed();
 
@@ -4436,6 +4438,8 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
             })
             .collect();
         assert_eq!(actual, expected, "{expression}");
+        drop(answer);
+        drop(query);
         observations.assert_memory_released();
         provider.assert_closed();
     }
@@ -4448,14 +4452,16 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
-    let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000), true);
+    let (answer, _, output) = collect_with_account(&query, &provider, range(1000, 2000, 1000));
     assert!(
         answer
             .annotations
             .iter()
             .any(|annotation| annotation.kind == AnnotationKind::SortInRangeQuery)
     );
-    observations.assert_memory_released();
+    drop(answer);
+    drop(query);
+    output.snapshot().assert_memory_released();
     provider.assert_closed();
 
     for (expression, expected) in [
@@ -4484,6 +4490,8 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         };
         assert_eq!(time, 1000, "{expression}");
         assert_eq!(value.to_bits(), expected, "{expression}");
+        drop(answer);
+        drop(query);
         observations.assert_memory_released();
         provider.assert_closed();
     }
@@ -4502,6 +4510,8 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         [(1000, 2f64.to_bits()), (2000, 2f64.to_bits())]
     );
     assert!(answer.series[0].labels.0.is_empty());
+    drop(answer);
+    drop(query);
     observations.assert_memory_released();
     provider.assert_closed();
 
@@ -4513,15 +4523,12 @@ fn general_map_labels_sort_and_scalar_vector_conversions() {
         )
         .unwrap();
     let provider = FixtureProvider::new(1, 1, 2);
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, _, output) =
+        collect_with_account(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert_eq!(floats(&answer.series[0]), [(1000, 2f64.to_bits())]);
     assert!(answer.series[0].labels.0.is_empty());
-    observations.assert_memory_released();
+    drop(answer);
+    output.snapshot().assert_memory_released();
     provider.assert_closed();
     drop(query);
     engine.accounting.snapshot().assert_memory_released();
