@@ -865,7 +865,8 @@ int ctx_dimension_list_dqs_unittest(void)
     } expected[] = { { "user", 0 }, { "idle", 1 } };
 
     size_t rows = 0;
-    while (sqlite3_step(res) == SQLITE_ROW) {
+    int step_rc;
+    while ((step_rc = sqlite3_step(res)) == SQLITE_ROW) {
         const char *id = (const char *)sqlite3_column_text(res, 1);
         if (rows >= _countof(expected) || !id || strcmp(id, expected[rows].id) != 0 ||
             sqlite3_column_int(res, 3) != expected[rows].hidden) {
@@ -873,6 +874,10 @@ int ctx_dimension_list_dqs_unittest(void)
             errors++;
         }
         rows++;
+    }
+    if (step_rc != SQLITE_DONE) {
+        fprintf(stderr, "DIMENSION LIST DQS TEST: step failed: %s\n", sqlite3_errmsg(database));
+        errors++;
     }
     if (rows != _countof(expected)) {
         fprintf(stderr, "DIMENSION LIST DQS TEST: got %zu rows, expected %zu\n", rows, _countof(expected));
