@@ -41,12 +41,8 @@ func runSocketPIDCollector(api *netdataapi.API, handle *SocketLegacyHandle, stop
 			return
 		}
 
-		// ORDERING REQUIREMENT: callers MUST call store.MarkSocketInactive()
-		// before calling clearSocketApps.  Publish() reads activeModules to
-		// stamp the SHM header flags; the SOCKET bit must already be cleared
-		// before Publish runs, or the consumer will see socket_ok = true
-		// alongside zero data arrays.  UpdateSocketApps(nil) does not set the
-		// SOCKET bit (nil signals a failed cycle), so the bit stays cleared.
+		// MarkSocketInactive must run first so Publish stamps the cleared
+		// SOCKET bit. The zero interval distinguishes failure from an idle poll.
 		store.UpdateSocketApps(nil, 0)
 		if shmPublisher != nil {
 			if err := store.Publish(shmPublisher, ebpfgoSHMFlagSocket); err != nil {

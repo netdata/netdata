@@ -2957,7 +2957,8 @@ modules:
           name: Network Protocols
           description: |
             Shows TCP segment and UDP datagram rates for the monitored host's PID 1 network namespace.
-            Check the TCP row for opens, established endpoints, resets and retransmissions. The UDP row separates receive errors from datagrams sent to a closed port.
+            The TCP row shows opens, resets and retransmissions. Its established gauge counts local endpoints in `ESTABLISHED` or `CLOSE_WAIT`.
+            The UDP row separates receive errors from datagrams sent to a closed port.
           parameters: []
           returns:
             description: "One row per transport. A blank rate needs another comparable sample or has no applicable counter."
