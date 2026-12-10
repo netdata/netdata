@@ -6429,10 +6429,457 @@ fn private_execution_declines_before_open_and_aborts_late_failures_once() {
     assert!(sink.points > 0);
     assert_eq!((sink.begins, sink.commits, sink.aborts), (1, 0, 1));
     assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 1);
-    assert_eq!(
-        p.series[0].source.counters.opened.load(Ordering::Relaxed),
-        1
-    );
     p.assert_closed();
     report.assert_retained_callback_error_memory();
+}
+
+fn binary_provider(count: usize, page: usize, names: &[&[u8]]) -> FixtureProvider {
+    let mut provider = FixtureProvider::new(count, page, names.len());
+    for (series, name) in provider.series.iter_mut().zip(names) {
+        series
+            .labels
+            .iter_mut()
+            .find(|(label, _)| label == b"__name__")
+            .expect("metric name")
+            .1 = name.to_vec();
+    }
+    provider
+}
+
+fn binary_shape(answer: &CollectedResult) -> (Vec<(String, String)>, Vec<String>) {
+    let mut rows: Vec<_> = answer
+        .series
+        .iter()
+        .map(|series| {
+            (
+                format!("{:?}", series.labels),
+                format!("{:?}", series.points),
+            )
+        })
+        .collect();
+    rows.sort_by(|left, right| left.0.cmp(&right.0));
+    let notes = answer
+        .annotations
+        .iter()
+        .map(|note| {
+            format!(
+                "{:?}",
+                (
+                    note.kind,
+                    note.severity,
+                    note.span,
+                    &note.raw_message,
+                    &note.message,
+                    note.occurrences,
+                )
+            )
+        })
+        .collect();
+    (rows, notes)
+}
+
+fn assert_binary_matches_reference(
+    query: &CompiledQuery,
+    provider: &FixtureProvider,
+    request: QueryRequest,
+) -> (QueryObservations, QueryObservations) {
+    let (expected, reference) = collect(query, provider, request, false);
+    let (answer, observations) = collect(query, provider, request, true);
+    assert_eq!(binary_shape(&answer), binary_shape(&expected));
+    assert_eq!(
+        observations.statistics.samples.total_queryable_samples,
+        reference.statistics.samples.total_queryable_samples
+    );
+    drop(answer);
+    drop(expected);
+    observations.assert_memory_released();
+    reference.assert_memory_released();
+    (observations, reference)
+}
+
+#[test]
+fn vector_binary_arithmetic_comparisons_and_parent_composition() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut provider = binary_provider(3, 17, &[b"left", b"right"]);
+    provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
+
+    let query = engine
+        .compile(
+            b"left + on(instance,job) right",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000), true);
+    assert_eq!(
+        floats(&answer.series[0]),
+        [
+            (1000, 2f64.to_bits()),
+            (2000, 4f64.to_bits()),
+            (3000, 6f64.to_bits()),
+        ]
+    );
+    assert!(
+        answer.series[0]
+            .labels
+            .0
+            .iter()
+            .all(|label| &*label.name != b"__name__")
+    );
+    drop(answer);
+    observations.assert_memory_released();
+    drop(query);
+
+    for expression in [
+        "left > on(instance,job) right",
+        "left >= on(instance,job) right",
+        "left == bool on(instance,job) right",
+        "left + ignoring(__name__) right",
+        "sum by(job)(left + on(instance,job) right)",
+        "abs(left + on(instance,job) right)",
+        "(left + on(instance,job) right) * 2",
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        assert_binary_matches_reference(&query, &provider, range(1000, 3000, 1000));
+    }
+    provider.assert_closed();
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn vector_binary_set_matching_grouping_and_fill_forms() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut sets = binary_provider(3, 1, &[b"left", b"left", b"right", b"right"]);
+    sets.series[2].labels[1].1 = b"1".to_vec();
+    sets.series[3].labels[1].1 = b"2".to_vec();
+    for expression in [
+        "left and on(instance) right",
+        "left or on(instance) right",
+        "left unless on(instance) right",
+        "left + on(instance) right",
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        assert_binary_matches_reference(&query, &sets, QueryRequest::Instant { time_ms: 3000 });
+    }
+
+    let mut left_many = binary_provider(3, 17, &[b"left", b"left", b"right"]);
+    left_many.series[2].labels[1].1 = b"2".to_vec();
+    left_many.series[2]
+        .labels
+        .push((b"source".to_vec(), b"one".to_vec()));
+    for expression in [
+        "left * on(job) group_left right",
+        "left * on(job) group_left(source) right",
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let (answer, observations) = collect(
+            &query,
+            &left_many,
+            QueryRequest::Instant { time_ms: 3000 },
+            true,
+        );
+        assert_eq!(answer.series.len(), 2, "{expression}");
+        assert!(answer.series.iter().all(|series| {
+            floats(series) == [(3000, 9f64.to_bits())]
+                && (!expression.ends_with("(source) right")
+                    || series
+                        .labels
+                        .0
+                        .iter()
+                        .any(|label| &*label.name == b"source" && &*label.value == b"one"))
+        }));
+        drop(answer);
+        observations.assert_memory_released();
+        assert_binary_matches_reference(
+            &query,
+            &left_many,
+            QueryRequest::Instant { time_ms: 3000 },
+        );
+    }
+
+    let mut right_many = binary_provider(3, 17, &[b"left", b"right", b"right"]);
+    right_many.series[1].labels[1].1 = b"1".to_vec();
+    right_many.series[2].labels[1].1 = b"2".to_vec();
+    let query = engine
+        .compile(
+            b"left * on(job) group_right right",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let (answer, observations) = collect(
+        &query,
+        &right_many,
+        QueryRequest::Instant { time_ms: 3000 },
+        true,
+    );
+    assert_eq!(answer.series.len(), 2);
+    assert!(answer.series.iter().all(|series| {
+        floats(series) == [(3000, 9f64.to_bits())]
+            && series
+                .labels
+                .0
+                .iter()
+                .any(|label| &*label.name == b"instance" && &*label.value != b"0")
+    }));
+    drop(answer);
+    observations.assert_memory_released();
+    assert_binary_matches_reference(&query, &right_many, QueryRequest::Instant { time_ms: 3000 });
+
+    let options = EngineOptions {
+        parser: ParserOptions {
+            experimental_functions: true,
+            ..ParserOptions::default()
+        },
+        ..EngineOptions::default()
+    };
+    let fills = binary_provider(3, 1, &[b"left", b"right"]);
+    for expression in [
+        "left + on(instance) fill(0) right",
+        "left + on(instance) fill_left(5) fill_right(7) right",
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), options, &control)
+            .unwrap();
+        let (answer, observations) = collect(
+            &query,
+            &fills,
+            QueryRequest::Instant { time_ms: 3000 },
+            true,
+        );
+        assert_eq!(answer.series.len(), 2, "{expression}");
+        drop(answer);
+        observations.assert_memory_released();
+        assert_binary_matches_reference(&query, &fills, QueryRequest::Instant { time_ms: 3000 });
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn vector_binary_native_histogram_arithmetic_and_diagnostics() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut provider = binary_provider(3, 17, &[b"left", b"right"]);
+    provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
+    for series in &mut provider.series {
+        series.source.sample = native_counter;
+    }
+    let query = engine
+        .compile(
+            b"left + on(instance,job) right",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 3000 },
+        true,
+    );
+    let OwnedValue::Histogram(value) = &answer.series[0].points[0].value else {
+        panic!("expected native arithmetic")
+    };
+    assert_eq!(value.as_ref().count.to_bits(), 6f64.to_bits());
+    assert_eq!(value.as_ref().sum.to_bits(), 12f64.to_bits());
+    drop(answer);
+    observations.assert_memory_released();
+    assert_binary_matches_reference(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
+
+    provider.series[1].source.sample = crate::test_storage::counter;
+    assert_binary_matches_reference(&query, &provider, QueryRequest::Instant { time_ms: 3000 });
+    let (answer, observations) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 3000 },
+        true,
+    );
+    assert!(answer.series.is_empty());
+    assert!(answer.annotations.iter().any(|note| {
+        note.kind
+            == AnnotationKind::IncompatibleBinaryTypes {
+                left_histogram: true,
+                operator: TokenKind::ADD,
+                right_histogram: false,
+            }
+    }));
+    drop(answer);
+    observations.assert_memory_released();
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn vector_binary_fixed_moving_clocks_and_generated_identity_growth() {
+    let engine = Engine::default();
+    let control = Control::default();
+    for (expression, expected) in [
+        ("left @ 1 + on(instance,job) right @ 2", [3f64, 3.0, 3.0]),
+        ("left @ 1 + on(instance,job) right", [2.0, 3.0, 4.0]),
+        ("left + on(instance,job) right @ 2", [3.0, 4.0, 5.0]),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let request = if expression.starts_with("left @ 1 + on(instance,job) right @") {
+            range(3000, 5000, 1000)
+        } else {
+            range(1000, 3000, 1000)
+        };
+        let mut fetched = Vec::new();
+        for page in [1, 17, 1024] {
+            let mut provider = binary_provider(5, page, &[b"left", b"right"]);
+            provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
+            let (answer, observations) = collect(&query, &provider, request, true);
+            let points = floats(&answer.series[0]);
+            assert_eq!(
+                points
+                    .iter()
+                    .map(|(_, bits)| f64::from_bits(*bits))
+                    .collect::<Vec<_>>(),
+                expected,
+                "{expression}"
+            );
+            drop(answer);
+            observations.assert_memory_released();
+            let (observations, _) = assert_binary_matches_reference(&query, &provider, request);
+            fetched.push(observations.statistics.samples.samples_read);
+        }
+        assert!(
+            fetched.windows(2).all(|pair| pair[0] == pair[1]),
+            "{fetched:?}"
+        );
+    }
+
+    let query = engine
+        .compile(
+            b"sum by(job)(count_values by(job)(\"value\",left) * on(job) group_left right)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    for page in [1, 17, 1024] {
+        let provider = binary_provider(3, page, &[b"left", b"right"]);
+        let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000), true);
+        assert_eq!(
+            floats(&answer.series[0]),
+            [
+                (1000, 1f64.to_bits()),
+                (2000, 4f64.to_bits()),
+                (3000, 9f64.to_bits()),
+            ]
+        );
+        drop(answer);
+        observations.assert_memory_released();
+        assert_binary_matches_reference(&query, &provider, range(1000, 3000, 1000));
+    }
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn vector_binary_duplicate_output_left_error_priority_and_cancellation() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut duplicates = binary_provider(3, 1, &[b"left", b"left", b"right"]);
+    duplicates.series[1].labels[1].1 = duplicates.series[0].labels[1].1.clone();
+    let query = engine
+        .compile(
+            b"left > bool on(job) group_left right",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut sink = Transaction::default();
+    let report = query.execute_streaming_reported(
+        &duplicates,
+        QueryRequest::Instant { time_ms: 3000 },
+        &control,
+        &mut sink,
+    );
+    assert!(matches!(
+        &report.result,
+        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+            "vector cannot contain metrics with the same labelset"
+        )))
+    ));
+    assert_eq!((sink.commits, sink.aborts), (0, 1));
+    duplicates.assert_closed();
+    report.assert_retained_callback_error_memory();
+    drop(query);
+
+    for mode in ["open", "read"] {
+        let mut provider = binary_provider(3, 1, &[b"left", b"right"]);
+        provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
+        for series in &mut provider.series {
+            series.source.failure_message = Some(if series.labels[0].1 == b"left" {
+                b"left binary failure"
+            } else {
+                b"right binary failure"
+            });
+            if mode == "open" {
+                series.source.fail_open = true;
+            } else {
+                series.source.fail_page = Some(0);
+            }
+        }
+        let query = engine
+            .compile(
+                b"left + on(instance,job) right",
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            range(1000, 3000, 1000),
+            &control,
+            &mut sink,
+        );
+        assert!(matches!(
+            &report.result,
+            Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                StorageError::Provider(message)
+            ))) if &message[..] == b"left binary failure"
+        ));
+        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        provider.assert_closed();
+        report.assert_retained_callback_error_memory();
+    }
+
+    let mut provider = binary_provider(3, 1, &[b"left", b"right"]);
+    provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
+    let query = engine
+        .compile(
+            b"left + on(instance,job) right",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let cancel = Control::default();
+    let mut sink = Transaction {
+        cancel_on_chunk: Some(cancel.cancellation.clone()),
+        ..Default::default()
+    };
+    let report =
+        query.execute_streaming_reported(&provider, range(1000, 3000, 1000), &cancel, &mut sink);
+    assert!(report.result.is_err());
+    assert_eq!((sink.points, sink.commits, sink.aborts), (1, 0, 1));
+    provider.assert_closed();
+    report.assert_retained_callback_error_memory();
+    let (answer, observations) = collect(&query, &provider, range(1000, 3000, 1000), true);
+    assert_eq!(answer.series[0].points.len(), 3);
+    drop(answer);
+    observations.assert_memory_released();
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
 }

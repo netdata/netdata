@@ -15,6 +15,7 @@ where
     operator: TokenKind,
     return_bool: bool,
     plan: crate::vector_matching::Plan,
+    cache: std::cell::RefCell<crate::vector_matching::Cache>,
     output: Option<TickVector>,
     empty_labels: OwnedLabels,
     output_labels: AccountedVec<OwnedLabels>,
@@ -47,6 +48,7 @@ where
         'a: 'r,
     {
         let BinarySpec {
+            ast: _,
             left,
             right,
             operator,
@@ -80,6 +82,7 @@ where
             operator: *operator,
             return_bool: *return_bool,
             plan,
+            cache: std::cell::RefCell::new(crate::vector_matching::Cache::new(account)),
             output: None,
             empty_labels: OwnedLabels::new(account, MemoryKind::Workspace),
             output_labels: AccountedVec::new(account, MemoryKind::Workspace),
@@ -126,6 +129,16 @@ where
         self.output = Some(output);
     }
 
+    pub(crate) fn logical_units(&self, time: i64) -> u64 {
+        let mut total = self.left.logical_units(time);
+        crate::statistics::add_units(
+            &mut total,
+            self.right.logical_units(time),
+            self.left.run.account,
+        );
+        total
+    }
+
     pub(crate) fn sync_resources(&mut self) {
         self.left.sync_resources();
         self.right.sync_resources();
@@ -135,9 +148,15 @@ where
         self.fixed_complete && self.complete
     }
 
-    pub(crate) fn finish(&mut self) -> Result<(), ExecutionError> {
-        self.left.finish_nested()?;
-        self.right.finish_nested()
+    pub(crate) fn finish(&mut self, parent: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
+        let left_result = self.left.finish_nested();
+        let left_notes = self.left.merge_notes(parent);
+        left_result?;
+        left_notes?;
+        let right_result = self.right.finish_nested();
+        let right_notes = self.right.merge_notes(parent);
+        right_result?;
+        right_notes
     }
 
     pub(crate) fn current_descriptors(
@@ -194,6 +213,7 @@ where
             control,
             account,
         )?;
+        self.cache = std::cell::RefCell::new(crate::vector_matching::Cache::new(account));
         self.bounds = [left_count, right_count];
         self.fixed_complete = false;
         Ok(())
@@ -239,8 +259,14 @@ where
         run: &mut FoldRun<'_>,
         row: &mut Row,
     ) -> Result<Produced, ExecutionError> {
-        let left = self.left.evaluate_tick(time, row)?;
-        let right = self.right.evaluate_tick(time, row)?;
+        let left_result = self.left.evaluate_tick(time, row);
+        let left_notes = self.left.merge_notes(run);
+        let left = left_result?;
+        left_notes?;
+        let right_result = self.right.evaluate_tick(time, row);
+        let right_notes = self.right.merge_notes(run);
+        let right = right_result?;
+        right_notes?;
         let Produced::Vector(left_owner) = left else {
             return Err(ExecutionError::Internal);
         };
@@ -255,7 +281,9 @@ where
         self.positions[0].clear();
         self.positions[1].clear();
         self.positions[0].resize(self.left.cardinality(), usize::MAX);
+        self.positions[0].fill(usize::MAX);
         self.positions[1].resize(self.right.cardinality(), usize::MAX);
+        self.positions[1].fill(usize::MAX);
         let left_output = self.left.output(left_owner);
         for (position, sample) in left_output.samples.iter().enumerate() {
             self.positions[0][sample.ordinal] = position;
@@ -280,7 +308,6 @@ where
             self.return_bool,
             run.account,
         );
-        let cache = std::cell::RefCell::new(crate::vector_matching::Cache::new(run.account));
         let mut output = self.output.take().unwrap_or_else(|| {
             TickVector::with_capacity(time, self.output_labels.len(), run.account)
         });
@@ -291,7 +318,7 @@ where
                 options,
                 Some(crate::vector_matching::Preparation {
                     node,
-                    cache: &cache,
+                    cache: &self.cache,
                 }),
                 None,
                 run.control,

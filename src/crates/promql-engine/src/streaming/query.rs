@@ -82,6 +82,9 @@ impl<'q> PreparedQuery<'q> {
                 .unparenthesized(query.expression.root, control, account)?;
         let (series_root, input) =
             SeriesRoot::from_expression(query, prepared, root, control, account)?;
+        if vector_vector_binary(query, root) {
+            return prepare_binary_graph(query, prepared, root, control, account).map(Self::Graph);
+        }
         if let Some(plan) = selection::SelectionPlan::prepare(
             query,
             prepared,
@@ -95,7 +98,16 @@ impl<'q> PreparedQuery<'q> {
         if let Some(plan) = matrix::MatrixPlan::prepare(query, prepared, control, account)? {
             return Ok(Self::Matrix(plan));
         }
-        Plan::prepare(query, prepared, series_root, input, control, account)
+        Plan::prepare(
+            query,
+            prepared,
+            series_root,
+            input,
+            query.expression.root,
+            false,
+            control,
+            account,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -418,6 +430,8 @@ impl Plan {
         prepared: &Prepared,
         mut series_root: SeriesRoot,
         input: NodeId,
+        root_ast: NodeId,
+        force_graph: bool,
         control: &Control,
         account: &'q QueryAccounting,
     ) -> Result<PreparedQuery<'q>, ExecutionError> {
@@ -482,7 +496,8 @@ impl Plan {
             while !matches!(
                 arena[node].expression,
                 Expr::Aggregate { .. } | Expr::Selector(_)
-            ) {
+            ) && !vector_vector_binary(query, node)
+            {
                 let ast = node;
                 let Some((operator, child)) =
                     graph::MapOperator::parse(ast, query, prepared, control, account)?
@@ -523,13 +538,46 @@ impl Plan {
                 )
             });
         let graph_leaf = if (outer.is_none() || outer_count)
-            && (aggregate.is_some() || !graph_maps.is_empty())
+            && (force_graph || aggregate.is_some() || !graph_maps.is_empty())
         {
             raw_leaf_node(query, node, prepared, control, account)?
         } else {
             None
         };
         if let Some(node) = graph_leaf {
+            if vector_vector_binary(query, node) {
+                if outer.is_some() || !matches!(series_root, SeriesRoot::Values) {
+                    return Err(unsupported().into());
+                }
+                let Expr::Binary {
+                    left,
+                    right,
+                    operator,
+                    matching,
+                    return_bool,
+                } = &arena[node].expression
+                else {
+                    unreachable!("vector binary graph leaf")
+                };
+                let left = prepare_binary_graph(query, prepared, *left, control, account)?;
+                let right = prepare_binary_graph(query, prepared, *right, control, account)?;
+                return Ok(PreparedQuery::Graph(graph::Graph::binary_with_parents(
+                    left,
+                    right,
+                    *operator,
+                    matching.clone().expect("typed vector matching"),
+                    *return_bool,
+                    node,
+                    aggregate,
+                    graph_maps,
+                    map_grid,
+                    query,
+                    prepared,
+                    control,
+                    root_ast,
+                    account,
+                )?));
+            }
             let Expr::Selector(selector) = &arena[node].expression else {
                 unreachable!("raw graph leaf")
             };
@@ -615,7 +663,7 @@ impl Plan {
                 query,
                 prepared,
                 control,
-                query.expression.root,
+                root_ast,
                 account,
                 None,
             )?));
@@ -958,7 +1006,7 @@ impl Plan {
                 query,
                 prepared,
                 control,
-                query.expression.root,
+                root_ast,
                 account,
                 None,
             )?));
@@ -1261,6 +1309,70 @@ struct MovingScan {
     statistics_only: bool,
 }
 
+fn vector_vector_binary(query: &CompiledQuery, node: NodeId) -> bool {
+    let Expr::Binary { left, right, .. } = &query.expression.arena[node].expression else {
+        return false;
+    };
+    query.expression.arena[*left].value_type == ValueType::Vector
+        && query.expression.arena[*right].value_type == ValueType::Vector
+}
+
+fn prepare_binary_graph<'q>(
+    query: &'q CompiledQuery,
+    prepared: &Prepared<'_>,
+    node: NodeId,
+    control: &Control,
+    account: &'q QueryAccounting,
+) -> Result<graph::Graph<'q>, ExecutionError> {
+    let node = query
+        .expression
+        .arena
+        .unparenthesized(node, control, account)?;
+    if vector_vector_binary(query, node) {
+        let Expr::Binary {
+            left,
+            right,
+            operator,
+            matching,
+            return_bool,
+        } = &query.expression.arena[node].expression
+        else {
+            unreachable!("vector binary expression")
+        };
+        let left = prepare_binary_graph(query, prepared, *left, control, account)?;
+        let right = prepare_binary_graph(query, prepared, *right, control, account)?;
+        return Ok(graph::Graph::binary(
+            left,
+            right,
+            *operator,
+            matching.clone().expect("typed vector matching"),
+            *return_bool,
+            Grid::from(prepared.evaluator_header()),
+            node,
+            prepared,
+            account,
+        ));
+    }
+    let (series_root, input) =
+        SeriesRoot::from_expression(query, prepared, node, control, account)?;
+    match Plan::prepare(
+        query,
+        prepared,
+        series_root,
+        input,
+        node,
+        true,
+        control,
+        account,
+    )? {
+        PreparedQuery::Graph(graph) => Ok(graph),
+        _ => Err(EvaluationError::Unsupported(
+            "streaming evaluator does not cover this binary operand",
+        )
+        .into()),
+    }
+}
+
 fn graph_aggregate(expression: &Expr) -> bool {
     match expression {
         Expr::Aggregate {
@@ -1295,6 +1407,9 @@ fn raw_leaf_node(
     let arena = &query.expression.arena;
     loop {
         node = arena.unparenthesized(node, control, account)?;
+        if vector_vector_binary(query, node) {
+            return Ok(Some(node));
+        }
         match &arena[node].expression {
             Expr::Selector(_) => return Ok(Some(node)),
             Expr::Aggregate {
@@ -1325,6 +1440,9 @@ fn raw_graph_candidate(
     let mut node = input;
     loop {
         node = arena.unparenthesized(node, control, account)?;
+        if vector_vector_binary(query, node) {
+            return Ok(true);
+        }
         match &arena[node].expression {
             Expr::Unary {
                 operator: TokenKind::ADD | TokenKind::SUB,

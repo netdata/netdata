@@ -57,7 +57,8 @@ where
     outer: Option<subquery::Consumer<'r>>,
     outer_positions: AccountedVec<usize>,
     skip: bool,
-    complete: bool,
+    complete: Option<i64>,
+    has_binary: bool,
 }
 
 impl<'r, 'q, Q> GraphRun<'r, 'q, Q>
@@ -498,7 +499,8 @@ where
             outer,
             outer_positions,
             skip,
-            complete: false,
+            complete: None,
+            has_binary,
         })
     }
 
@@ -527,14 +529,53 @@ where
         self.states[owner].output()
     }
 
+    fn logical_units(&self, time: i64) -> u64 {
+        let own = if self.fixed && self.run.plan.outer.is_none() {
+            let copies = self.run.plan.fixed.map_or(0, |fixed| {
+                let elapsed = time.saturating_sub(self.run.plan.first);
+                if elapsed < 0 {
+                    return 0;
+                }
+                let step = self.run.plan.schedule.step_ms;
+                let prior = if step > 0 { elapsed / step } else { 0 };
+                prior
+                    .saturating_add(i64::from(self.complete == Some(time)))
+                    .min(fixed.copies)
+            });
+            crate::statistics::repeated_units(self.run.progress.units(), copies, self.run.account)
+        } else {
+            self.run.progress.units()
+        };
+        if !self.has_binary {
+            return own;
+        }
+        let RuntimeState::Binary(state) = &self.states[0] else {
+            unreachable!("binary graph leaf")
+        };
+        let mut total = own;
+        crate::statistics::add_units(&mut total, state.logical_units(time), self.run.account);
+        total
+    }
+
     pub(super) fn fixed_complete(&self) -> bool {
-        if !self.complete || !self.nodes[self.root].fixed {
+        if self.complete.is_none() || !self.nodes[self.root].fixed {
             return false;
         }
         match &self.states[self.root] {
             RuntimeState::Binary(state) => state.fixed_complete(),
             _ => true,
         }
+    }
+
+    pub(super) fn merge_notes(&mut self, parent: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
+        let notes = std::mem::replace(self.run.notes, AnnotationBuilder::new(self.run.account));
+        parent.notes.merge(
+            notes,
+            &parent.compiled.expression.source,
+            Some(parent.control),
+            parent.account,
+        )?;
+        Ok(())
     }
 
     pub(super) fn sync_resources(&mut self) {
@@ -568,7 +609,7 @@ where
                 self.run.account,
             )?;
         }
-        self.complete = true;
+        self.complete = Some(time);
         Ok(produced)
     }
 
@@ -576,7 +617,7 @@ where
         for state in &mut *self.states {
             match state {
                 RuntimeState::Rule(state) => state.finish(&mut self.run)?,
-                RuntimeState::Binary(state) => state.finish()?,
+                RuntimeState::Binary(state) => state.finish(&mut self.run)?,
                 _ => {}
             }
         }
@@ -604,7 +645,10 @@ where
     }
 
     fn finish_work(&mut self) -> Result<(), ExecutionError> {
-        if self.fixed && self.run.plan.outer.is_none() {
+        if self.has_binary {
+            let units = self.logical_units(self.run.plan.last);
+            self.run.account.queryable_samples(units);
+        } else if self.fixed && self.run.plan.outer.is_none() {
             self.run
                 .account
                 .queryable_samples(crate::statistics::repeated_units(
@@ -760,6 +804,10 @@ where
                 outer.sync_resources();
             }
             row.end();
+            if self.has_binary {
+                let units = self.logical_units(time);
+                self.run.account.queryable_samples(units);
+            }
             tick_result?;
             tick = time
                 .checked_add(self.run.plan.schedule.step_ms)

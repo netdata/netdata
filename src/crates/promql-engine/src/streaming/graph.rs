@@ -229,11 +229,32 @@ fn child_nodes(indices: &[usize], account: &QueryAccounting) -> AccountedVec<usi
 }
 
 pub(super) struct BinarySpec<'q> {
+    ast: NodeId,
     left: Graph<'q>,
     right: Graph<'q>,
     operator: TokenKind,
     matching: VectorMatching,
     return_bool: bool,
+}
+
+impl<'q> BinarySpec<'q> {
+    pub(super) fn new(
+        ast: NodeId,
+        left: Graph<'q>,
+        right: Graph<'q>,
+        operator: TokenKind,
+        matching: VectorMatching,
+        return_bool: bool,
+    ) -> Self {
+        Self {
+            ast,
+            left,
+            right,
+            operator,
+            matching,
+            return_bool,
+        }
+    }
 }
 
 enum Operation {
@@ -1203,8 +1224,13 @@ impl<'q> Graph<'q> {
         account: &'q QueryAccounting,
         binary_leaf: Option<BinarySpec<'q>>,
     ) -> Result<Self, ExecutionError> {
-        let root_plan = plan.clone();
-        let fixed = plan.fixed.is_some();
+        let mut root_plan = plan.clone();
+        let fixed = binary_leaf.as_ref().map_or(plan.fixed.is_some(), |spec| {
+            spec.left.fixed && spec.right.fixed
+        });
+        if binary_leaf.is_some() {
+            root_plan.fixed = if fixed { plan.fixed } else { None };
+        }
         let absence = match plan.root {
             SeriesRoot::Absent(argument) => Some(argument),
             _ => None,
@@ -1239,7 +1265,8 @@ impl<'q> Graph<'q> {
                 while !matches!(
                     query.expression.arena[child].expression,
                     Expr::Aggregate { .. } | Expr::Selector(_)
-                ) {
+                ) && !vector_vector_binary(query, child)
+                {
                     let ast = child;
                     let Some((operator, next)) =
                         MapOperator::parse(ast, query, prepared, control, account)?
@@ -1266,6 +1293,11 @@ impl<'q> Graph<'q> {
                     plan.selector = child;
                     None
                 }
+                Expr::Binary { .. }
+                    if binary_leaf.is_some() && vector_vector_binary(query, child) =>
+                {
+                    None
+                }
                 Expr::Call { .. } | Expr::Binary { .. }
                     if matches!(plan.operator, Operator::Window(_)) =>
                 {
@@ -1279,7 +1311,7 @@ impl<'q> Graph<'q> {
                 }
             };
         }
-        let selector = plan.selector;
+        let selector = binary_leaf.as_ref().map_or(plan.selector, |spec| spec.ast);
         let binary_dynamic = binary_leaf.as_ref().map(|spec| {
             spec.left.nodes[spec.left.root].dynamic || spec.right.nodes[spec.right.root].dynamic
         });
@@ -1450,6 +1482,7 @@ impl<'q> Graph<'q> {
             root_plan,
             binary: Some(AccountedBox::new(
                 BinarySpec {
+                    ast: root_ast,
                     left,
                     right,
                     operator,
@@ -1459,6 +1492,58 @@ impl<'q> Graph<'q> {
                 &AllocationContext::new(account, MemoryKind::Workspace),
             )),
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn binary_with_parents(
+        left: Graph<'q>,
+        right: Graph<'q>,
+        operator: TokenKind,
+        matching: VectorMatching,
+        return_bool: bool,
+        binary_ast: NodeId,
+        aggregate: Option<NodeId>,
+        maps: AccountedVec<(NodeId, MapOperator)>,
+        map_grid: Grid,
+        query: &'q CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        root_ast: NodeId,
+        account: &'q QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        let fixed = left.fixed && right.fixed;
+        let mut plan = left.root_plan.clone();
+        plan.argument = binary_ast;
+        plan.root = SeriesRoot::Values;
+        plan.fold = aggregate.unwrap_or(binary_ast);
+        plan.operator = Operator::Raw;
+        plan.statistics_only = false;
+        plan.projection = Operator::Raw.labels();
+        plan.maps = AccountedVec::new(account, MemoryKind::Workspace);
+        plan.parameter_nodes = [None; 2];
+        plan.aggregate = aggregate;
+        plan.fixed = if fixed { left.root_plan.fixed } else { None };
+        plan.outer = None;
+        plan.map_grid = map_grid;
+        Self::raw(
+            plan,
+            maps,
+            map_grid,
+            query.options.delayed_name_removal,
+            query,
+            prepared,
+            control,
+            root_ast,
+            account,
+            Some(BinarySpec::new(
+                binary_ast,
+                left,
+                right,
+                operator,
+                matching,
+                return_bool,
+            )),
+        )
     }
 
     #[allow(clippy::too_many_arguments)]
