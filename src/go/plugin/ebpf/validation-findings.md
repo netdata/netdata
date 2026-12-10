@@ -313,10 +313,11 @@ partial responses. The notice follows the rows and can require scrolling.
 
 #### Cost of recent failure detail
 
-We compared tracing off, the step 1 chart-only build and the step 2
-development plugin at `9cb8c1ea03`. Two balanced series on the same Debian
-builder rotated all three configurations, with six comparisons per workload
-and path. The 180 trials included idle. Both endpoints ran on this kernel.
+We compared tracing off, the private chart-only build of `2831336c44`
+and the development plugin with failure details at `9cb8c1ea03`. Two balanced
+series on the same Debian builder rotated all three configurations, with
+six comparisons per workload and path. The 180 trials included idle. Both
+endpoints ran on this kernel.
 The plugin polled once a second, with no Function requests in these trials.
 
 | Workload | Total CPU off / charts / full (µs per attempt) | Full vs charts p95 | Full vs off p95 | Full vs charts throughput |
@@ -376,13 +377,15 @@ We did not measure a single dashboard session in this test.
 | Poll p95 without / with requests | 15 / 110 ms | 14 / 87 ms |
 
 All 388 responses succeeded. There were nine active polls for each p95
-measurement, so p95 was also the maximum. Outside the forced stall, the
-largest source sample interval was 1.048 seconds. When the harness stopped
-reading the plugin pipe for about two seconds, the largest interval reached
-1.87 seconds at source and 2.67 seconds on the wire. No sample failed.
-Each trial accounted for all 25,000 additional refusals during that pause.
-The next response took 54–59 ms. A slow plugin pipe does not establish what
-a slow HTTP client would do behind an Agent.
+measurement, so p95 was also the maximum. The largest source sample
+interval was 1.048 seconds.
+
+In a separate trial on each path, the harness stopped reading the plugin
+pipe while clients offered 25,000 refusals at 12,500/s. The pauses lasted
+2.05–2.07 seconds. The largest sample interval reached 1.87 seconds at
+source and 2.67 seconds on the wire. No sample failed. Both trials accounted
+for all 25,000 additional refusals. The next response took 54–59 ms.
+This test does not establish how a slow HTTP client would affect an Agent.
 
 Kernel-reported locked map memory went from 331,728 to 3,133,584 bytes,
 including the spare rotation bank. Peak plugin RSS during the pressure

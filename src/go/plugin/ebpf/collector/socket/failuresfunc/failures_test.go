@@ -79,6 +79,36 @@ func TestEmptyFailureTableCoverage(t *testing.T) {
 	}
 }
 
+func TestFailureTableRangeFiltersFollowSample(t *testing.T) {
+	now := time.Now()
+	var live atomic.Pointer[tcpoutcome.View]
+	h := New(&live, 10)
+	query := func(rows ...tcpoutcome.Row) map[string]any {
+		t.Helper()
+		live.Store(&tcpoutcome.View{
+			From: now.Add(-time.Minute), ScanStart: now, Through: now, Expires: now.Add(time.Minute), Rows: rows,
+		})
+		resp := h.HandleRaw(t.Context(), authorizedRequest())
+		require.NotNil(t, resp.RawResponse)
+		return resp.RawResponse["columns"].(map[string]any)
+	}
+	a := tcpoutcome.Row{Port: 443, Count: 7, First: now.Add(-time.Second), Last: now.Add(-time.Second)}
+	b := tcpoutcome.Row{Port: 5432, Count: 2, First: now.Add(-time.Minute), Last: now}
+	both := query(a, b)
+	one := query(b)
+	empty := query()
+	for key, want := range map[string]float64{
+		"port": 5432, "count": 7, "first_seen": float64(a.First.UnixMilli()), "last_seen": float64(b.Last.UnixMilli()),
+	} {
+		col := both[key].(map[string]any)
+		assert.Equal(t, "range", col["filter"], key)
+		assert.Equal(t, want, col["max"], key)
+		assert.NotContains(t, empty[key], "max", key)
+	}
+	assert.Equal(t, float64(2), one["count"].(map[string]any)["max"])
+	assert.Contains(t, both["count"].(map[string]any)["name"], "Unsuccessful completions")
+}
+
 func TestFailureTableConcurrentMaximumResponse(t *testing.T) {
 	now := time.Now()
 	view := &tcpoutcome.View{

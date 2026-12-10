@@ -557,11 +557,13 @@ finish, a row's count and completion times can be out of sync for one poll.
 A completion during the scan may first appear in the next sample. Refreshing
 the table reads the latest sample without triggering another scan.
 
-**Retained counts are exact on the first successful scan that starts after
-all pending attempts finish.** Check that the window still covers the
-workload. To reconcile classified unsuccessful completions for that window,
-add omitted details to the sum of the row counts. Keep unknown outcomes
-separate.
+**Zero pending attempts can appear before the last row update.** The kernel
+removes an attempt from the pending count before recording its outcome.
+For exact retained counts, use a successful scan that started after all
+outcome updates finished. If you just saw the pending count reach zero,
+check the next scan and make sure the window still covers the workload.
+Add omitted details to the sum of the row counts to reconcile classified
+unsuccessful completions. Keep unknown outcomes separate.
 
 In the Function response, `tcp_failure_coverage` reports the retained window
 (`from` to `through`) and the scan interval (`scan_start` to `scan_end`) in

@@ -115,7 +115,7 @@ func TestSocketRequiresEitherOptIn(t *testing.T) {
 		require.NoError(t, job.AutoDetectionManaged(t.Context()))
 		run := jobruntime.NewManagedRun(t.Context(), nil)
 		<-startTestJob(job, run)
-		require.ErrorContains(t, run.StartupErr(), "set collect_pids: true")
+		require.ErrorContains(t, run.StartupErr(), "set collect_pids: true or collect_tcp_outcomes: true")
 		assert.False(t, job.IsRunning())
 		job.Cleanup()
 	})

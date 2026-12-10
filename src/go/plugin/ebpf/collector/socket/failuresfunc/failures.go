@@ -17,7 +17,8 @@ import (
 const methodID = "network-connection-failures"
 
 const help = "Recent outbound TCP connection failures grouped by initiating cgroup, socket network namespace, observed destination, and outcome. " +
-	"Counts cover the retained window. For exact retained counts, use the first scan that starts after the attempts finish. " +
+	"Counts cover unsuccessful completions in the retained window. " +
+	"A scan can see zero pending attempts before the final row update. Check the next scan after activity stops. " +
 	"Closed pending means the kernel saw the connection close before establishment with no classified error. " +
 	"The observed destination can reflect a proxy, service, or address rewrite. " +
 	"Unknown outcomes are counted when tracking admission fails or when an outcome cannot be classified. " +
@@ -81,11 +82,16 @@ func (h *Handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 	if _, fresh := view.SampleAge(); !fresh {
 		return unavailable()
 	}
+	var bounds rangeBounds
 	data := make([][]any, 0, len(view.Rows))
 	for _, row := range view.Rows {
 		if response := canceled(ctx); response != nil {
 			return response
 		}
+		bounds.port = max(bounds.port, float64(row.Port))
+		bounds.count = max(bounds.count, float64(row.Count))
+		bounds.firstSeen = max(bounds.firstSeen, float64(row.First.UnixMilli()))
+		bounds.lastSeen = max(bounds.lastSeen, float64(row.Last.UnixMilli()))
 		data = append(data, tableRow(row))
 	}
 	if response := canceled(ctx); response != nil {
@@ -95,6 +101,10 @@ func (h *Handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 	// A failed poll, replacement, or rotation can invalidate the view during rendering.
 	if h.deps.Load() != view || !fresh {
 		return unavailable()
+	}
+	schema := columns
+	if len(data) != 0 {
+		schema = bounds.columns()
 	}
 	partial := view.UnknownOutcomes != 0 || view.OmittedDetails != 0
 	return funcapi.RawResponse(map[string]any{
@@ -108,7 +118,7 @@ func (h *Handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 		"expires":             0,
 		"required_params":     []any{},
 		"accepted_params":     []string{},
-		"columns":             columns,
+		"columns":             schema,
 		"data":                data,
 		"default_sort_column": "last_seen",
 		"retention_warning":   coverageMessage(view, age, partial),

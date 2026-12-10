@@ -14,6 +14,7 @@ import (
 	"testing/synctest"
 	"time"
 
+	"github.com/netdata/netdata/go/plugins/logger"
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/ebpftest"
@@ -332,6 +333,8 @@ func TestSocketFailureViewLifecycle(t *testing.T) {
 		}
 		var out bytes.Buffer
 		job := newTestJob(c, &out)
+		var logs bytes.Buffer
+		c.Logger = logger.NewWithWriter(&logs)
 		run := jobruntime.NewManagedRun(t.Context(), nil)
 		require.NoError(t, job.AutoDetectionManaged(t.Context()))
 		handler := creator.MethodHandler(job).(funcapi.RawMethodHandler)
@@ -389,20 +392,23 @@ func TestSocketFailureViewLifecycle(t *testing.T) {
 		doPoll(3)
 		require.NotNil(t, query().RawResponse)
 		detailsErr = errors.New("detail map unavailable")
-		doPoll(4)
-		require.Contains(t, out.String(), "SET 'success' = 1")
-		unavailable()
+		for _, tick := range []int{4, 5} {
+			doPoll(tick)
+			require.Contains(t, out.String(), "SET 'success' = 1")
+			unavailable()
+		}
+		require.Equal(t, 1, strings.Count(logs.String(), detailsErr.Error()), logs.String())
 		detailsErr = nil
 
-		doPoll(5)
+		doPoll(6)
 		require.NotNil(t, query().RawResponse)
 		countsErr = errors.New("counter map unavailable")
-		doPoll(6)
+		doPoll(7)
 		require.Contains(t, out.String(), "SET 'failed' = 1")
 		unavailable()
 		countsErr = nil
 
-		doPoll(7)
+		doPoll(8)
 		require.NotNil(t, query().RawResponse)
 		run.Stop(nil)
 		<-done

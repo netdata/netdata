@@ -2,9 +2,30 @@
 
 package failuresfunc
 
-import "github.com/netdata/netdata/go/plugins/pkg/funcapi"
+import (
+	"maps"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+)
 
 var columns = tableColumns()
+
+type rangeBounds struct {
+	port, count, firstSeen, lastSeen float64
+}
+
+func (b rangeBounds) columns() map[string]any {
+	// Responses may be encoded concurrently. Only range columns need a private copy.
+	result := maps.Clone(columns)
+	for key, upper := range map[string]float64{
+		"port": b.port, "count": b.count, "first_seen": b.firstSeen, "last_seen": b.lastSeen,
+	} {
+		column := maps.Clone(columns[key].(map[string]any))
+		column["max"] = upper
+		result[key] = column
+	}
+	return result
+}
 
 func tableColumns() map[string]any {
 	type field struct {
@@ -21,7 +42,7 @@ func tableColumns() map[string]any {
 		{"destination", "Observed destination IP", funcapi.FieldTypeString, funcapi.FieldFilterMultiselect},
 		{"port", "Observed destination port", funcapi.FieldTypeInteger, funcapi.FieldFilterRange},
 		{"outcome", "Connection outcome", funcapi.FieldTypeString, funcapi.FieldFilterMultiselect},
-		{"count", "Attempts in the observation window", funcapi.FieldTypeInteger, funcapi.FieldFilterRange},
+		{"count", "Unsuccessful completions in the observation window", funcapi.FieldTypeInteger, funcapi.FieldFilterRange},
 		{"first_seen", "First completion", funcapi.FieldTypeTimestamp, funcapi.FieldFilterRange},
 		{"last_seen", "Last completion", funcapi.FieldTypeTimestamp, funcapi.FieldFilterRange},
 		{"id", "Row ID", funcapi.FieldTypeString, funcapi.FieldFilterNone},

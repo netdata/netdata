@@ -200,6 +200,9 @@ func (c *Collector) Collect(ctx context.Context) error {
 	c.outcomeMetrics.observe(counts)
 	if detailErr != nil || view == nil {
 		c.outcomeView.Store(nil)
+		if detailErr != nil {
+			c.Limit("socket-tcp-failures", 1, time.Minute).Warningf("collect recent TCP failures: %v", detailErr)
+		}
 		return nil
 	}
 	sample := *view
