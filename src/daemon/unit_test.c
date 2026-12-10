@@ -3523,7 +3523,7 @@ int run_all_mockup_tests(void)
         return 1;
 
 #if defined(OS_LINUX)
-    if(proc_net_protocols_unittest())
+    if(proc_net_protocols_unittest() || proc_net_protocols_function_unittest())
         return 1;
 
     if(proc_interrupts_unittest())

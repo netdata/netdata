@@ -515,10 +515,11 @@ includes the intervening activity. If the job cannot verify one process, it esta
 baseline for that PID when it returns. Other verified processes keep their rates. The configured
 `update_every` controls how often the job samples and when its shared contribution expires.
 
-TCP retransmits contribute to the host `network-protocols` Function. The timer can run after a
-process passes the socket to another process. The development plugin reports zero attributable
-events in the cgroup retransmit chart and the per-PID eBPF retransmit column. The separate
-per-connection kernel TCP statistics have their own source.
+On Linux, `proc.plugin` reads the host's TCP `RetransSegs` counter from `/proc/1/net/snmp`
+for the `network-protocols` Function. The retransmit timer can fire after a process passes the
+socket to another process. The development plugin reports zero attributable events in the
+cgroup retransmit chart and the per-PID eBPF retransmit column. The separate per-connection
+kernel TCP statistics have their own source.
 
 ## DNS queries
 

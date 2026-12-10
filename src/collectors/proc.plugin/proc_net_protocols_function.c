@@ -35,10 +35,18 @@ static const struct {
     {"DatagramsNoPort", "Datagrams with No Port", "datagrams/s", RRDF_FIELD_TYPE_FLOAT},
 };
 
-static void protocol_table_schema(BUFFER *wb) {
+static void protocol_table_schema(BUFFER *wb, const PROTOCOL_SAMPLE *sample) {
+    const size_t first_value = _countof(columns) - PROTOCOL_COLUMNS;
     buffer_json_member_add_object(wb, "columns");
     for (size_t i = 0; i < _countof(columns); i++) {
-        const bool text = columns[i].type == RRDF_FIELD_TYPE_STRING;
+        const bool text = i < first_value;
+        double maximum = NAN;
+        if (!text) {
+            size_t col = i - first_value;
+            // fmax keeps a lone measurement and leaves two unavailable cells as NaN.
+            maximum = fmax(sample->values[PROTOCOL_TCP][col], sample->values[PROTOCOL_UDP][col]);
+        }
+
         RRDF_FIELD_OPTIONS opts = RRDF_FIELD_OPTS_VISIBLE;
         if (text)
             opts |= RRDF_FIELD_OPTS_STICKY;
@@ -47,7 +55,7 @@ static void protocol_table_schema(BUFFER *wb) {
 
         buffer_rrdf_table_add_field(wb, i, columns[i].key, columns[i].name, columns[i].type,
                                     RRDF_FIELD_VISUAL_VALUE, text ? RRDF_FIELD_TRANSFORM_NONE : RRDF_FIELD_TRANSFORM_NUMBER,
-                                    columns[i].type == RRDF_FIELD_TYPE_FLOAT ? 3 : 0, columns[i].units, NAN,
+                                    columns[i].type == RRDF_FIELD_TYPE_FLOAT ? 3 : 0, columns[i].units, maximum,
                                     text ? RRDF_FIELD_SORT_ASCENDING : RRDF_FIELD_SORT_DESCENDING, NULL,
                                     text ? RRDF_FIELD_SUMMARY_COUNT : RRDF_FIELD_SUMMARY_MAX,
                                     text ? RRDF_FIELD_FILTER_MULTISELECT : RRDF_FIELD_FILTER_RANGE, opts, NULL);
@@ -135,7 +143,7 @@ static int network_protocols(BUFFER *wb, const char *function, BUFFER *payload _
             buffer_json_array_close(wb);
         }
         buffer_json_array_close(wb);
-        protocol_table_schema(wb);
+        protocol_table_schema(wb, &sample);
     }
 
     buffer_no_cacheable(wb);
@@ -160,4 +168,54 @@ void proc_net_protocols_register(void) {
 
 void proc_net_protocols_unregister(void) {
     nrpc_method_unregister(rrdhost_nrpc_owner(localhost), FUNCTION_NAME, NRPC_SOURCE_DAEMON);
+}
+
+int proc_net_protocols_function_unittest(void) {
+    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    json_object *field = NULL;
+
+#define CHECK_REPLY(condition) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "proc_net_protocols_function_unittest line %d failed: %s\n", __LINE__, #condition); \
+        return 1; \
+    } \
+} while (0)
+
+    proc_net_protocols_publish(&(PROTOCOL_SAMPLE){0});
+    CHECK_REPLY(network_protocols(wb, FUNCTION_NAME, NULL, NULL) == HTTP_RESP_SERVICE_UNAVAILABLE);
+    CLEAN_JSON_OBJECT *error = json_tokener_parse(buffer_tostring(wb));
+    CHECK_REPLY(error && json_pointer_get(error, "/status", &field) == 0 && json_object_get_int(field) == 503);
+
+    CHECK_REPLY(network_protocols(wb, FUNCTION_NAME " info", NULL, NULL) == HTTP_RESP_OK);
+    CLEAN_JSON_OBJECT *info = json_tokener_parse(buffer_tostring(wb));
+    CHECK_REPLY(info && json_pointer_get(info, "/v", &field) == 0 && json_object_get_int(field) == 3);
+    CHECK_REPLY(json_pointer_get(info, "/data", &field) != 0);
+
+    PROTOCOL_SAMPLE sample = {.available = true, .family = "IPv4"};
+    for (size_t row = 0; row < PROTOCOL_ROWS; row++)
+        for (size_t col = 0; col < PROTOCOL_COLUMNS; col++)
+            sample.values[row][col] = NAN;
+
+    sample.values[PROTOCOL_TCP][PROTOCOL_RECEIVED] = 0.25;
+    sample.values[PROTOCOL_UDP][PROTOCOL_RECEIVED] = 0.75;
+    sample.values[PROTOCOL_TCP][PROTOCOL_ESTABLISHED] = 3;
+    sample.values[PROTOCOL_UDP][PROTOCOL_NO_PORT] = 0;
+    proc_net_protocols_publish(&sample);
+    int status = network_protocols(wb, FUNCTION_NAME, NULL, NULL);
+    proc_net_protocols_publish(&(PROTOCOL_SAMPLE){0});
+
+    CHECK_REPLY(status == HTTP_RESP_OK);
+    CLEAN_JSON_OBJECT *table = json_tokener_parse(buffer_tostring(wb));
+    CHECK_REPLY(table && json_pointer_get(table, "/columns/Received/type", &field) == 0 &&
+                json_object_is_type(field, json_type_string) && !strcmp(json_object_get_string(field), "float"));
+    CHECK_REPLY(json_pointer_get(table, "/data/0/2", &field) == 0 && json_object_get_double(field) == 0.25);
+    CHECK_REPLY(json_pointer_get(table, "/data/1", &field) == 0 && json_object_is_type(field, json_type_array));
+    CHECK_REPLY(json_object_array_length(field) == 12 && json_object_array_get_idx(field, 6) == NULL);
+    CHECK_REPLY(json_pointer_get(table, "/columns/Received/max", &field) == 0 && json_object_get_double(field) == 0.75);
+    CHECK_REPLY(json_pointer_get(table, "/columns/ConnEstablished/max", &field) == 0 && json_object_get_int(field) == 3);
+    CHECK_REPLY(json_pointer_get(table, "/columns/DatagramsNoPort/max", &field) == 0 && field && json_object_get_double(field) == 0);
+    CHECK_REPLY(json_pointer_get(table, "/columns/Sent/max", &field) != 0);
+
+#undef CHECK_REPLY
+    return 0;
 }

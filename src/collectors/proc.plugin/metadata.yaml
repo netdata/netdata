@@ -2951,21 +2951,80 @@ modules:
       problems:
         list: []
     functions:
-      description: ""
+      description: "Use live protocol counters to check whether TCP or UDP traffic is reaching the host and where errors occur."
       list:
         - id: network-protocols
+          function_name: network-protocols
           name: Network Protocols
           description: |
-            Shows TCP segment and UDP datagram rates for the monitored host's PID 1 network namespace.
-            The TCP row shows opens, resets and retransmissions. Its established gauge counts local endpoints in `ESTABLISHED` or `CLOSE_WAIT`.
-            The UDP row separates receive errors from datagrams sent to a closed port.
+            `network-protocols` shows activity in the network namespace of PID 1 on the monitored host.
+            Check TCP opens, resets and retransmissions, or compare UDP receive errors with datagrams sent to a closed port.
           parameters: []
           returns:
-            description: "One row per transport. A blank rate needs another comparable sample or has no applicable counter."
-            columns: []
+            description: |
+              One row per transport. A zero rate means the Agent measured no activity. A blank cell means the counter
+              does not apply or the measurement is unavailable. Rates need two comparable samples.
+            columns:
+              - name: Transport
+                type: string
+                unit: ""
+                description: "TCP or UDP."
+              - name: Family
+                type: string
+                unit: ""
+                description: "IP coverage reported by the Agent (`IPv4`, `IPv4+IPv6` or `Unknown`)."
+              - name: Received
+                type: float
+                unit: segments/datagrams/s
+                description: "TCP segments received or UDP datagrams delivered to applications."
+              - name: Sent
+                type: float
+                unit: segments/datagrams/s
+                description: "TCP segments or UDP datagrams sent."
+              - name: Errors
+                type: float
+                unit: errors/s
+                description: "TCP or UDP receive errors. UDP datagrams with no listening port are counted separately."
+              - name: ConnActive
+                type: float
+                unit: opens/s
+                description: "Active TCP opens, including attempts that later fail."
+              - name: ConnEstablished
+                type: integer
+                unit: connections
+                description: "Local TCP endpoints in `ESTABLISHED` or `CLOSE_WAIT`. A loopback connection can count twice."
+              - name: ConnPassive
+                type: float
+                unit: opens/s
+                description: "Passive TCP opens, which can precede acceptance by the application."
+              - name: ConnReset
+                type: float
+                unit: resets/s
+                description: "TCP endpoints moving directly from `ESTABLISHED` or `CLOSE_WAIT` to `CLOSE`."
+              - name: SegsTotal
+                type: float
+                unit: segments/s
+                description: "Sum of received and sent TCP segment rates."
+              - name: SegsRetransmitted
+                type: float
+                unit: segments/s
+                description: "TCP segments retransmitted."
+              - name: DatagramsNoPort
+                type: float
+                unit: datagrams/s
+                description: "UDP datagrams received on a port with no listener."
+          prerequisites:
+            list:
+              - title: "Check access to the monitored host's protocol counters"
+                description: |
+                  Verify that the Agent user can read `/proc/1/net/snmp` on the monitored host and `/proc/1/net/snmp6`
+                  for combined IPv4 and IPv6 UDP rates. For a containerized Agent, check these files under the host prefix.
+                  A procfs mount with `hidepid=1`, `hidepid=2` or `hidepid=invisible` can block access even when the network charts work.
+                  If policy permits, grant access through the group specified by the mount's `gid=` option.
           performance: "Reads cached samples of kernel counters. Collection cost is independent of the number of open sockets."
-          security: "Available to signed-in members of the Agent's Space."
-          availability: "Linux with proc.plugin enabled."
+          require_cloud: true
+          security: "Available to signed-in members of the Agent's Netdata Cloud Space."
+          availability: "Linux with `proc.plugin` enabled and access to the monitored host's PID 1 network counters. If `hidepid` blocks these reads, data requests return HTTP 503 while `info` remains available."
     metrics:
       folding:
         title: Metrics

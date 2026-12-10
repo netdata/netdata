@@ -446,9 +446,17 @@ These metrics describe host-wide IPv4 and IPv6 protocol activity, rather than th
 
 ### Host network protocols
 
-The Linux `network-protocols` Function shows TCP and UDP activity in the network namespace of PID 1 in the monitored host's procfs. Signed-in members of the Agent's Space can open it with `proc.plugin` enabled. The Function samples at the Agent's collection interval and suggests a 10-second dashboard refresh. For manual upgrades, update the Agent and `ebpf-go.plugin` together. An older enabled eBPF socket plugin can register the same Function name.
+The Linux `network-protocols` Function shows TCP and UDP activity in the network namespace of PID 1 in the monitored host's procfs. Signed-in members of the Agent's Space can open it with `proc.plugin` enabled. The Function samples at the Agent's collection interval and suggests a 10-second dashboard refresh.
 
 A containerized Agent uses the host procfs under its configured host prefix. When the network charts already read the same kernel counters, the Function reuses that read. If the charts read another namespace or a custom file, the Function reads the host's counters separately. The response includes the namespace ID when Linux permits it.
+
+The Agent needs read access to `/proc/1/net/snmp` on the monitored host and to `/proc/1/net/snmp6` for combined IPv4 and IPv6 UDP rates.
+A procfs mount with `hidepid=1`, `hidepid=2` or `hidepid=invisible` can block access to PID 1 even when the network charts still work.
+Check access as the Agent user. If policy permits, grant access through the group specified by the mount's `gid=` option.
+The Function cannot safely fall back to `/proc/net` because the Agent may run in a different network namespace from PID 1.
+
+For manual upgrades, update the Agent and `ebpf-go.plugin` together. An older eBPF socket plugin can take over the Function name.
+If that plugin exits, restart the Agent to restore the Function.
 
 | Row | What the numbers mean |
 | --- | --- |

@@ -44,5 +44,6 @@ void proc_net_protocols_register(void);
 void proc_net_protocols_unregister(void);
 
 int proc_net_protocols_unittest(void);
+int proc_net_protocols_function_unittest(void);
 
 #endif
