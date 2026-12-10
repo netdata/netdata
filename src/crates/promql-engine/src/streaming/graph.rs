@@ -1502,6 +1502,7 @@ impl<'q> Graph<'q> {
             RuntimeState::Conversion(_) => 1,
             RuntimeState::Histogram(state) => state.cache.borrow().binding_count(),
             RuntimeState::Map(state) => {
+                debug_assert!(state.labels.is_some(), "map labels must initialize before cardinality");
                 match state.labels.as_ref().expect("initialized map labels") {
                     MapLabels::Forward => {
                         Self::cardinality(nodes, states, nodes[index].children[0])
@@ -2134,17 +2135,30 @@ impl<'q> Graph<'q> {
                     };
                     states.push(state);
                 }
+                self.initialize_labels(&mut states, roster, compiled, control, account)?;
                 let mut effects = AccountedVec::new(account, MemoryKind::Workspace);
                 for node in &self.nodes {
                     let effect = match &node.operation {
                         Operation::Map(MapOperator::Value(map)) => {
-                            Some(MapEffects::new_graph_request(
+                            let mut effect = MapEffects::new_graph_request(
                                 std::slice::from_ref(map),
                                 compiled,
                                 self.map_grid,
                                 control,
                                 account,
-                            ))
+                            );
+                            let members = Self::cardinality(&self.nodes, &states, node.children[0]);
+                            if !node.fixed
+                                && members == 1
+                                && matches!(
+                                    self.nodes[node.children[0]].operation,
+                                    Operation::Selector(_)
+                                )
+                            {
+                                // A raw mixed-kind selector must retain both singleton trim winners.
+                                effect.prepare_moving_trim(members, false)?;
+                            }
+                            Some(effect)
                         }
                         Operation::Map(_) => Some(MapEffects::new_request(
                             &[],
@@ -2158,7 +2172,6 @@ impl<'q> Graph<'q> {
                     };
                     effects.push(effect);
                 }
-                self.initialize_labels(&mut states, roster, compiled, control, account)?;
                 for node in &self.nodes {
                     if let Operation::Map(MapOperator::Value(map)) = &node.operation {
                         maps::check_histogram_roster(
