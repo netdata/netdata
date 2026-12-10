@@ -228,6 +228,109 @@ fn child_nodes(indices: &[usize], account: &QueryAccounting) -> AccountedVec<usi
     children
 }
 
+pub(super) struct SelectionLabels<'q> {
+    pub(super) maps: AccountedVec<Map>,
+    depths: AccountedVec<(NodeId, usize)>,
+    calls: AccountedVec<AccountedBox<crate::label_functions::LabelOperation<'q>>>,
+    delayed: bool,
+    root_cleanup: bool,
+    schedule: crate::streaming::selector::SelectorSchedule,
+    fixed: bool,
+    request_maps: usize,
+    pub(super) root: SeriesRoot,
+}
+
+impl SelectionLabels<'_> {
+    fn depth(&self, ast: NodeId) -> Option<usize> {
+        self.depths
+            .iter()
+            .find(|(candidate, _)| *candidate == ast)
+            .map(|(_, depth)| *depth)
+    }
+
+    fn preflight<Q: QueryProvider>(
+        &self,
+        query: &CompiledQuery,
+        prepared: &Prepared<'_>,
+        catalog: &Catalog<'_, Q>,
+        selector: NodeId,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        if let Some(labels) = OrderedLabels::prepare(
+            &self.maps,
+            query,
+            prepared,
+            LabelProjection::All,
+            self.root,
+            control,
+            account,
+        )? {
+            labels.check(catalog, selector, control, account)?;
+        }
+        if self.maps.is_empty() {
+            return Ok(());
+        }
+        let header = prepared.evaluator_header();
+        let check_raw = (!self.fixed || self.request_maps != 0)
+            && self.delayed
+            && header.start_ms != header.end_ms;
+        let projection = map_labels(&self.maps, LabelProjection::All, self.delayed);
+        let keys = projection_collisions(
+            &self.maps,
+            LabelProjection::All,
+            check_raw.then_some(LabelProjection::All),
+            projection,
+            self.delayed,
+            |labels| projected_keys_collide(catalog, selector, labels, control, account),
+        )?;
+        let has_scalar = self
+            .maps
+            .iter()
+            .any(|map| matches!(map, Map::Scalar { .. }));
+        if keys.intermediate
+            || (keys.output || keys.input)
+                && (self.root.absence().is_some()
+                    || self.fixed
+                    || has_scalar
+                    || self.schedule.start_ms != self.schedule.end_ms
+                    || !matches!(&*self.maps, [Map::Function(_)]))
+        {
+            return Err(EvaluationError::Unsupported(
+                "streaming selector output keys require a productive merger",
+            )
+            .into());
+        }
+        Ok(())
+    }
+
+    fn rewrite(
+        &self,
+        depth: usize,
+        series: &impl Series,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<OwnedLabels, ExecutionError> {
+        let skip = self.maps[..depth]
+            .iter()
+            .filter(|map| matches!(map, Map::Labels(_)))
+            .count();
+        OrderedLabels::rewrite_prepared(
+            &self.maps[depth..],
+            &self.calls[skip..],
+            LabelProjection::All,
+            self.delayed,
+            depth == 0 && self.root_cleanup,
+            series,
+            None,
+            control,
+            account,
+            |_| Ok(()),
+        )
+        .map_err(Into::into)
+    }
+}
+
 pub(super) struct SelectorSpec {
     pub(super) plan: Plan,
     pub(super) direct: Option<DirectSpec>,
@@ -318,6 +421,7 @@ pub(in crate::execution) struct Graph<'q> {
     fixed: bool,
     root_plan: Plan,
     binary: Option<AccountedBox<BinarySpec<'q>>>,
+    selection_labels: Option<SelectionLabels<'q>>,
 }
 
 enum RuntimeState<'d, 'r, 'q, Q>
@@ -612,6 +716,10 @@ impl CollisionState {
         Ok(())
     }
 
+    pub(super) fn has_collisions(&self) -> bool {
+        self.by_ordinal.iter().any(|class| *class != usize::MAX)
+    }
+
     fn begin(&mut self) {
         if self.stamps.is_empty() {
             return;
@@ -657,6 +765,10 @@ impl CollisionState {
 
 enum MapLabels {
     Forward,
+    Selection {
+        len: usize,
+        labels: OwnedLabels,
+    },
     Owned {
         labels: AccountedVec<OwnedLabels>,
         collisions: CollisionState,
@@ -1300,6 +1412,7 @@ impl<'q> Graph<'q> {
         let arena = &expression.arena;
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
         let mut graph_maps = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut map_nodes = AccountedVec::new(account, MemoryKind::Workspace);
         let mut invariant_depth = None;
         loop {
             control.check()?;
@@ -1317,11 +1430,14 @@ impl<'q> Graph<'q> {
                 {
                     return Ok(None);
                 }
-                if fixed && !prepared.flags().invariants[expression.root.0] {
-                    if maps::request_map_depth(&maps, invariant_depth, root).is_none() {
+                let request_maps = if fixed && !prepared.flags().invariants[expression.root.0] {
+                    let Some(depth) = maps::request_map_depth(&maps, invariant_depth, root) else {
                         return Ok(None);
-                    }
-                }
+                    };
+                    depth
+                } else {
+                    0
+                };
                 let lookup = if fixed {
                     let source = Grid::from(prepared.scope_header(node, header));
                     if source.start_ms != source.end_ms
@@ -1427,6 +1543,9 @@ impl<'q> Graph<'q> {
                     && !maps
                         .iter()
                         .any(|map| matches!(map, maps::Map::Labels(_) | maps::Map::Negate))
+                    && !maps
+                        .iter()
+                        .any(|map| matches!(map, maps::Map::Histogram { .. }))
                 {
                     return Ok(None);
                 }
@@ -1485,6 +1604,39 @@ impl<'q> Graph<'q> {
                     lookback_ns,
                     moving: moving_smooth,
                 });
+                let mut calls = AccountedVec::new(account, MemoryKind::Workspace);
+                for map in &maps {
+                    if let Map::Labels(node) = map {
+                        calls.push(crate::label_functions::LabelOperation::prepare(
+                            &query.expression,
+                            *node,
+                            prepared,
+                            account,
+                            control,
+                        )?);
+                    }
+                }
+                let root_cleanup = query.options.delayed_name_removal
+                    && root.absence().is_none()
+                    && maps
+                        .iter()
+                        .any(|map| map.projects(LabelProjection::All) != LabelProjection::All);
+                let depths = map_nodes
+                    .iter()
+                    .enumerate()
+                    .map(|(depth, ast)| (*ast, depth))
+                    .collect();
+                let selection_labels = SelectionLabels {
+                    maps,
+                    depths,
+                    calls,
+                    delayed: query.options.delayed_name_removal,
+                    root_cleanup,
+                    schedule,
+                    fixed,
+                    request_maps,
+                    root,
+                };
                 let mut graph = Self::raw(
                     plan,
                     graph_maps,
@@ -1510,6 +1662,7 @@ impl<'q> Graph<'q> {
                     Operation::Window(spec) => spec.smooth = smooth,
                     _ => unreachable!("selection source leaf"),
                 }
+                graph.selection_labels = Some(selection_labels);
                 return Ok(Some(graph));
             }
             let Some((operator, child)) =
@@ -1517,11 +1670,15 @@ impl<'q> Graph<'q> {
             else {
                 return Ok(None);
             };
+            let previous_maps = maps.len();
             let Some(map_child) =
                 maps::map_child(query, prepared, node, &mut maps, control, account)?
             else {
                 return Ok(None);
             };
+            if maps.len() != previous_maps {
+                map_nodes.push(node);
+            }
             if let Some(operator) = operator {
                 graph_maps.push((node, operator));
             }
@@ -1743,8 +1900,12 @@ impl<'q> Graph<'q> {
                 | Operation::ToVector => false,
             };
         }
-        if delayed && nodes[parent].projection == LabelProjection::DropName {
-            nodes[parent].projection = LabelProjection::DropReserved;
+        if delayed {
+            for node in &mut nodes {
+                if node.projection == LabelProjection::DropName {
+                    node.projection = LabelProjection::DropReserved;
+                }
+            }
         }
         Ok(Self {
             nodes,
@@ -1758,6 +1919,7 @@ impl<'q> Graph<'q> {
                     &AllocationContext::new(account, MemoryKind::Workspace),
                 )
             }),
+            selection_labels: None,
         })
     }
 
@@ -1805,6 +1967,7 @@ impl<'q> Graph<'q> {
                 },
                 &AllocationContext::new(account, MemoryKind::Workspace),
             )),
+            selection_labels: None,
         }
     }
 
@@ -1865,6 +2028,7 @@ impl<'q> Graph<'q> {
         nodes: &[Node<'_>],
         states: &mut [RuntimeState<'_, '_, '_, Q>],
         roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
+        selection: Option<&SelectionLabels<'_>>,
         memberships: &[Option<AccountedVec<group::Membership<'_>>>],
         effects: &mut [Option<MapEffects<'_>>],
         bound: &mut [usize],
@@ -1890,6 +2054,7 @@ impl<'q> Graph<'q> {
                     nodes,
                     inputs,
                     roster,
+                    selection,
                     memberships,
                     effects,
                     bound,
@@ -1920,6 +2085,7 @@ impl<'q> Graph<'q> {
                 nodes,
                 inputs,
                 roster,
+                selection,
                 memberships,
                 effects,
                 bound,
@@ -1939,6 +2105,7 @@ impl<'q> Graph<'q> {
                 nodes[index].children[0],
                 &mut bound[index],
                 roster,
+                selection,
                 run,
             )?;
         }
@@ -2126,6 +2293,7 @@ impl<'q> Graph<'q> {
                     MapLabels::Forward => {
                         Self::cardinality(nodes, states, nodes[index].children[0])
                     }
+                    MapLabels::Selection { len, .. } => *len,
                     MapLabels::Owned { labels, .. } => labels.len(),
                 }
             }
@@ -2136,6 +2304,7 @@ impl<'q> Graph<'q> {
         nodes: &[Node<'_>],
         states: &'a mut [RuntimeState<'_, '_, '_, Q>],
         roster: &'a [crate::query_catalog::OwnedSeries<'_, Q>],
+        selection: Option<&SelectionLabels<'_>>,
         index: usize,
         ordinal: usize,
         control: &Control,
@@ -2151,6 +2320,7 @@ impl<'q> Graph<'q> {
                 nodes,
                 states,
                 roster,
+                selection,
                 nodes[index].children[0],
                 ordinal,
                 control,
@@ -2208,8 +2378,15 @@ impl<'q> Graph<'q> {
                     .map_err(Into::into)
             }
             (Operation::Map(_), RuntimeState::Map(state)) => {
-                match state.labels.as_ref().expect("initialized map labels") {
+                match state.labels.as_mut().expect("initialized map labels") {
                     MapLabels::Forward => unreachable!("forward labels resolved above"),
+                    MapLabels::Selection { labels, .. } => {
+                        let selection = selection.expect("selection label specification");
+                        let depth = selection.depth(nodes[index].ast).expect("selection map");
+                        *labels =
+                            selection.rewrite(depth, &roster[ordinal].value, control, account)?;
+                        labels.views_checked(account, control).map_err(Into::into)
+                    }
                     MapLabels::Owned { labels, .. } => labels[ordinal]
                         .views_checked(account, control)
                         .map_err(Into::into),
@@ -2236,6 +2413,7 @@ impl<'q> Graph<'q> {
         nodes: &[Node<'_>],
         states: &mut [RuntimeState<'_, '_, '_, Q>],
         roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
+        selection: Option<&SelectionLabels<'_>>,
         input: usize,
         start: usize,
         drop_name: bool,
@@ -2251,7 +2429,9 @@ impl<'q> Graph<'q> {
         for ordinal in start..count {
             let row_drop_name = drop_name
                 || matches!(&states[input], RuntimeState::Binary(state) if state.drop_name(ordinal));
-            let labels = Self::labels(nodes, states, roster, input, ordinal, control, account)?;
+            let labels = Self::labels(
+                nodes, states, roster, selection, input, ordinal, control, account,
+            )?;
             let owned =
                 OwnedLabels::copy_from_checked(&labels, account, MemoryKind::Workspace, control)?;
             let hash = crate::label_hash::full(&owned, control, account)?;
@@ -2274,6 +2454,7 @@ impl<'q> Graph<'q> {
         inputs: &mut [RuntimeState<'_, '_, '_, Q>],
         current: &mut RuntimeState<'_, '_, '_, Q>,
         roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
+        selection: Option<&SelectionLabels<'_>>,
         index: usize,
         compiled: &CompiledQuery,
         control: &Control,
@@ -2294,13 +2475,26 @@ impl<'q> Graph<'q> {
         {
             let count = Self::cardinality(nodes, inputs, input);
             for ordinal in state.input_names.len()..count {
-                let labels = Self::labels(nodes, inputs, roster, input, ordinal, control, account)?;
+                let labels = Self::labels(
+                    nodes, inputs, roster, selection, input, ordinal, control, account,
+                )?;
                 let mut name = AccountedVec::new(account, MemoryKind::Workspace);
                 if let Some(label) = labels.iter().find(|label| label.name == b"__name__") {
                     crate::result::append_bytes_checked(&mut name, label.value, account, control)?;
                 }
                 state.input_names.push(name);
             }
+        }
+        if let Some(selection) = selection
+            && selection.depth(nodes[index].ast).is_some()
+        {
+            let len = Self::cardinality(nodes, inputs, input);
+            let labels = match state.labels.take() {
+                Some(MapLabels::Selection { labels, .. }) => labels,
+                _ => OwnedLabels::new(account, MemoryKind::Workspace),
+            };
+            state.labels = Some(MapLabels::Selection { len, labels });
+            return Ok(());
         }
         if label_operation.is_none() && nodes[index].projection == nodes[input].projection {
             state.labels.get_or_insert(MapLabels::Forward);
@@ -2317,7 +2511,9 @@ impl<'q> Graph<'q> {
         };
         let start = labels.len();
         for ordinal in start..count {
-            let child = Self::labels(nodes, inputs, roster, input, ordinal, control, account)?;
+            let child = Self::labels(
+                nodes, inputs, roster, selection, input, ordinal, control, account,
+            )?;
             let mut output =
                 OwnedLabels::copy_from_checked(&child, account, MemoryKind::Workspace, control)?;
             if let Some(operation) = &label_operation {
@@ -2375,6 +2571,7 @@ impl<'q> Graph<'q> {
         nodes: &[Node<'_>],
         states: &mut [RuntimeState<'_, '_, '_, Q>],
         roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
+        selection: Option<&SelectionLabels<'_>>,
         compiled: &CompiledQuery,
         control: &Control,
         account: &QueryAccounting,
@@ -2396,7 +2593,7 @@ impl<'q> Graph<'q> {
                     unreachable!("histogram runtime")
                 };
                 let rows = Self::current_descriptors(
-                    &nodes, inputs, roster, input, 0, false, control, account,
+                    &nodes, inputs, roster, selection, input, 0, false, control, account,
                 )?;
                 state.rebind(rows, control, account)?;
             } else {
@@ -2406,6 +2603,7 @@ impl<'q> Graph<'q> {
                     inputs,
                     &mut current[0],
                     roster,
+                    selection,
                     index,
                     compiled,
                     control,
@@ -2425,6 +2623,7 @@ impl<'q> Graph<'q> {
         input: usize,
         bound: &mut usize,
         roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
+        selection: Option<&SelectionLabels<'_>>,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError>
     where
@@ -2443,6 +2642,7 @@ impl<'q> Graph<'q> {
                     nodes,
                     inputs,
                     roster,
+                    selection,
                     input,
                     *bound,
                     nodes[input].projection != LabelProjection::All,
@@ -2462,6 +2662,7 @@ impl<'q> Graph<'q> {
                     nodes,
                     inputs,
                     roster,
+                    selection,
                     input,
                     *bound,
                     false,
@@ -2476,6 +2677,7 @@ impl<'q> Graph<'q> {
                     inputs,
                     current,
                     roster,
+                    selection,
                     index,
                     run.compiled,
                     run.control,
@@ -2487,6 +2689,7 @@ impl<'q> Graph<'q> {
                     nodes,
                     inputs,
                     roster,
+                    selection,
                     input,
                     *bound,
                     false,

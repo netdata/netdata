@@ -968,6 +968,8 @@ where
     offset_ms: i64,
     fixed: bool,
     fixed_complete: bool,
+    failure: Option<ExecutionError>,
+    stage_instant: bool,
     collisions: super::graph::CollisionState,
     output: Option<super::graph::TickVector>,
 }
@@ -984,6 +986,9 @@ where
         plan: &Plan,
         run: &mut FoldRun<'r>,
     ) -> Result<Self, ExecutionError> {
+        let collisions = selector_collisions::<Q>(roster, run)?;
+        let stage_instant = direct.schedule.start_ms == direct.schedule.end_ms
+            && collisions.has_collisions();
         Ok(Self {
             len: roster.len(),
             members: AccountedVec::new(run.account, MemoryKind::Workspace),
@@ -991,7 +996,9 @@ where
             offset_ms: direct.offset_ms,
             fixed: plan.fixed.is_some(),
             fixed_complete: false,
-            collisions: selector_collisions::<Q>(roster, run)?,
+            failure: None,
+            stage_instant,
+            collisions,
             output: Some(super::graph::TickVector::with_capacity(
                 0,
                 roster.len(),
@@ -1082,21 +1089,35 @@ where
         } else {
             for (ordinal, _, member) in &mut *self.members {
                 let member = member.as_mut().expect("moving clock member");
-                member.visit(lookup, row, |_, point, units| {
+                let result = member.visit(lookup, row, |_, point, units| {
                     let mut sample =
                         super::graph::TickSample::synthetic_float(*ordinal, 0.0, point.time_ms);
                     sample.source_start_time_ms = point.start_time_ms;
                     output.samples.push(sample);
                     run.progress.add(units);
                     Ok(())
-                })?;
+                });
+                if let Err(error) = result {
+                    if self.stage_instant {
+                        self.output = Some(output);
+                        return Err(error);
+                    }
+                    self.failure = Some(error);
+                    break;
+                }
             }
         }
-        self.collisions.check(&output, run.control)?;
+        if self.failure.is_none() {
+            self.collisions.check(&output, run.control)?;
+        }
         output.set_request_time(time);
         self.output = Some(output);
         self.fixed_complete = self.fixed;
         Ok(())
+    }
+
+    pub(super) fn take_failure(&mut self) -> Option<ExecutionError> {
+        self.failure.take()
     }
 
     pub(super) fn output(&self) -> &super::graph::TickVector {

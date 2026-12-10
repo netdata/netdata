@@ -48,6 +48,7 @@ where
     roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
     membership_nodes: &'r AccountedVec<Option<AccountedVec<group::Membership<'r>>>>,
     nodes: &'r [Node<'q>],
+    selection: Option<&'r SelectionLabels<'q>>,
     root: usize,
     map_grid: Grid,
     fixed: bool,
@@ -89,6 +90,7 @@ where
             fixed,
             root_plan: plan,
             binary,
+            selection_labels,
         } = graph;
         let has_binary = binary.is_some();
         let ChainResources { progress, notes } =
@@ -124,6 +126,16 @@ where
             work: WindowWork::default(),
             rank_bits: AccountedVec::new(account, MemoryKind::Workspace),
         };
+        if let Some(selection) = selection_labels.as_ref() {
+            selection.preflight(
+                compiled,
+                scope.prepared,
+                catalog,
+                plan.selector,
+                control,
+                account,
+            )?;
+        }
         let mut states = AccountedVec::new(account, MemoryKind::Workspace);
         let mut effects = AccountedVec::new(account, MemoryKind::Workspace);
         let mut bound = AccountedVec::new(account, MemoryKind::Workspace);
@@ -348,6 +360,7 @@ where
                                 &nodes,
                                 &mut states,
                                 &roster,
+                                selection_labels.as_ref(),
                                 node.children[0],
                                 0,
                                 nodes[node.children[0]].projection != LabelProjection::All,
@@ -365,10 +378,9 @@ where
                             )?)
                         }
                         Operation::Map(MapOperator::HistogramCall(_)) => {
-                            let members = Graph::cardinality(&nodes, &states, node.children[0]);
                             RuntimeState::Histogram(HistogramState::new(
                                 node.histogram.as_ref().expect("histogram specification"),
-                                members,
+                                0,
                                 node.fixed,
                                 account,
                             ))
@@ -403,7 +415,15 @@ where
                     };
                     states.push(state);
                 }
-                Graph::initialize_labels(nodes, &mut states, &roster, compiled, control, account)?;
+                Graph::initialize_labels(
+                    nodes,
+                    &mut states,
+                    &roster,
+                    selection_labels.as_ref(),
+                    compiled,
+                    control,
+                    account,
+                )?;
                 for node in nodes.iter() {
                     let effect = match &node.operation {
                         Operation::Map(MapOperator::Value(map)) => {
@@ -520,6 +540,7 @@ where
             catalog,
             roster,
             nodes: &**nodes,
+            selection: selection_labels.as_ref(),
             root: *root,
             map_grid: *map_grid,
             fixed: *fixed,
@@ -544,6 +565,7 @@ where
             self.nodes,
             &mut self.states,
             self.roster,
+            self.selection,
             self.root,
             0,
             self.nodes[self.root].projection != LabelProjection::All,
@@ -636,6 +658,7 @@ where
             self.nodes,
             &mut self.states,
             self.roster,
+            self.selection,
             self.membership_nodes,
             &mut self.effects,
             &mut self.bound,
@@ -726,6 +749,8 @@ where
     }
 
     pub(super) fn drive<S: OutputSink>(mut self, sink: &mut S) -> Result<(), ExecutionError> {
+        let ordinal_major = self.fixed && self.nodes[self.root].fixed && self.selection.is_some();
+        let mut ordinal_owner = None;
         let mut tick = Some(self.run.plan.first);
         while let Some(time) = tick {
             if self.skip {
@@ -804,6 +829,10 @@ where
                     }
                     Produced::Vector(owner) => owner,
                 };
+                if ordinal_major {
+                    ordinal_owner = Some(owner);
+                    return Ok(());
+                }
                 let mut vector = self.states[owner].take_output();
                 let publish = (|| {
                     let publish_binary = self.root == 0
@@ -835,6 +864,7 @@ where
                                     self.nodes,
                                     &mut self.states,
                                     &self.roster,
+                                    self.selection,
                                     self.root,
                                     sample.ordinal,
                                     self.run.control,
@@ -858,8 +888,20 @@ where
                     }
                     Ok::<_, ExecutionError>(())
                 })();
+                let clock_failure = if publish.is_ok() {
+                    self.states.iter_mut().find_map(|state| match state {
+                        RuntimeState::Clock(state) => state.take_failure(),
+                        _ => None,
+                    })
+                } else {
+                    None
+                };
                 self.states[owner].restore_output(vector);
-                publish
+                publish?;
+                if let Some(error) = clock_failure {
+                    return Err(error);
+                }
+                Ok(())
             })();
             for state in &mut *self.states {
                 state.sync_resources();
@@ -882,6 +924,45 @@ where
             tick = time
                 .checked_add(self.run.plan.schedule.step_ms)
                 .filter(|next| *next <= self.run.plan.last);
+        }
+        if let Some(owner) = ordinal_owner {
+            let mut vector = self.states[owner].take_output();
+            let publish = (|| {
+                for sample in &vector.samples {
+                    let mut time = self.run.plan.first;
+                    while time <= self.run.plan.last {
+                        let labels = Graph::labels(
+                            self.nodes,
+                            &mut self.states,
+                            &self.roster,
+                            self.selection,
+                            self.root,
+                            sample.ordinal,
+                            self.run.control,
+                            self.run.account,
+                        )?;
+                        scheduled_output::emit_point(
+                            sink,
+                            sample.ordinal,
+                            &labels,
+                            SampleRef {
+                                time_ms: time,
+                                start_time_ms: 0,
+                                value: sample.value.as_ref(),
+                            },
+                            self.run.control,
+                            self.run.account,
+                        )?;
+                        self.run.account.output(1);
+                        time = time
+                            .checked_add(self.run.plan.schedule.step_ms)
+                            .ok_or(ExecutionError::Internal)?;
+                    }
+                }
+                Ok::<_, ExecutionError>(())
+            })();
+            self.states[owner].restore_output(vector);
+            publish?;
         }
         if let Some(outer) = &mut self.outer {
             outer.finish(sink)?;

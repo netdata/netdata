@@ -104,23 +104,49 @@ impl<'a> OrderedLabels<'a> {
         before_distribution: Option<NodeId>,
         control: &Control,
         account: &QueryAccounting,
+        identity: impl FnMut(&OwnedLabels) -> Result<(), EvaluationError>,
+    ) -> Result<OwnedLabels, EvaluationError> {
+        Self::rewrite_prepared(
+            self.maps,
+            &self.calls,
+            self.child,
+            self.delayed,
+            self.root_cleanup,
+            series,
+            before_distribution,
+            control,
+            account,
+            identity,
+        )
+    }
+
+    pub(super) fn rewrite_prepared(
+        maps: &[Map],
+        calls: &[AccountedBox<LabelOperation<'a>>],
+        child: LabelProjection,
+        delayed: bool,
+        root_cleanup: bool,
+        series: &impl Series,
+        before_distribution: Option<NodeId>,
+        control: &Control,
+        account: &QueryAccounting,
         mut identity: impl FnMut(&OwnedLabels) -> Result<(), EvaluationError>,
     ) -> Result<OwnedLabels, EvaluationError> {
         let labels = series.label_views_checked(account, control)?;
         let mut row =
             OwnedLabels::copy_from_checked(&labels, account, MemoryKind::Workspace, control)?;
         drop(labels);
-        let mut drop_name = self.child != LabelProjection::All;
-        if drop_name && !self.delayed {
+        let mut drop_name = child != LabelProjection::All;
+        if drop_name && !delayed {
             crate::evaluator::drop_reserved(
                 &mut row,
-                self.child == LabelProjection::DropName,
+                child == LabelProjection::DropName,
                 account,
                 control,
             )?;
         }
-        let mut calls = self.calls.iter().rev();
-        for map in self.maps.iter().rev() {
+        let mut calls = calls.iter().rev();
+        for map in maps.iter().rev() {
             control.check()?;
             if let Map::Labels(_) = map {
                 let call = calls.next().expect("prepared label call");
@@ -141,7 +167,7 @@ impl<'a> OrderedLabels<'a> {
             let projection = map.projects(LabelProjection::All);
             if projection != LabelProjection::All {
                 drop_name = true;
-                if !self.delayed {
+                if !delayed {
                     crate::evaluator::drop_reserved(
                         &mut row,
                         projection == LabelProjection::DropName,
@@ -153,7 +179,7 @@ impl<'a> OrderedLabels<'a> {
             }
         }
         debug_assert!(before_distribution.is_none());
-        if self.root_cleanup {
+        if root_cleanup {
             if drop_name {
                 crate::evaluator::drop_reserved(&mut row, false, account, control)?;
             }
