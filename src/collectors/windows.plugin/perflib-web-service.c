@@ -491,64 +491,62 @@ static bool w3wp_read(const struct perflib_instance *inst, COUNTER_DATA *cd)
     return false;
 }
 
+// Chart ids are formatted, then sanitized as a whole, as they always were; two app-pool charts have always formatted
+// theirs with one more byte.
+static void iis_chart_id(
+    const struct perflib_instance_chart_set *set,
+    const struct perflib_chart *chart,
+    const char *instance_id,
+    char *id,
+    size_t size)
+{
+    size_t id_size = RRD_ID_LENGTH_MAX;
+    if (chart == &app_pool_charts[APP_POOL_CURRENT_UPTIME_ROW] ||
+        chart == &app_pool_charts[APP_POOL_TIME_SINCE_FAILURE_ROW])
+        id_size = RRD_ID_LENGTH_MAX + 1;
+    snprintfz(id, MIN(id_size, size), "%s%s_%s", set->id_prefix, instance_id, chart->id);
+    netdata_fix_chart_name(id);
+}
+
 static const struct perflib_instance_chart_set website_set = PERFLIB_INSTANCE_CHART_SET(
     website_charts,
     .type = "iis",
     .module = "PerflibWebService",
     .id_prefix = "website_",
     .label_key = "website",
-    .read = website_read);
+    .read = website_read,
+    .chart_id = iis_chart_id);
 static const struct perflib_instance_chart_set app_pool_set = PERFLIB_INSTANCE_CHART_SET(
     app_pool_charts,
     .type = "iis",
     .module = "PerflibWebService",
     .id_prefix = "application_pool_",
-    .label_key = "app_pool");
+    .label_key = "app_pool",
+    .chart_id = iis_chart_id);
 static const struct perflib_instance_chart_set w3wp_set = PERFLIB_INSTANCE_CHART_SET(
     w3wp_charts,
     .type = "iis",
     .module = "PerflibWebService",
     .id_prefix = "w3svc_w3wp_",
     .label_key = "app",
-    .read = w3wp_read);
-
-// Updates every chart of one instance. The ids are formatted, then sanitized as a whole, as they always were; two
-// app-pool charts have always formatted theirs with one more byte.
-static void iis_instance_charts_update(
-    const struct perflib_instance_chart_set *set,
-    struct perflib_instance_charts *state,
-    const char *name,
-    const struct perflib_instance *inst,
-    int update_every)
-{
-    for (size_t i = 0; i < set->count; i++) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        size_t id_size = RRD_ID_LENGTH_MAX;
-        if (set == &app_pool_set && (i == APP_POOL_CURRENT_UPTIME_ROW || i == APP_POOL_TIME_SINCE_FAILURE_ROW))
-            id_size = sizeof(id);
-        snprintfz(id, id_size, "%s%s_%s", set->id_prefix, name, set->charts[i].id);
-        netdata_fix_chart_name(id);
-
-        bool created;
-        RRDSET *st = perflib_instance_chart_update(set, state, i, id, name, inst, update_every, &created);
-        if (st)
-            rrdset_done(st);
-    }
-}
+    .read = w3wp_read,
+    .chart_id = iis_chart_id);
 
 static bool w3svc_w3wp_counter_is_incremental(size_t index)
 {
     return w3wp_charts[index].dims[0].algorithm == RRD_ALGORITHM_INCREMENTAL;
 }
 
-static void dict_web_service_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
+static void
+dict_web_service_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
 {
     struct web_service *p = value;
     for (size_t i = 0; i < WEBSITE_REQUEST_METHODS; i++)
         p->methods[i].key = website_charts[WEBSITE_REQUESTS_BY_TYPE_ROW].dims[i].cd.key;
 }
 
-static void dict_wesvc_w3wp_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
+static void
+dict_wesvc_w3wp_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *value, void *data __maybe_unused)
 {
     struct ws3svc_w3wp_data *p = value;
     for (size_t i = 0; i < W3SVC_W3WP_COUNTERS; i++)
@@ -703,7 +701,8 @@ static bool do_web_services(PERF_DATA_BLOCK *pDataBlock, int update_every)
             perflibGetInstanceCounter(pDataBlock, pObjectType, pi, &p->methods[m]);
 
         struct perflib_instance inst = {.pDataBlock = pDataBlock, .pObjectType = pObjectType, .pi = pi, .data = p};
-        iis_instance_charts_update(&website_set, &p->charts, windows_shared_buffer, &inst, update_every);
+        perflib_instance_charts_collect(
+            &website_set, &p->charts, windows_shared_buffer, windows_shared_buffer, &inst, update_every);
     }
 
     return true;
@@ -740,7 +739,8 @@ static bool do_app_pool(PERF_DATA_BLOCK *pDataBlock, int update_every)
         struct iis_app *p = dictionary_set(app_pools, windows_shared_buffer, NULL, sizeof(*p));
         p->seen = true;
         struct perflib_instance inst = {.pDataBlock = pDataBlock, .pObjectType = pObjectType, .pi = pi, .data = p};
-        iis_instance_charts_update(&app_pool_set, &p->charts, windows_shared_buffer, &inst, update_every);
+        perflib_instance_charts_collect(
+            &app_pool_set, &p->charts, windows_shared_buffer, windows_shared_buffer, &inst, update_every);
     }
 
     if (complete) {
@@ -865,7 +865,7 @@ static bool do_W3SCV_W3WP(PERF_DATA_BLOCK *pDataBlock, int update_every)
         if (!p->seen)
             continue;
         struct perflib_instance inst = {.pDataBlock = pDataBlock, .pObjectType = pObjectType, .data = p};
-        iis_instance_charts_update(&w3wp_set, &p->charts, p_dfe.name, &inst, update_every);
+        perflib_instance_charts_collect(&w3wp_set, &p->charts, p_dfe.name, p_dfe.name, &inst, update_every);
     }
     dfe_done(p);
 
