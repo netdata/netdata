@@ -96,7 +96,20 @@ func TestTCPOutcomes(t *testing.T) {
 	closeClient()
 	want.Started++
 	want.OtherError++
+	want.OmittedDetails++ // The malformed destination has no trustworthy address.
 	check()
+	for range 2 {
+		view, err := reader.Recent()
+		require.NoError(t, err)
+		require.EqualValues(t, 1, view.OmittedDetails)
+		require.Len(t, view.Rows, 2)
+		for _, row := range view.Rows {
+			require.Equal(t, "refused", row.Outcome)
+			require.EqualValues(t, 1, row.Count)
+			require.True(t, row.Address.IsLoopback())
+			require.Equal(t, row.First, row.Last)
+		}
+	}
 
 	// Restoring TCP state synthesizes ESTABLISHED without making a connection.
 	restored, closeRestored := openTCPSocket(t, unix.AF_INET)
@@ -107,6 +120,8 @@ func TestTCPOutcomes(t *testing.T) {
 
 	reader.Close()
 	_, err = reader.Snapshot()
+	require.Error(t, err)
+	_, err = reader.Recent()
 	require.Error(t, err)
 }
 
@@ -158,6 +173,12 @@ func TestTCPOutcomeCapacity(t *testing.T) {
 	check()
 	require.NoError(t, unix.Close(fds[capacity]))
 	fds = fds[:capacity]
+	view, err := reader.Recent()
+	require.NoError(t, err)
+	require.EqualValues(t, capacity, view.Pending)
+	require.EqualValues(t, 1, view.UnknownOutcomes)
+	require.Zero(t, view.OmittedDetails)
+	require.Empty(t, view.Rows)
 
 	// Cancel and reconnect on the same socket while all other slots stay occupied.
 	// shutdown() on SYN_SENT disconnects without releasing the descriptor.
@@ -192,6 +213,18 @@ func TestTCPOutcomeCapacity(t *testing.T) {
 		want.ClosedPending++
 	}
 	check()
+	view, err = reader.Recent()
+	require.NoError(t, err)
+	require.Zero(t, view.Pending)
+	require.EqualValues(t, 1, view.UnknownOutcomes)
+	require.Zero(t, view.OmittedDetails)
+	for _, row := range view.Rows {
+		if row.Outcome == "closed_pending" {
+			require.Equal(t, want.ClosedPending, row.Count)
+			return
+		}
+	}
+	t.Fatal("missing closed_pending aggregate")
 }
 
 // A simultaneous open can enter SYN_RECV on a locally initiated socket.
@@ -426,4 +459,84 @@ add rule inet retry input iifname "lo" tcp dport 29731 drop
 		want.UnknownOutcomes++
 		require.Equal(t, want, after, "silent peer sent no unreachable indication")
 	}
+}
+
+func TestTCPOutcomeConcurrentRefusals(t *testing.T) {
+	if os.Getenv("NETDATA_EBPF_TEST_TCP_OUTCOMES") != "1" {
+		t.Skip("requires a quiet privileged development VM")
+	}
+	listener := openWorkloadSocket(t, unix.AF_INET, unix.IPPROTO_TCP)
+	defer unix.Close(listener)
+	require.NoError(t, unix.Bind(listener, socketLoopback(unix.AF_INET)))
+	addr, err := unix.Getsockname(listener)
+	require.NoError(t, err)
+	var ns unix.Stat_t
+	require.NoError(t, unix.Stat("/proc/self/ns/net", &ns))
+	reader, err := tcpoutcome.Open()
+	require.NoError(t, err)
+	defer reader.Close()
+
+	const workers, attempts = 8, 128
+	start := make(chan struct{})
+	done := make(chan error, workers)
+	for range workers {
+		go func() {
+			<-start
+			for range attempts {
+				fd, err := unix.Socket(unix.AF_INET, unix.SOCK_STREAM, unix.IPPROTO_TCP)
+				if err != nil {
+					done <- err
+					return
+				}
+				err = unix.Connect(fd, addr)
+				unix.Close(fd)
+				if !errors.Is(err, unix.ECONNREFUSED) {
+					done <- fmt.Errorf("expected connection refusal, got %v", err)
+					return
+				}
+			}
+			done <- nil
+		}()
+	}
+	close(start)
+	for range workers {
+		require.NoError(t, <-done)
+	}
+	totals, err := reader.Snapshot()
+	require.NoError(t, err)
+	require.EqualValues(t, workers*attempts, totals.Refused)
+	for range 2 {
+		view, err := reader.Recent()
+		require.NoError(t, err)
+		require.Len(t, view.Rows, 1)
+		row := view.Rows[0]
+		require.Equal(t, totals.Refused, row.Count+view.OmittedDetails)
+		require.Equal(t, totals.OmittedDetails, view.OmittedDetails)
+		require.NotZero(t, row.CgroupID)
+		require.EqualValues(t, ns.Ino, row.NetNS)
+		require.EqualValues(t, addr.(*unix.SockaddrInet4).Port, row.Port)
+		require.Equal(t, "refused", row.Outcome)
+		require.False(t, row.First.Before(view.From))
+		require.True(t, row.First.Before(row.Last))
+		// All workers have drained before either scan starts.
+		require.False(t, row.Last.After(view.ScanStart))
+		require.True(t, view.ScanStart.Before(view.Through))
+	}
+}
+
+func TestTCPOutcomeTimeNamespace(t *testing.T) {
+	if os.Getenv("NETDATA_EBPF_TEST_TCP_OUTCOMES") != "1" {
+		t.Skip("requires a quiet privileged development VM")
+	}
+	if _, err := os.Stat("/proc/self/ns/time"); errors.Is(err, os.ErrNotExist) {
+		t.Skip("kernel without time namespaces")
+	}
+	// The process clock is ahead by more than the entire retention period.
+	// A reader using that offset as host time would evict all current keys.
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), "unshare", "--time", "--boottime", "3700", "--fork",
+		exe, "-test.v", "-test.run=^TestTCPOutcomeConcurrentRefusals$")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
 }

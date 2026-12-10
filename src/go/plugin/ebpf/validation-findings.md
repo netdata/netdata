@@ -59,12 +59,11 @@ is published, and that each IP family uses its own read interval.
 ## Outbound TCP connection outcomes
 
 On December 10, 2026 a private validation build of `2831336c44`, based on
-`1894ef826b`, exercised three socket charts. Ordinary builds still require
-PID collection and have no setting for outcome tracing. The
-[kernel checks](tests/kernelcoverage/README.md#check-outbound-tcp-outcomes)
-describe the build overlay. The observer counts locally initiated TCP
-transport connects across network namespaces. It excludes accepts, restored
-sockets and errors before transport entry. It stores no endpoint history.
+`1894ef826b`, exercised three socket charts. At that stage, only a private overlay
+enabled the chart reader. The later [failure table](#recent-outbound-tcp-failures)
+replay used the public opt-in and the ordinary development build. The observer
+counts locally initiated TCP transport connects across network namespaces. It excludes accepts, restored
+sockets and errors before transport entry. The chart-only build kept no endpoint history.
 
 ### Counts and recovery
 
@@ -201,10 +200,221 @@ of the same kernel before the inherited-error correction.
   refusals and +1.64 µs for mixed traffic. Paced throughput changed by less
   than 0.1%. The small negative differences are within run-to-run noise.
 
-Keep tracing off by default and remeasure with the full detail path before
-rollout. These results cover this amd64 kernel and ordinary socket calls.
+The chart-only results motivated the full comparison below. They cover
+this amd64 kernel and ordinary socket calls.
 They do not establish a general overhead bound or validate arm64, other
 kernels or alternate submission paths such as io_uring.
+
+### Recent outbound TCP failures
+
+The December 10 replay used the ordinary development build with
+`collect_tcp_outcomes: true` and PID collection off. The socket job published
+the three charts and one sensitive `network-connection-failures` table.
+We used the same installed Agent and no-NIC Debian guest as the chart-only
+replay. The tests used synthetic clients and independent socket results.
+These are machine checks. They do not measure human time to diagnosis.
+
+| Check | Observed result |
+|---|---|
+| One-second and stock ten-second collection | Each replay matched all 38 starts and the outcome mix above. The Function grouped 21 errors and four pending closes into 23 rows. The 13 established connections contributed no rows. |
+| Repeated reads | The initial runs made 47 and 80 reads during collection. After the activation and loss counter fixes, 44 and 100 reads gave the same final result. Twelve concurrent reads after each drain returned identical aggregates. |
+| Pending only | One pending attempt, no rows, no loss. Closing the client produced one `closed_pending` row and no pending attempts. |
+| Detail pressure | One workload attempted 30 connects to each of 5,000 closed ports. All 150,000 refusals reached the chart counters. The first 4,096 ports accounted for 122,880 attempts. The Function and kernel counted exactly 27,120 omitted details and zero unknown outcomes. |
+| Concurrent writers | Eight workers repeatedly connected to one closed port. The native test checked that a single aggregate plus any declared omissions accounted for all 1,024 refusals. Two full native test runs passed. |
+
+Three workers used the same guest PID in succession, moved out of their
+initiating cgroups while connecting, then closed their sockets. We removed
+each cgroup before reading the table. All three IDs remained separate, even
+when we reused the leaf name. A name that exceeded the capture limit stayed
+unresolved. No PID lookup was needed.
+
+In a private build with six-second periods, we filled the detail map, then
+held 4,097 simultaneous attempts across a boundary. Before turnover the
+table showed 4,096 pending, one unknown and one omission. The next period
+accounted for all 4,096 tracked closes and combined a repeated key across
+periods. Both loss signals expired with the original period, while the
+later completions remained. Skipping two periods returned an empty view.
+A new attempt to an old destination started at one. Two disjoint sets of
+4,096 keys in adjacent periods produced 8,192 rows without loss.
+
+The final atomic loss update in `f31e58ba3c` passed the 150,000-refusal
+replay again with exactly 27,120 omissions. It also passed the accelerated
+rollover and two full periods of disjoint keys.
+
+#### When the row counts settle
+
+The kernel can update a row while the job scans the maps. Live counts and
+completion times can therefore differ for one poll. To test the first
+settled sample, we recorded when the clients had finished and the kernel
+pending map was empty. We then checked the first scan that **started**
+after that point against the client records.
+
+| Poll interval | Scan started after drain | Scan duration | Retained completions | Rows |
+|---|---:|---:|---:|---:|
+| 1 second | 490 ms | 63 µs | 25 | 23 |
+| 10 seconds | 7.382 s | 110 µs | 25 | 23 |
+
+Both runs matched every grouping key and count, with no omissions or
+unknown outcomes. First and last completion times fell within each group's
+client activity range with a 120 ms allowance for scheduling and timestamp
+conversion. The 13 successful connections appeared only in the charts.
+The delay to the first settled scan depends on when the workload ends
+in the poll cycle.
+
+#### Job and access checks
+
+- A private Linux time namespace advanced the process boot clock by 3,700
+  seconds. Before the offset correction the kernel counted 1,024 refusals
+  but the reader evicted the current row. With the correction in
+  `590f5abc52`, both repeated native runs retained the row with the expected
+  count. The reader also checks freshness using elapsed boot time so a
+  backward wall-clock adjustment cannot extend retention.
+- PID-only jobs stayed PID-only with the option omitted, false or null.
+  Invalid text was rejected. With a required outcome hook deliberately
+  unavailable, Dynamic Configuration accepted the combined update with
+  HTTP 202, then reported a failed job. Restoring PID-only mode recovered.
+- Injecting a failure on the fifth counter read made the Function return
+  503 without stale rows. The next successful poll accounted for all five
+  refusals. Disabling the job withdrew the Function. Re-enabling counted
+  one new refusal, and an Agent restart returned an empty window.
+- The installed unclaimed Agent forwarded signed-out requests with
+  anonymous permission. The Function denied both info and data with 403.
+  The plugin protocol tests rejected missing sign-in, same-Space or
+  sensitive access and accepted the full mask. The permission tests used
+  synthetic identities at the plugin boundary, without a live Cloud login.
+
+#### Finding failures after exit
+
+In six service incidents, each worker made 18 unsuccessful attempts and
+exited before the first query. We removed three of the cgroups before that
+query. All six names and all 108 completions were still visible 600 seconds
+after the last exit. The backlog cases showed listener overflow and recovery
+in the independent fixture. Their client sockets closed while pending, with
+no evidence of a kernel timeout.
+
+On the builder, we kept new failures and Function calls running across two
+real 15-minute boundaries. An initial workload filled all slots. A second
+workload had five omissions before the first boundary and was visible at the
+first fresh poll after it. The old loss counts still appeared. After the
+second boundary, the 4,095 one-off groups had expired. Each active workload
+had one row with 215 attempts. Six requests near the two boundaries returned
+503 while waiting for a fresh poll. The worker rows were filtered by cgroup
+and network namespace. Background traffic affected the node-wide counters,
+so we used the quiet guest for the exact loss comparison.
+
+Dashboard 7.142.0 rendered captured Agent responses in an offline browser
+with a synthetic permitted role. From the outcome chart, **Live** on the
+same node showed the matching six-refusal row. The dashboard ignored a
+generic message on an empty table. Its retention notice showed the bounds,
+age, pending count and both loss counters with zero or 4,096 results. Idle
+and pending-only were visibly different. We verified both scan timestamps
+and the one-poll warning in the idle, pending-only, settled and 4,096-row
+partial responses. The notice follows the rows and can require scrolling.
+
+#### Cost of recent failure detail
+
+We compared tracing off, the private chart-only build of `2831336c44`
+and the development plugin with failure details at `9cb8c1ea03`. Two balanced
+series on the same Debian builder rotated all three configurations, with
+six comparisons per workload and path. The 180 trials included idle. Both
+endpoints ran on this kernel.
+The plugin polled once a second, with no Function requests in these trials.
+
+| Workload | Total CPU off / charts / full (µs per attempt) | Full vs charts p95 | Full vs off p95 | Full vs charts throughput |
+|---|---:|---:|---:|---:|
+| Loopback, 10,000 successes/s | 62.98 / 65.78 / 64.52 | −3.9% | +9.9% | <0.1% |
+| Loopback, 50,000 refusals/s | 24.82 / 26.95 / 28.33 | +8.9% | +19.6% | <0.1% |
+| Loopback, mixed | 33.69 / 38.08 / 38.45 | +4.9% / +7.6% | +14.9% / +37.7% | <0.1% |
+| Loopback, unpaced successes | 52.98 / 52.98 / 60.71 | +18.8% | +18.6% | −13.9% |
+| Virtual link, 10,000 successes/s | 63.72 / 70.80 / 68.67 | −0.8% | +21.3% | <0.1% |
+| Virtual link, 50,000 refusals/s | 26.18 / 28.74 / 32.58 | +10.2% | +29.3% | <0.1% |
+| Virtual link, mixed | 38.35 / 37.50 / 42.33 | +3.0% / +24.6% | +9.8% / +18.1% | <0.1% |
+| Virtual link, unpaced successes | 54.39 / 60.71 / 58.17 | +2.0% | +8.0% | +0.9% |
+
+Total CPU is the median client, peer and plugin CPU combined. The changes
+are medians of paired deltas. Mixed p95 reports successes then refusals.
+Negative differences in the paced success cases varied between runs and
+do not demonstrate a speedup. We observed no unknown outcomes or omissions
+in these timing trials. Idle plugin CPU was 0.19–0.24% of one core for the
+chart-only build and 0.22–0.23% for the full build.
+
+The incremental cost crossed our 5% investigation threshold in both
+series for unpaced loopback throughput and p95, and for virtual-link
+refusal p95. At a paced rate, the client can meet its target despite higher
+latency. We separately enabled kernel program statistics and subtracted
+idle runtime across three paired runs. BPF time is already part of the
+client and peer CPU figures.
+
+| Workload | Charts only (µs/attempt) | Full (µs/attempt) | Median paired increase |
+|---|---:|---:|---:|
+| Loopback, 10,000 successes/s | 2.24 | 3.07 | 0.71 |
+| Loopback, 50,000 refusals/s | 1.79 | 2.37 | 0.55 |
+| Virtual link, 10,000 successes/s | 2.77 | 2.85 | 0.24 |
+| Virtual link, 50,000 refusals/s | 1.68 | 2.61 | 0.90 |
+
+The full loopback success profiles ranged from 2.75 to 3.91 µs per attempt,
+straddling the 3 µs investigation threshold. For those successes, median
+IPv4 entry time went from 0.69 to 1.13 µs and state transition time from
+0.99 to 1.32 µs. On entry, even an eventual success needs enough identifying
+data to attribute a later failure. The measurements do not isolate the cost
+of an individual helper.
+
+#### Repeated Function requests at capacity
+
+With 4,096 groups retained, we alternated three runs each with and without
+batches of four simultaneous Function requests. Clients offered 10,000
+refusals/s to already admitted destinations. The test driver waited 140 ms
+between batches. This measures sustained pressure on the plugin protocol.
+We did not measure a single dashboard session in this test.
+
+| Measurement | Loopback | Virtual link |
+|---|---:|---:|
+| Successful responses | 192 / 192 | 196 / 196 |
+| Response size | 709,498 B | 717,690 B |
+| Median / p95 response time | 107 / 191 ms | 102 / 162 ms |
+| Plugin CPU without / with requests, idle workload | 1.0% / 36.3% of a core | 1.45% / 38.3% |
+| Plugin CPU without / with requests, active workload | 0.86 / 40.60 µs per attempt | 1.06 / 38.04 µs per attempt |
+| Poll p95 without / with requests | 15 / 110 ms | 14 / 87 ms |
+
+All 388 responses succeeded. There were nine active polls for each p95
+measurement, so p95 was also the maximum. The largest source sample
+interval was 1.048 seconds.
+
+In a separate trial on each path, the harness stopped reading the plugin
+pipe while clients offered 25,000 refusals at 12,500/s. The pauses lasted
+2.05–2.07 seconds. The largest sample interval reached 1.87 seconds at
+source and 2.67 seconds on the wire. No sample failed. Both trials accounted
+for all 25,000 additional refusals. The next response took 54–59 ms.
+This test does not establish how a slow HTTP client would affect an Agent.
+
+Kernel-reported locked map memory went from 331,728 to 3,133,584 bytes,
+including the spare rotation bank. Peak plugin RSS during the pressure
+check was about 50 MiB. Keep the feature opt-in. On busy nodes, measure
+both application latency and how often clients fetch full results.
+
+#### Repeat after the timing review
+
+We repeated four workloads in 72 timed trials and ran 24 separate profiles
+after changing the activation gauge and tagging loss counts with their
+period. The final clock-offset correction affects startup and sample timing.
+The additional atomic loss update only runs on loss. The timed trials did
+not exercise that loss path.
+
+| Workload | Full vs charts p95 | Full vs off p95 | BPF CPU charts / full (µs per attempt) |
+|---|---:|---:|---:|
+| Loopback, 10,000 successes/s | +11.4% | +29.6% | 2.01 / 2.60 |
+| Virtual link, 10,000 successes/s | −0.02% across mixed series | +15.9% | 2.06 / 2.65 |
+| Virtual link, 50,000 refusals/s | +8.5% | +26.1% | 1.61 / 2.42 |
+| Loopback, unpaced successes | −4.8% | +19.5% | unpaced workload not profiled |
+
+The clearest additional cost of failure detail was the virtual-link refusal
+p95. It rose in both series of both comparisons with the chart-only build.
+The earlier 13.9% unpaced loopback throughput drop relative to charts did
+not repeat. Compared with tracing off, throughput was 16.5% lower in the
+first comparison and 13.4% lower in the repeat. The repeat kept median BPF
+time below 3 µs per attempt. Locked map memory was 3,133,192 bytes with
+details and 331,728 bytes with charts alone. These results do not establish
+a general bound for other kernels or machines.
 
 ## PID transport under bursts
 

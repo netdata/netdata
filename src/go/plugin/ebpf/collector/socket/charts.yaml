@@ -12,6 +12,7 @@ groups:
       - tcp_connect_closed_pending
       - tcp_connect_other_error
       - tcp_connect_unknown_outcomes
+      - tcp_connect_omitted_details
     charts:
       - title: Outbound TCP connection attempts
         context: tcp_connect_attempts
@@ -38,9 +39,11 @@ groups:
             name: closed_pending
           - selector: tcp_connect_other_error
             name: other_error
-      - title: Outbound TCP connection outcomes not observed
+      - title: Outbound TCP connection observation loss
         context: tcp_connect_observation_loss
         units: attempts/s
         dimensions:
           - selector: tcp_connect_unknown_outcomes
             name: unknown_outcomes
+          - selector: tcp_connect_omitted_details
+            name: omitted_details

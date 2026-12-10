@@ -9,8 +9,12 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync/atomic"
+	"time"
 
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket/failuresfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidtracker"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
@@ -29,8 +33,9 @@ var outcomeChartTemplate string
 const defaultUpdateEvery = 10
 
 type Config struct {
-	UpdateEvery int  `yaml:"update_every,omitempty" json:"update_every"`
-	CollectPIDs bool `yaml:"collect_pids,omitempty" json:"collect_pids,omitempty"`
+	UpdateEvery        int  `yaml:"update_every,omitempty" json:"update_every"`
+	CollectPIDs        bool `yaml:"collect_pids,omitempty" json:"collect_pids,omitempty"`
+	CollectTCPOutcomes bool `yaml:"collect_tcp_outcomes,omitempty" json:"collect_tcp_outcomes,omitempty"`
 }
 
 func Register(reg collectorapi.Registry, publisher *pidpublish.Service) {
@@ -43,6 +48,20 @@ func Register(reg collectorapi.Registry, publisher *pidpublish.Service) {
 		CreateV2:        func() collectorapi.CollectorV2 { return New(publisher) },
 		Config:          func() any { return &Config{} },
 		JobConfigSchema: configSchema,
+		InstanceFunctions: func(job collectorapi.RuntimeJob) []funcapi.FunctionConfig {
+			c, ok := job.Collector().(*Collector)
+			if !ok || !c.CollectTCPOutcomes {
+				return nil
+			}
+			return failuresfunc.Methods(c.UpdateEvery)
+		},
+		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
+			c, ok := job.Collector().(*Collector)
+			if !ok {
+				return nil
+			}
+			return failuresfunc.New(&c.outcomeView, c.UpdateEvery)
+		},
 	})
 }
 
@@ -51,9 +70,10 @@ func New(publisher *pidpublish.Service) *Collector {
 		Config: Config{
 			UpdateEvery: defaultUpdateEvery,
 		},
-		store:     metrix.NewCollectorStore(),
-		open:      native.Open,
-		startPIDs: func(interval int) (pidOutput, error) { return publisher.StartSocket(interval) },
+		store:        metrix.NewCollectorStore(),
+		open:         native.Open,
+		openOutcomes: tcpoutcome.Open,
+		startPIDs:    func(interval int) (pidOutput, error) { return publisher.StartSocket(interval) },
 	}
 }
 
@@ -67,6 +87,7 @@ type Collector struct {
 
 	openOutcomes   func() (tcpoutcome.Reader, error)
 	outcomes       tcpoutcome.Reader
+	outcomeView    atomic.Pointer[tcpoutcome.View]
 	outcomeMetrics outcomeMetrics
 	store          metrix.CollectorStore
 	templates      *chartengine.TemplateSet
@@ -87,7 +108,7 @@ func (c *Collector) Init(ctx context.Context) error {
 	}
 	var templates *chartengine.TemplateSet
 	var err error
-	if c.openOutcomes == nil {
+	if !c.CollectTCPOutcomes {
 		templates, err = chartengine.NewTemplateSet(chartengine.TemplateSetSpec{})
 	} else {
 		templates, err = chartengine.NewTemplateSetYAML([]byte(outcomeChartTemplate))
@@ -96,7 +117,7 @@ func (c *Collector) Init(ctx context.Context) error {
 		return err
 	}
 	c.templates = templates
-	if c.openOutcomes != nil {
+	if c.CollectTCPOutcomes {
 		c.outcomeMetrics = newOutcomeMetrics(c.store.Write().SnapshotMeter(""))
 	}
 	return ctx.Err()
@@ -108,8 +129,8 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !c.CollectPIDs && c.openOutcomes == nil {
-		return errors.New("set collect_pids: true to enable the socket job for per-process activity")
+	if !c.CollectPIDs && !c.CollectTCPOutcomes {
+		return errors.New("set collect_pids: true or collect_tcp_outcomes: true to enable the socket job")
 	}
 	var reader native.Reader
 	var pids pidtracker.Collection
@@ -133,7 +154,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		}
 	}
 
-	if c.openOutcomes != nil {
+	if c.CollectTCPOutcomes {
 		outcomes, err := c.openOutcomes()
 		if err != nil {
 			return fmt.Errorf("attach TCP outcome probes: %w", err)
@@ -144,6 +165,7 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		}
 		// Cleanup closes the reader after Run and in-flight collection exit.
 		c.outcomes = outcomes
+		defer c.outcomeView.Store(nil)
 	}
 
 	ready()
@@ -155,10 +177,11 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	if c.openOutcomes == nil {
+	if !c.CollectTCPOutcomes {
 		return nil
 	}
 	if err := ctx.Err(); err != nil {
+		c.outcomeView.Store(nil)
 		return err
 	}
 	if c.outcomes == nil {
@@ -166,16 +189,34 @@ func (c *Collector) Collect(ctx context.Context) error {
 	}
 	counts, err := c.outcomes.Snapshot()
 	if err != nil {
+		c.outcomeView.Store(nil)
 		return fmt.Errorf("read TCP outcome counters: %w", err)
 	}
+	view, detailErr := c.outcomes.Recent()
 	if err := ctx.Err(); err != nil {
+		c.outcomeView.Store(nil)
 		return err
 	}
 	c.outcomeMetrics.observe(counts)
+	if detailErr != nil || view == nil {
+		c.outcomeView.Store(nil)
+		if detailErr != nil {
+			c.Limit("socket-tcp-failures", 1, time.Minute).Warningf("collect recent TCP failures: %v", detailErr)
+		}
+		return nil
+	}
+	sample := *view
+	// Permit a one-second scheduler tick for the next poll. Retention can
+	// expire sooner when the sample is close to a rotation boundary.
+	if until := sample.Through.Add((time.Duration(c.UpdateEvery) + 1) * time.Second); until.Before(sample.Expires) {
+		sample.Expires = until
+	}
+	c.outcomeView.Store(&sample)
 	return nil
 }
 
 func (c *Collector) Cleanup(context.Context) {
+	c.outcomeView.Store(nil)
 	if c.outcomes != nil {
 		c.outcomes.Close()
 		c.outcomes = nil

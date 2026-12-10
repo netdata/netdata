@@ -375,8 +375,8 @@ sudo env NETDATA_EBPF_TEST_NO_BTF=1 ./coverage.test -test.v -test.run '^TestNoKe
 ## Check outbound TCP outcomes
 
 Use a quiet Linux amd64 guest with BTF, IPv4 and IPv6 loopback and client
-TCP Fast Open enabled. Install `ip` and `nft` for the private namespace test.
-Run with privileges for tracing, TCP repair and creating network namespaces.
+TCP Fast Open enabled. Install `ip`, `nft` and `unshare` for the private namespace
+tests. Run with privileges for tracing, TCP repair and creating network namespaces.
 The observer sees all network namespaces. Use a local console and keep other
 TCP clients idle for exact comparisons.
 
@@ -418,13 +418,26 @@ survives in both cases. Each pair must produce one pending close and one
 unknown outcome. Assigning the old error to the new destination would
 misidentify the failing peer.
 
-The internal chart test uses the socket job's reader factory. To repeat the
-installed-Agent check in a private validation build, use a Go build overlay
-with a copy of `collector/socket/collector.go` that sets
-`openOutcomes: tcpoutcome.Open` in the `New` constructor. Build the development
-plugin with that overlay and enable only the socket module on the test Agent.
-The normal build leaves the reader unset. Keep the overlay out of installation
-and packaging. See [the Debian results](../../validation-findings.md#outbound-tcp-connection-outcomes).
+The reader tests also verify that parallel refusals to the same endpoint
+aggregate into one row, repeated reads preserve counts, pending overflow is
+distinct from missing detail, and an invalid destination counts as omitted.
+Successful connections must never appear in the table. On kernels with time
+namespaces, the test repeats the parallel refusal case with a 3,700-second
+boot clock offset. Current keys must remain visible.
+
+For the installed-Agent replay, use the ordinary development build and
+[enable TCP outcomes](../../README.md#outbound-tcp-connection-outcomes)
+without PID collection. Compare client errors and completed attempts with
+the three charts and the sensitive `network-connection-failures` Function.
+Repeat at one and ten seconds. Check that `tcp_failure_coverage` reports
+`from <= scan_start <= scan_end == through < expires` in Unix microseconds.
+Record the time when the clients have finished and the kernel pending map
+is empty. Compare each row with the clients on the first successful scan
+whose `scan_start` follows that time. A scan that started earlier can show
+a count and completion times from different updates. Keep all attempts
+inside the retained window and reconcile row counts plus omissions with
+classified unsuccessful completions.
+See [the Debian results](../../validation-findings.md#outbound-tcp-connection-outcomes).
 
 ## Check per-process socket accounting
 

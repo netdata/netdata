@@ -7,7 +7,8 @@ block request latency (`disk`), filesystem method latency (`filesystem`),
 OOM victim marks (`oomkill`), VFS operations (`vfs`), System V shared-memory calls (`shm`), task lifecycle events (`process`), logical swap requests (`swap`), interrupt handler time (`softirq`, `hardirq`),
 TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval.
-The `socket` job traces per-process activity and requires `collect_pids: true`.
+The `socket` job can trace [outbound TCP outcomes](#outbound-tcp-connection-outcomes)
+and [per-process activity](#per-process-socket-activity) independently.
 [proc.plugin](/src/collectors/proc.plugin/README.md#host-network-protocols) provides the
 host TCP and UDP counters independently. The socket job and other jobs that attach
 eBPF probes require readable kernel BTF at `/sys/kernel/btf/vmlinux` and report a
@@ -30,6 +31,9 @@ have their own kernel requirements.
 | `filesystem.read_latency`, `filesystem.write_latency`, `filesystem.open_latency` | Inclusive latency bounds in microseconds, one heatmap per filesystem type | `calls/s` |
 | `filesystem.sync_latency` (ext4, XFS, Btrfs, ZFS), `filesystem.getattr_latency` (NFS) | Inclusive latency bounds in microseconds, one heatmap per filesystem type | `calls/s` |
 | `disk.io_request_latency` | Inclusive latency bounds in microseconds, one heatmap per disk | `requests/s` |
+| `ebpf.tcp_connect_attempts` | `started` | `attempts/s` |
+| `ebpf.tcp_connect_outcomes` | `established`, `refused`, `timed_out`, `unreachable`, `local_error`, `closed_pending`, `other_error` | `attempts/s` |
+| `ebpf.tcp_connect_observation_loss` | `unknown_outcomes`, `omitted_details` | `attempts/s` |
 | `dns.questions` | `observed` | `questions/s` |
 | `dns.replies` | `NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, `other`, `unknown` | `replies/s` |
 | `dns.expirations` | `expired` | `expirations/s` |
@@ -484,11 +488,108 @@ interrupt a device probe. If the kernel skips an exit callback and later skips
 an entry for the same IRQ on the same CPU, the next duration can include time
 between interrupts. See the [physical arm64 validation check](tests/kernelcoverage/README.md#interrupt-handler-timing).
 
+## Outbound TCP connection outcomes
+
+Enable the `socket` module in [the development plugin](#install-and-enable-on-a-development-agent).
+In `/etc/netdata/ebpf-dev/socket.conf`, enable the charts and the
+`network-connection-failures` Function together with one setting.
+
+```yaml
+jobs:
+  - name: socket
+    collect_tcp_outcomes: true
+```
+
+Both `collect_tcp_outcomes` and `collect_pids` default to false. Enable at least one.
+An existing PID-only job continues to collect just PID activity after an upgrade.
+The default sample interval is 10 seconds. A configuration test checks the settings.
+The job must start successfully to attach the probes. Outcome collection requires
+kernel BTF, IPv4 and IPv6 TCP connect entry and return hooks, socket error and
+close hooks, and the TCP state tracepoint. With both modes enabled, a missing hook
+can interrupt **both**. Restore the previous settings and check the running job
+status if an update fails.
+
+### Read the charts
+
+The charts count local TCP transport attempts across **all network namespaces**
+on the node. This includes loopback and attempts that fail before sending a SYN.
+It excludes accepts, socket restoration and errors before TCP connect entry.
+An IPv4-mapped IPv6 connect counts once as IPv6.
+
+1. Compare starts with outcomes over several samples. A connect can finish much
+   later than it starts. Dividing a single interval's failures by its starts can
+   give a misleading rate. Establishment says nothing about a later reset, TLS
+   negotiation or application response.
+2. For a rise in `refused`, check the listener or an active reject. For
+   `unreachable` or `timed_out`, check the network path and peer. Only a kernel
+   timeout counts as `timed_out`. A caller can abandon a pending connection
+   earlier. `closed_pending` records closure before establishment without a
+   classified error. It does not establish why the socket closed.
+   `local_error` covers local address, port, memory and buffer allocation
+   errors. `other_error` covers remaining classified errors.
+3. Check observation loss and the job's collection status. At most 4,096 attempts
+   can be pending at once. `unknown_outcomes` counts attempts the observer could
+   not track or classify. They may have succeeded. `omitted_details` counts
+   classified unsuccessful completions missing from the table. These still
+   contribute to their outcome chart. Neither loss counter indicates a peer error.
+   A failed counter read skips a sample. Check the `failed` dimension of
+   `netdata.plugin_data_collection_status` for the socket job. The Agent
+   can interpolate the rate across the missing sample when counts return.
+
+### Investigate a recent spike
+
+Open **Live** on the same node and select `network-connection-failures`.
+Viewing the table requires a signed-in user in the same Space with sensitive
+data access. It can expose addresses and workload names from other namespaces
+on that node. Use `network-connections` to inspect live sockets and
+`network-protocols` for host network namespace statistics.
+
+Filter by outcome, workload and destination. A row groups completions by the
+initiating cgroup ID, socket network namespace ID, observed family, destination
+IP and port, and outcome. The workload is a cgroup leaf name captured at the
+start when it can be verified. Use the ID to distinguish duplicate names or
+identify an unresolved workload. Moving or exiting after connect does not
+reattribute the row. A proxy or address rewrite may change which destination
+TCP observes. The IP alone cannot identify the requested hostname or backend.
+
+The table shows when the job last scanned the kernel maps. While connections
+finish, a row's count and completion times can be out of sync for one poll.
+A completion during the scan may first appear in the next sample. Refreshing
+the table reads the latest sample without triggering another scan.
+
+**Zero pending attempts can appear before the last row update.** The kernel
+removes an attempt from the pending count before recording its outcome.
+For exact retained counts, use a successful scan that started after all
+outcome updates finished. If you just saw the pending count reach zero,
+check the next scan and make sure the window still covers the workload.
+Add omitted details to the sum of the row counts to reconcile classified
+unsuccessful completions. Keep unknown outcomes separate.
+
+In the Function response, `tcp_failure_coverage` reports the retained window
+(`from` to `through`) and the scan interval (`scan_start` to `scan_end`) in
+Unix microseconds. `scan_end` equals `through`.
+
+- First and last completion are the extremes for each row in the window.
+  A row spanning a chart spike does not prove any attempts occurred during
+  that spike. The table has no historical time selector.
+- The job keeps the current and previous 15-minute periods in memory, aligned
+  to elapsed time since boot. After warm-up, the window covers 15 to 30 minutes.
+  Disabling, replacing or restarting the job clears the window. A failed read
+  or expired sample makes the table temporarily unavailable until a fresh poll.
+- Each period admits the first 4,096 distinct groups. A busy workload can fill
+  all slots. Existing groups keep counting. A new group can enter on a retry
+  in the next period. Missing identity or destination data can also prevent a
+  row. Repeated groups merge across periods, with at most 8,192 rows.
+- Check the time range, sample age, tracked pending attempts and both loss
+  counts even when the table is empty. An empty table means no classified
+  unsuccessful completions were retained. Connections can still be pending.
+  An untracked start before the window can finish within it. Unknowns are
+  recorded when tracking fails and omissions at completion.
+
 ## Per-process socket activity
 
 Set `collect_pids: true` in the socket job to publish process activity for cgroup and systemd service
-charts and the `network-connections` Function. With the default value of `false`, the socket job
-cannot start. PID collection requires
+charts and the `network-connections` Function. PID collection requires
 the `sock_recv_length` and `sock_send_length` tracepoints and attachable BTF functions for
 splice and zero-copy receive (`sock_splice_read`, `tcp_getsockopt` and `__sys_getsockopt`).
 Kernels that still provide `kernel_sendpage` can bypass TCP completion events for a
@@ -727,7 +828,7 @@ modules:
   process: yes
   shm: yes
   softirq: yes
-  socket: yes  # Also set collect_pids: true in the socket job.
+  socket: yes  # Enable collect_tcp_outcomes, collect_pids or both in the job.
   swap: yes
   sync: yes
   vfs: yes
@@ -746,8 +847,8 @@ The shared-memory readers and writer need the same libc convention for named POS
 
 The `cachestat`, `dcstat` and `fd` jobs collect host totals by default. Set
 `collect_pids: true` to make their PID snapshots available to the apps and cgroups
-collectors. The [socket job](#per-process-socket-activity) requires this option
-to start and publishes PID snapshots for cgroups and Network Viewer. Each job
+collectors. The [socket job](#per-process-socket-activity) uses this option
+to publish PID snapshots for cgroups and Network Viewer. Each job
 publishes at its own `update_every` interval. Disabling PID collection in one job
 withdraws its contribution while the other jobs continue publishing.
 
