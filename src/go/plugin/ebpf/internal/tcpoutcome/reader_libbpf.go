@@ -159,6 +159,7 @@ func (r *reader) Recent() (*View, error) {
 				return time.Duration(now - end), err
 			},
 			From:            at(max(int64(sample.started)-r.bootOffset, (epoch-1)*period)),
+			ScanStart:       at(start - r.bootOffset),
 			Through:         wall,
 			Expires:         at((epoch + 1) * period),
 			Pending:         uint64(sample.pending),

@@ -37,8 +37,10 @@ func TestEmptyFailureTableCoverage(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			now := time.Now()
 			from, through := now.Add(-time.Minute), now.Add(-2*time.Second)
+			scanStart := through.Add(-125 * time.Microsecond)
 			view := &tcpoutcome.View{
 				From:            from,
+				ScanStart:       scanStart,
 				Through:         through,
 				Expires:         now.Add(time.Second),
 				Pending:         test.pending,
@@ -61,11 +63,15 @@ func TestEmptyFailureTableCoverage(t *testing.T) {
 			assert.Equal(t, test.omitted, coverage["omitted_details"])
 			assert.Equal(t, from.UnixMicro(), coverage["from"])
 			assert.Equal(t, through.UnixMicro(), coverage["through"])
+			assert.Equal(t, scanStart.UnixMicro(), coverage["scan_start"])
+			assert.Equal(t, through.UnixMicro(), coverage["scan_end"])
 			assert.Equal(t, test.unknown != 0 || test.omitted != 0, raw["partial"])
 			message := raw["retention_warning"].(string)
 			assert.Contains(t, message, test.wantTitle)
 			assert.Contains(t, message, from.UTC().Format(time.RFC3339))
-			assert.Contains(t, message, through.UTC().Format(time.RFC3339))
+			assert.Contains(t, message, "Scan "+scanStart.UTC().Format("2006-01-02T15:04:05.000000Z")+
+				" to "+through.UTC().Format("2006-01-02T15:04:05.000000Z"))
+			assert.Contains(t, message, "one poll")
 			assert.Contains(t, message, "Sample age")
 			assert.Contains(t, message, fmt.Sprintf("Pending %d. Unknown outcomes %d. Omitted details %d.",
 				test.pending, test.unknown, test.omitted))
@@ -76,10 +82,11 @@ func TestEmptyFailureTableCoverage(t *testing.T) {
 func TestFailureTableConcurrentMaximumResponse(t *testing.T) {
 	now := time.Now()
 	view := &tcpoutcome.View{
-		From:    now.Add(-15 * time.Minute),
-		Through: now,
-		Expires: now.Add(time.Minute),
-		Rows:    make([]tcpoutcome.Row, 2*4096),
+		From:      now.Add(-15 * time.Minute),
+		ScanStart: now.Add(-time.Millisecond),
+		Through:   now,
+		Expires:   now.Add(time.Minute),
+		Rows:      make([]tcpoutcome.Row, 2*4096),
 	}
 	for i := range view.Rows {
 		view.Rows[i] = tcpoutcome.Row{
@@ -130,9 +137,10 @@ func TestFailureTableConcurrentMaximumResponse(t *testing.T) {
 func TestFailureViewInvalidatedDuringResponse(t *testing.T) {
 	now := time.Now()
 	deps := &teardownView{view: &tcpoutcome.View{
-		From:    now.Add(-time.Minute),
-		Through: now,
-		Expires: now.Add(time.Minute),
+		From:      now.Add(-time.Minute),
+		ScanStart: now.Add(-time.Millisecond),
+		Through:   now,
+		Expires:   now.Add(time.Minute),
 		Rows: []tcpoutcome.Row{{
 			Workload: "private-fixture",
 			Address:  netip.MustParseAddr("203.0.113.1"),

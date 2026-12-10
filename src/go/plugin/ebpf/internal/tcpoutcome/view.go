@@ -9,9 +9,11 @@ import (
 	"time"
 )
 
-// View is one immutable sample. Expires includes both retention and poll freshness.
+// View is one immutable sample. From starts the retained window. ScanStart
+// and Through bracket the successful live map scan. Expires accounts for
+// both retention and poll freshness.
 type View struct {
-	From, Through, Expires                   time.Time
+	From, ScanStart, Through, Expires        time.Time
 	Pending, UnknownOutcomes, OmittedDetails uint64
 	Rows                                     []Row
 	elapsed                                  func() (time.Duration, error)

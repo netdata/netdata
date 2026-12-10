@@ -45,6 +45,7 @@ func TestSocketFunctionWire(t *testing.T) {
 					now := time.Now()
 					view = &tcpoutcome.View{
 						From:           now.Add(-time.Millisecond),
+						ScanStart:      now.Add(-375 * time.Microsecond),
 						Through:        now,
 						Expires:        now.Add(5 * time.Minute),
 						OmittedDetails: 2,
@@ -143,6 +144,9 @@ func TestSocketFunctionWire(t *testing.T) {
 	coverage := data["tcp_failure_coverage"].(map[string]any)
 	assert.Equal(t, float64(2), coverage["omitted_details"])
 	assert.Greater(t, coverage["through"].(float64), coverage["from"].(float64))
+	assert.Equal(t, coverage["through"], coverage["scan_end"])
+	assert.Equal(t, coverage["through"].(float64)-375, coverage["scan_start"])
+	assert.Contains(t, data["retention_warning"], "one poll")
 	rows := data["data"].([]any)
 	require.Len(t, rows, 1)
 	row := rows[0].([]any)

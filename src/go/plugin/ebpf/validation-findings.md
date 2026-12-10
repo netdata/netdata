@@ -239,9 +239,27 @@ A new attempt to an old destination started at one. Two disjoint sets of
 
 The final atomic loss update in `f31e58ba3c` passed the 150,000-refusal
 replay again with exactly 27,120 omissions. It also passed the accelerated
-rollover and two full periods of disjoint keys. The stable comparisons
-above use the first complete poll after the workload drains. They do not
-establish an atomic snapshot of concurrent kernel updates.
+rollover and two full periods of disjoint keys.
+
+#### When the row counts settle
+
+The kernel can update a row while the job scans the maps. Live counts and
+completion times can therefore differ for one poll. To test the first
+settled sample, we recorded when the clients had finished and the kernel
+pending map was empty. We then checked the first scan that **started**
+after that point against the client records.
+
+| Poll interval | Scan started after drain | Scan duration | Retained completions | Rows |
+|---|---:|---:|---:|---:|
+| 1 second | 490 ms | 63 µs | 25 | 23 |
+| 10 seconds | 7.382 s | 110 µs | 25 | 23 |
+
+Both runs matched every grouping key and count, with no omissions or
+unknown outcomes. First and last completion times fell within each group's
+client activity range with a 120 ms allowance for scheduling and timestamp
+conversion. The 13 successful connections appeared only in the charts.
+The delay to the first settled scan depends on when the workload ends
+in the poll cycle.
 
 #### Job and access checks
 
@@ -289,8 +307,9 @@ with a synthetic permitted role. From the outcome chart, **Live** on the
 same node showed the matching six-refusal row. The dashboard ignored a
 generic message on an empty table. Its retention notice showed the bounds,
 age, pending count and both loss counters with zero or 4,096 results. Idle
-and pending-only were visibly different. The notice follows the rows and
-can require scrolling.
+and pending-only were visibly different. We verified both scan timestamps
+and the one-poll warning in the idle, pending-only, settled and 4,096-row
+partial responses. The notice follows the rows and can require scrolling.
 
 #### Cost of recent failure detail
 

@@ -518,7 +518,9 @@ func TestTCPOutcomeConcurrentRefusals(t *testing.T) {
 		require.Equal(t, "refused", row.Outcome)
 		require.False(t, row.First.Before(view.From))
 		require.True(t, row.First.Before(row.Last))
-		require.False(t, row.Last.After(view.Through))
+		// All workers have drained before either scan starts.
+		require.False(t, row.Last.After(view.ScanStart))
+		require.True(t, view.ScanStart.Before(view.Through))
 	}
 }
 

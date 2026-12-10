@@ -313,7 +313,7 @@ func TestSocketFailureViewLifecycle(t *testing.T) {
 				read: func() (tcpoutcome.Counters, error) {
 					now := time.Now()
 					last = tcpoutcome.View{
-						From: now.Add(-time.Minute), Through: now, Expires: now.Add(retention),
+						From: now.Add(-time.Minute), ScanStart: now.Add(-time.Millisecond), Through: now, Expires: now.Add(retention),
 						Pending: 3, UnknownOutcomes: 1,
 						Rows: []tcpoutcome.Row{{
 							CgroupID: 8,

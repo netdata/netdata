@@ -552,7 +552,22 @@ identify an unresolved workload. Moving or exiting after connect does not
 reattribute the row. A proxy or address rewrite may change which destination
 TCP observes. The IP alone cannot identify the requested hostname or backend.
 
-- Counts cover the displayed window. First and last completion are its extremes.
+The table shows when the job last scanned the kernel maps. While connections
+finish, a row's count and completion times can be out of sync for one poll.
+A completion during the scan may first appear in the next sample. Refreshing
+the table reads the latest sample without triggering another scan.
+
+**Retained counts are exact on the first successful scan that starts after
+all pending attempts finish.** Check that the window still covers the
+workload. To reconcile classified unsuccessful completions for that window,
+add omitted details to the sum of the row counts. Keep unknown outcomes
+separate.
+
+In the Function response, `tcp_failure_coverage` reports the retained window
+(`from` to `through`) and the scan interval (`scan_start` to `scan_end`) in
+Unix microseconds. `scan_end` equals `through`.
+
+- First and last completion are the extremes for each row in the window.
   A row spanning a chart spike does not prove any attempts occurred during
   that spike. The table has no historical time selector.
 - The job keeps the current and previous 15-minute periods in memory, aligned

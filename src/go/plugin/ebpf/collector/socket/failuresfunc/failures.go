@@ -17,7 +17,8 @@ import (
 const methodID = "network-connection-failures"
 
 const help = "Recent outbound TCP connection failures grouped by initiating cgroup, socket network namespace, observed destination, and outcome. " +
-	"Counts cover the retained window. Closed pending means the kernel saw the connection close before establishment with no classified error. " +
+	"Counts cover the retained window. For exact retained counts, use the first scan that starts after the attempts finish. " +
+	"Closed pending means the kernel saw the connection close before establishment with no classified error. " +
 	"The observed destination can reflect a proxy, service, or address rewrite. " +
 	"Unknown outcomes are counted when tracking admission fails or when an outcome cannot be classified. " +
 	"A start lost before the window can complete during it."
@@ -115,6 +116,8 @@ func (h *Handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 		"tcp_failure_coverage": map[string]any{
 			"from":             view.From.UnixMicro(),
 			"through":          view.Through.UnixMicro(),
+			"scan_start":       view.ScanStart.UnixMicro(),
+			"scan_end":         view.Through.UnixMicro(),
 			"expires":          view.Expires.UnixMicro(),
 			"pending":          view.Pending,
 			"unknown_outcomes": view.UnknownOutcomes,
@@ -145,8 +148,10 @@ func coverageMessage(view *tcpoutcome.View, age time.Duration, partial bool) str
 	} else if len(view.Rows) == 0 {
 		title = "No classified unsuccessful TCP completions observed"
 	}
-	return fmt.Sprintf("%s. Window %s to %s. Sample age %s. Pending %d. Unknown outcomes %d. Omitted details %d.",
-		title, view.From.UTC().Format(time.RFC3339), view.Through.UTC().Format(time.RFC3339),
+	const stamp = "2006-01-02T15:04:05.000000Z"
+	return fmt.Sprintf("%s. Window from %s through scan end. Scan %s to %s. Sample age %s. "+
+		"Pending %d. Unknown outcomes %d. Omitted details %d. Live counts and times can differ for one poll.",
+		title, view.From.UTC().Format(time.RFC3339), view.ScanStart.UTC().Format(stamp), view.Through.UTC().Format(stamp),
 		age.Truncate(time.Second), view.Pending, view.UnknownOutcomes, view.OmittedDetails)
 }
 

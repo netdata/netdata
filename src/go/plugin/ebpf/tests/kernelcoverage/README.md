@@ -429,9 +429,14 @@ For the installed-Agent replay, use the ordinary development build and
 [enable TCP outcomes](../../README.md#outbound-tcp-connection-outcomes)
 without PID collection. Compare client errors and completed attempts with
 the three charts and the sensitive `network-connection-failures` Function.
-Repeat at one and ten seconds. Wait for pending attempts to drain and the
-next sample before comparing. Check the displayed window before adding
-retained counts and omissions. Keep all attempts inside that window.
+Repeat at one and ten seconds. Check that `tcp_failure_coverage` reports
+`from <= scan_start <= scan_end == through < expires` in Unix microseconds.
+Record the time when the clients have finished and the kernel pending map
+is empty. Compare each row with the clients on the first successful scan
+whose `scan_start` follows that time. A scan that started earlier can show
+a count and completion times from different updates. Keep all attempts
+inside the retained window and reconcile row counts plus omissions with
+classified unsuccessful completions.
 See [the Debian results](../../validation-findings.md#outbound-tcp-connection-outcomes).
 
 ## Check per-process socket accounting
