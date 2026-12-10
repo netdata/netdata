@@ -28,14 +28,15 @@ struct tcp_sock {
     unsigned char repair : 1;
 } __attribute__((preserve_access_index));
 
+enum { CONNECT_ENTERED, CONNECT_RETURNED, CONNECT_CLOSED };
+enum { NO_INDICATION, AMBIGUOUS_ERROR, OBSERVED_UNREACHABLE };
+
 struct attempt {
-    __u16 family;
-    unsigned char returned;
-    unsigned char unreachable;
+    int initial_soft_error;
+    unsigned char family;
+    unsigned char connect_state;
     unsigned char closing;
-    unsigned char lost_error;
-    unsigned char initial_soft_error;
-    unsigned char closed_during_connect;
+    unsigned char indication;
 };
 
 struct {
@@ -90,8 +91,7 @@ static __always_inline int start(__u64 key, __u16 family)
         return 0;
 
     // tcp_disconnect can leave an unread error on a reused socket.
-    int soft = sk->sk_err_soft;
-    struct attempt attempt = {.family = family, .initial_soft_error = unreachable(soft) ? soft : 0};
+    struct attempt attempt = {.family = family, .initial_soft_error = sk->sk_err_soft};
     count_event(&tcp_totals, ND_TCP_STARTED);
     if (bpf_map_update_elem(&tcp_pending, &key, &attempt, BPF_NOEXIST))
         count_event(&tcp_totals, ND_TCP_UNKNOWN);
@@ -109,10 +109,10 @@ static __always_inline int returned(__u64 *ctx, __u16 family)
     int result = (int)ctx[3];
     if (result < 0 && result != -EINPROGRESS)
         finish(key, classify(-result));
-    else if (attempt->closed_during_connect)
+    else if (attempt->connect_state == CONNECT_CLOSED)
         finish(key, ND_TCP_UNKNOWN);
     else
-        attempt->returned = 1;
+        attempt->connect_state = CONNECT_RETURNED;
     return 0;
 }
 
@@ -143,16 +143,14 @@ int tcp_socket_error(__u64 *ctx)
 
     struct sock *sk = (void *)ctx[0];
     int error = sk->sk_err;
-    if (!error) {
+    if (!error)
         error = sk->sk_err_soft;
-        // A matching preexisting error could belong to either attempt.
-        if (error && error == attempt->initial_soft_error) {
-            attempt->lost_error = 1;
-            return 0;
-        }
+    if (error && error == attempt->initial_soft_error) {
+        if (attempt->indication == NO_INDICATION)
+            attempt->indication = AMBIGUOUS_ERROR;
     }
-    if (unreachable(error))
-        attempt->unreachable = 1;
+    else if (unreachable(error))
+        attempt->indication = OBSERVED_UNREACHABLE;
     return 0;
 }
 
@@ -202,20 +200,23 @@ int tcp_transition(__u64 *ctx)
 
     // Local allocation can fail before TCP clears a previous attempt's
     // sk_err. The transport return owns errors during connect.
-    if (!attempt->returned) {
-        attempt->closed_during_connect = 1;
+    if (attempt->connect_state != CONNECT_RETURNED) {
+        attempt->connect_state = CONNECT_CLOSED;
         return 0;
     }
 
     int error = 0;
     if (BPF_CORE_READ_INTO(&error, (struct sock *)key, sk_err))
         finish(key, ND_TCP_UNKNOWN);
-    else if (error)
-        finish(key, classify(error));
-    else if ((!attempt->closing && next != TCP_FIN_WAIT1) || attempt->lost_error)
+    else if (error) {
+        // On timeout TCP can promote an unread soft error from the previous
+        // connect into sk_err. The current peer may never have replied.
+        finish(key, error == attempt->initial_soft_error ? ND_TCP_UNKNOWN : classify(error));
+    }
+    else if ((!attempt->closing && next != TCP_FIN_WAIT1) || attempt->indication == AMBIGUOUS_ERROR)
         finish(key, ND_TCP_UNKNOWN);
     else
-        finish(key, attempt->unreachable ? ND_TCP_UNREACHABLE : ND_TCP_CLOSED_PENDING);
+        finish(key, attempt->indication == OBSERVED_UNREACHABLE ? ND_TCP_UNREACHABLE : ND_TCP_CLOSED_PENDING);
     return 0;
 }
 

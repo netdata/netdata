@@ -4,9 +4,15 @@
 package kernelcoverage_test
 
 import (
+	"context"
 	"errors"
+	"fmt"
 	"os"
+	"os/exec"
+	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -214,4 +220,76 @@ func dropSocketPackets(t *testing.T, fd int) {
 	drop := unix.SockFilter{Code: unix.BPF_RET | unix.BPF_K}
 	filter := unix.SockFprog{Len: 1, Filter: &drop}
 	require.NoError(t, unix.SetsockoptSockFprog(fd, unix.SOL_SOCKET, unix.SO_ATTACH_FILTER, &filter))
+}
+
+func TestTCPOutcomeInheritedError(t *testing.T) {
+	if os.Getenv("NETDATA_EBPF_TEST_TCP_OUTCOMES") != "1" {
+		t.Skip("requires a quiet privileged development VM with ip and nft")
+	}
+	// Keep both the unreachable peer and the silent retry in a disposable
+	// network namespace. No rules are installed on the host.
+	const child = "NETDATA_EBPF_TCP_RETRY_CHILD"
+	if os.Getenv(child) == "" {
+		exe, err := os.Executable()
+		require.NoError(t, err)
+		ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, exe, "-test.v", "-test.run=^TestTCPOutcomeInheritedError$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		cmd.SysProcAttr = &syscall.SysProcAttr{Cloneflags: unix.CLONE_NEWNET}
+		out, err := cmd.CombinedOutput()
+		require.NoError(t, err, "%s", out)
+		return
+	}
+
+	parent, err := os.Readlink(fmt.Sprintf("/proc/%d/ns/net", os.Getppid()))
+	require.NoError(t, err)
+	current, err := os.Readlink("/proc/self/ns/net")
+	require.NoError(t, err)
+	require.NotEqual(t, parent, current)
+	out, err := exec.CommandContext(t.Context(), "ip", "link", "set", "lo", "up").CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	rules := exec.CommandContext(t.Context(), "nft", "-f", "-")
+	rules.Stdin = strings.NewReader(`add table inet retry
+add chain inet retry input { type filter hook input priority 0; policy accept; }
+add rule inet retry input iifname "lo" tcp dport 29733 reject with icmpx type host-unreachable
+add rule inet retry input iifname "lo" tcp dport 29731 drop
+`)
+	out, err = rules.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+
+	reader, err := tcpoutcome.Open()
+	require.NoError(t, err)
+	defer reader.Close()
+	for _, expire := range []bool{false, true} {
+		before, err := reader.Snapshot()
+		require.NoError(t, err)
+		fd := openWorkloadSocket(t, unix.AF_INET, unix.IPPROTO_TCP)
+		require.NoError(t, unix.SetNonblock(fd, true))
+		require.NoError(t, unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_SYNCNT, 1))
+		addr := socketLoopback(unix.AF_INET).(*unix.SockaddrInet4)
+		addr.Port = 29733
+		require.ErrorIs(t, unix.Connect(fd, addr), unix.EINPROGRESS)
+		require.NoError(t, unix.Shutdown(fd, unix.SHUT_RDWR))
+		addr.Port = 29731
+		require.ErrorIs(t, unix.Connect(fd, addr), unix.EINPROGRESS)
+		if expire {
+			// Polling for writability may wake on the inherited soft error.
+			// Wait for TCP_CLOSE without consuming the error instead.
+			const tcpClose = 7
+			require.Eventually(t, func() bool {
+				info, err := unix.GetsockoptTCPInfo(fd, unix.IPPROTO_TCP, unix.TCP_INFO)
+				return err == nil && info.State == tcpClose
+			}, 10*time.Second, 25*time.Millisecond)
+		}
+		code, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
+		require.NoError(t, err)
+		require.EqualValues(t, unix.EHOSTUNREACH, code, "fixture must preserve the previous error")
+		require.NoError(t, unix.Close(fd))
+		after, err := reader.Snapshot()
+		require.NoError(t, err)
+		require.Equal(t, before.Unreachable, after.Unreachable, "silent peer sent no unreachable indication")
+		require.Equal(t, before.UnknownOutcomes+1, after.UnknownOutcomes)
+		require.Equal(t, before.ClosedPending+1, after.ClosedPending)
+	}
 }

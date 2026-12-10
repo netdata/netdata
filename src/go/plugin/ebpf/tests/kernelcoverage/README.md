@@ -375,10 +375,10 @@ sudo env NETDATA_EBPF_TEST_NO_BTF=1 ./coverage.test -test.v -test.run '^TestNoKe
 ## Check outbound TCP outcomes
 
 Use a quiet Linux amd64 guest with BTF, IPv4 and IPv6 loopback, and at
-least 4,100 free descriptors. Run with privileges for tracing and TCP repair.
-The observer sees all network namespaces.
-Run from a local console and keep other TCP clients idle for the exact
-counter comparisons. Use the native test binary built above.
+least 4,100 free descriptors. Install `ip` and `nft` for the private namespace
+test. Run with privileges for tracing, TCP repair and creating network
+namespaces. The observer sees all network namespaces. Use a local console
+and keep other TCP clients idle for exact comparisons.
 
 ```sh
 sudo env NETDATA_EBPF_TEST_TCP_OUTCOMES=1 \
@@ -398,12 +398,13 @@ a local allocation failure on the retry before reading the old socket error.
 The simultaneous-open test closes one side in `SYN_RECV`. Both attempts
 must count as closed while pending.
 
-To check an inherited soft error in an isolated network namespace, return
-ICMP host unreachable for the first connect. Cancel it before reading
-`SO_ERROR`, retry on the same socket against a silent listener, then read
-`SO_ERROR` and close. If the old error survives, expect one pending close
-and one unknown outcome. Assigning the old error to the new destination
-would misidentify the failing peer.
+The inherited-error test uses a private network namespace. It cancels a
+connect after ICMP host unreachable and retries against a silent destination
+on the same socket. It checks both reading `SO_ERROR` while pending and
+waiting for TCP to give up first. On the Debian test kernel the old error
+survives in both cases. Each pair must produce one pending close and one
+unknown outcome. Assigning the old error to the new destination would
+misidentify the failing peer.
 
 The internal chart test uses the socket job's reader factory. To repeat the
 installed-Agent check in a private validation build, use a Go build overlay
