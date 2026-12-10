@@ -57,7 +57,7 @@ static struct network_protocol network_protocols[] = {
             },
     },
     {
-        .object = "TCPv4",
+        .object = "TCPv4", // dims 0 and 1 (received, sent) feed ip.tcppackets
         .chart =
             {
                 .type = "ipv4",
@@ -73,7 +73,7 @@ static struct network_protocol network_protocols[] = {
             },
     },
     {
-        .object = "TCPv6",
+        .object = "TCPv6", // dims 0 and 1 (received, sent) feed ip.tcppackets
         .chart =
             {
                 .type = "ipv6",
@@ -296,7 +296,7 @@ static struct network_protocol network_protocols[] = {
             },
     },
     {
-        .object = NULL, // TCPv4 + TCPv6, from the rows above
+        .object = NULL, // TCPv4 + TCPv6: MUST stay after their rows, which are read first in table order
         .chart =
             {
                 .type = "ip",
@@ -323,7 +323,8 @@ static const struct perflib_chart *network_protocol_chart(const char *object)
     return NULL;
 }
 
-// received and sent of TCPv4 + TCPv6, only when all four were read in this collection
+// received and sent (dims 0 and 1) of the TCPv4 and TCPv6 rows, only when all four were read in this collection;
+// the table reads those rows before this one
 static bool tcp46_values(
     struct perflib_chart *chart __maybe_unused,
     PERF_DATA_BLOCK *pDataBlock __maybe_unused,
@@ -332,7 +333,7 @@ static bool tcp46_values(
 {
     const struct perflib_chart *tcp4 = network_protocol_chart("TCPv4");
     const struct perflib_chart *tcp6 = network_protocol_chart("TCPv6");
-    if (!tcp4 || !tcp6)
+    if (!tcp4 || !tcp6 || tcp4->dim_count < 2 || tcp6->dim_count < 2)
         return false;
 
     for (size_t d = 0; d < 2; d++) {
