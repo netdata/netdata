@@ -100,9 +100,9 @@ static __always_inline void finish(__u64 key, const struct attempt *attempt, enu
     }
     if (bpf_map_delete_elem(&tcp_pending, &key))
         return;
-    struct nd_tcp_run *run = current_run();
-    if (run)
-        __sync_fetch_and_sub(&run->pending, 1);
+    __u64 *inflight = inflight_gauge();
+    if (inflight)
+        __sync_fetch_and_sub(inflight, 1);
     if (result == ND_TCP_UNKNOWN) {
         note_loss(bpf_ktime_get_boot_ns() / ND_TCP_PERIOD_NS, result);
         return;
@@ -126,8 +126,8 @@ static __always_inline int start(__u64 *ctx, __u16 family)
 
     // Both families and all completion hooks must be attached before we
     // accept starts or claim any observation window.
-    struct nd_tcp_run *run = current_run();
-    if (!run || !run->started)
+    __u64 *inflight = inflight_gauge();
+    if (!inflight || !*inflight)
         return 0;
 
     // tcp_disconnect can leave an unread error on a reused socket.
@@ -141,7 +141,7 @@ static __always_inline int start(__u64 *ctx, __u16 family)
     if (bpf_map_update_elem(&tcp_pending, &key, &attempt, BPF_NOEXIST))
         note_loss(bpf_ktime_get_boot_ns() / ND_TCP_PERIOD_NS, ND_TCP_UNKNOWN);
     else
-        __sync_fetch_and_add(&run->pending, 1);
+        __sync_fetch_and_add(inflight, 1);
     return 0;
 }
 

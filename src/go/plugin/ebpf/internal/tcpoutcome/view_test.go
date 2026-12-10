@@ -3,6 +3,7 @@
 package tcpoutcome
 
 import (
+	"errors"
 	"net/netip"
 	"testing"
 	"time"
@@ -59,4 +60,27 @@ func BenchmarkMergeFullTCPWindow(b *testing.B) {
 		copy(buf, seed)
 		mergeRows(buf)
 	}
+}
+
+func TestSampleAgeUsesElapsedBootTime(t *testing.T) {
+	// The clock moved back after the poll. Wall time still appears fresh
+	// even though the original retention period has ended.
+	through := time.Now()
+	var elapsed time.Duration
+	var clockErr error
+	v := &View{
+		Through: through,
+		Expires: through.Add(time.Second),
+		elapsed: func() (time.Duration, error) { return elapsed, clockErr },
+	}
+	elapsed = time.Second - 1
+	age, ok := v.SampleAge()
+	require.True(t, ok)
+	require.Equal(t, elapsed, age)
+	elapsed++
+	_, ok = v.SampleAge()
+	require.False(t, ok)
+	elapsed, clockErr = 0, errors.New("boot clock unavailable")
+	_, ok = v.SampleAge()
+	require.False(t, ok)
 }

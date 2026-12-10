@@ -521,3 +521,20 @@ func TestTCPOutcomeConcurrentRefusals(t *testing.T) {
 		require.False(t, row.Last.After(view.Through))
 	}
 }
+
+func TestTCPOutcomeTimeNamespace(t *testing.T) {
+	if os.Getenv("NETDATA_EBPF_TEST_TCP_OUTCOMES") != "1" {
+		t.Skip("requires a quiet privileged development VM")
+	}
+	if _, err := os.Stat("/proc/self/ns/time"); errors.Is(err, os.ErrNotExist) {
+		t.Skip("kernel without time namespaces")
+	}
+	// The process clock is ahead by more than the entire retention period.
+	// A reader using that offset as host time would evict all current keys.
+	exe, err := os.Executable()
+	require.NoError(t, err)
+	cmd := exec.CommandContext(t.Context(), "unshare", "--time", "--boottime", "3700", "--fork",
+		exe, "-test.v", "-test.run=^TestTCPOutcomeConcurrentRefusals$")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+}

@@ -77,7 +77,7 @@ func (h *Handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 		return response
 	}
 	view := h.deps.Load()
-	if view == nil || !time.Now().Before(view.Expires) {
+	if _, fresh := view.SampleAge(); !fresh {
 		return unavailable()
 	}
 	data := make([][]any, 0, len(view.Rows))
@@ -90,9 +90,9 @@ func (h *Handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 	if response := canceled(ctx); response != nil {
 		return response
 	}
-	now := time.Now()
+	age, fresh := view.SampleAge()
 	// A failed poll, replacement, or rotation can invalidate the view during rendering.
-	if h.deps.Load() != view || !now.Before(view.Expires) {
+	if h.deps.Load() != view || !fresh {
 		return unavailable()
 	}
 	partial := view.UnknownOutcomes != 0 || view.OmittedDetails != 0
@@ -110,7 +110,7 @@ func (h *Handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 		"columns":             columns,
 		"data":                data,
 		"default_sort_column": "last_seen",
-		"retention_warning":   coverageMessage(view, now, partial),
+		"retention_warning":   coverageMessage(view, age, partial),
 		"partial":             partial,
 		"tcp_failure_coverage": map[string]any{
 			"from":             view.From.UnixMicro(),
@@ -138,7 +138,7 @@ func unavailable() *funcapi.FunctionResponse {
 }
 
 // The dashboard shows retention_warning even when there are no rows.
-func coverageMessage(view *tcpoutcome.View, now time.Time, partial bool) string {
+func coverageMessage(view *tcpoutcome.View, age time.Duration, partial bool) string {
 	title := "TCP failure observation window"
 	if partial {
 		title = "Partial TCP failure observations"
@@ -147,7 +147,7 @@ func coverageMessage(view *tcpoutcome.View, now time.Time, partial bool) string 
 	}
 	return fmt.Sprintf("%s. Window %s to %s. Sample age %s. Pending %d. Unknown outcomes %d. Omitted details %d.",
 		title, view.From.UTC().Format(time.RFC3339), view.Through.UTC().Format(time.RFC3339),
-		max(0, now.Sub(view.Through)).Truncate(time.Second), view.Pending, view.UnknownOutcomes, view.OmittedDetails)
+		age.Truncate(time.Second), view.Pending, view.UnknownOutcomes, view.OmittedDetails)
 }
 
 func tableRow(row tcpoutcome.Row) []any {

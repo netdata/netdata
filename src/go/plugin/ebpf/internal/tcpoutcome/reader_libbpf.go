@@ -12,6 +12,8 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"os"
+	"strings"
 	"syscall"
 	"time"
 	"unsafe"
@@ -22,7 +24,8 @@ import (
 )
 
 type reader struct {
-	handle *C.struct_nd_tcp_reader
+	handle     *C.struct_nd_tcp_reader
+	bootOffset int64
 }
 
 // Open attaches the complete observer or releases all acquired resources.
@@ -30,12 +33,16 @@ func Open() (Reader, error) {
 	if err := kernelbtf.Require(); err != nil {
 		return nil, fmt.Errorf("TCP outcomes: %w", err)
 	}
+	offset, err := bootTimeOffset()
+	if err != nil {
+		return nil, fmt.Errorf("TCP outcomes: determine host boot clock: %w", err)
+	}
 	var handle *C.struct_nd_tcp_reader
 	var operation *C.char
 	if status := C.nd_tcp_open(&handle, &operation); status != 0 {
 		return nil, fmt.Errorf("TCP outcomes: %s: %w", C.GoString(operation), syscall.Errno(-status))
 	}
-	return &reader{handle: handle}, nil
+	return &reader{handle: handle, bootOffset: offset}, nil
 }
 
 func (r *reader) Snapshot() (Counters, error) {
@@ -76,6 +83,37 @@ var failureNames = [...]string{
 	C.ND_TCP_OTHER_ERROR:    "other_error",
 }
 
+// BPF timestamps use the host clock. Linux exposes offsets for the time
+// namespace of children, which must match the clock used by this process.
+func bootTimeOffset() (int64, error) {
+	active, err := os.Stat("/proc/self/ns/time")
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil // Kernel without time namespaces.
+	}
+	if err != nil {
+		return 0, err
+	}
+	children, err := os.Stat("/proc/self/ns/time_for_children")
+	if err != nil {
+		return 0, err
+	}
+	if !os.SameFile(active, children) {
+		return 0, errors.New("active and child time namespaces differ")
+	}
+	data, err := os.ReadFile("/proc/self/timens_offsets")
+	if err != nil {
+		return 0, err
+	}
+	for line := range strings.Lines(string(data)) {
+		var clock string
+		var sec, nsec int64
+		if n, _ := fmt.Sscan(line, &clock, &sec, &nsec); n == 3 && clock == "boottime" && nsec >= 0 && nsec < 1e9 {
+			return sec*1e9 + nsec, nil
+		}
+	}
+	return 0, errors.New("missing or invalid boot time offset")
+}
+
 func bootTime() (int64, error) {
 	var now unix.Timespec
 	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &now); err != nil {
@@ -96,7 +134,7 @@ func (r *reader) Recent() (*View, error) {
 		if err != nil {
 			return nil, err
 		}
-		epoch := start / period
+		epoch := (start - r.bootOffset) / period
 		var sample C.struct_nd_tcp_sample
 		code := C.nd_tcp_recent(r.handle, C.uint64_t(epoch), &sample)
 		if code == -C.int(syscall.EAGAIN) {
@@ -109,13 +147,18 @@ func (r *reader) Recent() (*View, error) {
 		if err != nil {
 			return nil, err
 		}
-		if end/period != epoch {
+		if (end-r.bootOffset)/period != epoch {
 			continue
 		}
-		wall := time.Now().Round(0) // Expiration also advances during host suspend.
-		at := func(ns int64) time.Time { return wall.Add(time.Duration(ns - end)) }
+		wall := time.Now().Round(0)
+		hostEnd := end - r.bootOffset
+		at := func(ns int64) time.Time { return wall.Add(time.Duration(ns - hostEnd)) }
 		view := &View{
-			From:            at(max(int64(sample.started), (epoch-1)*period)),
+			elapsed: func() (time.Duration, error) {
+				now, err := bootTime()
+				return time.Duration(now - end), err
+			},
+			From:            at(max(int64(sample.started)-r.bootOffset, (epoch-1)*period)),
 			Through:         wall,
 			Expires:         at((epoch + 1) * period),
 			Pending:         uint64(sample.pending),

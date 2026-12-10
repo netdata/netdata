@@ -28,13 +28,17 @@ struct nd_tcp_detail {
     char workload[ND_TCP_NAME_SIZE];
 };
 
-struct nd_tcp_run {
-    __u64 started;
-    __u64 pending;
-};
+// Zero disables admission. After attachment the single gauge contains
+// ND_TCP_ACTIVE plus the number of attempts still awaiting an outcome.
+#define ND_TCP_ACTIVE 1ULL
+
+// Publish period and count in one aligned word so a poll cannot assign
+// an expired count to a new period. At 15 minutes, 24 bits cover 478
+// years of uptime and 40 bits allow over a billion losses/s per CPU.
+#define ND_TCP_LOSS_BITS 40
+#define ND_TCP_LOSS_MASK ((1ULL << ND_TCP_LOSS_BITS) - 1)
 
 struct nd_tcp_loss {
-    __u64 epoch;
     __u64 unknown;
     __u64 omitted;
 };

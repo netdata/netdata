@@ -375,8 +375,8 @@ sudo env NETDATA_EBPF_TEST_NO_BTF=1 ./coverage.test -test.v -test.run '^TestNoKe
 ## Check outbound TCP outcomes
 
 Use a quiet Linux amd64 guest with BTF, IPv4 and IPv6 loopback and client
-TCP Fast Open enabled. Install `ip` and `nft` for the private namespace test.
-Run with privileges for tracing, TCP repair and creating network namespaces.
+TCP Fast Open enabled. Install `ip`, `nft` and `unshare` for the private namespace
+tests. Run with privileges for tracing, TCP repair and creating network namespaces.
 The observer sees all network namespaces. Use a local console and keep other
 TCP clients idle for exact comparisons.
 
@@ -421,7 +421,9 @@ misidentify the failing peer.
 The reader tests also verify that parallel refusals to the same endpoint
 aggregate into one row, repeated reads preserve counts, pending overflow is
 distinct from missing detail, and an invalid destination counts as omitted.
-Successful connections must never appear in the table.
+Successful connections must never appear in the table. On kernels with time
+namespaces, the test repeats the parallel refusal case with a 3,700-second
+boot clock offset. Current keys must remain visible.
 
 For the installed-Agent replay, use the ordinary development build and
 [enable TCP outcomes](../../README.md#outbound-tcp-connection-outcomes)

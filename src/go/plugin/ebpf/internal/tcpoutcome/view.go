@@ -9,11 +9,29 @@ import (
 	"time"
 )
 
-// View is one immutable sample. Expires is the next retention boundary.
+// View is one immutable sample. Expires includes both retention and poll freshness.
 type View struct {
 	From, Through, Expires                   time.Time
 	Pending, UnknownOutcomes, OmittedDetails uint64
 	Rows                                     []Row
+	elapsed                                  func() (time.Duration, error)
+}
+
+// SampleAge checks elapsed time on the same clock used by the probes.
+// A wall-clock correction must never extend a sample past a rotation.
+func (v *View) SampleAge() (time.Duration, bool) {
+	if v == nil {
+		return 0, false
+	}
+	age := time.Since(v.Through)
+	if v.elapsed != nil {
+		var err error
+		age, err = v.elapsed()
+		if err != nil {
+			return 0, false
+		}
+	}
+	return age, age >= 0 && age < v.Expires.Sub(v.Through)
 }
 
 // Row groups completions by their original workload and transport endpoint.

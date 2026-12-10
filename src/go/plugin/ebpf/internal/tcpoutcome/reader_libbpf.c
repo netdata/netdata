@@ -19,6 +19,7 @@ struct nd_tcp_reader {
     struct bpf_object *object;
     struct bpf_map *totals;
     struct bpf_map *inflight;
+    uint64_t started;
     struct bpf_map *loss;
     struct bpf_map *banks[ND_TCP_BANKS];
     struct nd_tcp_row *rows;
@@ -120,8 +121,11 @@ int nd_tcp_open(struct nd_tcp_reader **out, const char **operation)
         goto fail;
     }
     const uint32_t zero = 0;
-    const struct nd_tcp_run run = {.started = now.tv_sec * 1000000000ULL + now.tv_nsec};
-    status = bpf_map__update_elem(reader->inflight, &zero, sizeof(zero), &run, sizeof(run), BPF_ANY);
+    reader->started = now.tv_sec * 1000000000ULL + now.tv_nsec;
+    // Activate with one word. A separate initialization of the pending count
+    // could overwrite a connect that arrived as admission was enabled.
+    const uint64_t active = ND_TCP_ACTIVE;
+    status = bpf_map__update_elem(reader->inflight, &zero, sizeof(zero), &active, sizeof(active), BPF_ANY);
     if (status)
         goto fail;
     *out = reader;
@@ -168,17 +172,25 @@ static int read_bank(struct nd_tcp_reader *r, struct bpf_map *map, uint64_t olde
     }
 }
 
+static uint64_t recent_loss(uint64_t tagged, uint64_t oldest, uint64_t current)
+{
+    uint64_t period = tagged >> ND_TCP_LOSS_BITS;
+    return period >= oldest && period <= current ? tagged & ND_TCP_LOSS_MASK : 0;
+}
+
 int nd_tcp_recent(struct nd_tcp_reader *r, uint64_t epoch, struct nd_tcp_sample *out)
 {
     *out = (struct nd_tcp_sample){.epoch = epoch, .rows = r->rows};
     uint64_t oldest = epoch > 0 ? epoch - 1 : 0;
     uint32_t zero = 0;
-    struct nd_tcp_run run;
-    int rc = bpf_map__lookup_elem(r->inflight, &zero, sizeof(zero), &run, sizeof(run), 0);
+    uint64_t inflight;
+    int rc = bpf_map__lookup_elem(r->inflight, &zero, sizeof(zero), &inflight, sizeof(inflight), 0);
     if (rc)
         return rc;
-    out->started = run.started;
-    out->pending = run.pending;
+    if (inflight < ND_TCP_ACTIVE)
+        return -EAGAIN;
+    out->started = r->started;
+    out->pending = inflight - ND_TCP_ACTIVE;
 
     for (uint32_t i = 0; i < ND_TCP_BANKS; i++) {
         rc = read_bank(r, r->banks[i], oldest, out);
@@ -191,10 +203,8 @@ int nd_tcp_recent(struct nd_tcp_reader *r, uint64_t epoch, struct nd_tcp_sample 
             return rc;
         for (int cpu = 0; cpu < r->scratch.cpu_count; cpu++) {
             const struct nd_tcp_loss *loss = &r->loss_values[cpu];
-            if (loss->epoch >= oldest && loss->epoch <= epoch) {
-                out->unknown += loss->unknown;
-                out->omitted += loss->omitted;
-            }
+            out->unknown += recent_loss(loss->unknown, oldest, epoch);
+            out->omitted += recent_loss(loss->omitted, oldest, epoch);
         }
     }
     return 0;

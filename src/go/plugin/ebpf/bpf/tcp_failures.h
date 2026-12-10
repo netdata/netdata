@@ -42,10 +42,10 @@ struct {
     __uint(type, 2); // BPF_MAP_TYPE_ARRAY
     __uint(max_entries, 1);
     __type(key, __u32);
-    __type(value, struct nd_tcp_run);
+    __type(value, __u64);
 } tcp_inflight SEC(".maps");
 
-static __always_inline struct nd_tcp_run *current_run(void)
+static __always_inline __u64 *inflight_gauge(void)
 {
     __u32 index = 0;
     return bpf_map_lookup_elem(&tcp_inflight, &index);
@@ -58,12 +58,10 @@ static __always_inline void note_loss(__u64 epoch, enum nd_tcp_counter kind)
     struct nd_tcp_loss *loss = bpf_map_lookup_elem(&tcp_loss, &index);
     if (!loss)
         return;
-    if (loss->epoch != epoch)
-        *loss = (struct nd_tcp_loss){.epoch = epoch};
-    if (kind == ND_TCP_UNKNOWN)
-        loss->unknown++;
-    else
-        loss->omitted++;
+    __u64 *slot = kind == ND_TCP_UNKNOWN ? &loss->unknown : &loss->omitted;
+    __u64 previous = *slot;
+    __u64 count = (previous >> ND_TCP_LOSS_BITS) == epoch ? previous & ND_TCP_LOSS_MASK : 0;
+    *slot = (epoch << ND_TCP_LOSS_BITS) | (count + 1);
 }
 
 // An initiating task can move or exit before transport completion. Copy a
