@@ -309,10 +309,7 @@ struct network_protocol {
                 .OutTimeExcds = {.key = "Sent Time Exceeded"},
                 .InParmProbs = {.key = "Received Parameter Problem"},
                 .OutParmProbs = {.key = "Sent Parameter Problem"},
-                .InTimestamps = {.key = "Received Timestamp/sec"},
-                .OutTimestamps = {.key = "Sent Timestamp/sec"},
-                .InTimestampReps = {.key = "Received Timestamp Reply/sec"},
-                .OutTimestampReps = {.key = "Sent Timestamp Reply/sec"},
+                // ICMPv6 has no Timestamp messages, and the ICMPv6 object has no Timestamp counters.
 
                 .type = "ipv6",
                 .id = "icmpmsg",
