@@ -573,9 +573,9 @@ static bool path_has_extended_acl(const char *path, bool *has_acl) {
 }
 #endif
 
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
 // On FUSE, ownership and permissions are reported by its daemon, so they are not trusted.
 static bool path_is_on_fuse(const char *path, bool *on_fuse) {
-#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
     struct statfs sfs;
     if (statfs(path, &sfs) != 0)
         return false;
@@ -585,13 +585,9 @@ static bool path_is_on_fuse(const char *path, bool *on_fuse) {
 #else
     *on_fuse = (strstr(sfs.f_fstypename, "fuse") != NULL);
 #endif
-#else
-    // elsewhere (Windows/MSYS2) ndsudo is not setuid, so the caller gains nothing
-    (void)path;
-    *on_fuse = false;
-#endif
     return true;
 }
+#endif
 
 // NULL when the caller cannot change dir (a canonical absolute path) or any of its parents: each one is
 // a directory that the caller does not own and cannot write, on a filesystem whose ownership is trusted,
@@ -626,11 +622,14 @@ static const char *untrusted_directory_reason(const char *dir, size_t *bad_len) 
             if (!last && access(component, X_OK) != 0)
                 return "is not searchable by the calling user";
 
+            // not on Windows (MSYS2): ndsudo is not setuid there, so the caller gains nothing
+#if defined(__linux__) || defined(__APPLE__) || defined(__FreeBSD__)
             bool on_fuse;
             if (!path_is_on_fuse(component, &on_fuse))
                 return "has an unknown filesystem type";
             if (on_fuse)
                 return "is on an untrusted filesystem type";
+#endif
 
 #ifdef __APPLE__
             bool has_acl;
