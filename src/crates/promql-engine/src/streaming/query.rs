@@ -102,7 +102,7 @@ impl<'q> PreparedQuery<'q> {
     pub(super) fn run<Q: QueryProvider, S: OutputSink>(
         mut self,
         query: &CompiledQuery,
-        catalog: &Catalog<'_, Q>,
+        catalog: &Catalog<'q, Q>,
         scope: EvaluationScope<'_>,
         control: &Control,
         account: &QueryAccounting,

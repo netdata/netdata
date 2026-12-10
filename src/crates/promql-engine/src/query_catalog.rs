@@ -12,7 +12,7 @@ use crate::{
         Series, SeriesSelection, StorageError, matches_checked, validate_labels_checked,
     },
 };
-use std::cell::RefCell;
+use std::cell::{Ref, RefCell};
 
 pub(crate) type SelectedSeries<'q, Q> =
     <<Q as QueryProvider>::Selection<'q> as SeriesSelection>::Series;
@@ -28,6 +28,24 @@ struct Site<'q, Q: QueryProvider + 'q> {
     selection: Option<OwnedSelection<'q, Q>>,
     failure: Option<AccountedVec<u8>>,
 }
+pub(crate) struct RosterView<'a, 'q, Q: QueryProvider + 'q> {
+    sites: Ref<'a, AccountedVec<Option<Site<'q, Q>>>>,
+    node: NodeId,
+}
+
+impl<'q, Q: QueryProvider + 'q> std::ops::Deref for RosterView<'_, 'q, Q> {
+    type Target = [OwnedSeries<'q, Q>];
+
+    fn deref(&self) -> &Self::Target {
+        self.sites[self.node.0]
+            .as_ref()
+            .expect("selector site")
+            .series
+            .as_deref()
+            .expect("expanded roster")
+    }
+}
+
 pub(crate) struct Catalog<'q, Q: QueryProvider + 'q> {
     expression: &'q ParsedExpression,
     query: &'q Q,
@@ -428,6 +446,14 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
             .as_ref()
             .expect("expanded selector site");
         series.get(ordinal).map(|series| visit(&series.value))
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn roster_view(&self, node: NodeId) -> RosterView<'_, 'q, Q> {
+        RosterView {
+            sites: self.sites.borrow(),
+            node,
+        }
     }
 
     #[cfg(any(test, feature = "qualification"))]
