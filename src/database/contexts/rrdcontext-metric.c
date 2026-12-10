@@ -329,11 +329,11 @@ static NEVER_INLINE_COLD NORETURN void rrdmetric_not_linked_fatal(
         instance_linked_to_chart = (ri_st == st);
 
         if(!owner)
-            owner_is = "no dimension";
+            owner_is = "none";
         else if(owner == rd)
             owner_is = "this dimension";
         else if(owner->rrdset == st)
-            owner_is = "another dimension of the same chart";
+            owner_is = "another dimension of this chart";
         else {
             owner_is = "a dimension of another chart";
             if(owner->rrdset && ri_st == owner->rrdset) {
@@ -347,29 +347,32 @@ static NEVER_INLINE_COLD NORETURN void rrdmetric_not_linked_fatal(
 
     RRDSET_FLAGS st_flags = rrdset_flag_get(st);
 
-    char owner_chart[128] = "";
+    char owner_chart[96] = "";
     if(owner_st_flags_known)
-        snprintfz(owner_chart, sizeof(owner_chart) - 1,
-                  ", its chart obsolete %d, indexed %d, delete committed %d, receiver replication %s",
+        snprintfz(owner_chart, sizeof(owner_chart),
+                  " (obsolete %d, indexed %d, delete committed %d, replication %s)",
                   (owner_st_flags & RRDSET_FLAG_OBSOLETE) ? 1 : 0,
                   (owner_st_flags & RRDSET_FLAG_INDEXED_ID) ? 1 : 0,
                   (owner_st_flags & RRDSET_FLAG_DELETE_COMMITTED) ? 1 : 0,
                   rrdset_receiver_replication_state(owner_st_flags));
 
+    // The status file keeps 511 bytes of the message: the ids are capped and the chart id goes last,
+    // so the diagnostics always fit.
     netdata_logger_fatal(
         __FILE__, caller, line,
-        "RRDMETRIC: '%s' is not linked to RRDDIM '%s' at %s(); "
-        "chart '%s', check saw %s, owner now %s%s; "
-        "dimension obsolete %d; chart obsolete %d, indexed %d, delete committed %d, receiver replication %s; "
-        "instance linked to this chart %d",
+        "RRDMETRIC: '%.64s' is not linked to RRDDIM '%.64s' at %s(); "
+        "check saw %s, owner now %s%s; dimension obsolete %d; "
+        "chart obsolete %d, indexed %d, delete committed %d, replication %s, owns the instance %d; "
+        "chart '%.128s'",
         string2str(rm->id), rrddim_id(rd), function,
-        rrdset_id(st), seen ? "another dimension" : "no dimension", owner_is, owner_chart,
+        seen ? "another dimension" : "none", owner_is, owner_chart,
         rrddim_flag_check(rd, RRDDIM_FLAG_OBSOLETE) ? 1 : 0,
         (st_flags & RRDSET_FLAG_OBSOLETE) ? 1 : 0,
         (st_flags & RRDSET_FLAG_INDEXED_ID) ? 1 : 0,
         (st_flags & RRDSET_FLAG_DELETE_COMMITTED) ? 1 : 0,
         rrdset_receiver_replication_state(st_flags),
-        instance_linked_to_chart);
+        instance_linked_to_chart,
+        rrdset_id(st));
 }
 
 #define rrddim_get_rrdmetric(rd) rrddim_get_rrdmetric_with_trace(rd, __FUNCTION__)
