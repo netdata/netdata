@@ -14,10 +14,12 @@ type Counters struct {
 	ClosedPending   uint64
 	OtherError      uint64
 	UnknownOutcomes uint64
+	OmittedDetails  uint64
 }
 
-// Reader owns its probes. The caller serializes Snapshot and Close.
+// Reader owns its probes. The caller serializes access and publishes immutable views.
 type Reader interface {
 	Snapshot() (Counters, error)
+	Recent() (*View, error)
 	Close()
 }

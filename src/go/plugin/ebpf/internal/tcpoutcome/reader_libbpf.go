@@ -11,7 +11,12 @@ import "C"
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"syscall"
+	"time"
+	"unsafe"
+
+	"golang.org/x/sys/unix"
 
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/kernelbtf"
 )
@@ -53,10 +58,93 @@ func (r *reader) Snapshot() (Counters, error) {
 		ClosedPending:   uint64(counts[C.ND_TCP_CLOSED_PENDING]),
 		OtherError:      uint64(counts[C.ND_TCP_OTHER_ERROR]),
 		UnknownOutcomes: uint64(counts[C.ND_TCP_UNKNOWN]),
+		OmittedDetails:  uint64(counts[C.ND_TCP_OMITTED]),
 	}, nil
 }
 
 func (r *reader) Close() {
 	C.nd_tcp_close(r.handle)
 	r.handle = nil
+}
+
+var failureNames = [...]string{
+	C.ND_TCP_REFUSED:        "refused",
+	C.ND_TCP_TIMED_OUT:      "timed_out",
+	C.ND_TCP_UNREACHABLE:    "unreachable",
+	C.ND_TCP_LOCAL_ERROR:    "local_error",
+	C.ND_TCP_CLOSED_PENDING: "closed_pending",
+	C.ND_TCP_OTHER_ERROR:    "other_error",
+}
+
+func bootTime() (int64, error) {
+	var now unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_BOOTTIME, &now); err != nil {
+		return 0, err
+	}
+	return now.Nano(), nil
+}
+
+func (r *reader) Recent() (*View, error) {
+	if r.handle == nil {
+		return nil, errors.New("TCP outcome reader is closed")
+	}
+	const period = int64(C.ND_TCP_PERIOD_NS)
+	// A batch can straddle a retention boundary. Retry once with the new
+	// epoch. Never hand the previous window to a caller after expiry.
+	for range 2 {
+		start, err := bootTime()
+		if err != nil {
+			return nil, err
+		}
+		epoch := start / period
+		var sample C.struct_nd_tcp_sample
+		code := C.nd_tcp_recent(r.handle, C.uint64_t(epoch), &sample)
+		if code == -C.int(syscall.EAGAIN) {
+			continue
+		}
+		if code != 0 {
+			return nil, fmt.Errorf("read TCP failure aggregates: %w", syscall.Errno(-code))
+		}
+		end, err := bootTime()
+		if err != nil {
+			return nil, err
+		}
+		if end/period != epoch {
+			continue
+		}
+		wall := time.Now().Round(0) // Expiration also advances during host suspend.
+		at := func(ns int64) time.Time { return wall.Add(time.Duration(ns - end)) }
+		view := &View{
+			From:            at(max(int64(sample.started), (epoch-1)*period)),
+			Through:         wall,
+			Expires:         at((epoch + 1) * period),
+			Pending:         uint64(sample.pending),
+			UnknownOutcomes: uint64(sample.unknown),
+			OmittedDetails:  uint64(sample.omitted),
+		}
+		rows := make([]Row, 0, int(sample.count))
+		for _, item := range unsafe.Slice(sample.rows, int(sample.count)) {
+			key, detail := item.key, item.detail
+			var ip [16]byte
+			for i, b := range key.address {
+				ip[i] = byte(b)
+			}
+			addr := netip.AddrFrom16(ip)
+			if key.family == unix.AF_INET {
+				addr = netip.AddrFrom4([4]byte(ip[:4]))
+			}
+			if int(key.outcome) >= len(failureNames) || failureNames[key.outcome] == "" || (key.family != unix.AF_INET && key.family != unix.AF_INET6) {
+				return nil, errors.New("unexpected TCP failure map value")
+			}
+			rows = append(rows, Row{
+				CgroupID: uint64(key.cgroup), NetNS: uint32(key.netns),
+				Workload: C.GoString(&detail.workload[0]), Address: addr, Port: uint16(key.port),
+				Outcome: failureNames[key.outcome], Count: uint64(detail.count),
+				First: at(int64(detail.first)), Last: at(int64(detail.last)),
+			})
+		}
+		view.Rows = mergeRows(rows)
+		return view, nil
+	}
+	return nil, errors.New("TCP retention boundary changed during read")
 }

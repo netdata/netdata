@@ -3,6 +3,7 @@
 package socket
 
 import (
+	"encoding/json"
 	"errors"
 	"io"
 	"strconv"
@@ -10,6 +11,7 @@ import (
 	"testing/synctest"
 
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpoutcome"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
@@ -46,6 +48,49 @@ func TestConfiguration(t *testing.T) {
 	require.ErrorContains(t, c.Init(t.Context()), "update_every must be between 1 and")
 }
 
+func TestTCPOutcomeOptInConfiguration(t *testing.T) {
+	reg := collectorapi.Registry{}
+	Register(reg, pidpublish.New())
+	creator, _ := reg.Lookup("socket")
+	for _, test := range []struct {
+		name, yaml, json string
+		enabled          bool
+		invalid          bool
+	}{
+		{name: "omitted", yaml: "collect_pids: true", json: `{"collect_pids":true}`},
+		{name: "false", yaml: "collect_tcp_outcomes: false", json: `{"collect_tcp_outcomes":false}`},
+		{name: "true", yaml: "collect_tcp_outcomes: true", json: `{"collect_tcp_outcomes":true}`, enabled: true},
+		{name: "null", yaml: "collect_tcp_outcomes: null", json: `{"collect_tcp_outcomes":null}`},
+		{name: "invalid", yaml: "collect_tcp_outcomes: unknown", json: `{"collect_tcp_outcomes":"unknown"}`, invalid: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			fromYAML := New(pidpublish.New())
+			yamlErr := yaml.Unmarshal([]byte(test.yaml), fromYAML)
+			fromJSON := New(pidpublish.New())
+			jsonErr := json.Unmarshal([]byte(test.json), fromJSON)
+			if test.invalid {
+				require.Error(t, yamlErr)
+				require.Error(t, jsonErr)
+				return
+			}
+			require.NoError(t, yamlErr)
+			require.NoError(t, jsonErr)
+			assert.Equal(t, test.enabled, fromYAML.CollectTCPOutcomes)
+			assert.Equal(t, test.enabled, fromJSON.CollectTCPOutcomes)
+			methods := creator.InstanceFunctions(newTestJob(fromYAML, io.Discard))
+			if test.enabled {
+				require.Len(t, methods, 1)
+				assert.Equal(t, "network-connection-failures", methods[0].FunctionName)
+				collecttest.TestConfigurationSerialize(t, fromYAML,
+					[]byte(`{"update_every":10,"collect_tcp_outcomes":true}`),
+					[]byte("update_every: 10\ncollect_tcp_outcomes: true\n"))
+			} else {
+				assert.Empty(t, methods)
+			}
+		})
+	}
+}
+
 func TestSocketPIDUpdateEveryLimit(t *testing.T) {
 	if strconv.IntSize < 64 {
 		t.Skip("the wire limit exceeds the platform int range")
@@ -57,11 +102,14 @@ func TestSocketPIDUpdateEveryLimit(t *testing.T) {
 	require.NoError(t, c.Init(t.Context()))
 }
 
-func TestSocketRequiresPIDOptIn(t *testing.T) {
+func TestSocketRequiresEitherOptIn(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := New(pidpublish.New())
 		c.open = func() (native.Reader, error) {
 			return nil, errors.New("job tried to attach PID probes without opt-in")
+		}
+		c.openOutcomes = func() (tcpoutcome.Reader, error) {
+			return nil, errors.New("job tried to attach TCP outcome probes without opt-in")
 		}
 		job := newTestJob(c, io.Discard)
 		require.NoError(t, job.AutoDetectionManaged(t.Context()))

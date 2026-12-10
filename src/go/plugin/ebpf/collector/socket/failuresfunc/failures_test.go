@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package failuresfunc
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/netip"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/lifecycle"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpoutcome"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestEmptyFailureTableCoverage(t *testing.T) {
+	for _, test := range []struct {
+		name      string
+		pending   uint64
+		unknown   uint64
+		omitted   uint64
+		wantTitle string
+	}{
+		{name: "idle", wantTitle: "No classified unsuccessful TCP completions observed"},
+		{name: "pending", pending: 5, wantTitle: "No classified unsuccessful TCP completions observed"},
+		{name: "unknown", pending: 3, unknown: 7, wantTitle: "Partial TCP failure observations"},
+		{name: "omitted", omitted: 8, wantTitle: "Partial TCP failure observations"},
+		{name: "combined", unknown: 3, omitted: 11, wantTitle: "Partial TCP failure observations"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			now := time.Now()
+			from, through := now.Add(-time.Minute), now.Add(-2*time.Second)
+			view := &tcpoutcome.View{
+				From:            from,
+				Through:         through,
+				Expires:         now.Add(time.Second),
+				Pending:         test.pending,
+				UnknownOutcomes: test.unknown,
+				OmittedDetails:  test.omitted,
+			}
+			var live atomic.Pointer[tcpoutcome.View]
+			live.Store(view)
+			h := New(&live, 10)
+			response := h.HandleRaw(t.Context(), authorizedRequest())
+			raw := response.RawResponse
+			require.NotNil(t, raw)
+			rows := raw["data"].([][]any)
+			assert.NotNil(t, rows)
+			assert.Empty(t, rows)
+			assert.Zero(t, raw["expires"])
+			coverage := raw["tcp_failure_coverage"].(map[string]any)
+			assert.Equal(t, test.pending, coverage["pending"])
+			assert.Equal(t, test.unknown, coverage["unknown_outcomes"])
+			assert.Equal(t, test.omitted, coverage["omitted_details"])
+			assert.Equal(t, from.UnixMicro(), coverage["from"])
+			assert.Equal(t, through.UnixMicro(), coverage["through"])
+			assert.Equal(t, test.unknown != 0 || test.omitted != 0, raw["partial"])
+			message := raw["retention_warning"].(string)
+			assert.Contains(t, message, test.wantTitle)
+			assert.Contains(t, message, from.UTC().Format(time.RFC3339))
+			assert.Contains(t, message, through.UTC().Format(time.RFC3339))
+			assert.Contains(t, message, "Sample age")
+			assert.Contains(t, message, fmt.Sprintf("Pending %d. Unknown outcomes %d. Omitted details %d.",
+				test.pending, test.unknown, test.omitted))
+		})
+	}
+}
+
+func TestFailureTableConcurrentMaximumResponse(t *testing.T) {
+	now := time.Now()
+	view := &tcpoutcome.View{
+		From:    now.Add(-15 * time.Minute),
+		Through: now,
+		Expires: now.Add(time.Minute),
+		Rows:    make([]tcpoutcome.Row, 2*4096),
+	}
+	for i := range view.Rows {
+		view.Rows[i] = tcpoutcome.Row{
+			CgroupID: 9007199254740993 + uint64(i),
+			NetNS:    42424242,
+			Workload: strings.Repeat("x", 62),
+			Address:  netip.MustParseAddr("2001:0db8:0a0b:d00d:1234:bada:0001:0021"),
+			Port:     65535,
+			Outcome:  "closed_pending",
+			Count:    444,
+			First:    now.Add(-10 * time.Second),
+			Last:     now.Add(-time.Duration(i) * time.Millisecond),
+		}
+	}
+	var live atomic.Pointer[tcpoutcome.View]
+	live.Store(view)
+	h := New(&live, 10)
+
+	const callers = 4
+	responses := make(chan *funcapi.FunctionResponse, callers)
+	var active sync.WaitGroup
+	for range callers {
+		active.Go(func() { responses <- h.HandleRaw(t.Context(), authorizedRequest()) })
+	}
+	active.Wait()
+	close(responses)
+	for response := range responses {
+		raw := response.RawResponse
+		require.NotNil(t, raw)
+		rows := raw["data"].([][]any)
+		require.Len(t, rows, 2*4096)
+		require.Equal(t, "9007199254740993", rows[0][1])
+		require.Equal(t, "9007199254749184", rows[len(rows)-1][1])
+		require.Equal(t, now.UnixMilli(), rows[0][9])
+		payload, err := json.Marshal(raw)
+		require.NoError(t, err)
+		_, err = lifecycle.NewSealedResult(200, "application/json", payload)
+		require.NoError(t, err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	response := h.HandleRaw(ctx, authorizedRequest())
+	assert.Equal(t, 499, response.Status)
+	assert.Nil(t, response.RawResponse)
+}
+
+func TestFailureViewInvalidatedDuringResponse(t *testing.T) {
+	now := time.Now()
+	deps := &teardownView{view: &tcpoutcome.View{
+		From:    now.Add(-time.Minute),
+		Through: now,
+		Expires: now.Add(time.Minute),
+		Rows: []tcpoutcome.Row{{
+			Workload: "private-fixture",
+			Address:  netip.MustParseAddr("203.0.113.1"),
+			Outcome:  "refused",
+			Count:    1,
+		}},
+	}}
+	response := New(deps, 10).HandleRaw(t.Context(), authorizedRequest())
+	assert.Equal(t, 503, response.Status)
+	assert.Nil(t, response.RawResponse)
+}
+
+type teardownView struct {
+	view *tcpoutcome.View
+}
+
+func (d *teardownView) Load() *tcpoutcome.View {
+	view := d.view
+	d.view = nil
+	return view
+}
+
+func authorizedRequest() funcapi.RawMethodRequest {
+	return funcapi.RawMethodRequest{Method: methodID, Permissions: "0x0013"}
+}

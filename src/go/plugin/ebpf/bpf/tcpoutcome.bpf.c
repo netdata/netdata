@@ -3,6 +3,7 @@
 #include "probe.h"
 #include <bpf/bpf_core_read.h>
 #include "../internal/tcpoutcome/counters.h"
+#include "../internal/tcpoutcome/details.h"
 
 // Linux UAPI values on the two supported targets.
 enum {
@@ -13,7 +14,15 @@ enum {
     ENOMEM = 12,
 };
 
+struct ns_common {
+    unsigned int inum;
+} __attribute__((preserve_access_index));
+struct net {
+    struct ns_common ns;
+} __attribute__((preserve_access_index));
+typedef struct { struct net *net; } possible_net_t;
 struct sock_common {
+    possible_net_t skc_net;
     __u16 skc_family;
     unsigned char skc_state;
 } __attribute__((preserve_access_index));
@@ -40,6 +49,8 @@ struct attempt {
     unsigned char connect_state;
     unsigned char closing;
     unsigned char indication;
+    struct nd_tcp_key dest;
+    char workload[ND_TCP_NAME_SIZE];
 };
 
 struct {
@@ -55,6 +66,8 @@ struct {
     __type(key, __u32);
     __type(value, __u64);
 } tcp_totals SEC(".maps");
+
+#include "tcp_failures.h"
 
 static __always_inline int unreachable(int error)
 {
@@ -76,14 +89,32 @@ static __always_inline enum nd_tcp_counter classify(int error)
 
 // State changes and transport returns can describe the same attempt.
 // Consume its entry before charging a terminal result.
-static __always_inline void finish(__u64 key, enum nd_tcp_counter result)
+static __always_inline void finish(__u64 key, const struct attempt *attempt, enum nd_tcp_counter result)
 {
-    if (!bpf_map_delete_elem(&tcp_pending, &key))
-        count_event(&tcp_totals, result);
+    // The map value's lifetime ends at delete. Copy only for failed attempts.
+    struct nd_tcp_key dest;
+    char name[ND_TCP_NAME_SIZE];
+    if (result != ND_TCP_ESTABLISHED && result != ND_TCP_UNKNOWN) {
+        dest = attempt->dest;
+        __builtin_memcpy(name, attempt->workload, sizeof(name));
+    }
+    if (bpf_map_delete_elem(&tcp_pending, &key))
+        return;
+    struct nd_tcp_run *run = current_run();
+    if (run)
+        __sync_fetch_and_sub(&run->pending, 1);
+    if (result == ND_TCP_UNKNOWN) {
+        note_loss(bpf_ktime_get_boot_ns() / ND_TCP_PERIOD_NS, result);
+        return;
+    }
+    count_event(&tcp_totals, result);
+    if (result != ND_TCP_ESTABLISHED)
+        record_failure(&dest, name, result);
 }
 
-static __always_inline int start(__u64 key, __u16 family)
+static __always_inline int start(__u64 *ctx, __u16 family)
 {
+    __u64 key = ctx[0];
     struct sock *sk = (void *)key;
     // An IPv4-mapped IPv6 connect calls tcp_v4_connect on the same IPv6 socket.
     if (family == AF_INET && sk->__sk_common.skc_family != AF_INET)
@@ -93,15 +124,24 @@ static __always_inline int start(__u64 key, __u16 family)
     if (BPF_CORE_READ_BITFIELD_PROBED((struct tcp_sock *)sk, repair))
         return 0;
 
+    // Both families and all completion hooks must be attached before we
+    // accept starts or claim any observation window.
+    struct nd_tcp_run *run = current_run();
+    if (!run || !run->started)
+        return 0;
+
     // tcp_disconnect can leave an unread error on a reused socket.
     struct attempt attempt = {
         .family = family,
         .initial_soft_error = sk->sk_err_soft,
         .initial_hard_error = sk->sk_err,
     };
+    identify(&attempt, sk, (void *)ctx[1], (int)ctx[2]);
     count_event(&tcp_totals, ND_TCP_STARTED);
     if (bpf_map_update_elem(&tcp_pending, &key, &attempt, BPF_NOEXIST))
-        count_event(&tcp_totals, ND_TCP_UNKNOWN);
+        note_loss(bpf_ktime_get_boot_ns() / ND_TCP_PERIOD_NS, ND_TCP_UNKNOWN);
+    else
+        __sync_fetch_and_add(&run->pending, 1);
     return 0;
 }
 
@@ -115,9 +155,9 @@ static __always_inline int returned(__u64 *ctx, __u16 family)
     // Both transport helpers take (sk, address, length). The return is the fourth slot.
     int result = (int)ctx[3];
     if (result < 0 && result != -EINPROGRESS)
-        finish(key, classify(-result));
+        finish(key, attempt, classify(-result));
     else if (attempt->connect_state == CONNECT_CLOSED)
-        finish(key, ND_TCP_UNKNOWN);
+        finish(key, attempt, ND_TCP_UNKNOWN);
     else
         attempt->connect_state = CONNECT_RETURNED;
     return 0;
@@ -218,7 +258,7 @@ int tcp_transition(__u64 *ctx)
     if (!attempt)
         return 0;
     if (next == TCP_ESTABLISHED) {
-        finish(key, ND_TCP_ESTABLISHED);
+        finish(key, attempt, ND_TCP_ESTABLISHED);
         return 0;
     }
 
@@ -231,29 +271,29 @@ int tcp_transition(__u64 *ctx)
 
     int error = 0;
     if (BPF_CORE_READ_INTO(&error, (struct sock *)key, sk_err))
-        finish(key, ND_TCP_UNKNOWN);
+        finish(key, attempt, ND_TCP_UNKNOWN);
     else if (error) {
         // TCP can also promote an unread soft error on timeout.
         int inherited = error == attempt->initial_soft_error || inherited_hard_error(key, attempt, error);
-        finish(key, inherited ? ND_TCP_UNKNOWN : classify(error));
+        finish(key, attempt, inherited ? ND_TCP_UNKNOWN : classify(error));
     }
     else if ((!attempt->closing && next != TCP_FIN_WAIT1) || attempt->indication == AMBIGUOUS_ERROR)
-        finish(key, ND_TCP_UNKNOWN);
+        finish(key, attempt, ND_TCP_UNKNOWN);
     else
-        finish(key, attempt->indication == OBSERVED_UNREACHABLE ? ND_TCP_UNREACHABLE : ND_TCP_CLOSED_PENDING);
+        finish(key, attempt, attempt->indication == OBSERVED_UNREACHABLE ? ND_TCP_UNREACHABLE : ND_TCP_CLOSED_PENDING);
     return 0;
 }
 
 SEC("fentry/tcp_v4_connect")
 int tcp_start4(__u64 *ctx)
 {
-    return start(ctx[0], AF_INET);
+    return start(ctx, AF_INET);
 }
 
 SEC("fentry/tcp_v6_connect")
 int tcp_start6(__u64 *ctx)
 {
-    return start(ctx[0], AF_INET6);
+    return start(ctx, AF_INET6);
 }
 
 char LICENSE[] SEC("license") = "GPL";

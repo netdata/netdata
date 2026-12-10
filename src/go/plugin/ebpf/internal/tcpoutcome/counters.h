@@ -13,6 +13,7 @@ enum nd_tcp_counter {
     ND_TCP_CLOSED_PENDING,
     ND_TCP_OTHER_ERROR,
     ND_TCP_UNKNOWN,
+    ND_TCP_OMITTED,
     ND_TCP_COUNTERS,
 };
 

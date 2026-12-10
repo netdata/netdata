@@ -418,13 +418,19 @@ survives in both cases. Each pair must produce one pending close and one
 unknown outcome. Assigning the old error to the new destination would
 misidentify the failing peer.
 
-The internal chart test uses the socket job's reader factory. To repeat the
-installed-Agent check in a private validation build, use a Go build overlay
-with a copy of `collector/socket/collector.go` that sets
-`openOutcomes: tcpoutcome.Open` in the `New` constructor. Build the development
-plugin with that overlay and enable only the socket module on the test Agent.
-The normal build leaves the reader unset. Keep the overlay out of installation
-and packaging. See [the Debian results](../../validation-findings.md#outbound-tcp-connection-outcomes).
+The reader tests also verify that parallel refusals to the same endpoint
+aggregate into one row, repeated reads preserve counts, pending overflow is
+distinct from missing detail, and an invalid destination counts as omitted.
+Successful connections must never appear in the table.
+
+For the installed-Agent replay, use the ordinary development build and
+[enable TCP outcomes](../../README.md#outbound-tcp-connection-outcomes)
+without PID collection. Compare client errors and completed attempts with
+the three charts and the sensitive `network-connection-failures` Function.
+Repeat at one and ten seconds. Wait for pending attempts to drain and the
+next sample before comparing. Check the displayed window before adding
+retained counts and omissions. Keep all attempts inside that window.
+See [the Debian results](../../validation-findings.md#outbound-tcp-connection-outcomes).
 
 ## Check per-process socket accounting
 

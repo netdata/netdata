@@ -17,6 +17,7 @@ type outcomeMetrics struct {
 	closedPending   metrix.SnapshotCounter
 	otherError      metrix.SnapshotCounter
 	unknownOutcomes metrix.SnapshotCounter
+	omittedDetails  metrix.SnapshotCounter
 }
 
 func newOutcomeMetrics(meter metrix.SnapshotMeter) outcomeMetrics {
@@ -30,6 +31,7 @@ func newOutcomeMetrics(meter metrix.SnapshotMeter) outcomeMetrics {
 		closedPending:   meter.Counter("tcp_connect_closed_pending"),
 		otherError:      meter.Counter("tcp_connect_other_error"),
 		unknownOutcomes: meter.Counter("tcp_connect_unknown_outcomes"),
+		omittedDetails:  meter.Counter("tcp_connect_omitted_details"),
 	}
 }
 
@@ -43,4 +45,5 @@ func (m outcomeMetrics) observe(s tcpoutcome.Counters) {
 	m.closedPending.ObserveTotal(metrix.SampleValue(s.ClosedPending))
 	m.otherError.ObserveTotal(metrix.SampleValue(s.OtherError))
 	m.unknownOutcomes.ObserveTotal(metrix.SampleValue(s.UnknownOutcomes))
+	m.omittedDetails.ObserveTotal(metrix.SampleValue(s.OmittedDetails))
 }
