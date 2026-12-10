@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Per-series identities through pointwise maps and label operations.
 use super::*;
-use crate::{frontend::bytes::Bytes, result::OwnedLabels, storage::LabelRef};
-use std::cell::OnceCell;
+use crate::result::OwnedLabels;
 
 #[derive(Clone, Copy)]
 pub(super) enum SeriesRoot {
@@ -241,73 +240,5 @@ impl<'a> OrderedLabels<'a> {
             }
             Ok(())
         })
-    }
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum SeriesLabels<'a> {
-    Projected(LabelProjection),
-    Rewritten(&'a OrderedLabels<'a>),
-}
-
-impl SeriesLabels<'_> {
-    pub(super) fn cached_views<'v, 's: 'v>(
-        self,
-        series: &'s impl Series,
-        rewritten: &'s OnceCell<OwnedLabels>,
-        views: &'v OnceCell<AccountedVec<LabelRef<'s>>>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<&'v [LabelRef<'s>], ExecutionError> {
-        if views.get().is_none() {
-            views
-                .set(self.views(series, rewritten, control, account)?)
-                .expect("first label view");
-        }
-        Ok(views.get().unwrap())
-    }
-
-    pub(super) fn views<'s>(
-        self,
-        series: &'s impl Series,
-        rewritten: &'s OnceCell<OwnedLabels>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<AccountedVec<LabelRef<'s>>, ExecutionError> {
-        match self {
-            Self::Projected(projection) => {
-                Ok(projected_labels(series, projection, control, account)?.1)
-            }
-            Self::Rewritten(chain) => {
-                if rewritten.get().is_none() {
-                    let row = chain.rewrite(series, None, control, account, |_| Ok(()))?;
-                    rewritten.set(row).expect("first productive label rewrite");
-                }
-                Ok(rewritten.get().unwrap().views_checked(account, control)?)
-            }
-        }
-    }
-
-    pub(super) fn metric_at<'s>(
-        self,
-        series: &'s impl Series,
-        vector: NodeId,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Bytes<'s>, ExecutionError> {
-        match self {
-            Self::Projected(_) => Ok(Bytes::Borrowed(
-                maps::series_label(series, b"__name__", control, account)?.unwrap_or_default(),
-            )),
-            Self::Rewritten(chain) => {
-                let mut row = chain.rewrite(series, Some(vector), control, account, |_| Ok(()))?;
-                // Cache a missing rewritten name as well as a nonempty one for subsequent ticks.
-                let name = match row.position(b"__name__", account, control)? {
-                    Ok(index) => row.0.remove(index).value,
-                    Err(_) => AccountedVec::new_in(None),
-                };
-                Ok(Bytes::Owned(name))
-            }
-        }
     }
 }

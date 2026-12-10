@@ -30,11 +30,6 @@ pub(super) struct WindowMemberState<'a> {
     first_label: Option<&'a [u8]>,
 }
 
-pub(super) enum Contribution {
-    Missing,
-    Added(Option<AnnotationKind>),
-}
-
 pub(super) trait MemberInput: Sized {
     type Config: Copy;
     type State<'a>;
@@ -66,14 +61,6 @@ pub(super) trait MemberInput: Sized {
     ) -> Result<(), ExecutionError> {
         Ok(())
     }
-    fn contribute(
-        member: &mut Member<'_, Self>,
-        time: i64,
-        operator: TokenKind,
-        group: &mut Group<'_>,
-        drop_name: bool,
-        row: &mut Row,
-    ) -> Result<Contribution, StorageError>;
 }
 
 enum MetricName<'a> {
@@ -151,24 +138,6 @@ impl MemberInput for WindowInput {
             run,
         )
     }
-    fn contribute(
-        member: &mut Member<'_, Self>,
-        time: i64,
-        operator: TokenKind,
-        group: &mut Group<'_>,
-        drop_name: bool,
-        row: &mut Row,
-    ) -> Result<Contribution, StorageError> {
-        let Some(value) = member.state.pending.take(time) else {
-            return Ok(Contribution::Missing);
-        };
-        Ok(Contribution::Added(group.add_with(
-            operator,
-            &value.value,
-            drop_name,
-            crate::histogram_work::HistogramWork::streaming(row),
-        )?))
-    }
 }
 
 impl MemberInput for RawSelector {
@@ -212,25 +181,6 @@ impl MemberInput for RawSelector {
             row,
             run,
         )
-    }
-    fn contribute(
-        member: &mut Member<'_, Self>,
-        _time: i64,
-        operator: TokenKind,
-        group: &mut Group<'_>,
-        drop_name: bool,
-        row: &mut Row,
-    ) -> Result<Contribution, StorageError> {
-        let Some(point) = member.input.seed.as_ref().and_then(ProjectedSeed::selected) else {
-            return Ok(Contribution::Missing);
-        };
-        let (_, _, value) = point.parts();
-        Ok(Contribution::Added(group.add_with(
-            operator,
-            value,
-            drop_name,
-            crate::histogram_work::HistogramWork::streaming(row),
-        )?))
     }
 }
 
@@ -309,123 +259,6 @@ fn finish_groups<'a>(
         publish(i, sample)?;
     }
     Ok(())
-}
-
-struct Reduction<'a> {
-    outer: Option<subquery::Consumer<'a>>,
-    descriptors: &'a [GroupDescriptor],
-    membership: &'a [Membership<'a>],
-    groups: AccountedVec<Group<'a>>,
-    operator: TokenKind,
-    root: NodeId,
-    next_tick: Option<i64>,
-    waiting: usize,
-}
-
-impl<'a> Reduction<'a> {
-    fn ready<I: MemberInput, S: OutputSink>(
-        &mut self,
-        members: &mut [Member<'_, I>],
-        row: &mut Row,
-        run: &mut FoldRun<'_>,
-        sink: &mut S,
-    ) -> Result<(), ExecutionError> {
-        let (control, account) = (run.control, run.account);
-        self.ready_with(members, row, run, sink, |sink, i, sample| {
-            let labels = sample.labels.as_ref().views_checked(account, control)?;
-            scheduled_output::emit_point(
-                sink,
-                i,
-                &labels,
-                SampleRef {
-                    time_ms: sample.source_time_ms,
-                    start_time_ms: 0,
-                    value: sample.value.as_ref(),
-                },
-                control,
-                account,
-            )?;
-            account.output(1);
-            Ok(())
-        })
-    }
-
-    fn ready_with<I: MemberInput, S: OutputSink>(
-        &mut self,
-        members: &mut [Member<'_, I>],
-        row: &mut Row,
-        run: &mut FoldRun<'_>,
-        sink: &mut S,
-        mut publish: impl FnMut(
-            &mut S,
-            usize,
-            crate::evaluator::EvaluatedSample<'a>,
-        ) -> Result<(), ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        while let Some(time) = self.next_tick {
-            while let Some(member) = members.get(self.waiting) {
-                if member.through.is_none_or(|t| t < time) {
-                    return Ok(());
-                }
-                self.waiting += 1;
-            }
-            // Storage can return pages in extent order. Floating addition uses provider roster order.
-            for (ordinal, member) in members.iter_mut().enumerate() {
-                let drop_name = run.plan.projection != LabelProjection::All;
-                let contribution = I::contribute(
-                    member,
-                    time,
-                    self.operator,
-                    &mut self.groups[self.membership[ordinal].group],
-                    drop_name,
-                    row,
-                )?;
-                let Contribution::Added(annotation) = contribution else {
-                    continue;
-                };
-                if matches!(run.plan.operator, Operator::Raw)
-                    && let Some(kind) = annotation
-                {
-                    run.group_annotation(self.root, kind, self.membership[ordinal].name())?;
-                }
-            }
-            if let Some(outer) = &mut self.outer {
-                outer.finish_before(time, row, sink)?;
-            }
-            let outer = &mut self.outer;
-            finish_groups(
-                self.descriptors,
-                &mut self.groups,
-                self.operator,
-                self.root,
-                time,
-                run,
-                |i, sample| {
-                    if let Some(outer) = outer {
-                        let value = sample.map(|sample| {
-                            let OwnedValue::Float(value) = sample.value else {
-                                unreachable!("float group")
-                            };
-                            value
-                        });
-                        outer.receive(i, time, value, row)
-                    } else if let Some(sample) = sample {
-                        publish(sink, i, sample)
-                    } else {
-                        Ok(())
-                    }
-                },
-            )?;
-            if let Some(outer) = &mut self.outer {
-                outer.finish_before(time + 1, row, sink)?;
-            }
-            self.waiting = 0;
-            self.next_tick = time
-                .checked_add(run.plan.schedule.step_ms)
-                .filter(|t| *t <= run.plan.last);
-        }
-        Ok(())
-    }
 }
 
 type RawReader<'r, 'q, Q> =
@@ -2133,7 +1966,7 @@ impl Plan {
                 break;
             }
         }
-        if self.outer.is_none() && !group_error_bypasses_arbiter(&error) {
+        if !group_error_bypasses_arbiter(&error) {
             let mut logical = 0;
             for member in &members[..=winner] {
                 crate::statistics::add_units(&mut logical, member.logical, run.account);
@@ -2144,25 +1977,6 @@ impl Plan {
             run.progress.fail(logical);
         }
         error
-    }
-
-    pub(super) fn run_group<Q: QueryProvider, S: OutputSink>(
-        &self,
-        root: NodeId,
-        catalog: &Catalog<'_, Q>,
-        bounds: TimeBounds,
-        run: &mut FoldRun<'_>,
-        sink: &mut S,
-    ) -> Result<(), ExecutionError> {
-        match self.operator {
-            Operator::Window(window) => {
-                self.run_group_with::<WindowInput, Q, S>(root, catalog, bounds, run, sink, window)
-            }
-            Operator::Raw => unreachable!("raw aggregates execute through Graph"),
-            Operator::Single(_) | Operator::Numeric(_) => {
-                unreachable!("stored or numeric window is not grouped")
-            }
-        }
     }
 
     fn append_computed_group_member(
@@ -2422,136 +2236,6 @@ impl Plan {
             });
         }
         Ok((descriptors, members, membership))
-    }
-
-    fn run_group_with<I: MemberInput, Q: QueryProvider, S: OutputSink>(
-        &self,
-        root: NodeId,
-        catalog: &Catalog<'_, Q>,
-        bounds: TimeBounds,
-        run: &mut FoldRun<'_>,
-        sink: &mut S,
-        config: I::Config,
-    ) -> Result<(), ExecutionError> {
-        let (control, account) = (run.control, run.account);
-        let Expr::Aggregate { operator, .. } = &run.compiled.expression.arena[root].expression
-        else {
-            unreachable!()
-        };
-        catalog.with_roster(self.selector, |roster| {
-            if roster.is_empty() {
-                return Ok(());
-            }
-            let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-            let (descriptors, mut members, membership) =
-                self.prepare_group_members::<I, Q>(root, roster, run, config)?;
-            let mut groups = AccountedVec::with_capacity_in(descriptors.len(), Some(&workspace));
-            for (i, d) in descriptors.iter().enumerate() {
-                groups.push(Group::new(d, i));
-            }
-            let outer = self
-                .outer
-                .map(|spec| {
-                    spec.open(
-                        TimeBounds {
-                            start_ms: self.first,
-                            end_ms: self.last,
-                        },
-                        &descriptors,
-                        run.scope,
-                        control,
-                        account,
-                    )
-                })
-                .transpose()?;
-            let mut reduction = Reduction {
-                outer,
-                descriptors: &descriptors,
-                membership: &membership,
-                groups,
-                operator: *operator,
-                root,
-                next_tick: Some(self.first),
-                waiting: 0,
-            };
-            let result: Result<(), ExecutionError> = (|| {
-                let mut readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
-                for (ordinal, row) in roster.iter().enumerate() {
-                    control.check()?;
-                    let reader_bounds = I::reader_bounds(&row.value, bounds, self.schedule.width);
-                    match crate::streaming::open_cursor(&row.value, reader_bounds, control, account)
-                    {
-                        Ok(reader) => readers.push(reader),
-                        Err(error) => {
-                            return Err(self.arbitrate_group_failure(
-                                error.into(),
-                                ordinal,
-                                &mut members,
-                                &mut readers,
-                                &membership,
-                                run,
-                            ));
-                        }
-                    }
-                }
-                while let Some(time) = reduction.next_tick {
-                    let mut row = Row::new(control, account);
-                    row.begin()?;
-                    let tick_result: Result<(), ExecutionError> = (|| {
-                        for ordinal in 0..members.len() {
-                            if let Err(error) = self.advance_group_member(
-                                ordinal,
-                                &mut members[ordinal],
-                                membership[ordinal].name(),
-                                &mut readers[ordinal],
-                                time,
-                                false,
-                                &mut row,
-                                run,
-                            ) {
-                                return Err(self.arbitrate_group_failure(
-                                    error,
-                                    ordinal,
-                                    &mut members,
-                                    &mut readers,
-                                    &membership,
-                                    run,
-                                ));
-                            }
-                        }
-                        reduction.ready(&mut members, &mut row, run, sink)?;
-                        Ok(())
-                    })();
-                    for reader in &mut *readers {
-                        reader.sync_resources();
-                    }
-                    if let Some(outer) = &mut reduction.outer {
-                        outer.sync_resources();
-                    }
-                    row.end();
-                    tick_result?;
-                }
-                Ok(())
-            })();
-            catalog.query().forward_range_work(
-                run.work.folds,
-                run.work.max_windows,
-                run.work.max_resets,
-            );
-            result?;
-            if let Some(outer) = &mut reduction.outer {
-                let last = self.outer.expect("computed group consumer").last;
-                let mut final_row = Row::new(control, account);
-                outer.finish_before(last + 1, &mut final_row, sink)?;
-                outer.sync_resources();
-                catalog.query().forward_range_work(
-                    outer.work.folds,
-                    outer.work.max_windows,
-                    outer.work.max_resets,
-                );
-            }
-            Ok(())
-        })
     }
 }
 

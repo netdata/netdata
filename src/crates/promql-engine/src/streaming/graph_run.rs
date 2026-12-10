@@ -18,11 +18,7 @@ pub(in crate::execution) struct ChainTables<'r> {
 impl<'r> ChainResources<'r> {
     pub(in crate::execution) fn new(graph: &Graph<'_>, account: &'r QueryAccounting) -> Self {
         Self {
-            progress: PrimaryProgress::new(
-                account,
-                0,
-                !graph.fixed && graph.root_plan.outer.is_none(),
-            ),
+            progress: PrimaryProgress::new(account, 0, !graph.fixed),
             notes: AnnotationBuilder::new(account),
         }
     }
@@ -55,8 +51,6 @@ where
     states: AccountedVec<RuntimeState<'r, 'r, 'q, Q>>,
     effects: AccountedVec<Option<MapEffects<'r>>>,
     bound: AccountedVec<usize>,
-    outer: Option<subquery::Consumer<'r>>,
-    outer_positions: AccountedVec<usize>,
     skip: bool,
     complete: Option<i64>,
     has_binary: bool,
@@ -141,8 +135,6 @@ where
         let mut states = AccountedVec::new(account, MemoryKind::Workspace);
         let mut effects = AccountedVec::new(account, MemoryKind::Workspace);
         let mut bound = AccountedVec::new(account, MemoryKind::Workspace);
-        let mut outer = None;
-        let mut outer_positions = AccountedVec::new(account, MemoryKind::Workspace);
         let mut skip = false;
         {
             let produces_on_empty = nodes.iter().any(|node| {
@@ -519,18 +511,6 @@ where
                     };
                     bound.push(initial);
                 }
-                outer = plan.outer.map(|spec| {
-                    spec.open_dynamic(
-                        TimeBounds {
-                            start_ms: plan.first,
-                            end_ms: plan.last,
-                        },
-                        scope,
-                        control,
-                        account,
-                    )
-                });
-                outer_positions = AccountedVec::new(account, MemoryKind::Workspace);
                 if !has_binary && !has_subquery {
                     let selector_membership = nodes[0].metadata.map(|metadata| {
                         membership_nodes[metadata]
@@ -588,8 +568,6 @@ where
             membership_nodes: &*membership_nodes,
             effects,
             bound,
-            outer,
-            outer_positions,
             skip,
             complete: None,
             has_binary,
@@ -645,7 +623,7 @@ where
     }
 
     fn logical_units(&self, time: i64) -> u64 {
-        let own = if self.fixed && self.run.plan.outer.is_none() {
+        let own = if self.fixed {
             let copies = self.run.plan.fixed.map_or(0, |fixed| {
                 let elapsed = time.saturating_sub(self.run.plan.first);
                 if elapsed < 0 {
@@ -721,9 +699,6 @@ where
         for state in &mut *self.states {
             state.sync_resources();
         }
-        if let Some(outer) = &mut self.outer {
-            outer.sync_resources();
-        }
     }
 
     pub(in crate::execution) fn evaluate_tick(
@@ -744,7 +719,7 @@ where
             &mut self.run,
             row,
         )?;
-        if self.outer.is_none() && self.nodes[self.root].fixed {
+        if self.nodes[self.root].fixed {
             let index = (time - self.run.plan.first) / self.run.plan.schedule.step_ms;
             self.run.scope.prepared.statistics_index(
                 self.nodes[self.root].ast,
@@ -793,7 +768,7 @@ where
         if publish && self.has_binary {
             let units = self.logical_units(self.run.plan.last);
             self.run.account.queryable_samples(units);
-        } else if publish && self.fixed && self.run.plan.outer.is_none() {
+        } else if publish && self.fixed {
             self.run
                 .account
                 .queryable_samples(crate::statistics::repeated_units(
@@ -844,42 +819,6 @@ where
             row.begin()?;
             let tick_result = (|| {
                 let produced = self.evaluate_tick(time, &mut row)?;
-                if let Some(outer) = self.outer.as_mut() {
-                    outer.finish_before(time, &mut row, sink)?;
-                    let Produced::Vector(owner) = produced else {
-                        return Err(ExecutionError::Internal);
-                    };
-                    let vector = self.states[owner].take_output();
-                    let publish = (|| {
-                        let RuntimeState::Rule(rule) = &mut self.states[owner] else {
-                            return Err(ExecutionError::Internal);
-                        };
-                        let count = rule.cardinality();
-                        self.outer_positions.resize(count, usize::MAX);
-                        self.outer_positions.fill(usize::MAX);
-                        for (position, sample) in vector.samples.iter().enumerate() {
-                            self.outer_positions[sample.ordinal] = position;
-                        }
-                        for ordinal in 0..count {
-                            let position = self.outer_positions[ordinal];
-                            let value = if position == usize::MAX {
-                                None
-                            } else {
-                                match vector.samples[position].value.as_ref() {
-                                    SampleValueRef::Float(value) => Some(value),
-                                    _ => return Err(ExecutionError::Internal),
-                                }
-                            };
-                            outer.stage_dynamic(ordinal, value, || {
-                                rule.labels(ordinal, self.run.control, self.run.account)
-                            })?;
-                        }
-                        outer.finish_dynamic_tick(time, &mut row)?;
-                        outer.finish_before(time.saturating_add(1), &mut row, sink)
-                    })();
-                    self.states[owner].restore_output(vector);
-                    return publish;
-                }
                 let owner = match produced {
                     Produced::Scalar(value) => {
                         if self.run.scope.prepared.evaluator_header().value_type
@@ -990,9 +929,6 @@ where
             for state in &mut *self.states {
                 state.sync_resources();
             }
-            if let Some(outer) = &mut self.outer {
-                outer.sync_resources();
-            }
             row.end();
             if self.has_binary {
                 let units = if tick_result.is_ok() {
@@ -1048,18 +984,7 @@ where
             self.states[owner].restore_output(vector);
             publish?;
         }
-        if let Some(outer) = &mut self.outer {
-            outer.finish(sink)?;
-            outer.sync_resources();
-        }
         self.finish_operators()?;
-        if let Some(outer) = &self.outer {
-            self.catalog.query().forward_range_work(
-                outer.work.folds,
-                outer.work.max_windows,
-                outer.work.max_resets,
-            );
-        }
         self.finish_work(true)
     }
 }

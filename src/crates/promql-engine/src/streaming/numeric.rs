@@ -156,173 +156,6 @@ impl Plan {
     }
 }
 
-struct NumericMember<'a, S: SeriesSource> {
-    ordinal: usize,
-    name: &'a [u8],
-    first_label: Option<&'a [u8]>,
-    rewritten: std::cell::OnceCell<crate::result::OwnedLabels>,
-    views: Option<AccountedVec<crate::storage::LabelRef<'a>>>,
-    reader: SeriesReader<S>,
-}
-
-impl Plan {
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn run_numeric_members<Q: QueryProvider, O: OutputSink>(
-        &self,
-        window: NumericWindow,
-        catalog: &Catalog<'_, Q>,
-        bounds: TimeBounds,
-        series_labels: SeriesLabels<'_>,
-        missing: &mut Option<Absence>,
-        range_operands: &mut RangeOperands,
-        run: &mut FoldRun<'_>,
-        sink: &mut O,
-    ) -> Result<(), ExecutionError> {
-        let (control, account) = (run.control, run.account);
-        catalog.with_roster(self.selector, |roster| {
-            let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-            let mut members = AccountedVec::new_in(Some(&workspace));
-            if bounds.start_ms <= bounds.end_ms.min(self.last) {
-                for (ordinal, row) in roster.iter().enumerate() {
-                    control.check()?;
-                    let series = &row.value;
-                    let (name, views) = match series_labels {
-                        SeriesLabels::Projected(projection) if missing.is_none() => {
-                            let (name, labels) =
-                                projected_labels(series, projection, control, account)?;
-                            (name, Some(labels))
-                        }
-                        _ => (
-                            maps::series_label(series, b"__name__", control, account)?
-                                .unwrap_or_default(),
-                            None,
-                        ),
-                    };
-                    let reader = crate::streaming::open_cursor(series, bounds, control, account)?;
-                    members.push(NumericMember {
-                        ordinal,
-                        name,
-                        first_label: (series.label_count() != 0).then(|| series.label(0).name),
-                        rewritten: std::cell::OnceCell::new(),
-                        views,
-                        reader,
-                    });
-                }
-            }
-            let mut tick = self.first;
-            let mut row = Row::new(control, account);
-            loop {
-                row.begin()?;
-                let tick_result: Result<(), ExecutionError> = (|| {
-                    let at = at_time(window, tick, range_operands, control, account)?;
-                    let quantile = at.parameters[0];
-                    let range = TimeBounds {
-                        start_ms: (tick - self.schedule.width + 1).max(bounds.start_ms),
-                        end_ms: tick.min(bounds.end_ms),
-                    };
-                    for member in &mut *members {
-                        if range.start_ms > range.end_ms {
-                            continue;
-                        }
-                        let grid = Grid {
-                            start_ms: self.first,
-                            end_ms: tick,
-                            interval_ms: self.schedule.step_ms,
-                        };
-                        let (mut result, units) = ranked_window(
-                            at,
-                            &mut member.reader,
-                            grid,
-                            range,
-                            &mut row,
-                            control,
-                            account,
-                            &mut run.work,
-                            &mut run.rank_bits,
-                        )?;
-                        run.annotations(&result, Some(quantile), member.name)?;
-                        if result.nonempty {
-                            let series = &roster[member.ordinal].value;
-                            let produced = run.value(
-                                member.ordinal,
-                                tick,
-                                result.value.as_ref().map(|value| value.as_ref()),
-                                units,
-                                member.name,
-                                member.first_label,
-                                |vector| series_labels.metric_at(series, vector, control, account),
-                            )?;
-                            if let Some(value) = produced {
-                                if let Some(absence) = missing.as_mut() {
-                                    absence.present(tick, control, account)?;
-                                } else {
-                                    let _sample = result.float_samples.take().or_else(|| {
-                                        crate::statistics::hold_float(account, value.as_ref())
-                                    });
-                                    let owned_views;
-                                    let labels = if let Some(views) = &member.views {
-                                        views
-                                    } else {
-                                        owned_views = series_labels.views(
-                                            series,
-                                            &member.rewritten,
-                                            control,
-                                            account,
-                                        )?;
-                                        &owned_views
-                                    };
-                                    scheduled_output::emit_point(
-                                        sink,
-                                        member.ordinal,
-                                        labels,
-                                        SampleRef {
-                                            time_ms: tick,
-                                            start_time_ms: 0,
-                                            value: value.as_ref(),
-                                        },
-                                        control,
-                                        account,
-                                    )?;
-                                    account.output(1);
-                                }
-                            }
-                        }
-                        let next = tick.checked_add(self.schedule.step_ms);
-                        if let Some(scanned) = member.reader.scanned_to() {
-                            let through = next
-                                .map_or(scanned, |next| (next - self.schedule.width).min(scanned));
-                            if member
-                                .reader
-                                .keep_from()
-                                .is_some_and(|first| first <= through)
-                            {
-                                member.reader.release(through.saturating_add(1), &mut row)?;
-                            }
-                        }
-                    }
-                    if let Some(absence) = missing.as_mut() {
-                        absence.publish_tick(tick, run.compiled, false, sink, control, account)?;
-                    }
-                    Ok(())
-                })();
-                for member in &mut *members {
-                    member.reader.sync_resources();
-                }
-                row.end();
-                tick_result?;
-                let Some(next) = tick
-                    .checked_add(self.schedule.step_ms)
-                    .filter(|next| *next <= self.last)
-                else {
-                    break;
-                };
-                tick = next;
-            }
-            Ok(())
-        })
-    }
-}
-
 pub(super) fn at_tick(sample: SampleRef<'_>, tick: i64) -> SampleRef<'_> {
     SampleRef {
         value: window_value(sample.value, sample.time_ms, tick),
@@ -471,7 +304,7 @@ mod tests {
         histogram::FloatHistogram,
         result::OwnedValue,
         storage::{CursorNext, Interrupted, ProviderResources},
-        test_storage::{GeneratedSeries, NoTemporary},
+        test_storage::GeneratedSeries,
         value::{Sample, SampleValue},
     };
     use std::{cell::Cell, ops::ControlFlow, sync::atomic::Ordering};
@@ -494,7 +327,7 @@ mod tests {
             parameter_nodes: [None; 2],
             aggregate: None,
             fixed: None,
-            outer: None,
+            subquery: None,
             map_grid: Grid {
                 start_ms: first,
                 end_ms: last,

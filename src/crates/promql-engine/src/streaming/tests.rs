@@ -273,8 +273,12 @@ fn pin_and_reload_deliver_the_same_typed_stream_and_release_without_a_read() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
         let work = Work::default();
-        let mut reader =
-            SeriesReader::new(Pages::new(&disk, keep, &work, bounds(0, 9)), bounds(0, 9), &account).unwrap();
+        let mut reader = SeriesReader::new(
+            Pages::new(&disk, keep, &work, bounds(0, 9)),
+            bounds(0, 9),
+            &account,
+        )
+        .unwrap();
         assert_eq!((reader.keep_from(), reader.scanned_to()), (Some(0), None));
         assert!(
             reader
@@ -360,8 +364,12 @@ fn vector_next_and_window_preserve_one_point_streaming_and_permanent_release() {
     let account = EngineAccounting::default().query();
     let control = Control::default();
     let work = Work::default();
-    let mut reader =
-        SeriesReader::new(Pages::new(&disk, true, &work, bounds(0, 8)), bounds(0, 8), &account).unwrap();
+    let mut reader = SeriesReader::new(
+        Pages::new(&disk, true, &work, bounds(0, 8)),
+        bounds(0, 8),
+        &account,
+    )
+    .unwrap();
     let mut row = Row::new(&control, &account);
     let mut points = Vec::new();
     for time in [0, 2, 3, 8] {
@@ -579,9 +587,18 @@ fn a_failed_replay_closes_only_its_reader_and_reports_the_error() {
     let second = Work::default();
     let control = Control::default();
     let account = EngineAccounting::default().query();
-    let mut a = SeriesReader::new(Pages::new(&disk, true, &first, bounds(0, 8)), bounds(0, 8), &account).unwrap();
-    let mut b =
-        SeriesReader::new(Pages::new(&disk, true, &second, bounds(0, 8)), bounds(0, 8), &account).unwrap();
+    let mut a = SeriesReader::new(
+        Pages::new(&disk, true, &first, bounds(0, 8)),
+        bounds(0, 8),
+        &account,
+    )
+    .unwrap();
+    let mut b = SeriesReader::new(
+        Pages::new(&disk, true, &second, bounds(0, 8)),
+        bounds(0, 8),
+        &account,
+    )
+    .unwrap();
     a.advance_to(3, &control, &account, ignore).unwrap();
     b.advance_to(2, &control, &account, ignore).unwrap();
     assert_eq!(Rc::strong_count(&disk[0]), 3);
@@ -880,6 +897,65 @@ fn counter_reset_replay_and_computed_rate_use_independent_anchors() {
             .unwrap();
         drop(rate);
         assert_eq!(input.counters.closed.load(Ordering::Relaxed), 1);
+        account.snapshot().assert_memory_released();
+    }
+}
+
+use crate::{frontend::ast::NodeId, query_scopes::Grid, storage::Interrupted};
+/// Presence for the current tick; no time-indexed missing-set is retained.
+pub(super) struct Absence {
+    argument: NodeId,
+    grid: Grid,
+    fixed: bool,
+    present: bool,
+}
+
+impl Absence {
+    fn new(argument: NodeId, grid: Grid, fixed: bool, _account: &QueryAccounting) -> Self {
+        Self {
+            argument,
+            grid,
+            fixed,
+            present: false,
+        }
+    }
+
+    fn present(
+        &mut self,
+        _time: i64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), Interrupted> {
+        control.check()?;
+        account.work(1);
+        self.present = true;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod staged_absence_tests {
+    use super::*;
+    use super::*;
+
+    #[test]
+    fn absence_state_is_independent_of_the_output_grid() {
+        let account = EngineAccounting::default().query();
+        let control = Control::default();
+        let grid = Grid {
+            start_ms: 0,
+            end_ms: 1_000_000_000,
+            interval_ms: 10,
+        };
+        let mut absence = Absence::new(NodeId(0), grid, false, &account);
+        absence.present(0, &control, &account).unwrap();
+        assert!(absence.present);
+        absence.present = false;
+        assert_eq!(
+            account.snapshot().memory[MemoryKind::Workspace as usize].current,
+            0
+        );
+        drop(absence);
         account.snapshot().assert_memory_released();
     }
 }

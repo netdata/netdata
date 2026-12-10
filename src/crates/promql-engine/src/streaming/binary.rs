@@ -107,12 +107,6 @@ where
         let right = GraphRun::new(
             right, compiled, catalog, scope, control, account, resources, tables, rosters, true,
         )?;
-        if left.outer.is_some() || right.outer.is_some() {
-            return Err(EvaluationError::Unsupported(
-                "binary over subqueries is admitted by the subquery tranche",
-            )
-            .into());
-        }
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
         let mut left = AccountedBox::new(left, &workspace);
         let mut right = AccountedBox::new(right, &workspace);

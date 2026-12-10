@@ -11,7 +11,7 @@ use crate::{
     range_reduce::FoldKind,
     range_rolling::{RollingOperator, WindowSchedule, WindowWork},
     range_windows::WindowOperator,
-    statistics::{OwnedSamples, PrimaryProgress},
+    statistics::PrimaryProgress,
     streaming::selector::SelectorValue,
     value::SampleValueRef,
 };
@@ -24,7 +24,7 @@ mod group;
 #[path = "labels.rs"]
 mod labels;
 use crate::frontend::bytes::Bytes;
-use labels::{OrderedLabels, SeriesLabels, SeriesRoot};
+use labels::{OrderedLabels, SeriesRoot};
 #[path = "maps.rs"]
 mod maps;
 #[path = "matrix.rs"]
@@ -38,15 +38,10 @@ use numeric::NumericWindow;
 #[path = "stored_window.rs"]
 mod stored_window;
 use stored_window::StoredWindow;
-#[path = "staged.rs"]
-mod staged;
-use staged::{Absence, ProductiveTick};
 #[path = "subquery.rs"]
 mod subquery;
 #[path = "window.rs"]
 mod window;
-#[path = "window_members.rs"]
-mod window_members;
 
 #[cfg(test)]
 #[path = "query_tests.rs"]
@@ -56,7 +51,6 @@ pub(super) enum PreparedQuery<'q> {
     Graph(graph::Graph<'q>),
     Scalar(streaming_scalar::ScalarPlan<'q>),
     Matrix(matrix::MatrixPlan),
-    Windows(Plan),
     InvalidModifier(crate::evaluator::MatrixModifierError),
 }
 
@@ -124,7 +118,6 @@ impl<'q> PreparedQuery<'q> {
             Self::Graph(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::Scalar(plan) => plan.run(scope, control, account, sink),
             Self::Matrix(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
-            Self::Windows(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::InvalidModifier(error) => {
                 let prepared = scope.prepared;
                 prepared.activate(prepared.evaluator_header(), control, account)?;
@@ -218,23 +211,6 @@ impl Operator {
     }
 }
 
-impl WindowOperator {
-    fn can_return_histograms(self) -> bool {
-        matches!(
-            self,
-            Self::Instant { .. }
-                | Self::Last
-                | Self::Select(FoldKind::First)
-                | Self::SmoothedSelector
-                | Self::Rolling(
-                    RollingOperator::Numeric(FoldKind::Sum | FoldKind::Avg)
-                        | RollingOperator::Extrapolated { .. }
-                        | RollingOperator::Extended { .. }
-                )
-        )
-    }
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct FixedRaw {
     lookup_ms: i64,
@@ -254,7 +230,7 @@ pub(super) struct Plan {
     parameter_nodes: [Option<NodeId>; 2],
     aggregate: Option<NodeId>,
     fixed: Option<FixedRaw>,
-    outer: Option<subquery::Average>,
+    subquery: Option<subquery::Average>,
     map_grid: Grid,
     schedule: WindowSchedule,
     first: i64,
@@ -674,7 +650,7 @@ impl Plan {
                 parameter_nodes: [None; 2],
                 aggregate,
                 fixed,
-                outer,
+                subquery: outer,
                 map_grid,
                 schedule: WindowSchedule {
                     step_ms: graph_grid.interval_ms,
@@ -685,7 +661,7 @@ impl Plan {
                 first: graph_grid.start_ms,
                 last,
             };
-            if plan.outer.is_some() {
+            if plan.subquery.is_some() {
                 return Ok(PreparedQuery::Graph(graph::Graph::subquery(
                     plan, graph_maps, map_grid, query, prepared, control, root_ast, account,
                 )?));
@@ -1024,14 +1000,14 @@ impl Plan {
                 lookup_ms,
                 copies: inner_grid.steps().expect("checked grouped window grid"),
             }),
-            outer,
+            subquery: outer,
             map_grid,
             schedule,
             first: inner_grid.start_ms,
             last,
         };
         if plan.aggregate.is_some() && matches!(plan.operator, Operator::Window(_)) {
-            if plan.outer.is_some() {
+            if plan.subquery.is_some() {
                 return Ok(PreparedQuery::Graph(graph::Graph::subquery(
                     plan, graph_maps, map_grid, query, prepared, control, root_ast, account,
                 )?));
@@ -1090,7 +1066,7 @@ impl Plan {
             graph.repeat_stored(output, repeat);
             return Ok(PreparedQuery::Graph(graph));
         }
-        if plan.outer.is_none()
+        if plan.subquery.is_none()
             && matches!(plan.operator, Operator::Window(_) | Operator::Numeric(_))
         {
             if plan.aggregate.is_none() {
@@ -1113,7 +1089,7 @@ impl Plan {
                 None,
             )?));
         }
-        Ok(PreparedQuery::Windows(plan))
+        Err(unsupported().into())
     }
 
     fn range_operands(
@@ -1133,243 +1109,6 @@ impl Plan {
             operands.push((slot, plan));
         }
         Ok(operands)
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn run<Q: QueryProvider, S: OutputSink>(
-        &self,
-        compiled: &CompiledQuery,
-        catalog: &Catalog<'_, Q>,
-        scope: EvaluationScope<'_>,
-        control: &Control,
-        account: &QueryAccounting,
-        sink: &mut S,
-        annotations: &mut Annotations,
-    ) -> Result<(), ExecutionError> {
-        scope
-            .prepared
-            .activate(scope.prepared.evaluator_header(), control, account)?;
-        let operations = OrderedLabels::prepare(
-            &self.maps,
-            compiled,
-            scope.prepared,
-            self.operator.labels(),
-            self.root,
-            control,
-            account,
-        )?;
-        let mut notes = catalog
-            .expand(self.selector, control, account)
-            .map_err(|failure| {
-                *annotations = failure.annotations.finish();
-                failure.error
-            })?;
-        let result = (|| {
-            let rows = catalog.len(self.selector);
-            let series_labels = if let Some(calls) = &operations {
-                calls.check(catalog, self.selector, control, account)?;
-                SeriesLabels::Rewritten(calls)
-            } else {
-                maps::check_histogram_roster(&self.maps, catalog, self.selector, control, account)?;
-                if self.keys_collide(
-                    compiled.options.delayed_name_removal,
-                    catalog,
-                    control,
-                    account,
-                )? {
-                    return Err(EvaluationError::Unsupported(
-                        "streaming output has overlapping label keys",
-                    )
-                    .into());
-                }
-                SeriesLabels::Projected(self.projection)
-            };
-            if let Operator::Single(window) = self.operator {
-                return self.run_stored_window(
-                    window,
-                    compiled,
-                    catalog,
-                    scope,
-                    series_labels,
-                    control,
-                    account,
-                    sink,
-                    &mut notes,
-                );
-            }
-            let mut map_effects = MapEffects::new_request(
-                &self.maps,
-                compiled,
-                scope.prepared,
-                self.map_grid,
-                control,
-                account,
-            )?;
-            let mut range_operands =
-                self.range_operands(compiled, scope.prepared, control, account)?;
-            if self.aggregate.is_none() {
-                let single_kind =
-                    matches!(self.operator, Operator::Window(op) if !op.can_return_histograms());
-                let proven = map_effects.prepare_moving_trim(rows, single_kind)?;
-                // Preserve previously admitted float-only windows on multi-member rosters.
-                if !proven
-                    && !Self::supports_float_window_maps(
-                        &self.maps,
-                        false,
-                        self.statistics_only,
-                        compiled.options.start_timestamps || compiled.options.delayed_name_removal,
-                    )
-                {
-                    return Err(maps::tick_wide_trim().into());
-                }
-            }
-            if self.first > self.last {
-                return map_effects.finish(&mut notes);
-            }
-            // A subquery's caller publishes computed memberships on its own clock.
-            let progress = PrimaryProgress::new(account, 0, self.outer.is_none());
-            let (initial_matrix, future_ms) = match self.operator {
-                Operator::Window(WindowOperator::Rolling(RollingOperator::Extended {
-                    smoothed,
-                    ..
-                })) => {
-                    let tick = self.schedule.extended_window(self.first, smoothed).end_ms;
-                    let matrix = stored_window::matrix_interval(
-                        tick,
-                        self.schedule.range_ns,
-                        scope.prepared.lookback_ns(compiled.options.lookback_ms),
-                        smoothed,
-                    )
-                    .expect("prepared extended matrix");
-                    (Some(matrix), self.first - tick)
-                }
-                Operator::Window(window)
-                    if self.statistics_only
-                        || matches!(window, WindowOperator::Transitions { anchored: true, .. }) =>
-                {
-                    (
-                        Some(crate::streaming::MatrixInterval::new(
-                            self.first - self.schedule.width,
-                            self.first,
-                        )),
-                        0,
-                    )
-                }
-                _ => (None, 0),
-            };
-            let bounds = TimeBounds {
-                start_ms: (self.first - self.schedule.width + 1).max(scope.data_bounds.start_ms),
-                end_ms: scope.data_bounds.end_ms,
-            };
-            let mut missing = self.root.absence().map(|arg| {
-                Absence::new(
-                    arg,
-                    Grid::from(scope.prepared.evaluator_header()),
-                    false,
-                    account,
-                )
-            });
-            if bounds.start_ms > bounds.end_ms.min(self.last) && missing.is_none() {
-                return map_effects.finish(&mut notes);
-            }
-            let mut run = FoldRun {
-                plan: self,
-                compiled,
-                scope,
-                progress: &progress,
-                notes: &mut notes,
-                control,
-                account,
-                work: WindowWork::default(),
-                rank_bits: AccountedVec::new(account, MemoryKind::Workspace),
-                map_effects,
-            };
-            if let Some(root) = self.aggregate {
-                self.run_group(root, catalog, bounds, &mut run, sink)?;
-                return run.map_effects.finish(run.notes);
-            }
-            if let Operator::Numeric(window) = self.operator {
-                self.run_numeric_members(
-                    window,
-                    catalog,
-                    bounds,
-                    series_labels,
-                    &mut missing,
-                    &mut range_operands,
-                    &mut run,
-                    sink,
-                )?;
-                catalog.query().forward_range_work(
-                    run.work.folds,
-                    run.work.max_windows,
-                    run.work.max_resets,
-                );
-                run.map_effects.finish(run.notes)?;
-                return Ok(());
-            }
-            if let Operator::Window(window) = self.operator {
-                let operator = if matches!(self.root, SeriesRoot::AbsentOverTime(_)) {
-                    WindowOperator::Present
-                } else {
-                    window
-                };
-                self.run_window_members(
-                    operator,
-                    catalog,
-                    bounds,
-                    initial_matrix,
-                    future_ms,
-                    series_labels,
-                    &mut missing,
-                    &mut run,
-                    sink,
-                )?;
-                catalog.query().forward_range_work(
-                    run.work.folds,
-                    run.work.max_windows,
-                    run.work.max_resets,
-                );
-                run.map_effects.finish(run.notes)?;
-                return Ok(());
-            }
-            run.map_effects.finish(run.notes)?;
-            if let Some(missing) = missing {
-                missing.publish(compiled, false, sink, control, account)?;
-            }
-            Ok(())
-        })();
-        if result.is_ok()
-            || matches!(&result, Err(ExecutionError::Sink(_)))
-            || (!matches!(self.operator, Operator::Single(_)) && operations.is_none())
-        {
-            *annotations = notes.finish();
-        }
-        result
-    }
-
-    fn keys_collide<Q: QueryProvider>(
-        &self,
-        delayed: bool,
-        catalog: &Catalog<'_, Q>,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<bool, ExecutionError> {
-        // A direct matrix presence scan has no intermediate vector identities.
-        if matches!(self.root, SeriesRoot::AbsentOverTime(_)) {
-            return Ok(false);
-        }
-        let input = self.operator.labels();
-        let child =
-            (!self.maps.is_empty()).then_some(if delayed { LabelProjection::All } else { input });
-        let keys = projection_collisions(
-            &self.maps,
-            input,
-            child,
-            self.projection,
-            delayed,
-            |labels| projected_keys_collide(catalog, self.selector, labels, control, account),
-        )?;
-        Ok(keys.input || keys.intermediate || keys.output)
     }
 
     fn tick_bounds(&self) -> TimeBounds {

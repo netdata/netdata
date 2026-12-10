@@ -678,10 +678,6 @@ pub(super) fn check_histogram_roster<Q: QueryProvider>(
     }
 }
 
-pub(super) fn tick_wide_trim() -> EvaluationError {
-    EvaluationError::Unsupported("streaming scalar trim requires a tick-wide diagnostic")
-}
-
 pub(super) fn classic_buckets() -> EvaluationError {
     EvaluationError::Unsupported("streaming histogram functions need classic bucket grouping")
 }

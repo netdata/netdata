@@ -1604,7 +1604,7 @@ impl<'q> Graph<'q> {
                         lookup_ms: schedule.start_ms,
                         copies,
                     }),
-                    outer: None,
+                    subquery: None,
                     map_grid: grid,
                     schedule: WindowSchedule {
                         step_ms: schedule.step_ms,
@@ -2019,7 +2019,7 @@ impl<'q> Graph<'q> {
             parameter_nodes: [None; 2],
             aggregate: None,
             fixed: None,
-            outer: None,
+            subquery: None,
             map_grid: inner,
             schedule: WindowSchedule {
                 step_ms: inner.interval_ms,
@@ -2073,7 +2073,7 @@ impl<'q> Graph<'q> {
         root_ast: NodeId,
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
-        let average = child_plan.outer.take().expect("outer average subquery");
+        let average = child_plan.subquery.take().expect("outer average subquery");
         let child = Self::raw(
             child_plan,
             maps,
@@ -2124,7 +2124,7 @@ impl<'q> Graph<'q> {
             parameter_nodes: average.parameter_nodes,
             aggregate: None,
             fixed: None,
-            outer: None,
+            subquery: None,
             map_grid: grid,
             schedule: average.schedule,
             first: average.first,
@@ -2229,7 +2229,7 @@ impl<'q> Graph<'q> {
         plan.parameter_nodes = [None; 2];
         plan.aggregate = aggregate;
         plan.fixed = if fixed { left.root_plan.fixed } else { None };
-        plan.outer = None;
+        plan.subquery = None;
         plan.map_grid = map_grid;
         Self::raw(
             plan,
