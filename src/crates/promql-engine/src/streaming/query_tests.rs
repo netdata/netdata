@@ -5743,15 +5743,12 @@ fn general_map_classic_and_plural_histogram_calls() {
             .expect("le label")
             .1 = b"invalid".to_vec();
     }
-    let (answer, observations) = collect(
-        &query,
-        &provider,
-        QueryRequest::Instant { time_ms: 1000 },
-        true,
-    );
+    let (answer, _, output) =
+        collect_with_account(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
     assert!(answer.series.is_empty());
     assert!(!answer.annotations.is_empty());
-    observations.assert_memory_released();
+    drop(answer);
+    output.snapshot().assert_memory_released();
     provider.assert_closed();
     drop(query);
     engine.accounting.snapshot().assert_memory_released();
