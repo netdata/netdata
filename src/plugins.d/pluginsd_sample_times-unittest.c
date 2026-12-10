@@ -13,7 +13,9 @@
 //
 // The times count from a base second, a whole multiple of every update_every used below. It is far behind the wall
 // clock, so the Agent's own clock is always after the charts; a case with ahead_of_wall_clock moves it ahead, so the
-// Agent sees its own clock behind the chart, as after a backward wall-clock step.
+// Agent sees its own clock behind the chart, as after a backward wall-clock step. dbengine (also the engine of
+// db = ram / alloc) records no retention for points dated in the future, so a query does not return them: such a case
+// checks the values the chart stores, as it stores them, instead of reading them back.
 #define SAMPLE_TIMES_PAST_BASE_S 200000000LL
 static int64_t sample_times_base_s = SAMPLE_TIMES_PAST_BASE_S;
 
@@ -47,6 +49,14 @@ struct sample_times_case {
     bool ahead_of_wall_clock;   // the times are after the Agent's own clock
     const struct sample_times_point *control_points;    // 'events' of the control chart, when they differ
     size_t control_points_count;
+};
+
+// the values of dimension 'events' the chart stored, one per slot, as it stored them
+#define SAMPLE_TIMES_STORED_MAX 32
+struct sample_times_stored {
+    struct sample_times_point points[SAMPLE_TIMES_STORED_MAX];
+    size_t count;
+    bool incomplete;            // a sample stored more than one slot, or there were more than SAMPLE_TIMES_STORED_MAX
 };
 
 struct sample_times_plugin {
@@ -122,8 +132,12 @@ static bool sample_times_send(struct sample_times_plugin *p, const char *id, con
 
 // Feeds the case to one chart, the samples behind the chart's clock only when with_behind is set. After every
 // sample, no stored point and no chart clock may be past the newest collection time sent so far (the first sample's
-// clock is aligned to its update_every boundary, plus half a second without store_first).
-static RRDSET *sample_times_feed(const struct sample_times_case *tc, const char *id, bool with_behind, int *errors) {
+// clock is aligned to its update_every boundary, plus half a second without store_first). The values 'events' stores
+// are recorded in stored.
+static RRDSET *sample_times_feed(const struct sample_times_case *tc, const char *id, bool with_behind,
+                                 struct sample_times_stored *stored, int *errors) {
+    *stored = (struct sample_times_stored){ 0 };
+
     struct sample_times_plugin p;
     sample_times_plugin_start(&p, tc->update_every);
 
@@ -134,6 +148,8 @@ static RRDSET *sample_times_feed(const struct sample_times_case *tc, const char 
         sample_times_plugin_stop(&p, NULL);
         return NULL;
     }
+
+    time_t last_slot_s = st->last_updated.tv_sec;
 
     usec_t newest_ut = 0, first_clock_ut = 0;
     for(size_t i = 0; i < tc->samples_count; i++) {
@@ -161,6 +177,19 @@ static RRDSET *sample_times_feed(const struct sample_times_case *tc, const char 
             break;
         }
 
+        if(st->last_updated.tv_sec != last_slot_s) {
+            RRDDIM *rd = rrddim_find(st, "events", false);
+            if(!rd || (last_slot_s && st->last_updated.tv_sec - last_slot_s != tc->update_every) ||
+               stored->count >= SAMPLE_TIMES_STORED_MAX)
+                stored->incomplete = true;
+            else
+                stored->points[stored->count++] = (struct sample_times_point){
+                    .at_s = st->last_updated.tv_sec - sample_times_base_s,
+                    .value = rd->collector.last_stored_value,
+                };
+            last_slot_s = st->last_updated.tv_sec;
+        }
+
         newest_ut = MAX(newest_ut, sample_times_abs_ut(s->at_us));
         usec_t clock_ut = timeval_usec(&st->last_collected_time);
         if(!first_clock_ut)
@@ -183,10 +212,24 @@ static RRDSET *sample_times_feed(const struct sample_times_case *tc, const char 
     return st;
 }
 
-// Reads the dimension's stored points over the expected slots: each must be at its slot with its value, and the
-// chart's last point must be the last expected one.
+static bool sample_times_point_matches(const char *id, const char *dimension, time_t end_time_s, NETDATA_DOUBLE value,
+                                      const struct sample_times_point *want) {
+    bool ok = end_time_s == (time_t)(sample_times_base_s + want->at_s) &&
+              (isnan(want->value) ? isnan(value) : (!isnan(value) && fabsndd(value - want->value) < 0.0005));
+    if(!ok)
+        fprintf(stderr, "SAMPLE TIMES unittest '%s': '%s' point at %+lld s holds " NETDATA_DOUBLE_FORMAT
+                ", expected " NETDATA_DOUBLE_FORMAT " at %+lld s\n",
+                id, dimension, (long long)(end_time_s - sample_times_base_s), value, want->value,
+                (long long)want->at_s);
+    return ok;
+}
+
+// Checks the dimension's points over the expected slots: each must be at its slot with its value, and the chart's
+// last point must be the last expected one. The points are read back from tier 0, or, when stored is given, taken
+// from the values the chart stored.
 static int sample_times_check_points(const char *id, RRDSET *st, const char *dimension,
-                                     const struct sample_times_point *points, size_t points_count) {
+                                     const struct sample_times_point *points, size_t points_count,
+                                     const struct sample_times_stored *stored) {
     RRDDIM *rd = rrddim_find(st, dimension, false);
     if(!rd) {
         fprintf(stderr, "SAMPLE TIMES unittest '%s': no dimension '%s'\n", id, dimension);
@@ -204,30 +247,37 @@ static int sample_times_check_points(const char *id, RRDSET *st, const char *dim
         errors++;
     }
 
-    struct storage_engine_query_handle seqh;
-    unittest_storage_engine_query_init(rd->tiers[0].seb, rd->tiers[0].smh, &seqh, first_s, last_s,
-                                       STORAGE_PRIORITY_SYNCHRONOUS);
-
     size_t found = 0;
-    while(!unittest_storage_engine_query_is_finished(&seqh)) {
-        STORAGE_POINT sp = unittest_storage_engine_query_next_metric(&seqh);
-        if(found >= points_count) {
-            found++;
-            continue;
-        }
-
-        const struct sample_times_point *want = &points[found++];
-        bool ok = sp.end_time_s == (time_t)(sample_times_base_s + want->at_s) &&
-                  (isnan(want->value) ? isnan(sp.sum) : (!isnan(sp.sum) && fabsndd(sp.sum - want->value) < 0.0005));
-        if(!ok) {
-            fprintf(stderr, "SAMPLE TIMES unittest '%s': '%s' point at %+lld s holds " NETDATA_DOUBLE_FORMAT
-                    ", expected " NETDATA_DOUBLE_FORMAT " at %+lld s\n",
-                    id, dimension, (long long)(sp.end_time_s - sample_times_base_s), sp.sum, want->value,
-                    (long long)want->at_s);
+    if(stored) {
+        if(stored->incomplete) {
+            fprintf(stderr, "SAMPLE TIMES unittest '%s': '%s' did not store one slot per sample\n", id, dimension);
             errors++;
         }
+
+        for(size_t i = 0; i < stored->count; i++) {
+            time_t end_time_s = (time_t)(sample_times_base_s + stored->points[i].at_s);
+            if(end_time_s < first_s || end_time_s > last_s)
+                continue;
+
+            if(found < points_count &&
+               !sample_times_point_matches(id, dimension, end_time_s, stored->points[i].value, &points[found]))
+                errors++;
+            found++;
+        }
     }
-    unittest_storage_engine_query_finalize(&seqh);
+    else {
+        struct storage_engine_query_handle seqh;
+        unittest_storage_engine_query_init(rd->tiers[0].seb, rd->tiers[0].smh, &seqh, first_s, last_s,
+                                           STORAGE_PRIORITY_SYNCHRONOUS);
+
+        while(!unittest_storage_engine_query_is_finished(&seqh)) {
+            STORAGE_POINT sp = unittest_storage_engine_query_next_metric(&seqh);
+            if(found < points_count && !sample_times_point_matches(id, dimension, sp.end_time_s, sp.sum, &points[found]))
+                errors++;
+            found++;
+        }
+        unittest_storage_engine_query_finalize(&seqh);
+    }
 
     if(found != points_count) {
         fprintf(stderr, "SAMPLE TIMES unittest '%s': '%s' read %zu points, expected %zu\n",
@@ -238,12 +288,21 @@ static int sample_times_check_points(const char *id, RRDSET *st, const char *dim
     return errors;
 }
 
-static int sample_times_check_chart(const struct sample_times_case *tc, const char *id, RRDSET *st, bool control) {
+static int sample_times_check_chart(const struct sample_times_case *tc, const char *id, RRDSET *st, bool control,
+                                   const struct sample_times_stored *stored) {
+    // points dated in the future cannot be read back from dbengine: check them as the chart stored them
+    const struct sample_times_stored *events_stored = tc->ahead_of_wall_clock ? stored : NULL;
+
     int errors = (control && tc->control_points_count) ?
-        sample_times_check_points(id, st, "events", tc->control_points, tc->control_points_count) :
-        sample_times_check_points(id, st, "events", tc->points, tc->points_count);
+        sample_times_check_points(id, st, "events", tc->control_points, tc->control_points_count, events_stored) :
+        sample_times_check_points(id, st, "events", tc->points, tc->points_count, events_stored);
     if(tc->late_points_count) {
-        errors += sample_times_check_points(id, st, "late", tc->late_points, tc->late_points_count);
+        if(tc->ahead_of_wall_clock) {
+            fprintf(stderr, "SAMPLE TIMES unittest '%s': 'late' cannot be checked ahead of the wall clock\n", id);
+            errors++;
+        }
+        else
+            errors += sample_times_check_points(id, st, "late", tc->late_points, tc->late_points_count, NULL);
 
         RRDDIM *late = rrddim_find(st, "late", false);
         if(late && (rrddim_is_float(late) ? true : false) != tc->late_float) {
@@ -267,12 +326,13 @@ static int sample_times_run_case(const struct sample_times_case *tc) {
         sample_times_base_s = (now_realtime_sec() + 3600) / 60 * 60;
 
     int errors = 0;
-    RRDSET *st = sample_times_feed(tc, test_id, true, &errors);
-    RRDSET *control = sample_times_feed(tc, control_id, false, &errors);
+    struct sample_times_stored stored, control_stored;
+    RRDSET *st = sample_times_feed(tc, test_id, true, &stored, &errors);
+    RRDSET *control = sample_times_feed(tc, control_id, false, &control_stored, &errors);
 
     if(st && control) {
-        errors += sample_times_check_chart(tc, test_id, st, false);
-        errors += sample_times_check_chart(tc, control_id, control, true);
+        errors += sample_times_check_chart(tc, test_id, st, false, &stored);
+        errors += sample_times_check_chart(tc, control_id, control, true, &control_stored);
 
         if(timeval_usec(&st->last_collected_time) != timeval_usec(&control->last_collected_time)) {
             fprintf(stderr, "SAMPLE TIMES unittest '%s': chart clock %llu us, control %llu us\n", tc->name,
