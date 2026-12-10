@@ -556,18 +556,19 @@ static char *realpath_as_caller(const char *path, char *resolved) {
 #ifdef __APPLE__
 // On macOS, access(W_OK) on a directory does not cover every right that lets a user remove, rename or
 // replace its entries (delete rights, ACL changes), so a component with an extended ACL is not trusted.
+// Any ACL object counts, empty or not. The caller has just lstat()ed path, so ENOENT means no ACL.
 static bool path_has_extended_acl(const char *path, bool *has_acl) {
     acl_t acl = acl_get_link_np(path, ACL_TYPE_EXTENDED);
-    if (!acl) {
-        if (errno != ENOENT)
-            return false;
-        *has_acl = false;
+    if (acl) {
+        acl_free(acl);
+        *has_acl = true;
         return true;
     }
 
-    acl_entry_t entry;
-    *has_acl = (acl_get_entry(acl, ACL_FIRST_ENTRY, &entry) == 0);
-    acl_free(acl);
+    if (errno != ENOENT)
+        return false;
+
+    *has_acl = false;
     return true;
 }
 #endif
