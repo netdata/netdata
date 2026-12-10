@@ -664,8 +664,12 @@ static inline PARSER_RC pluginsd_chart(char **words, size_t num_words, PARSER *p
         priority = str2i(priority_s);
 
     int update_every = parser->user.cd->update_every;
-    if (likely(update_every_s && *update_every_s))
-        update_every = str2i(update_every_s);
+    if (likely(update_every_s && *update_every_s)) {
+        // out of int range is invalid (-1), so it is not narrowed into some other update every;
+        // strtoll() saturates, so a number too big for 64 bits stays out of range instead of wrapping
+        long long ue = strtoll(update_every_s, NULL, 10);
+        update_every = (ue >= INT_MIN && ue <= INT_MAX) ? (int)ue : -1;
+    }
     if (unlikely(!update_every))
         update_every = parser->user.cd->update_every;
 
