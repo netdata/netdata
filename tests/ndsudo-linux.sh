@@ -69,9 +69,13 @@ resolve_tool() {
     return 1
 }
 
-# Remove exactly the stubs this run created, never a file that was there before.
+# Remove exactly the stubs and fixture directories this run created, never a file that was there before.
 created_stubs=()
+created_dirs=()
 remove_stubs() {
+    if [[ ${#created_dirs[@]} -ne 0 ]]; then
+        rm -rf -- "${created_dirs[@]}" || echo "${RED}[ERROR]${NC} could not remove fixtures: ${created_dirs[*]}" >&2
+    fi
     [[ ${#created_stubs[@]} -eq 0 ]] && return
     rm -f -- "${created_stubs[@]}" || echo "${RED}[ERROR]${NC} could not remove stubs: ${created_stubs[*]}" >&2
 }
@@ -243,7 +247,6 @@ expect_args '[GETCONFIG][1][PD]' arcconf-pd-info
 # --- values the in-tree callers send --------------------------------------------------------------
 expect_args '[-m][eth0]' ethtool-module-info --devname eth0
 expect_args '[-1][-t][off][-n][]' varnishstat-stats --instanceName ''
-expect_args '[-1][-t][off][-n][/var/lib/varnish/node1]' varnishstat-stats --instanceName /var/lib/varnish/node1
 expect_args '[--json][--all][/dev/sda][--device][sat][--nocheck][standby]' \
     smartctl-json-device-info --deviceName /dev/sda --deviceType sat --powerMode standby
 expect_args '[--json][--all][/dev/bus/0][--device][megaraid,0][--nocheck][never]' \
@@ -302,9 +305,90 @@ expect_exit 3 no-such-command
 # powermetrics exists only on macOS, so on Linux this valid command reaches the executable search and fails it
 expect_exit 4 --message "not available in PATH" powermetrics-thermal --sampleWindowMs 1000
 
+# --- varnishstat instance: a name without '/', or an absolute path to a directory the caller cannot change ---
+fixtures=$(mktemp -d)
+created_dirs+=("${fixtures}")
+chmod 0755 "${fixtures}"
+ln -s /usr "${fixtures}/usr-link"
+touch "${fixtures}/file"
+expect_args '[-1][-t][off][-n][/usr]' varnishstat-stats --instanceName /usr
+expect_args '[-1][-t][off][-n][/usr/share]' varnishstat-stats --instanceName /usr/share/../share
+expect_args '[-1][-t][off][-n][/usr]' varnishstat-stats --instanceName "${fixtures}/usr-link"
+expect_args '[-1][-t][off][-n][/usr/share]' varnishstat-stats --instanceName /usr/share/../share --instanceName ../x
+expect_exit 2 --message "without '/' or an absolute path" varnishstat-stats --instanceName ../x --instanceName /usr
+expect_exit 2 --message "without '/' or an absolute path" varnishstat-stats --instanceName ../../tmp/x
+expect_exit 2 --message "without '/' or an absolute path" varnishstat-stats --instanceName sub/x
+expect_exit 2 --message "must not be '.' or '..'" varnishstat-stats --instanceName ..
+expect_exit 2 --message "must not be '.' or '..'" varnishstat-stats --instanceName .
+expect_exit 2 --message "cannot be resolved" varnishstat-stats --instanceName "${fixtures}/missing"
+expect_exit 2 --message "is not a directory" varnishstat-stats --instanceName "${fixtures}/file"
+
+# The ownership and write checks apply to the caller's real uid, so they need an unprivileged caller and a
+# setuid-root ndsudo (real uid 65534, effective uid 0), as installed. Root only.
+if [[ "${EUID}" -eq 0 ]] && command -v setpriv >/dev/null 2>&1; then
+    # under /usr/local: a root-owned parent that uid 65534 cannot write, where setuid is not disabled
+    root_fixtures=$(mktemp -d /usr/local/ndsudo-test.XXXXXX)
+    created_dirs+=("${root_fixtures}")
+    tmp_fixtures=$(mktemp -d /tmp/ndsudo-test.XXXXXX)
+    created_dirs+=("${tmp_fixtures}")
+    chmod 0755 "${root_fixtures}" "${tmp_fixtures}"
+    # like the installed 4750 root:netdata, executable only by a group: here a gid that has no group entry,
+    # which only the test caller gets, so no other local user can run this setuid copy
+    test_gid=23456
+    while getent group "${test_gid}" >/dev/null; do test_gid=$((test_gid + 1)); done
+    cp -- "${ndsudo}" "${root_fixtures}/ndsudo"
+    chown "root:${test_gid}" "${root_fixtures}/ndsudo"
+    chmod 4750 "${root_fixtures}/ndsudo"
+    mkdir -m 0755 "${root_fixtures}/trusted" "${root_fixtures}/owned" "${root_fixtures}/group" "${root_fixtures}/acl"
+    mkdir -m 0777 "${root_fixtures}/writable"
+    mkdir -m 0700 "${root_fixtures}/private"
+    mkdir -m 0755 "${root_fixtures}/private/instance"
+    chown 65534 "${root_fixtures}/owned"
+    chgrp 12345 "${root_fixtures}/group" && chmod 0775 "${root_fixtures}/group"
+    ln -s "${root_fixtures}/trusted" "${tmp_fixtures}/link"
+    printf '#!/bin/sh\nexec setpriv --reuid=65534 --regid=%s --clear-groups %q "$@"\n' \
+        "${test_gid}" "${root_fixtures}/ndsudo" > "${root_fixtures}/as-nobody"
+    printf '#!/bin/sh\nexec setpriv --reuid=65534 --regid=%s --groups=12345 %q "$@"\n' \
+        "${test_gid}" "${root_fixtures}/ndsudo" > "${root_fixtures}/as-nobody-in-group"
+    chmod 0755 "${root_fixtures}/as-nobody" "${root_fixtures}/as-nobody-in-group"
+
+    root_ndsudo="${ndsudo}"
+    ndsudo="${root_fixtures}/as-nobody"
+    expect_args "[-1][-t][off][-n][${root_fixtures}/trusted]" varnishstat-stats --instanceName "${root_fixtures}/trusted"
+    expect_args "[-1][-t][off][-n][${root_fixtures}/trusted]" varnishstat-stats --instanceName "${tmp_fixtures}/link"
+    expect_args '[-1][-t][off][-n][node1]' varnishstat-stats --instanceName node1
+    # a nosuid mount, or a setuid copy that cannot become root, would make --test warn, and the checks above would prove nothing
+    set +e
+    output=$("${ndsudo}" --test varnishstat-stats --instanceName "${root_fixtures}/trusted" 2>&1)
+    rc=$?
+    set -e
+    if [[ "${rc}" -ne 0 || "${output}" != *"Command to run"* || "${output}" == *WARNING* ]]; then
+        fail "the setuid copy of ndsudo did not run with root privileges (exit ${rc}): ${output}"
+    else
+        ok
+    fi
+    expect_exit 2 --message "is owned by the calling user" varnishstat-stats --instanceName "${root_fixtures}/owned"
+    expect_exit 2 --message "'${root_fixtures}/writable' is writable" varnishstat-stats --instanceName "${root_fixtures}/writable"
+    expect_exit 2 --message "'/tmp' is writable" varnishstat-stats --instanceName "${tmp_fixtures}"
+    expect_exit 2 --message "cannot be resolved: Permission denied" \
+        varnishstat-stats --instanceName "${root_fixtures}/private/instance"
+    expect_exit 2 --message "cannot be resolved: Permission denied" \
+        varnishstat-stats --instanceName "${root_fixtures}/private/missing"
+    if command -v setfacl >/dev/null 2>&1 && setfacl -m u:65534:rwx "${root_fixtures}/acl" 2>/dev/null; then
+        expect_exit 2 --message "'${root_fixtures}/acl' is writable" varnishstat-stats --instanceName "${root_fixtures}/acl"
+    fi
+    expect_args "[-1][-t][off][-n][${root_fixtures}/group]" varnishstat-stats --instanceName "${root_fixtures}/group"
+    ndsudo="${root_fixtures}/as-nobody-in-group"
+    expect_exit 2 --message "'${root_fixtures}/group' is writable" varnishstat-stats --instanceName "${root_fixtures}/group"
+    ndsudo="${root_ndsudo}"
+else
+    echo "${YELLOW}[SKIP]${NC} caller ownership checks need root and setpriv" >&2
+fi
+
 # --- help documents the rule ----------------------------------------------------------------------
 help=$("${ndsudo}" --help)
-if [[ "${help}" == *"must not start with '-'"* && "${help}" == *"May start with '-': {{devname}}"* ]]; then
+if [[ "${help}" == *"must not start with '-'"* && "${help}" == *"May start with '-': {{devname}}"* &&
+      "${help}" == *"For varnishstat-stats, --instanceName"* ]]; then
     ok
 else
     fail "--help does not document the leading '-' rule"
