@@ -5,7 +5,7 @@ use crate::streaming::Point as VectorPoint;
 use crate::{
     accounting::{AccountedVec, AllocationContext},
     range_float::Point,
-    statistics::OwnedSamples,
+    statistics::{OwnedSamples, ValueParts},
     value::SampleValueRef,
 };
 
@@ -290,6 +290,231 @@ impl<P: ProduceFloat> SeriesSource for MemoryVector<P> {
         self.replay += 1;
         Ok(CursorNext::Point(VectorPoint {
             sample: sample(point),
+            rollup_interval_s: 0,
+        }))
+    }
+}
+
+struct TypedPoint {
+    time_ms: i64,
+    start_time_ms: i64,
+    value: ValueParts,
+}
+
+pub(crate) struct TypedMemoryVector {
+    values: AccountedVec<Option<TypedPoint>>,
+    head: usize,
+    len: usize,
+    weight: u64,
+    samples: OwnedSamples,
+    position: usize,
+    replay: usize,
+}
+
+pub(crate) type DirectValueReader = SeriesReader<TypedMemoryVector>;
+
+pub(crate) fn direct_values(
+    bounds: TimeBounds,
+    capacity: usize,
+    account: &QueryAccounting,
+) -> Result<DirectValueReader, StorageError> {
+    if capacity == 0 {
+        return Err(StorageError::Invalid("zero computed vector ring capacity"));
+    }
+    let allocation = AllocationContext::new(account, MemoryKind::Workspace);
+    let mut values = AccountedVec::with_capacity_in(capacity, Some(&allocation));
+    for _ in 0..capacity {
+        values.push(None);
+    }
+    SeriesReader::new(
+        TypedMemoryVector {
+            values,
+            head: 0,
+            len: 0,
+            weight: 0,
+            samples: OwnedSamples::new(account, 0),
+            position: 0,
+            replay: 0,
+        },
+        bounds,
+        account,
+    )
+}
+
+impl TypedMemoryVector {
+    fn point(&self, index: usize) -> (i64, i64, &ValueParts) {
+        let point = self.values[(self.head + index) % self.values.len()]
+            .as_ref()
+            .expect("occupied typed ring slot");
+        (point.time_ms, point.start_time_ms, &point.value)
+    }
+
+    fn push(
+        &mut self,
+        time_ms: i64,
+        start_time_ms: i64,
+        value: ValueParts,
+    ) -> Result<(), ExecutionError> {
+        if self.len == self.values.len() {
+            return Err(ExecutionError::Internal);
+        }
+        let weight = crate::statistics::weight(value.as_ref());
+        let slot = (self.head + self.len) % self.values.len();
+        self.values[slot] = Some(TypedPoint {
+            time_ms,
+            start_time_ms,
+            value,
+        });
+        self.len += 1;
+        self.weight = self.weight.saturating_add(weight);
+        self.samples.resize(self.weight);
+        Ok(())
+    }
+}
+
+impl SeriesReader<TypedMemoryVector> {
+    pub(crate) fn produce(
+        &mut self,
+        time_ms: i64,
+        start_time_ms: i64,
+        value: Option<ValueParts>,
+        row: &mut Row,
+    ) -> Result<(), ExecutionError> {
+        if self.failed {
+            return Err(ExecutionError::Internal);
+        }
+        let result = (|| {
+            if self.scanned_to().is_some_and(|last| last >= time_ms) {
+                return Err(StorageError::Invalid("computed vector moved backwards").into());
+            }
+            let produced = value.is_some();
+            if let Some(value) = value {
+                self.source
+                    .as_mut()
+                    .expect("open typed vector")
+                    .value
+                    .push(time_ms, start_time_ms, value)?;
+            }
+            let point = self.next_until(time_ms, row)?;
+            match (produced, point) {
+                (true, Some(point)) if point.sample.time_ms == time_ms => {}
+                (false, None) => {}
+                _ => return Err(ExecutionError::Internal),
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+}
+
+impl SeriesSource for TypedMemoryVector {
+    type Owner = crate::storage::SelfAccounting;
+
+    fn resources(&self) -> ProviderResources {
+        ProviderResources::default()
+    }
+
+    fn next_point(
+        &mut self,
+        bounds: TimeBounds,
+        _row: &mut Row,
+    ) -> Result<CursorNext<'_>, ExecutionError> {
+        let Self {
+            values,
+            head,
+            len,
+            position,
+            ..
+        } = self;
+        if *position == *len {
+            return Ok(CursorNext::BeforeNext);
+        }
+        let point = values[(*head + *position) % values.len()]
+            .as_ref()
+            .expect("occupied typed ring slot");
+        if point.time_ms > bounds.end_ms {
+            return Ok(CursorNext::BeforeNext);
+        }
+        *position += 1;
+        Ok(CursorNext::Point(VectorPoint {
+            sample: SampleRef {
+                time_ms: point.time_ms,
+                start_time_ms: point.start_time_ms,
+                value: point.value.as_ref(),
+            },
+            rollup_interval_s: 0,
+        }))
+    }
+
+    fn next_sample_ms(&self) -> Option<i64> {
+        (self.position < self.len).then(|| self.point(self.position).0)
+    }
+
+    fn release(&mut self, from_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
+        let mut expired = 0;
+        let mut weight = 0_u64;
+        while expired < self.len {
+            let point = self.values[(self.head + expired) % self.values.len()]
+                .as_ref()
+                .expect("occupied typed ring slot");
+            if point.time_ms >= from_ms {
+                break;
+            }
+            weight = weight.saturating_add(crate::statistics::weight(point.value.as_ref()));
+            expired += 1;
+        }
+        let capacity = self.values.len();
+        for index in 0..expired {
+            self.values[(self.head + index) % capacity] = None;
+        }
+        self.head = (self.head + expired) % self.values.len();
+        self.len -= expired;
+        self.position = self.position.saturating_sub(expired);
+        self.replay = self.replay.saturating_sub(expired);
+        self.weight = self.weight.saturating_sub(weight);
+        self.samples.resize(self.weight);
+        Ok(())
+    }
+
+    fn window(&mut self, first_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
+        self.replay = 0;
+        while self.replay < self.len && self.point(self.replay).0 < first_ms {
+            self.replay += 1;
+        }
+        Ok(())
+    }
+
+    fn window_next(
+        &mut self,
+        until_ms: i64,
+        _: &mut Row,
+    ) -> Result<CursorNext<'_>, ExecutionError> {
+        let Self {
+            values,
+            head,
+            len,
+            replay,
+            ..
+        } = self;
+        if *replay == *len {
+            return Ok(CursorNext::End);
+        }
+        let point = values[(*head + *replay) % values.len()]
+            .as_ref()
+            .expect("occupied typed ring slot");
+        if point.time_ms > until_ms {
+            return Ok(CursorNext::End);
+        }
+        *replay += 1;
+        Ok(CursorNext::Point(VectorPoint {
+            sample: SampleRef {
+                time_ms: point.time_ms,
+                start_time_ms: point.start_time_ms,
+                value: point.value.as_ref(),
+            },
             rollup_interval_s: 0,
         }))
     }

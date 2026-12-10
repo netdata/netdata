@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Composable per-tick operators with ordinal-owned labels and no time-indexed storage.
 use super::*;
-mod graph_run;
+pub(super) mod graph_run;
 use crate::{
     frontend::ast::VectorMatching,
     instant_select::ResumePoint,
@@ -103,7 +103,7 @@ impl TickVector {
         }
     }
 
-    fn copy_checked(
+    pub(super) fn copy_checked(
         input: &Self,
         control: &Control,
         account: &QueryAccounting,
@@ -331,6 +331,14 @@ impl SelectionLabels<'_> {
     }
 }
 
+pub(super) struct SubquerySpec<'q> {
+    pub(super) child: Graph<'q>,
+    pub(super) inner: Grid,
+    pub(super) ring_capacity: Option<usize>,
+    pub(super) outer_width_ms: i64,
+    pub(super) bare: bool,
+}
+
 pub(super) struct SelectorSpec {
     pub(super) plan: Plan,
     pub(super) direct: Option<DirectSpec>,
@@ -357,6 +365,9 @@ impl SelectorSpec {
 pub(super) struct WindowSpec {
     pub(super) plan: Plan,
     pub(super) smooth: Option<SmoothSpec>,
+    pub(super) computed: bool,
+    pub(super) repeat: bool,
+    pub(super) operands: RangeOperands,
 }
 
 pub(super) struct SmoothSpec {
@@ -367,8 +378,14 @@ pub(super) struct SmoothSpec {
 }
 
 impl WindowSpec {
-    fn window(plan: Plan) -> Self {
-        Self { plan, smooth: None }
+    fn window(plan: Plan, account: &QueryAccounting) -> Self {
+        Self {
+            plan,
+            smooth: None,
+            computed: false,
+            repeat: true,
+            operands: AccountedVec::new(account, MemoryKind::Workspace),
+        }
     }
 }
 
@@ -408,6 +425,7 @@ enum Operation {
     Rule,
     Map(MapOperator),
     Binary,
+    Subquery,
     Absence,
     Scalar(streaming_scalar::OperandPlan),
     ToScalar,
@@ -421,6 +439,7 @@ pub(in crate::execution) struct Graph<'q> {
     fixed: bool,
     root_plan: Plan,
     binary: Option<AccountedBox<BinarySpec<'q>>>,
+    subquery: Option<AccountedBox<SubquerySpec<'q>>>,
     selection_labels: Option<SelectionLabels<'q>>,
 }
 
@@ -440,13 +459,15 @@ where
     Rule(rules::State),
     Map(MapState),
     Binary(graph_run::BinaryState<'r, 'q, Q>),
+    Subquery(subquery::SubqueryState<'r, 'q, Q>),
+    ComputedWindow(subquery::ComputedWindowState),
     Absence(AbsenceState),
     Scalar(streaming_scalar::OperandPlan),
     Conversion(ConversionState),
     Histogram(HistogramState),
 }
 
-enum Produced {
+pub(super) enum Produced {
     Vector(usize),
     Scalar(f64),
 }
@@ -463,6 +484,7 @@ where
             Self::Smooth(state) => state.sync_resources(),
             Self::Window(state) => state.sync_resources(),
             Self::Binary(state) => state.sync_resources(),
+            Self::Subquery(state) => state.sync_resources(),
             _ => {}
         }
     }
@@ -484,6 +506,8 @@ where
             Self::Histogram(state) => state.output.as_ref().expect("histogram output"),
             Self::Map(state) => state.output.as_ref().expect("map output"),
             Self::Binary(state) => state.output(),
+            Self::Subquery(state) => subquery::SubqueryState::<'_, '_, Q>::output(state),
+            Self::ComputedWindow(state) => state.output(),
             Self::Scalar(_) => unreachable!("scalar has no vector output"),
         }
     }
@@ -505,6 +529,8 @@ where
             Self::Histogram(state) => state.output.as_mut().expect("histogram output"),
             Self::Map(state) => state.output.as_mut().expect("map output"),
             Self::Binary(state) => state.output_mut(),
+            Self::Subquery(state) => state.output_mut(),
+            Self::ComputedWindow(state) => state.output_mut(),
             Self::Scalar(_) => unreachable!("scalar has no vector output"),
         }
     }
@@ -524,6 +550,8 @@ where
             Self::Rule(state) => state.output.take().expect("produced rule vector"),
             Self::Map(state) => state.output.take().expect("produced map vector"),
             Self::Binary(state) => state.take_output(),
+            Self::Subquery(state) => state.take_output(),
+            Self::ComputedWindow(state) => state.take_output(),
             Self::Absence(state) => state.output.take().expect("produced absence vector"),
             Self::Scalar(_) => unreachable!("scalar has no vector output"),
             Self::Conversion(state) => state.output.take().expect("produced conversion vector"),
@@ -543,6 +571,8 @@ where
             Self::Rule(state) => state.output = Some(output),
             Self::Map(state) => state.output = Some(output),
             Self::Binary(state) => state.restore_output(output),
+            Self::Subquery(state) => state.restore_output(output),
+            Self::ComputedWindow(state) => state.restore_output(output),
             Self::Absence(state) => state.output = Some(output),
             Self::Scalar(_) => unreachable!("scalar has no vector output"),
             Self::Conversion(state) => state.output = Some(output),
@@ -1649,6 +1679,7 @@ impl<'q> Graph<'q> {
                     query.expression.root,
                     account,
                     None,
+                    None,
                 )?;
                 graph.root_plan.first = grid.start_ms;
                 graph.root_plan.last = request_last;
@@ -1699,6 +1730,7 @@ impl<'q> Graph<'q> {
         root_ast: NodeId,
         account: &'q QueryAccounting,
         binary_leaf: Option<BinarySpec<'q>>,
+        subquery_leaf: Option<SubquerySpec<'q>>,
     ) -> Result<Self, ExecutionError> {
         let mut root_plan = plan.clone();
         let fixed = binary_leaf.as_ref().map_or(plan.fixed.is_some(), |spec| {
@@ -1708,7 +1740,7 @@ impl<'q> Graph<'q> {
             root_plan.fixed = if fixed { plan.fixed } else { None };
         }
         let absence = match plan.root {
-            SeriesRoot::Absent(argument) => Some(argument),
+            SeriesRoot::Absent(argument) | SeriesRoot::AbsentOverTime(argument) => Some(argument),
             _ => None,
         };
         let mut aggregates = AccountedVec::new(account, MemoryKind::Workspace);
@@ -1788,13 +1820,24 @@ impl<'q> Graph<'q> {
             };
         }
         let selector = binary_leaf.as_ref().map_or(plan.selector, |spec| spec.ast);
+        let selector = subquery_leaf.as_ref().map_or(selector, |_| plan.argument);
+        let outer_plan = subquery_leaf.is_some().then(|| plan.clone());
         let leaf = if binary_leaf.is_some() {
             Operation::Binary
+        } else if subquery_leaf.is_some() {
+            Operation::Subquery
         } else {
             match plan.operator {
                 Operator::Raw => Operation::Selector(SelectorSpec::raw(plan)),
-                Operator::Window(_) => Operation::Window(WindowSpec::window(plan)),
-                Operator::Single(_) | Operator::Numeric(_) => {
+                Operator::Window(_) => Operation::Window(WindowSpec::window(plan, account)),
+                Operator::Numeric(_) => {
+                    let mut spec = WindowSpec::window(plan, account);
+                    spec.operands = spec
+                        .plan
+                        .range_operands(query, prepared, control, account)?;
+                    Operation::Window(spec)
+                }
+                Operator::Single(_) => {
                     return Err(EvaluationError::Unsupported(
                         "streaming evaluator does not cover this expression",
                     )
@@ -1815,7 +1858,31 @@ impl<'q> Graph<'q> {
             rule: None,
             dynamic: false,
         });
-        let mut parent = 0;
+        if subquery_leaf.is_some() {
+            let plan = outer_plan.expect("outer subquery plan");
+            let projection = plan.projection;
+            let ast = plan.argument;
+            let fixed_node = fixed && prepared.flags().invariants[ast.0];
+            nodes.push(Node {
+                ast,
+                children: child_nodes(&[0], account),
+                metadata: None,
+                operation: Operation::Window(WindowSpec {
+                    plan,
+                    smooth: None,
+                    computed: true,
+                    repeat: true,
+                    operands: AccountedVec::new(account, MemoryKind::Workspace),
+                }),
+                projection,
+                fixed: fixed_node,
+                label_operation: None,
+                histogram: None,
+                rule: None,
+                dynamic: false,
+            });
+        }
+        let mut parent = usize::from(subquery_leaf.is_some());
         for (aggregate, rule, inner_maps) in aggregates.into_iter().rev() {
             for (ast, map) in inner_maps.into_iter().rev() {
                 parent = Self::append_map(
@@ -1891,7 +1958,7 @@ impl<'q> Graph<'q> {
                     nodes[index].rule.as_ref().is_some_and(rules::Spec::dynamic) || child_dynamic
                 }
                 Operation::Map(MapOperator::HistogramCall(_)) => true,
-                Operation::Binary => true,
+                Operation::Binary | Operation::Subquery => true,
                 Operation::Aggregate | Operation::Map(_) => child_dynamic,
                 Operation::Selector(_)
                 | Operation::Window(_)
@@ -1920,8 +1987,98 @@ impl<'q> Graph<'q> {
                     &AllocationContext::new(account, MemoryKind::Workspace),
                 )
             }),
+            subquery: subquery_leaf.map(|spec| {
+                AccountedBox::new(
+                    spec,
+                    &AllocationContext::new(account, MemoryKind::Workspace),
+                )
+            }),
             selection_labels: None,
         })
+    }
+
+    pub(super) fn repeat_stored(&mut self, output: Grid, repeat: bool) {
+        if let Operation::Window(spec) = &mut self.nodes[0].operation {
+            spec.repeat = repeat;
+        } else {
+            unreachable!("stored graph window")
+        }
+        self.root_plan.first = output.start_ms;
+        self.root_plan.last =
+            output.end_ms - (output.end_ms - output.start_ms) % output.interval_ms;
+        self.root_plan.schedule.step_ms = output.interval_ms;
+    }
+
+    pub(super) fn subquery(
+        mut child_plan: Plan,
+        maps: AccountedVec<(NodeId, MapOperator)>,
+        map_grid: Grid,
+        query: &'q CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        root_ast: NodeId,
+        account: &'q QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        let average = child_plan.outer.take().expect("outer average subquery");
+        let inner = Grid {
+            start_ms: child_plan.first,
+            end_ms: child_plan.last,
+            interval_ms: child_plan.schedule.step_ms,
+        };
+        let child = Self::raw(
+            child_plan,
+            maps,
+            map_grid,
+            query.options.delayed_name_removal,
+            query,
+            prepared,
+            control,
+            root_ast,
+            account,
+            None,
+            None,
+        )?;
+        let operator = Operator::Window(WindowOperator::Rolling(RollingOperator::Numeric(
+            crate::range_reduce::FoldKind::Avg,
+        )));
+        let grid = Grid::from(prepared.evaluator_header());
+        let parent = Plan {
+            selector: child.root_plan.selector,
+            argument: average.node,
+            root: SeriesRoot::Values,
+            fold: average.node,
+            operator,
+            statistics_only: false,
+            projection: operator.labels(),
+            maps: AccountedVec::new(account, MemoryKind::Workspace),
+            parameter_nodes: [None; 2],
+            aggregate: None,
+            fixed: None,
+            outer: None,
+            map_grid: grid,
+            schedule: average.schedule,
+            first: average.first,
+            last: average.last,
+        };
+        Self::raw(
+            parent,
+            AccountedVec::new(account, MemoryKind::Workspace),
+            grid,
+            query.options.delayed_name_removal,
+            query,
+            prepared,
+            control,
+            root_ast,
+            account,
+            None,
+            Some(SubquerySpec {
+                child,
+                inner,
+                ring_capacity: Some(average.ring_capacity),
+                outer_width_ms: average.schedule.width,
+                bare: false,
+            }),
+        )
     }
 
     pub(super) fn binary(
@@ -1968,6 +2125,7 @@ impl<'q> Graph<'q> {
                 },
                 &AllocationContext::new(account, MemoryKind::Workspace),
             )),
+            subquery: None,
             selection_labels: None,
         }
     }
@@ -2021,6 +2179,7 @@ impl<'q> Graph<'q> {
                 matching,
                 return_bool,
             )),
+            None,
         )
     }
 
@@ -2134,7 +2293,7 @@ impl<'q> Graph<'q> {
                 let membership = memberships[nodes[index].metadata.expect("window membership")]
                     .as_deref()
                     .expect("window membership table");
-                state.evaluate(&plan.plan, membership, time, run, row)?;
+                state.evaluate(plan, membership, time, run, row)?;
                 Ok(Produced::Vector(index))
             }
             (Operation::Aggregate, RuntimeState::Aggregate(state)) => {
@@ -2232,6 +2391,20 @@ impl<'q> Graph<'q> {
                 )?;
                 Ok(Produced::Vector(owner))
             }
+            (Operation::Subquery, RuntimeState::Subquery(state)) => {
+                state.evaluate(time, run, row)?;
+                Ok(Produced::Vector(index))
+            }
+            (Operation::Window(spec), RuntimeState::ComputedWindow(state)) => {
+                let Produced::Vector(owner) = input.expect("computed window input") else {
+                    unreachable!("computed window requires vector input")
+                };
+                let RuntimeState::Subquery(source) = &mut inputs[owner] else {
+                    unreachable!("computed window requires subquery input")
+                };
+                state.evaluate(source, spec, time, run, row)?;
+                Ok(Produced::Vector(index))
+            }
             (Operation::Binary, RuntimeState::Binary(state)) => {
                 state.evaluate(nodes[index].ast, time, run, row)?;
                 Ok(Produced::Vector(index))
@@ -2281,6 +2454,10 @@ impl<'q> Graph<'q> {
             RuntimeState::ComputedAggregate(state) => state.len(),
             RuntimeState::Rule(state) => state.cardinality(),
             RuntimeState::Binary(state) => state.cardinality(),
+            RuntimeState::Subquery(state) => subquery::SubqueryState::<'_, '_, Q>::len(state),
+            RuntimeState::ComputedWindow(_) => {
+                Self::cardinality(nodes, states, nodes[index].children[0])
+            }
             RuntimeState::Absence(_) => 1,
             RuntimeState::Scalar(_) => unreachable!("scalar has no vector cardinality"),
             RuntimeState::Conversion(_) => 1,
@@ -2328,6 +2505,13 @@ impl<'q> Graph<'q> {
                 account,
             );
         }
+        if matches!(states[index], RuntimeState::ComputedWindow(_)) {
+            let input = nodes[index].children[0];
+            let RuntimeState::Subquery(source) = &mut states[input] else {
+                unreachable!("computed window requires subquery input")
+            };
+            return source.labels(ordinal, control, account);
+        }
         match (&nodes[index].operation, &mut states[index]) {
             (Operation::Selector(plan), RuntimeState::Selector(_)) => projected_labels(
                 &roster[ordinal].value,
@@ -2368,6 +2552,9 @@ impl<'q> Graph<'q> {
                 .map_err(Into::into),
             (Operation::Rule, RuntimeState::Rule(state)) => state.labels(ordinal, control, account),
             (Operation::Binary, RuntimeState::Binary(state)) => {
+                state.labels(ordinal, control, account)
+            }
+            (Operation::Subquery, RuntimeState::Subquery(state)) => {
                 state.labels(ordinal, control, account)
             }
             (Operation::Map(MapOperator::HistogramCall(_)), RuntimeState::Histogram(state)) => {
@@ -2717,6 +2904,8 @@ impl<'q> Graph<'q> {
             | RuntimeState::Window(_)
             | RuntimeState::Aggregate(_)
             | RuntimeState::Binary(_)
+            | RuntimeState::Subquery(_)
+            | RuntimeState::ComputedWindow(_)
             | RuntimeState::Absence(_)
             | RuntimeState::Scalar(_)
             | RuntimeState::Conversion(_) => {}
@@ -2746,6 +2935,16 @@ impl<'q> Graph<'q> {
             )?;
             return Self::prepare_resources(
                 &binary.right,
+                catalog,
+                control,
+                account,
+                resources,
+                selectors,
+            );
+        }
+        if let Some(subquery) = &graph.subquery {
+            return Self::prepare_resources(
+                &subquery.child,
                 catalog,
                 control,
                 account,

@@ -987,8 +987,8 @@ where
         run: &mut FoldRun<'r>,
     ) -> Result<Self, ExecutionError> {
         let collisions = selector_collisions::<Q>(roster, run)?;
-        let stage_instant = direct.schedule.start_ms == direct.schedule.end_ms
-            && collisions.has_collisions();
+        let stage_instant =
+            direct.schedule.start_ms == direct.schedule.end_ms && collisions.has_collisions();
         Ok(Self {
             len: roster.len(),
             members: AccountedVec::new(run.account, MemoryKind::Workspace),
@@ -1394,6 +1394,8 @@ where
     members: AccountedVec<Member<'r, WindowInput>>,
     readers: AccountedVec<RawReader<'r, 'q, Q>>,
     collisions: super::graph::CollisionState,
+    operands: RangeOperands,
+    fixed_complete: bool,
     pub(super) output: Option<super::graph::TickVector>,
 }
 
@@ -1406,9 +1408,10 @@ where
     pub(super) fn new(
         roster: &[crate::query_catalog::OwnedSeries<'q, Q>],
         members: AccountedVec<Member<'r, WindowInput>>,
-        plan: &Plan,
+        spec: &super::graph::WindowSpec,
         run: &mut FoldRun<'_>,
     ) -> Result<Self, ExecutionError> {
+        let plan = &spec.plan;
         let account = run.account;
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
         let mut projected = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
@@ -1445,6 +1448,8 @@ where
             members,
             readers: AccountedVec::with_capacity_in(roster.len(), Some(&workspace)),
             collisions,
+            operands: spec.operands.clone(),
+            fixed_complete: false,
         })
     }
 
@@ -1483,14 +1488,120 @@ where
 
     pub(super) fn evaluate(
         &mut self,
-        plan: &Plan,
+        spec: &super::graph::WindowSpec,
         membership: &[Membership<'_>],
         time: i64,
         run: &mut FoldRun<'_>,
         row: &mut Row,
     ) -> Result<&mut super::graph::TickVector, ExecutionError> {
+        let plan = &spec.plan;
+        if self.fixed_complete {
+            let output = self.output.as_mut().expect("window output");
+            output.set_computed_time(time);
+            return Ok(output);
+        }
+        let numeric = match plan.operator {
+            Operator::Numeric(window) => Some(numeric::at_time(
+                window,
+                time,
+                &mut self.operands,
+                run.control,
+                run.account,
+            )?),
+            _ => None,
+        };
         for ordinal in 0..self.members.len() {
-            if let Err(error) = plan.advance_group_member(
+            if let Some(window) = numeric {
+                let evaluation_time = plan.fixed.map_or(time, |fixed| fixed.lookup_ms);
+                let range = TimeBounds {
+                    start_ms: (evaluation_time - plan.schedule.width + 1)
+                        .max(self.readers[ordinal].bounds().start_ms),
+                    end_ms: evaluation_time.min(self.readers[ordinal].bounds().end_ms),
+                };
+                if range.start_ms <= range.end_ms {
+                    let grid = Grid {
+                        start_ms: plan.first,
+                        end_ms: evaluation_time,
+                        interval_ms: plan.schedule.step_ms,
+                    };
+                    let (mut result, units) = numeric::ranked_window(
+                        window,
+                        &mut self.readers[ordinal],
+                        grid,
+                        range,
+                        row,
+                        run.control,
+                        run.account,
+                        &mut run.work,
+                        &mut run.rank_bits,
+                    )?;
+                    let name = membership[ordinal].name();
+                    run.annotations(&result, Some(window.parameters[0]), name)?;
+                    let before = run.progress.units();
+                    let produced = run.value(
+                        ordinal,
+                        time,
+                        result.value.as_ref().map(OwnedValue::as_ref),
+                        units,
+                        name,
+                        self.members[ordinal].state.first_label,
+                        |_| Ok(Bytes::Borrowed(name)),
+                    );
+                    crate::statistics::add_units(
+                        &mut self.members[ordinal].logical,
+                        run.progress.units().saturating_sub(before),
+                        run.account,
+                    );
+                    if let Some(value) = produced? {
+                        let parts = match value {
+                            SelectorValue::Owned(parts) => parts,
+                            SelectorValue::Borrowed(_) if run.map_effects.is_empty() => {
+                                ValueParts {
+                                    value: result.value.take().expect("numeric window value"),
+                                    float_samples: result.float_samples.take(),
+                                }
+                            }
+                            SelectorValue::Borrowed(value) => {
+                                let value = OwnedValue::from_sample_with(
+                                    value,
+                                    run.account,
+                                    MemoryKind::Workspace,
+                                    crate::histogram_work::HistogramWork::streaming(row),
+                                )?;
+                                let float_samples =
+                                    crate::statistics::hold_float(run.account, value.as_ref());
+                                ValueParts {
+                                    value,
+                                    float_samples,
+                                }
+                            }
+                        };
+                        self.members[ordinal].state.pending.put(time, parts);
+                    }
+                }
+                self.members[ordinal].examined(
+                    ordinal,
+                    plan.fixed
+                        .map_or(evaluation_time, |_| plan.last.max(evaluation_time)),
+                    false,
+                    run,
+                )?;
+                let next = evaluation_time.checked_add(plan.schedule.step_ms);
+                if let Some(scanned) = self.readers[ordinal].scanned_to() {
+                    let through =
+                        next.map_or(scanned, |next| (next - plan.schedule.width).min(scanned));
+                    if self.readers[ordinal]
+                        .keep_from()
+                        .is_some_and(|first| first <= through)
+                    {
+                        crate::streaming::Vector::release(
+                            &mut self.readers[ordinal],
+                            through.saturating_add(1),
+                            row,
+                        )?;
+                    }
+                }
+            } else if let Err(error) = plan.advance_group_member(
                 ordinal,
                 &mut self.members[ordinal],
                 membership[ordinal].name(),
@@ -1510,6 +1621,10 @@ where
                 ));
             }
         }
+        if plan.fixed.is_some() && spec.repeat {
+            self.sync_resources();
+            self.readers.clear();
+        }
         let output = self.output.as_mut().expect("window output");
         output.samples.clear();
         for (ordinal, member) in self.members.iter_mut().enumerate() {
@@ -1523,6 +1638,7 @@ where
         }
         output.set_computed_time(time);
         self.collisions.check(output, run.control)?;
+        self.fixed_complete = plan.fixed.is_some() && spec.repeat;
         Ok(output)
     }
 

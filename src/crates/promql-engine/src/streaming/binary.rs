@@ -274,11 +274,11 @@ where
     }
 
     pub(crate) fn finish(&mut self, parent: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
-        let left_result = self.left.finish_nested();
+        let left_result = self.left.finish_nested(true);
         let left_notes = self.left.merge_notes(parent);
         left_result?;
         left_notes?;
-        let right_result = self.right.finish_nested();
+        let right_result = self.right.finish_nested(true);
         let right_notes = self.right.merge_notes(parent);
         right_result?;
         right_notes

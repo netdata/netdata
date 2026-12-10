@@ -332,7 +332,6 @@ impl FoldRun<'_> {
                     .into(),
                 Reducer::Window(mut kernel) => numeric::finish_window(
                     &mut kernel,
-                    query,
                     control,
                     account,
                     &mut self.work,

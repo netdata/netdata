@@ -517,20 +517,7 @@ impl Plan {
         {
             return Err(unsupported().into());
         }
-        let outer_count = outer.is_some()
-            && graph_maps.is_empty()
-            && aggregate.is_some_and(|root| {
-                matches!(
-                    arena[root].expression,
-                    Expr::Aggregate {
-                        operator: TokenKind::COUNT_VALUES,
-                        ..
-                    }
-                )
-            });
-        let graph_leaf = if (outer.is_none() || outer_count)
-            && (force_graph || aggregate.is_some() || !graph_maps.is_empty())
-        {
+        let graph_leaf = if force_graph || aggregate.is_some() || !graph_maps.is_empty() {
             raw_leaf_node(query, node, prepared, control, account)?
         } else {
             None
@@ -624,30 +611,36 @@ impl Plan {
             });
             let span = span.expect("checked raw selector grid");
             let last = graph_grid.end_ms - span % graph_grid.interval_ms;
-            return Ok(PreparedQuery::Graph(graph::Graph::raw(
-                Self {
-                    selector: node,
-                    argument: node,
-                    root: series_root,
-                    fold: root,
-                    operator: Operator::Raw,
-                    statistics_only: false,
-                    projection: Operator::Raw.labels(),
-                    maps: AccountedVec::new(account, MemoryKind::Workspace),
-                    parameter_nodes: [None; 2],
-                    aggregate,
-                    fixed,
-                    outer,
-                    map_grid,
-                    schedule: WindowSchedule {
-                        step_ms: graph_grid.interval_ms,
-                        width: lookback_ms,
-                        range_ns: 0,
-                        max_windows: 0,
-                    },
-                    first: graph_grid.start_ms,
-                    last,
+            let plan = Self {
+                selector: node,
+                argument: node,
+                root: series_root,
+                fold: root,
+                operator: Operator::Raw,
+                statistics_only: false,
+                projection: Operator::Raw.labels(),
+                maps: AccountedVec::new(account, MemoryKind::Workspace),
+                parameter_nodes: [None; 2],
+                aggregate,
+                fixed,
+                outer,
+                map_grid,
+                schedule: WindowSchedule {
+                    step_ms: graph_grid.interval_ms,
+                    width: lookback_ms,
+                    range_ns: 0,
+                    max_windows: 0,
                 },
+                first: graph_grid.start_ms,
+                last,
+            };
+            if plan.outer.is_some() {
+                return Ok(PreparedQuery::Graph(graph::Graph::subquery(
+                    plan, graph_maps, map_grid, query, prepared, control, root_ast, account,
+                )?));
+            }
+            return Ok(PreparedQuery::Graph(graph::Graph::raw(
+                plan,
                 graph_maps,
                 map_grid,
                 query.options.delayed_name_removal,
@@ -656,6 +649,7 @@ impl Plan {
                 control,
                 root_ast,
                 account,
+                None,
                 None,
             )?));
         }
@@ -964,7 +958,7 @@ impl Plan {
         let (schedule, last) =
             window_schedule(inner_grid, range_ns, extra_lookback_ms).ok_or_else(unsupported)?;
         let projection = map_labels(&maps, operator.labels(), query.options.delayed_name_removal);
-        let plan = Self {
+        let mut plan = Self {
             selector,
             argument,
             root: series_root,
@@ -985,10 +979,12 @@ impl Plan {
             first: inner_grid.start_ms,
             last,
         };
-        if plan.aggregate.is_some()
-            && plan.outer.is_none()
-            && matches!(plan.operator, Operator::Window(_))
-        {
+        if plan.aggregate.is_some() && matches!(plan.operator, Operator::Window(_)) {
+            if plan.outer.is_some() {
+                return Ok(PreparedQuery::Graph(graph::Graph::subquery(
+                    plan, graph_maps, map_grid, query, prepared, control, root_ast, account,
+                )?));
+            }
             return Ok(PreparedQuery::Graph(graph::Graph::raw(
                 plan,
                 graph_maps,
@@ -999,6 +995,70 @@ impl Plan {
                 control,
                 root_ast,
                 account,
+                None,
+                None,
+            )?));
+        }
+        if let Operator::Single(stored) = plan.operator {
+            let repeat = !plan.parameter_nodes.iter().any(Option::is_some);
+            let output = stored.output;
+            plan.operator = if let Some((kind, smoothed)) = stored.extended_rate {
+                Operator::Window(WindowOperator::Rolling(RollingOperator::Extended {
+                    kind,
+                    smoothed,
+                }))
+            } else {
+                Operator::moving(
+                    stored.function,
+                    stored.parameters,
+                    query.options.start_timestamps,
+                    true,
+                    false,
+                )
+            };
+            plan.fixed = Some(FixedRaw {
+                lookup_ms: stored.source_end_ms,
+                copies: output.steps().expect("validated stored output grid"),
+            });
+            plan.first = stored.source_end_ms;
+            plan.last = stored.source_end_ms;
+            plan.projection = plan.operator.labels();
+            let mut graph = graph::Graph::raw(
+                plan,
+                graph_maps,
+                map_grid,
+                query.options.delayed_name_removal,
+                query,
+                prepared,
+                control,
+                root_ast,
+                account,
+                None,
+                None,
+            )?;
+            graph.repeat_stored(output, repeat);
+            return Ok(PreparedQuery::Graph(graph));
+        }
+        if plan.outer.is_none()
+            && matches!(plan.operator, Operator::Window(_) | Operator::Numeric(_))
+        {
+            if plan.aggregate.is_none() {
+                if matches!(plan.root, SeriesRoot::AbsentOverTime(_)) {
+                    plan.operator = Operator::Window(WindowOperator::Present);
+                }
+                plan.projection = plan.operator.labels();
+            }
+            return Ok(PreparedQuery::Graph(graph::Graph::raw(
+                plan,
+                graph_maps,
+                map_grid,
+                query.options.delayed_name_removal,
+                query,
+                prepared,
+                control,
+                root_ast,
+                account,
+                None,
                 None,
             )?));
         }
@@ -1508,7 +1568,6 @@ fn window_schedule(grid: Grid, range_ns: i64, lookback_ms: i64) -> Option<(Windo
     if !grid.forward_without_wrap()
         || interior_width <= 0
         || grid.start_ms.checked_sub(width).is_none()
-        || (span >= grid.interval_ms && grid.interval_ms > width)
     {
         return None;
     }

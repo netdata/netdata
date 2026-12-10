@@ -13,7 +13,7 @@ pub(super) struct NumericWindow {
     pub(super) parameters: [f64; 2],
 }
 
-fn at_time(
+pub(super) fn at_time(
     mut window: NumericWindow,
     tick: i64,
     operands: &mut RangeOperands,
@@ -32,7 +32,6 @@ impl Plan {
     pub(super) fn scan_numeric(
         &self,
         window: NumericWindow,
-        query: &impl QueryProvider,
         series: &impl Series,
         bounds: TimeBounds,
         control: &Control,
@@ -55,14 +54,12 @@ impl Plan {
                 range_operands,
                 work,
                 emit,
-                query,
             );
         }
         let reader = crate::streaming::open_cursor(series, bounds, control, account)?;
         self.rank_windows(
             window,
             reader,
-            query,
             bounds,
             control,
             account,
@@ -84,12 +81,10 @@ impl Plan {
         range_operands: &mut RangeOperands,
         work: &mut WindowWork,
         emit: &mut impl FnMut(i64, Output, u64, Option<f64>) -> Result<(), ExecutionError>,
-        query: &impl QueryProvider,
     ) -> Result<(), ExecutionError> {
         self.rank_windows(
             window,
             reader,
-            query,
             bounds,
             control,
             account,
@@ -105,7 +100,6 @@ impl Plan {
         &self,
         window: NumericWindow,
         mut reader: SeriesReader<impl SeriesSource>,
-        query: &impl QueryProvider,
         bounds: TimeBounds,
         control: &Control,
         account: &QueryAccounting,
@@ -133,7 +127,6 @@ impl Plan {
                 let (result, units) = ranked_window(
                     window,
                     &mut reader,
-                    query,
                     grid,
                     range,
                     &mut row,
@@ -239,7 +232,6 @@ impl Plan {
                         let (mut result, units) = ranked_window(
                             at,
                             &mut member.reader,
-                            catalog.query(),
                             grid,
                             range,
                             &mut row,
@@ -356,7 +348,6 @@ pub(super) fn first_window_view(sample: SampleRef<'_>, grid: Grid) -> SampleRef<
 pub(super) fn ranked_window(
     window: NumericWindow,
     reader: &mut SeriesReader<impl SeriesSource>,
-    query: &impl QueryProvider,
     grid: Grid,
     range: TimeBounds,
     row: &mut Row,
@@ -397,7 +388,6 @@ pub(super) fn ranked_window(
         row.samples_read(distinct);
         let output = finish_window(
             &mut step,
-            query,
             control,
             account,
             work,
@@ -419,7 +409,6 @@ pub(super) fn ranked_window(
 /// A kernel can request another visit to its own window, including a pass for exact float bits.
 pub(super) fn finish_window(
     step: &mut Kernel,
-    _query: &impl QueryProvider,
     control: &Control,
     account: &QueryAccounting,
     work: &mut WindowWork,
@@ -555,7 +544,6 @@ mod tests {
             plan(window, 2000, 5000, &account)
                 .scan_numeric(
                     window,
-                    &NoTemporary,
                     &source,
                     TimeBounds {
                         start_ms: 0,
@@ -622,7 +610,6 @@ mod tests {
                 plan(window, 3000, 4000, &account)
                     .scan_numeric(
                         window,
-                        &NoTemporary,
                         &source,
                         TimeBounds {
                             start_ms: 1,
@@ -689,7 +676,6 @@ mod tests {
             plan(window, 2000, 3000, &account)
                 .scan_numeric(
                     window,
-                    &NoTemporary,
                     &source,
                     TimeBounds {
                         start_ms: 1,
@@ -746,7 +732,6 @@ mod tests {
             source.fail_position = if parameter_error { None } else { Some(2) };
             let result = plan(window, first, last, &account).scan_numeric(
                 window,
-                &NoTemporary,
                 &source,
                 TimeBounds {
                     start_ms: 1,
@@ -866,7 +851,6 @@ mod tests {
             let result = ranked_window(
                 MEDIAN,
                 &mut reader,
-                &NoTemporary,
                 Grid {
                     start_ms: bounds.end_ms,
                     end_ms: bounds.end_ms,
@@ -922,7 +906,6 @@ mod tests {
         let result = ranked_window(
             MEDIAN,
             &mut reader,
-            &NoTemporary,
             Grid {
                 start_ms: bounds.end_ms,
                 end_ms: bounds.end_ms,
@@ -978,7 +961,6 @@ mod tests {
                 parameters: [0.0; 2],
             },
             &mut reader,
-            &NoTemporary,
             Grid {
                 start_ms: bounds.end_ms,
                 end_ms: bounds.end_ms,

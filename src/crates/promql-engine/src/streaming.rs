@@ -19,13 +19,13 @@ pub(crate) use cursor::{
 mod memory;
 #[cfg(test)]
 pub(crate) use memory::computed_floats;
-pub(crate) use memory::{DirectFloatReader, direct_floats};
+pub(crate) use memory::{DirectFloatReader, DirectValueReader, direct_floats, direct_values};
 mod scheduled;
 pub(crate) use scheduled::{visit_once_row, visit_selected_row};
 pub(crate) mod selector;
 mod vector;
-pub use crate::point::{Point, Row};
 pub(crate) use crate::point::checked_point;
+pub use crate::point::{Point, Row};
 pub(crate) use vector::Vector;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -133,7 +133,12 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     pub(crate) fn set_scanned_to(&mut self, value: Option<i64>) {
-        Self::update_clock(value, &mut self.scanned_to, &mut self.clock_valid, SCANNED_TO_VALID);
+        Self::update_clock(
+            value,
+            &mut self.scanned_to,
+            &mut self.clock_valid,
+            SCANNED_TO_VALID,
+        );
     }
 
     fn released_through(&self) -> Option<i64> {
@@ -141,7 +146,12 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     fn set_released_through(&mut self, value: Option<i64>) {
-        Self::update_clock(value, &mut self.released_through, &mut self.clock_valid, RELEASED_THROUGH_VALID);
+        Self::update_clock(
+            value,
+            &mut self.released_through,
+            &mut self.clock_valid,
+            RELEASED_THROUGH_VALID,
+        );
     }
 
     fn previous(&self) -> Option<i64> {
@@ -149,7 +159,12 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     fn set_previous(&mut self, value: Option<i64>) {
-        Self::update_clock(value, &mut self.previous, &mut self.clock_valid, PREVIOUS_VALID);
+        Self::update_clock(
+            value,
+            &mut self.previous,
+            &mut self.clock_valid,
+            PREVIOUS_VALID,
+        );
     }
 
     pub(crate) fn sync_resources(&mut self) {
@@ -308,7 +323,8 @@ impl<S: SeriesSource> SeriesReader<S> {
     ) -> Result<(), ExecutionError> {
         self.check(control, account)?;
         // Caller validation failures do not close an otherwise usable stream.
-        if time_ms < self.bounds.start_ms || self.released_through().is_some_and(|old| time_ms <= old)
+        if time_ms < self.bounds.start_ms
+            || self.released_through().is_some_and(|old| time_ms <= old)
         {
             return Ok(());
         }
@@ -321,7 +337,8 @@ impl<S: SeriesSource> SeriesReader<S> {
     }
 
     fn release_inclusive_row(&mut self, time_ms: i64, row: &mut Row) -> Result<(), ExecutionError> {
-        if time_ms < self.bounds.start_ms || self.released_through().is_some_and(|old| time_ms <= old)
+        if time_ms < self.bounds.start_ms
+            || self.released_through().is_some_and(|old| time_ms <= old)
         {
             return Ok(());
         }
@@ -381,13 +398,9 @@ impl<S: SeriesSource> SeriesReader<S> {
                         self.failed = true;
                         return Err(StorageError::Invalid("replay returned a non-member").into());
                     }
-                    if let Err(error) = validate_stream_sample(
-                        point.sample,
-                        bounds,
-                        first_ms,
-                        &mut previous,
-                        row,
-                    ) {
+                    if let Err(error) =
+                        validate_stream_sample(point.sample, bounds, first_ms, &mut previous, row)
+                    {
                         self.failed = true;
                         return Err(error);
                     }
@@ -457,23 +470,43 @@ impl<S: SeriesSource> SeriesReader<S> {
                     row,
                 );
                 // Write disjoint fields directly while the returned point borrows the source cursor.
-                Self::update_clock(previous, &mut self.previous, &mut self.clock_valid, PREVIOUS_VALID);
+                Self::update_clock(
+                    previous,
+                    &mut self.previous,
+                    &mut self.clock_valid,
+                    PREVIOUS_VALID,
+                );
                 if let Err(error) = validation {
                     drop(point);
                     self.failed = true;
                     return Err(error);
                 }
-                Self::update_clock(Some(time_ms), &mut self.scanned_to, &mut self.clock_valid, SCANNED_TO_VALID);
+                Self::update_clock(
+                    Some(time_ms),
+                    &mut self.scanned_to,
+                    &mut self.clock_valid,
+                    SCANNED_TO_VALID,
+                );
                 self.eof = false;
                 Ok(Some(point))
             }
             Ok(CursorNext::BeforeNext) => {
-                Self::update_clock(Some(end_ms), &mut self.scanned_to, &mut self.clock_valid, SCANNED_TO_VALID);
+                Self::update_clock(
+                    Some(end_ms),
+                    &mut self.scanned_to,
+                    &mut self.clock_valid,
+                    SCANNED_TO_VALID,
+                );
                 self.eof = false;
                 Ok(None)
             }
             Ok(CursorNext::End) => {
-                Self::update_clock(Some(end_ms), &mut self.scanned_to, &mut self.clock_valid, SCANNED_TO_VALID);
+                Self::update_clock(
+                    Some(end_ms),
+                    &mut self.scanned_to,
+                    &mut self.clock_valid,
+                    SCANNED_TO_VALID,
+                );
                 self.eof = true;
                 Ok(None)
             }

@@ -5,18 +5,18 @@ use super::*;
 pub(crate) mod binary;
 pub(crate) use binary::BinaryState;
 
-pub(super) struct ChainResources<'r> {
+pub(in crate::execution) struct ChainResources<'r> {
     progress: PrimaryProgress<'r>,
     pub(super) notes: AnnotationBuilder,
 }
 
-pub(super) struct ChainTables<'r> {
+pub(in crate::execution) struct ChainTables<'r> {
     descriptor_nodes: AccountedVec<Option<AccountedVec<crate::evaluator_roster::GroupDescriptor>>>,
     membership_nodes: AccountedVec<Option<AccountedVec<group::Membership<'r>>>>,
 }
 
 impl<'r> ChainResources<'r> {
-    pub(super) fn new(graph: &Graph<'_>, account: &'r QueryAccounting) -> Self {
+    pub(in crate::execution) fn new(graph: &Graph<'_>, account: &'r QueryAccounting) -> Self {
         Self {
             progress: PrimaryProgress::new(
                 account,
@@ -29,7 +29,7 @@ impl<'r> ChainResources<'r> {
 }
 
 impl<'r> ChainTables<'r> {
-    pub(super) fn new(account: &QueryAccounting) -> Self {
+    pub(in crate::execution) fn new(account: &QueryAccounting) -> Self {
         Self {
             descriptor_nodes: AccountedVec::new(account, MemoryKind::Workspace),
             membership_nodes: AccountedVec::new(account, MemoryKind::Workspace),
@@ -37,7 +37,7 @@ impl<'r> ChainTables<'r> {
     }
 }
 
-pub(super) struct GraphRun<'r, 'q, Q>
+pub(in crate::execution) struct GraphRun<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
     crate::query_catalog::SelectedSeries<'q, Q>: 'r,
@@ -68,7 +68,7 @@ where
     crate::query_catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    pub(super) fn new<'a>(
+    pub(in crate::execution) fn new<'a>(
         graph: &'r mut Graph<'q>,
         compiled: &'r CompiledQuery,
         catalog: &'r Catalog<'q, Q>,
@@ -90,16 +90,18 @@ where
             fixed,
             root_plan: plan,
             binary,
+            subquery,
             selection_labels,
         } = graph;
         let has_binary = binary.is_some();
+        let has_subquery = subquery.is_some();
         let ChainResources { progress, notes } =
             resources.next().expect("one resource owner per graph");
         let ChainTables {
             descriptor_nodes,
             membership_nodes,
         } = tables.next().expect("one table owner per graph");
-        let roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>] = if binary.is_some() {
+        let roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>] = if has_binary || has_subquery {
             &[]
         } else {
             &**rosters.next().expect("one roster view per direct graph")
@@ -152,7 +154,7 @@ where
                         | Operation::Map(MapOperator::HistogramCall(_))
                 )
             });
-            if !has_binary && !nested && roster.is_empty() && !produces_on_empty {
+            if !has_binary && !has_subquery && !nested && roster.is_empty() && !produces_on_empty {
                 skip = true;
             } else {
                 let mut members = None;
@@ -177,6 +179,23 @@ where
                             let (selected, membership) =
                                 plan.prepare_selector_members::<Q>(&roster, &mut run)?;
                             members = Some(selected);
+                            nodes[index].metadata = Some(0);
+                            descriptor_nodes.push(None);
+                            membership_nodes.push(Some(membership));
+                        }
+                        Operation::Window(spec)
+                            if !spec.computed
+                                && spec.smooth.is_none()
+                                && plan.aggregate.is_none() =>
+                        {
+                            let operator = match spec.plan.operator {
+                                Operator::Window(operator) => operator,
+                                Operator::Numeric(_) => WindowOperator::Present,
+                                _ => unreachable!("graph window leaf"),
+                            };
+                            let (selected, membership) =
+                                plan.prepare_window_members::<Q>(&roster, &mut run, operator)?;
+                            window_members = Some(selected);
                             nodes[index].metadata = Some(0);
                             descriptor_nodes.push(None);
                             membership_nodes.push(Some(membership));
@@ -285,6 +304,10 @@ where
                     Some(spec) => Some(&mut **spec),
                     None => None,
                 };
+                let mut subquery = match subquery {
+                    Some(spec) => Some(&mut **spec),
+                    None => None,
+                };
                 for (index, node) in nodes.iter().enumerate() {
                     let state = match &node.operation {
                         Operation::Selector(spec) => {
@@ -325,7 +348,11 @@ where
                             }
                         }
                         Operation::Window(spec) => {
-                            if let Some(smooth) = &spec.smooth {
+                            if spec.computed {
+                                RuntimeState::ComputedWindow(subquery::ComputedWindowState::new(
+                                    account,
+                                ))
+                            } else if let Some(smooth) = &spec.smooth {
                                 RuntimeState::Smooth(group::SmoothState::new(
                                     &roster, smooth, &spec.plan, &mut run,
                                 )?)
@@ -333,7 +360,7 @@ where
                                 RuntimeState::Window(group::WindowState::new(
                                     &roster,
                                     window_members.take().expect("one window runtime"),
-                                    &spec.plan,
+                                    &spec,
                                     &mut run,
                                 )?)
                             }
@@ -391,6 +418,19 @@ where
                                 && map_grid.start_ms == map_grid.end_ms,
                             account,
                         )),
+                        Operation::Subquery => {
+                            RuntimeState::Subquery(subquery::SubqueryState::new(
+                                subquery.take().expect("subquery specification"),
+                                compiled,
+                                catalog,
+                                scope,
+                                control,
+                                account,
+                                resources,
+                                tables,
+                                rosters,
+                            )?)
+                        }
                         Operation::Binary => RuntimeState::Binary(BinaryState::new(
                             binary.take().expect("binary specification"),
                             compiled,
@@ -491,7 +531,7 @@ where
                     )
                 });
                 outer_positions = AccountedVec::new(account, MemoryKind::Workspace);
-                if !has_binary {
+                if !has_binary && !has_subquery {
                     let selector_membership = nodes[0].metadata.map(|metadata| {
                         membership_nodes[metadata]
                             .as_deref()
@@ -556,7 +596,7 @@ where
         })
     }
 
-    pub(super) fn current_descriptors(
+    pub(in crate::execution) fn current_descriptors(
         &mut self,
         control: &Control,
         account: &QueryAccounting,
@@ -574,11 +614,33 @@ where
         )
     }
 
-    pub(super) fn cardinality(&self) -> usize {
+    pub(in crate::execution) fn set_progress_publish(&self, publish: bool) {
+        self.run.progress.set_publish(publish);
+    }
+
+    pub(in crate::execution) fn labels(
+        &mut self,
+        ordinal: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
+        Graph::labels(
+            self.nodes,
+            &mut self.states,
+            self.roster,
+            self.selection,
+            self.root,
+            ordinal,
+            control,
+            account,
+        )
+    }
+
+    pub(in crate::execution) fn cardinality(&self) -> usize {
         Graph::cardinality(self.nodes, &self.states, self.root)
     }
 
-    pub(super) fn output(&self, owner: usize) -> &TickVector {
+    pub(in crate::execution) fn output(&self, owner: usize) -> &TickVector {
         self.states[owner].output()
     }
 
@@ -623,7 +685,15 @@ where
         state.failure_units(time)
     }
 
-    pub(super) fn fixed_complete(&self) -> bool {
+    pub(in crate::execution) fn take_output(&mut self, owner: usize) -> TickVector {
+        self.states[owner].take_output()
+    }
+
+    pub(in crate::execution) fn restore_output(&mut self, owner: usize, output: TickVector) {
+        self.states[owner].restore_output(output);
+    }
+
+    pub(in crate::execution) fn fixed_complete(&self) -> bool {
         if self.complete.is_none() || !self.nodes[self.root].fixed {
             return false;
         }
@@ -633,7 +703,10 @@ where
         }
     }
 
-    pub(super) fn merge_notes(&mut self, parent: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
+    pub(in crate::execution) fn merge_notes(
+        &mut self,
+        parent: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
         let notes = std::mem::replace(self.run.notes, AnnotationBuilder::new(self.run.account));
         parent.notes.merge(
             notes,
@@ -644,7 +717,7 @@ where
         Ok(())
     }
 
-    pub(super) fn sync_resources(&mut self) {
+    pub(in crate::execution) fn sync_resources(&mut self) {
         for state in &mut *self.states {
             state.sync_resources();
         }
@@ -653,7 +726,11 @@ where
         }
     }
 
-    fn evaluate_tick(&mut self, time: i64, row: &mut Row) -> Result<Produced, ExecutionError> {
+    pub(in crate::execution) fn evaluate_tick(
+        &mut self,
+        time: i64,
+        row: &mut Row,
+    ) -> Result<Produced, ExecutionError> {
         let produced = Graph::evaluate(
             self.nodes,
             &mut self.states,
@@ -685,6 +762,7 @@ where
             match state {
                 RuntimeState::Rule(state) => state.finish(&mut self.run)?,
                 RuntimeState::Binary(state) => state.finish(&mut self.run)?,
+                RuntimeState::Subquery(state) => state.finish(&mut self.run)?,
                 _ => {}
             }
         }
@@ -711,11 +789,11 @@ where
         Ok(())
     }
 
-    fn finish_work(&mut self) -> Result<(), ExecutionError> {
-        if self.has_binary {
+    fn finish_work(&mut self, publish: bool) -> Result<(), ExecutionError> {
+        if publish && self.has_binary {
             let units = self.logical_units(self.run.plan.last);
             self.run.account.queryable_samples(units);
-        } else if self.fixed && self.run.plan.outer.is_none() {
+        } else if publish && self.fixed && self.run.plan.outer.is_none() {
             self.run
                 .account
                 .queryable_samples(crate::statistics::repeated_units(
@@ -743,12 +821,18 @@ where
         effects.finish(self.run.notes)
     }
 
-    pub(super) fn finish_nested(&mut self) -> Result<(), ExecutionError> {
+    pub(in crate::execution) fn finish_nested(
+        &mut self,
+        publish: bool,
+    ) -> Result<(), ExecutionError> {
         self.finish_operators()?;
-        self.finish_work()
+        self.finish_work(publish)
     }
 
-    pub(super) fn drive<S: OutputSink>(mut self, sink: &mut S) -> Result<(), ExecutionError> {
+    pub(in crate::execution) fn drive<S: OutputSink>(
+        mut self,
+        sink: &mut S,
+    ) -> Result<(), ExecutionError> {
         let ordinal_major = self.fixed && self.nodes[self.root].fixed && self.selection.is_some();
         let mut ordinal_owner = None;
         let mut tick = Some(self.run.plan.first);
@@ -976,6 +1060,6 @@ where
                 outer.work.max_resets,
             );
         }
-        self.finish_work()
+        self.finish_work(true)
     }
 }

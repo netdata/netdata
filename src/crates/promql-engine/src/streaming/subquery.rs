@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Feed completed group ticks through computed-series readers to an independent outer clock.
+use super::graph::graph_run::{self, GraphRun};
 use super::*;
 use crate::{
     evaluator_roster::GroupDescriptor,
-    result::OwnedLabels,
+    result::{OwnedLabels, OwnedValue},
     sample_labels::SampleLabels,
+    statistics::ValueParts,
     storage::LabelRef,
-    streaming::{DirectFloatReader, direct_floats},
+    streaming::{DirectFloatReader, DirectValueReader, direct_floats, direct_values},
 };
 
 #[derive(Clone, Copy)]
@@ -344,5 +346,412 @@ impl<'a> Consumer<'a> {
     pub(super) fn finish(&mut self, sink: &mut impl OutputSink) -> Result<(), ExecutionError> {
         let mut row = crate::streaming::Row::new(self.control, self.account);
         self.finish_before(self.spec.last.saturating_add(1), &mut row, sink)
+    }
+}
+
+pub(super) struct TypedRow {
+    input: DirectValueReader,
+    labels: OwnedLabels,
+    metric: AccountedVec<u8>,
+    decoder: Option<crate::histogram_stats::StatisticsDecoder>,
+}
+
+pub(super) struct SubqueryState<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    child: AccountedBox<GraphRun<'r, 'q, Q>>,
+    inner: Grid,
+    next_inner: i64,
+    ring_capacity: Option<usize>,
+    outer_width_ms: i64,
+    bare: bool,
+    rows: AccountedVec<TypedRow>,
+    bindings: AccountedVec<usize>,
+    identities: crate::position_index::PositionIndex,
+    hashes: AccountedVec<u64>,
+    values: AccountedVec<Option<(i64, ValueParts)>>,
+    output: Option<super::graph::TickVector>,
+}
+
+impl<'r, 'q, Q> SubqueryState<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    pub(super) fn new<'a>(
+        spec: &'r mut super::graph::SubquerySpec<'q>,
+        compiled: &'r CompiledQuery,
+        catalog: &'r Catalog<'q, Q>,
+        scope: EvaluationScope<'r>,
+        control: &'r Control,
+        account: &'r QueryAccounting,
+        resources: &mut std::slice::IterMut<'r, graph_run::ChainResources<'a>>,
+        tables: &mut std::slice::IterMut<'r, graph_run::ChainTables<'r>>,
+        rosters: &mut std::slice::Iter<'r, crate::query_catalog::RosterView<'r, 'q, Q>>,
+    ) -> Result<Self, ExecutionError>
+    where
+        'a: 'r,
+    {
+        let child = GraphRun::new(
+            &mut spec.child,
+            compiled,
+            catalog,
+            scope,
+            control,
+            account,
+            resources,
+            tables,
+            rosters,
+            true,
+        )?;
+        child.set_progress_publish(spec.bare);
+        Ok(Self {
+            inner: spec.inner,
+            next_inner: spec.inner.start_ms,
+            ring_capacity: spec.ring_capacity,
+            outer_width_ms: spec.outer_width_ms,
+            bare: spec.bare,
+            child: AccountedBox::new(
+                child,
+                &AllocationContext::new(account, MemoryKind::Workspace),
+            ),
+            rows: AccountedVec::new(account, MemoryKind::Workspace),
+            bindings: AccountedVec::new(account, MemoryKind::Workspace),
+            identities: crate::position_index::PositionIndex::new(account),
+            hashes: AccountedVec::new(account, MemoryKind::Workspace),
+            values: AccountedVec::new(account, MemoryKind::Workspace),
+            output: Some(super::graph::TickVector::with_capacity(0, 0, account)),
+        })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        if self.bare {
+            self.child.cardinality()
+        } else {
+            self.rows.len()
+        }
+    }
+
+    pub(super) fn labels(
+        &mut self,
+        ordinal: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
+        if self.bare {
+            self.child.labels(ordinal, control, account)
+        } else {
+            self.rows[ordinal]
+                .labels
+                .views_checked(account, control)
+                .map_err(Into::into)
+        }
+    }
+
+    fn bind(
+        &mut self,
+        ordinal: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<usize, ExecutionError> {
+        while self.bindings.len() <= ordinal {
+            self.bindings.push(usize::MAX);
+        }
+        if self.bindings[ordinal] != usize::MAX {
+            return Ok(self.bindings[ordinal]);
+        }
+        let source = self.child.labels(ordinal, control, account)?;
+        let mut labels =
+            OwnedLabels::copy_from_checked(&source, account, MemoryKind::Workspace, control)?;
+        let mut metric = AccountedVec::new(account, MemoryKind::Workspace);
+        if let Some(label) = source.iter().find(|label| label.name == b"__name__") {
+            crate::result::append_bytes_checked(&mut metric, label.value, account, control)?;
+        }
+        drop(source);
+        crate::evaluator::drop_reserved(&mut labels, false, account, control)?;
+        let hash = crate::label_hash::full(&labels, control, account)?;
+        let row = if let Some(row) = self.identities.find(
+            hash,
+            |prior| Ok(self.rows[prior].labels.same(&labels)),
+            control,
+            account,
+        )? {
+            row
+        } else {
+            control.check()?;
+            let row = self.rows.len();
+            let bounds = TimeBounds {
+                start_ms: self.inner.start_ms,
+                end_ms: self.inner.end_ms,
+            };
+            self.rows.push(TypedRow {
+                input: direct_values(
+                    bounds,
+                    self.ring_capacity.expect("outer subquery ring"),
+                    account,
+                )?,
+                labels,
+                metric,
+                decoder: None,
+            });
+            self.values.push(None);
+            self.hashes.push(hash);
+            self.identities.insert_new(
+                hash,
+                row,
+                |prior| Ok(self.hashes[prior]),
+                control,
+                account,
+            )?;
+            row
+        };
+        self.bindings[ordinal] = row;
+        Ok(row)
+    }
+
+    fn stage(
+        &mut self,
+        inner_time: i64,
+        outer_time: i64,
+        vector: &super::graph::TickVector,
+        run: &mut FoldRun<'_>,
+        row: &mut crate::streaming::Row,
+    ) -> Result<(), ExecutionError> {
+        for sample in &vector.samples {
+            let binding = self.bind(sample.ordinal, run.control, run.account)?;
+            if self.values[binding].is_some() {
+                run.control.check()?;
+                return Err(EvaluationError::Invalid(
+                    "vector cannot contain metrics with the same labelset",
+                )
+                .into());
+            }
+            let value = OwnedValue::from_sample_checked(
+                sample.value.as_ref(),
+                run.control,
+                run.account,
+                MemoryKind::Workspace,
+            )?;
+            let float_samples = crate::statistics::hold_float(run.account, value.as_ref());
+            self.values[binding] = Some((
+                sample.source_start_time_ms,
+                ValueParts {
+                    value,
+                    float_samples,
+                },
+            ));
+        }
+        let retain_from = outer_time - self.outer_width_ms + 1;
+        for (ordinal, typed) in self.rows.iter_mut().enumerate() {
+            let (start, value) = self.values[ordinal]
+                .take()
+                .map_or((0, None), |(start, value)| (start, Some(value)));
+            typed.input.produce(inner_time, start, value, row)?;
+            if retain_from > self.inner.start_ms {
+                crate::streaming::Vector::release(&mut typed.input, retain_from, row)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn evaluate(
+        &mut self,
+        outer_time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut crate::streaming::Row,
+    ) -> Result<(), ExecutionError> {
+        while self.next_inner <= outer_time && self.next_inner <= self.inner.end_ms {
+            let inner_time = self.next_inner;
+            let result = self.child.evaluate_tick(inner_time, row);
+            let notes = self.child.merge_notes(run);
+            let produced = result?;
+            notes?;
+            let super::graph::Produced::Vector(owner) = produced else {
+                return Err(ExecutionError::Internal);
+            };
+            let vector = self.child.take_output(owner);
+            let result = if self.bare {
+                self.output = Some(super::graph::TickVector::copy_checked(
+                    &vector,
+                    run.control,
+                    run.account,
+                )?);
+                Ok(())
+            } else {
+                self.stage(inner_time, outer_time, &vector, run, row)
+            };
+            self.child.restore_output(owner, vector);
+            result?;
+            self.next_inner = inner_time
+                .checked_add(self.inner.interval_ms)
+                .ok_or(ExecutionError::Internal)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn rows(&mut self) -> &mut [TypedRow] {
+        &mut self.rows
+    }
+
+    pub(super) fn output(&self) -> &super::graph::TickVector {
+        self.output.as_ref().expect("subquery output")
+    }
+    pub(super) fn output_mut(&mut self) -> &mut super::graph::TickVector {
+        self.output.as_mut().expect("subquery output")
+    }
+    pub(super) fn take_output(&mut self) -> super::graph::TickVector {
+        self.output.take().expect("subquery output")
+    }
+    pub(super) fn restore_output(&mut self, output: super::graph::TickVector) {
+        self.output = Some(output);
+    }
+    pub(super) fn sync_resources(&mut self) {
+        self.child.sync_resources();
+        for row in &mut *self.rows {
+            row.input.sync_resources();
+        }
+    }
+    pub(super) fn finish(&mut self, parent: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
+        let bare = self.bare;
+        let result = self.child.finish_nested(bare);
+        let notes = self.child.merge_notes(parent);
+        result?;
+        notes
+    }
+}
+
+pub(super) struct ComputedWindowState {
+    fixed_complete: bool,
+    output: Option<super::graph::TickVector>,
+}
+
+impl ComputedWindowState {
+    pub(super) fn new(account: &QueryAccounting) -> Self {
+        Self {
+            fixed_complete: false,
+            output: Some(super::graph::TickVector::with_capacity(0, 0, account)),
+        }
+    }
+
+    pub(super) fn evaluate<Q: QueryProvider>(
+        &mut self,
+        source: &mut SubqueryState<'_, '_, Q>,
+        spec: &super::graph::WindowSpec,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut crate::streaming::Row,
+    ) -> Result<(), ExecutionError> {
+        let plan = &spec.plan;
+        let fixed = plan.fixed.is_some();
+        if fixed && self.fixed_complete {
+            self.output
+                .as_mut()
+                .expect("computed window output")
+                .set_computed_time(time);
+            return Ok(());
+        }
+        let Operator::Window(operator) = plan.operator else {
+            return Err(EvaluationError::Unsupported(
+                "streaming evaluator does not cover this computed window",
+            )
+            .into());
+        };
+        let scan = plan.series_scan();
+        let mut output = self.output.take().expect("computed window output");
+        output.samples.clear();
+        for (ordinal, typed) in source.rows().iter_mut().enumerate() {
+            if plan.statistics_only && typed.decoder.is_none() {
+                typed.decoder = Some(crate::histogram_stats::StatisticsDecoder::default());
+            }
+            scan.advance_tick(&mut typed.input, time, &mut typed.decoder, row)?;
+            let next = time.checked_add(plan.schedule.step_ms);
+            let released = next.and_then(|next| {
+                typed
+                    .input
+                    .scanned_to()
+                    .map(|scanned| (next - plan.schedule.width).min(scanned))
+            });
+            let (mut result, units, release_from) = scan.evaluate_tick(
+                operator,
+                &mut typed.input,
+                time,
+                released,
+                row,
+                run.control,
+                run.account,
+                &mut run.work,
+            )?;
+            run.window_notes(&result.annotations, &typed.metric)?;
+            let produced = run.value(
+                ordinal,
+                time,
+                result.value.as_ref().map(OwnedValue::as_ref),
+                units,
+                &typed.metric,
+                None,
+                |_| Ok(Bytes::Borrowed(&typed.metric)),
+            )?;
+            if let Some(value) = produced {
+                let parts = match value {
+                    SelectorValue::Owned(parts) => parts,
+                    SelectorValue::Borrowed(_) if run.map_effects.is_empty() => ValueParts {
+                        value: result.value.take().expect("computed window value"),
+                        float_samples: result.float_samples.take(),
+                    },
+                    SelectorValue::Borrowed(value) => {
+                        let value = OwnedValue::from_sample_with(
+                            value,
+                            run.account,
+                            MemoryKind::Workspace,
+                            crate::histogram_work::HistogramWork::streaming(row),
+                        )?;
+                        let float_samples =
+                            crate::statistics::hold_float(run.account, value.as_ref());
+                        ValueParts {
+                            value,
+                            float_samples,
+                        }
+                    }
+                };
+                output
+                    .samples
+                    .push(super::graph::TickSample::computed_value(
+                        ordinal, parts, time,
+                    ));
+            }
+            if let Some(released) = released
+                && typed
+                    .input
+                    .keep_from()
+                    .is_some_and(|first| first <= released)
+            {
+                crate::streaming::Vector::release(
+                    &mut typed.input,
+                    release_from.unwrap_or(released.saturating_add(1)),
+                    row,
+                )?;
+            }
+        }
+        output.set_computed_time(time);
+        self.output = Some(output);
+        self.fixed_complete = fixed;
+        Ok(())
+    }
+
+    pub(super) fn output(&self) -> &super::graph::TickVector {
+        self.output.as_ref().expect("computed window output")
+    }
+    pub(super) fn output_mut(&mut self) -> &mut super::graph::TickVector {
+        self.output.as_mut().expect("computed window output")
+    }
+    pub(super) fn take_output(&mut self) -> super::graph::TickVector {
+        self.output.take().expect("computed window output")
+    }
+    pub(super) fn restore_output(&mut self, output: super::graph::TickVector) {
+        self.output = Some(output);
     }
 }

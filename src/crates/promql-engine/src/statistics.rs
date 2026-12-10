@@ -29,7 +29,7 @@ pub struct Statistics {
 pub(crate) struct PrimaryProgress<'a> {
     account: &'a QueryAccounting,
     base: u64,
-    publish: bool,
+    publish: std::cell::Cell<bool>,
     units: std::cell::Cell<u64>,
     failure: std::cell::Cell<Option<u64>>,
 }
@@ -38,7 +38,7 @@ impl<'a> PrimaryProgress<'a> {
         Self {
             account,
             base,
-            publish,
+            publish: std::cell::Cell::new(publish),
             units: std::cell::Cell::new(0),
             failure: std::cell::Cell::new(None),
         }
@@ -47,7 +47,7 @@ impl<'a> PrimaryProgress<'a> {
         let mut next = self.units.get();
         add_units(&mut next, units, self.account);
         self.units.set(next);
-        if self.publish {
+        if self.publish.get() {
             let mut total = self.base;
             add_units(&mut total, next, self.account);
             self.account.queryable_samples(total);
@@ -55,6 +55,9 @@ impl<'a> PrimaryProgress<'a> {
     }
     pub(crate) fn units(&self) -> u64 {
         self.units.get()
+    }
+    pub(crate) fn set_publish(&self, publish: bool) {
+        self.publish.set(publish);
     }
     pub(crate) fn fail(&self, units: u64) {
         self.failure.set(Some(units));
