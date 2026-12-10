@@ -324,7 +324,7 @@ pub(crate) fn open_window_cursor<'a, S: Series>(
     initial_matrix: Option<MatrixInterval>,
     control: &Control,
     account: &'a QueryAccounting,
-) -> Result<Option<SeriesReader<impl SeriesSource + 'a>>, ExecutionError> {
+) -> Result<Option<SeriesReader<CursorSource<S::Vector<'a>>>>, ExecutionError> {
     control.check()?;
     let cursor = own_cursor(series, bounds, control, account)?;
     if let Some(window) = initial_matrix {
@@ -405,11 +405,8 @@ fn prime_matrix<'a, C: VectorCursor>(
                     && time_ms <= end_ms
                     && !point.sample.value.is_stale()
                 {
-                    let value = crate::matrix_reader::window_value(
-                        point.sample.value,
-                        time_ms,
-                        end_ms,
-                    );
+                    let value =
+                        crate::matrix_reader::window_value(point.sample.value, time_ms, end_ms);
                     initial_read = Some(weight(value));
                 }
                 time_ms
@@ -436,8 +433,7 @@ fn prime_matrix<'a, C: VectorCursor>(
             release_raw(&mut cursor, seek_ms, &mut row)?;
             scanned_to = seek_ms.checked_sub(1);
             released_through = scanned_to;
-        }
-        else {
+        } else {
             // Keep the first point replayable without publishing it before its evaluation tick.
             window_raw(&mut cursor, bounds.start_ms, &mut row)?;
             scanned_to = first.checked_sub(1);

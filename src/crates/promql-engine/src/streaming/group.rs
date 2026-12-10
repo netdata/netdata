@@ -431,6 +431,43 @@ impl<'a> Reduction<'a> {
 type RawReader<'r, 'q, Q> =
     SeriesReader<CursorSource<<crate::query_catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>>;
 
+fn selector_collisions<'r, 'q, Q: QueryProvider + 'q>(
+    roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
+    run: &mut FoldRun<'_>,
+) -> Result<super::graph::CollisionState, ExecutionError> {
+    super::graph::CollisionState::new(
+        roster.len(),
+        |ordinal| {
+            let (_, labels) = projected_labels(
+                &roster[ordinal].value,
+                LabelProjection::All,
+                run.control,
+                run.account,
+            )?;
+            crate::label_hash::full_views(labels.iter().copied(), run.control, run.account)
+                .map_err(Into::into)
+        },
+        |left, right| {
+            let left = &roster[left].value;
+            let right = &roster[right].value;
+            if left.label_count() != right.label_count() {
+                return Ok(false);
+            }
+            for index in 0..left.label_count() {
+                run.control.check()?;
+                let a = left.label(index);
+                let b = right.label(index);
+                if a.name != b.name || a.value != b.value {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        },
+        run.control,
+        run.account,
+    )
+}
+
 pub(super) struct SelectorState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
@@ -458,37 +495,7 @@ where
     ) -> Result<Self, ExecutionError> {
         let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
         let readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
-        let collisions = super::graph::CollisionState::new(
-            roster.len(),
-            |ordinal| {
-                let (_, labels) = projected_labels(
-                    &roster[ordinal].value,
-                    LabelProjection::All,
-                    run.control,
-                    run.account,
-                )?;
-                crate::label_hash::full_views(labels.iter().copied(), run.control, run.account)
-                    .map_err(Into::into)
-            },
-            |left, right| {
-                let left = &roster[left].value;
-                let right = &roster[right].value;
-                if left.label_count() != right.label_count() {
-                    return Ok(false);
-                }
-                for index in 0..left.label_count() {
-                    run.control.check()?;
-                    let a = left.label(index);
-                    let b = right.label(index);
-                    if a.name != b.name || a.value != b.value {
-                        return Ok(false);
-                    }
-                }
-                Ok(true)
-            },
-            run.control,
-            run.account,
-        )?;
+        let collisions = selector_collisions::<Q>(roster, run)?;
         Ok(Self {
             members,
             readers,
@@ -638,6 +645,722 @@ where
     pub(super) fn sync_resources(&mut self) {
         for reader in &mut *self.readers {
             reader.sync_resources();
+        }
+    }
+}
+
+trait SelectionValue {
+    fn sample(&self) -> SampleValueRef<'_>;
+}
+impl SelectionValue for ValueParts {
+    fn sample(&self) -> SampleValueRef<'_> {
+        self.as_ref()
+    }
+}
+impl SelectionValue for crate::instant_statistics::OwnedProjection {
+    fn sample(&self) -> SampleValueRef<'_> {
+        self.as_ref()
+    }
+}
+
+struct ProjectedMember<'r, 'q, Q, P>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+    P: crate::instant_select::Projector,
+{
+    ordinal: usize,
+    reader: Option<RawReader<'r, 'q, Q>>,
+    span: SelectorSpan,
+    through: Option<i64>,
+    seed: Option<ProjectedSeed<P::Value>>,
+    projector: P,
+}
+
+struct ProjectedState<'r, 'q, Q, P>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+    P: crate::instant_select::Projector,
+{
+    len: usize,
+    members: AccountedVec<ProjectedMember<'r, 'q, Q, P>>,
+    schedule: crate::streaming::selector::SelectorSchedule,
+    offset_ms: i64,
+    fixed: bool,
+    fixed_complete: bool,
+    collisions: super::graph::CollisionState,
+    output: Option<super::graph::TickVector>,
+}
+
+impl<'r, 'q, Q, P> ProjectedState<'r, 'q, Q, P>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+    P: crate::instant_select::Projector<Error = ExecutionError> + Default,
+    P::Value: SelectionValue,
+{
+    fn new(
+        roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
+        direct: &super::graph::DirectSpec,
+        plan: &Plan,
+        run: &mut FoldRun<'r>,
+    ) -> Result<Self, ExecutionError> {
+        Ok(Self {
+            len: roster.len(),
+            members: AccountedVec::new(run.account, MemoryKind::Workspace),
+            schedule: direct.schedule,
+            offset_ms: direct.offset_ms,
+            fixed: plan.fixed.is_some(),
+            fixed_complete: false,
+            collisions: selector_collisions::<Q>(roster, run)?,
+            output: Some(super::graph::TickVector::with_capacity(
+                0,
+                roster.len(),
+                run.account,
+            )),
+        })
+    }
+
+    fn open_readers(
+        &mut self,
+        roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
+        catalog: &Catalog<'q, Q>,
+        run: &mut FoldRun<'r>,
+    ) -> Result<(), ExecutionError> {
+        let schedule = self.schedule;
+        catalog.query().set_forward_range(
+            schedule.start_ms,
+            schedule.step_ms,
+            schedule.lookback_ms.max(1),
+        );
+        for (ordinal, row) in roster.iter().enumerate() {
+            run.control.check()?;
+            let series = &row.value;
+            let span = series.native_selector_span();
+            let bounds = span.read_bounds(run.scope.data_bounds, schedule.lookback_ms);
+            if bounds.start_ms > bounds.end_ms.min(schedule.end_ms) {
+                continue;
+            }
+            let width = span.scan_width(schedule.lookback_ms).max(1);
+            catalog
+                .query()
+                .set_forward_range(schedule.start_ms, schedule.step_ms, width);
+            let reader = crate::streaming::open_cursor(series, bounds, run.control, run.account)?;
+            self.members.push(ProjectedMember {
+                ordinal,
+                reader: Some(reader),
+                span,
+                through: None,
+                seed: None,
+                projector: P::default(),
+            });
+        }
+        Ok(())
+    }
+
+    fn evaluate(
+        &mut self,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut Row,
+    ) -> Result<(), ExecutionError> {
+        if self.fixed_complete {
+            self.output
+                .as_mut()
+                .expect("projected output")
+                .set_request_time(time);
+            return Ok(());
+        }
+        let lookup = if self.fixed {
+            self.schedule.start_ms
+        } else {
+            time - self.offset_ms
+        };
+        row.work(1);
+        let mut output = self.output.take().expect("projected output");
+        output.samples.clear();
+        for member in &mut *self.members {
+            let reader = member.reader.as_mut().expect("live projected reader");
+            let seed = member
+                .seed
+                .take()
+                .map(|seed| (member.through.expect("projected selector seed"), seed));
+            let window = crate::instant_select::InstantWindow::for_selector(
+                lookup,
+                lookup,
+                self.schedule.step_ms,
+                self.schedule.lookback_ms,
+                member.span,
+                TimeBounds {
+                    start_ms: reader.bounds().start_ms,
+                    end_ms: lookup,
+                },
+                false,
+            );
+            let state =
+                crate::streaming::visit_once_row(reader, window, row, &mut member.projector, seed)?;
+            if let Some(point) = state.selected() {
+                let (source_time_ms, source_start_time_ms, value) = point.parts();
+                let sample = value.sample();
+                let owned = OwnedValue::from_sample_checked(
+                    sample,
+                    run.control,
+                    run.account,
+                    MemoryKind::Workspace,
+                )?;
+                let float_samples = crate::statistics::hold_float(run.account, sample);
+                output.samples.push(super::graph::TickSample {
+                    ordinal: member.ordinal,
+                    value: super::graph::TickValue::Computed(ValueParts {
+                        value: owned,
+                        float_samples,
+                    }),
+                    source_time_ms,
+                    source_start_time_ms,
+                    drop_name: false,
+                });
+                run.progress.add(point.units());
+            }
+            member.seed = Some(state);
+            member.through = Some(lookup);
+        }
+        if self.fixed {
+            for member in &mut *self.members {
+                if let Some(reader) = member.reader.as_mut() {
+                    reader.sync_resources();
+                }
+                member.reader = None;
+            }
+        }
+        self.collisions.check(&output, run.control)?;
+        output.set_request_time(time);
+        self.output = Some(output);
+        self.fixed_complete = self.fixed;
+        Ok(())
+    }
+
+    fn sync_resources(&mut self) {
+        for member in &mut *self.members {
+            if let Some(reader) = member.reader.as_mut() {
+                reader.sync_resources();
+            }
+        }
+    }
+}
+
+pub(super) enum DirectState<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    Full(ProjectedState<'r, 'q, Q, crate::streaming::selector::FullValue>),
+    Statistics(
+        ProjectedState<'r, 'q, Q, crate::instant_statistics::ScheduledProjection<ExecutionError>>,
+    ),
+}
+
+impl<'r, 'q, Q> DirectState<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    pub(super) fn new(
+        roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
+        direct: &super::graph::DirectSpec,
+        plan: &Plan,
+        run: &mut FoldRun<'r>,
+    ) -> Result<Self, ExecutionError> {
+        if plan.statistics_only {
+            Ok(Self::Statistics(ProjectedState::new(
+                roster, direct, plan, run,
+            )?))
+        } else {
+            Ok(Self::Full(ProjectedState::new(roster, direct, plan, run)?))
+        }
+    }
+
+    pub(super) fn len(&self) -> usize {
+        match self {
+            Self::Full(state) => state.len,
+            Self::Statistics(state) => state.len,
+        }
+    }
+
+    pub(super) fn open_readers(
+        &mut self,
+        roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
+        catalog: &Catalog<'q, Q>,
+        run: &mut FoldRun<'r>,
+    ) -> Result<(), ExecutionError> {
+        match self {
+            Self::Full(state) => state.open_readers(roster, catalog, run),
+            Self::Statistics(state) => state.open_readers(roster, catalog, run),
+        }
+    }
+
+    pub(super) fn evaluate(
+        &mut self,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut Row,
+    ) -> Result<(), ExecutionError> {
+        match self {
+            Self::Full(state) => state.evaluate(time, run, row),
+            Self::Statistics(state) => state.evaluate(time, run, row),
+        }
+    }
+
+    pub(super) fn output(&self) -> &super::graph::TickVector {
+        match self {
+            Self::Full(state) => state.output.as_ref().expect("direct output"),
+            Self::Statistics(state) => state.output.as_ref().expect("direct output"),
+        }
+    }
+
+    pub(super) fn output_mut(&mut self) -> &mut super::graph::TickVector {
+        match self {
+            Self::Full(state) => state.output.as_mut().expect("direct output"),
+            Self::Statistics(state) => state.output.as_mut().expect("direct output"),
+        }
+    }
+
+    pub(super) fn take_output(&mut self) -> super::graph::TickVector {
+        match self {
+            Self::Full(state) => state.output.take().expect("direct output"),
+            Self::Statistics(state) => state.output.take().expect("direct output"),
+        }
+    }
+
+    pub(super) fn restore_output(&mut self, output: super::graph::TickVector) {
+        match self {
+            Self::Full(state) => state.output = Some(output),
+            Self::Statistics(state) => state.output = Some(output),
+        }
+    }
+
+    pub(super) fn sync_resources(&mut self) {
+        match self {
+            Self::Full(state) => state.sync_resources(),
+            Self::Statistics(state) => state.sync_resources(),
+        }
+    }
+}
+
+type DirectClock<'r, 'q, Q> = crate::streaming::selector::ClockMember<
+    CursorSource<<crate::query_catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>,
+>;
+
+pub(super) struct ClockState<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    len: usize,
+    members: AccountedVec<(usize, SelectorSpan, Option<DirectClock<'r, 'q, Q>>)>,
+    schedule: crate::streaming::selector::SelectorSchedule,
+    offset_ms: i64,
+    fixed: bool,
+    fixed_complete: bool,
+    collisions: super::graph::CollisionState,
+    output: Option<super::graph::TickVector>,
+}
+
+impl<'r, 'q, Q> ClockState<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    pub(super) fn new(
+        roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
+        direct: &super::graph::DirectSpec,
+        plan: &Plan,
+        run: &mut FoldRun<'r>,
+    ) -> Result<Self, ExecutionError> {
+        Ok(Self {
+            len: roster.len(),
+            members: AccountedVec::new(run.account, MemoryKind::Workspace),
+            schedule: direct.schedule,
+            offset_ms: direct.offset_ms,
+            fixed: plan.fixed.is_some(),
+            fixed_complete: false,
+            collisions: selector_collisions::<Q>(roster, run)?,
+            output: Some(super::graph::TickVector::with_capacity(
+                0,
+                roster.len(),
+                run.account,
+            )),
+        })
+    }
+
+    pub(super) fn open_readers(
+        &mut self,
+        roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
+        catalog: &Catalog<'q, Q>,
+        run: &mut FoldRun<'r>,
+    ) -> Result<(), ExecutionError> {
+        let schedule = self.schedule;
+        if self.fixed || roster.len() > 1 {
+            catalog.query().set_forward_range(0, 0, 0);
+        }
+        for (ordinal, row) in roster.iter().enumerate() {
+            run.control.check()?;
+            run.account.work(1);
+            let series = &row.value;
+            let span = series.native_selector_span();
+            let bounds = span.read_bounds(run.scope.data_bounds, schedule.lookback_ms);
+            if bounds.start_ms > bounds.end_ms {
+                continue;
+            }
+            if !self.fixed && roster.len() == 1 {
+                let width = span.scan_width(schedule.lookback_ms).max(1);
+                if bounds.end_ms > schedule.end_ms && schedule.step_ms > width {
+                    catalog.query().set_forward_range(0, 0, 0);
+                } else {
+                    catalog
+                        .query()
+                        .set_forward_range(schedule.start_ms, schedule.step_ms, width);
+                }
+            }
+            let reader = crate::streaming::open_cursor(series, bounds, run.control, run.account)?;
+            self.members.push((
+                ordinal,
+                span,
+                Some(crate::streaming::selector::ClockMember::at(
+                    reader,
+                    schedule.lookback_ms,
+                )),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    pub(super) fn evaluate(
+        &mut self,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut Row,
+    ) -> Result<(), ExecutionError> {
+        if self.fixed_complete {
+            self.output
+                .as_mut()
+                .expect("clock output")
+                .set_request_time(time);
+            return Ok(());
+        }
+        let lookup = if self.fixed {
+            self.schedule.start_ms
+        } else {
+            time - self.offset_ms
+        };
+        if !self.fixed {
+            row.work(1);
+        }
+        let mut output = self.output.take().expect("clock output");
+        output.samples.clear();
+        if self.fixed {
+            for (ordinal, span, member) in &mut *self.members {
+                let member = member.take().expect("fixed clock member");
+                if let Some(point) = member.fixed_point(lookup, *span, row)? {
+                    let mut sample =
+                        super::graph::TickSample::synthetic_float(*ordinal, 0.0, point.time_ms);
+                    sample.source_start_time_ms = point.start_time_ms;
+                    output.samples.push(sample);
+                    run.progress.add(1);
+                }
+            }
+        } else {
+            for (ordinal, _, member) in &mut *self.members {
+                let member = member.as_mut().expect("moving clock member");
+                member.visit(lookup, row, |_, point, units| {
+                    let mut sample =
+                        super::graph::TickSample::synthetic_float(*ordinal, 0.0, point.time_ms);
+                    sample.source_start_time_ms = point.start_time_ms;
+                    output.samples.push(sample);
+                    run.progress.add(units);
+                    Ok(())
+                })?;
+            }
+        }
+        self.collisions.check(&output, run.control)?;
+        output.set_request_time(time);
+        self.output = Some(output);
+        self.fixed_complete = self.fixed;
+        Ok(())
+    }
+
+    pub(super) fn output(&self) -> &super::graph::TickVector {
+        self.output.as_ref().expect("clock output")
+    }
+    pub(super) fn output_mut(&mut self) -> &mut super::graph::TickVector {
+        self.output.as_mut().expect("clock output")
+    }
+    pub(super) fn take_output(&mut self) -> super::graph::TickVector {
+        self.output.take().expect("clock output")
+    }
+    pub(super) fn restore_output(&mut self, output: super::graph::TickVector) {
+        self.output = Some(output);
+    }
+    pub(super) fn sync_resources(&mut self) {
+        for (_, _, member) in &mut *self.members {
+            if let Some(member) = member {
+                member.sync_resources();
+            }
+        }
+    }
+}
+
+struct SmoothMember<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    ordinal: usize,
+    reader: Option<RawReader<'r, 'q, Q>>,
+    decoder: Option<crate::histogram_stats::StatisticsDecoder>,
+}
+
+pub(super) struct SmoothState<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
+    members: AccountedVec<SmoothMember<'r, 'q, Q>>,
+    schedule: crate::streaming::selector::SelectorSchedule,
+    offset_ms: i64,
+    lookback_ns: i64,
+    scan: Option<MovingScan>,
+    interval: Option<crate::streaming::MatrixInterval>,
+    statistics_only: bool,
+    fixed: bool,
+    fixed_complete: bool,
+    collisions: super::graph::CollisionState,
+    output: Option<super::graph::TickVector>,
+}
+
+impl<'r, 'q, Q> SmoothState<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    pub(super) fn new(
+        roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
+        smooth: &super::graph::SmoothSpec,
+        plan: &Plan,
+        run: &mut FoldRun<'r>,
+    ) -> Result<Self, ExecutionError> {
+        Ok(Self {
+            roster,
+            members: AccountedVec::new(run.account, MemoryKind::Workspace),
+            schedule: smooth.schedule,
+            offset_ms: smooth.offset_ms,
+            lookback_ns: smooth.lookback_ns,
+            scan: smooth.moving.map(|(scan, _)| scan),
+            interval: smooth.moving.map(|(_, interval)| interval),
+            statistics_only: plan.statistics_only,
+            fixed: plan.fixed.is_some(),
+            fixed_complete: false,
+            collisions: selector_collisions::<Q>(roster, run)?,
+            output: Some(super::graph::TickVector::with_capacity(
+                0,
+                roster.len(),
+                run.account,
+            )),
+        })
+    }
+
+    pub(super) fn open_readers(&mut self, run: &mut FoldRun<'r>) -> Result<(), ExecutionError> {
+        let (Some(scan), Some(interval)) = (self.scan, self.interval) else {
+            return Ok(());
+        };
+        for (ordinal, row) in self.roster.iter().enumerate() {
+            run.control.check()?;
+            let Some(reader) = crate::streaming::open_window_cursor(
+                &row.value,
+                run.scope.data_bounds,
+                Some(interval),
+                run.control,
+                run.account,
+            )?
+            else {
+                continue;
+            };
+            self.members.push(SmoothMember {
+                ordinal,
+                reader: Some(reader),
+                decoder: scan
+                    .statistics_only
+                    .then(crate::histogram_stats::StatisticsDecoder::default),
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.roster.len()
+    }
+
+    fn notes(
+        run: &mut FoldRun<'_>,
+        kinds: &[Option<AnnotationKind>],
+        name: &[u8],
+    ) -> Result<(), ExecutionError> {
+        for kind in kinds.iter().copied().flatten() {
+            run.notes.add(
+                kind,
+                name,
+                run.compiled.expression.arena[run.plan.argument].span,
+                &run.compiled.expression.source,
+                run.control,
+                run.account,
+            )?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn evaluate(
+        &mut self,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut Row,
+    ) -> Result<(), ExecutionError> {
+        if self.fixed_complete {
+            self.output
+                .as_mut()
+                .expect("smooth output")
+                .set_request_time(time);
+            return Ok(());
+        }
+        let lookup = if self.fixed {
+            self.schedule.start_ms
+        } else {
+            time - self.offset_ms
+        };
+        let mut output = self.output.take().expect("smooth output");
+        output.samples.clear();
+        if let Some(scan) = self.scan {
+            let tick = lookup + self.schedule.lookback_ms;
+            let next = tick
+                .checked_add(scan.schedule.step_ms)
+                .filter(|next| *next <= scan.ticks.end_ms);
+            for member in &mut *self.members {
+                let reader = member.reader.as_mut().expect("smooth reader");
+                scan.advance_tick(reader, tick, &mut member.decoder, row)?;
+                let released = next.and_then(|next| {
+                    reader
+                        .scanned_to()
+                        .map(|scanned| (next - scan.schedule.width).min(scanned))
+                });
+                let (mut result, _, release_from) = scan.evaluate_tick(
+                    WindowOperator::SmoothedSelector,
+                    reader,
+                    tick,
+                    released,
+                    row,
+                    run.control,
+                    run.account,
+                    &mut run.work,
+                )?;
+                if next.is_none() {
+                    reader.close(row)?;
+                }
+                if result.annotations.iter().any(Option::is_some) {
+                    let series = &self.roster[member.ordinal].value;
+                    let name = maps::series_label(series, b"__name__", run.control, run.account)?
+                        .unwrap_or_default();
+                    Self::notes(run, &result.annotations, name)?;
+                }
+                if let Some(value) = result.value.take() {
+                    output
+                        .samples
+                        .push(super::graph::TickSample::computed_value(
+                            member.ordinal,
+                            ValueParts {
+                                value,
+                                float_samples: result.float_samples.take(),
+                            },
+                            lookup,
+                        ));
+                }
+                if let Some(released) = released
+                    && reader.keep_from().is_some_and(|first| first <= released)
+                {
+                    reader.release(release_from.unwrap_or(released.saturating_add(1)), row)?;
+                }
+            }
+        } else {
+            let input = crate::range_extended::smooth_input(
+                lookup,
+                self.lookback_ns,
+                Some(run.scope.data_bounds),
+            );
+            for (ordinal, series_row) in self.roster.iter().enumerate() {
+                run.control.check()?;
+                run.account.work(1);
+                let result = crate::streaming::selector::smooth_once(
+                    &series_row.value,
+                    input,
+                    self.statistics_only,
+                    row,
+                )?;
+                if result.annotations.iter().any(Option::is_some) {
+                    let name = maps::series_label(
+                        &series_row.value,
+                        b"__name__",
+                        run.control,
+                        run.account,
+                    )?
+                    .unwrap_or_default();
+                    Self::notes(run, &result.annotations, name)?;
+                }
+                if let Some(value) = result.into_parts() {
+                    output
+                        .samples
+                        .push(super::graph::TickSample::computed_value(
+                            ordinal, value, lookup,
+                        ));
+                }
+            }
+        }
+        self.collisions.check(&output, run.control)?;
+        output.set_request_time(time);
+        self.output = Some(output);
+        self.fixed_complete = self.fixed;
+        Ok(())
+    }
+
+    pub(super) fn output(&self) -> &super::graph::TickVector {
+        self.output.as_ref().expect("smooth output")
+    }
+    pub(super) fn output_mut(&mut self) -> &mut super::graph::TickVector {
+        self.output.as_mut().expect("smooth output")
+    }
+    pub(super) fn take_output(&mut self) -> super::graph::TickVector {
+        self.output.take().expect("smooth output")
+    }
+    pub(super) fn restore_output(&mut self, output: super::graph::TickVector) {
+        self.output = Some(output);
+    }
+    pub(super) fn sync_resources(&mut self) {
+        for member in &mut *self.members {
+            if let Some(reader) = member.reader.as_mut() {
+                reader.sync_resources();
+            }
         }
     }
 }

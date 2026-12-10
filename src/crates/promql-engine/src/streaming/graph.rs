@@ -228,6 +228,47 @@ fn child_nodes(indices: &[usize], account: &QueryAccounting) -> AccountedVec<usi
     children
 }
 
+pub(super) struct SelectorSpec {
+    pub(super) plan: Plan,
+    pub(super) direct: Option<DirectSpec>,
+}
+
+pub(super) struct DirectSpec {
+    pub(super) schedule: crate::streaming::selector::SelectorSchedule,
+    pub(super) offset_ms: i64,
+    pub(super) kind: DirectKind,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum DirectKind {
+    Values,
+    Clock,
+}
+
+impl SelectorSpec {
+    fn raw(plan: Plan) -> Self {
+        Self { plan, direct: None }
+    }
+}
+
+pub(super) struct WindowSpec {
+    pub(super) plan: Plan,
+    pub(super) smooth: Option<SmoothSpec>,
+}
+
+pub(super) struct SmoothSpec {
+    pub(super) schedule: crate::streaming::selector::SelectorSchedule,
+    pub(super) offset_ms: i64,
+    pub(super) lookback_ns: i64,
+    pub(super) moving: Option<(MovingScan, crate::streaming::MatrixInterval)>,
+}
+
+impl WindowSpec {
+    fn window(plan: Plan) -> Self {
+        Self { plan, smooth: None }
+    }
+}
+
 pub(super) struct BinarySpec<'q> {
     ast: NodeId,
     left: Graph<'q>,
@@ -258,8 +299,8 @@ impl<'q> BinarySpec<'q> {
 }
 
 enum Operation {
-    Selector(Plan),
-    Window(Plan),
+    Selector(SelectorSpec),
+    Window(WindowSpec),
     Aggregate,
     Rule,
     Map(MapOperator),
@@ -286,6 +327,9 @@ where
     'q: 'r,
 {
     Selector(group::SelectorState<'r, 'q, Q>),
+    Direct(group::DirectState<'r, 'q, Q>),
+    Clock(group::ClockState<'r, 'q, Q>),
+    Smooth(group::SmoothState<'r, 'q, Q>),
     Window(group::WindowState<'r, 'q, Q>),
     Aggregate(group::AggregateState<'d, 'r>),
     ComputedAggregate(group::ComputedAggregateState),
@@ -310,6 +354,9 @@ where
     fn sync_resources(&mut self) {
         match self {
             Self::Selector(state) => state.sync_resources(),
+            Self::Direct(state) => state.sync_resources(),
+            Self::Clock(state) => state.sync_resources(),
+            Self::Smooth(state) => state.sync_resources(),
             Self::Window(state) => state.sync_resources(),
             Self::Binary(state) => state.sync_resources(),
             _ => {}
@@ -319,6 +366,9 @@ where
     fn output(&self) -> &TickVector {
         match self {
             Self::Selector(state) => state.output.as_ref().expect("selector output"),
+            Self::Direct(state) => state.output(),
+            Self::Clock(state) => state.output(),
+            Self::Smooth(state) => state.output(),
             Self::Window(state) => state.output.as_ref().expect("window output"),
             Self::Aggregate(state) => state.output.as_ref().expect("aggregate output"),
             Self::ComputedAggregate(state) => {
@@ -337,6 +387,9 @@ where
     fn output_mut(&mut self) -> &mut TickVector {
         match self {
             Self::Selector(state) => state.output.as_mut().expect("selector output"),
+            Self::Direct(state) => state.output_mut(),
+            Self::Clock(state) => state.output_mut(),
+            Self::Smooth(state) => state.output_mut(),
             Self::Window(state) => state.output.as_mut().expect("window output"),
             Self::Aggregate(state) => state.output.as_mut().expect("aggregate output"),
             Self::ComputedAggregate(state) => {
@@ -355,6 +408,9 @@ where
     fn take_output(&mut self) -> TickVector {
         match self {
             Self::Selector(state) => state.output.take().expect("produced selector vector"),
+            Self::Direct(state) => state.take_output(),
+            Self::Clock(state) => state.take_output(),
+            Self::Smooth(state) => state.take_output(),
             Self::Window(state) => state.output.take().expect("produced window vector"),
             Self::Aggregate(state) => state.output.take().expect("produced aggregate vector"),
             Self::ComputedAggregate(state) => state
@@ -374,6 +430,9 @@ where
     fn restore_output(&mut self, output: TickVector) {
         match self {
             Self::Selector(state) => state.output = Some(output),
+            Self::Direct(state) => state.restore_output(output),
+            Self::Clock(state) => state.restore_output(output),
+            Self::Smooth(state) => state.restore_output(output),
             Self::Window(state) => state.output = Some(output),
             Self::Aggregate(state) => state.output = Some(output),
             Self::ComputedAggregate(state) => state.output = Some(output),
@@ -1212,6 +1271,265 @@ impl<'q> Graph<'q> {
         Ok(nodes.len() - 1)
     }
 
+    pub(super) fn selection(
+        query: &'q CompiledQuery,
+        prepared: &Prepared<'_>,
+        root: SeriesRoot,
+        mut node: NodeId,
+        control: &Control,
+        account: &'q QueryAccounting,
+    ) -> Result<Option<Self>, ExecutionError> {
+        if query.value_type() != ValueType::Vector {
+            return Ok(None);
+        }
+        let header = prepared.evaluator_header();
+        let grid = Grid::from(header);
+        if !grid.forward_without_wrap()
+            || grid
+                .end_ms
+                .checked_sub(grid.start_ms)
+                .is_none_or(|span| span < 0)
+        {
+            return Ok(None);
+        }
+        let lookback_ms = prepared.lookback_ms(query.options.lookback_ms);
+        if lookback_ms < 0 {
+            return Ok(None);
+        }
+        let expression = &query.expression;
+        let arena = &expression.arena;
+        let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut graph_maps = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut invariant_depth = None;
+        loop {
+            control.check()?;
+            account.work(1);
+            if invariant_depth.is_none() && prepared.flags().invariants[node.0] {
+                invariant_depth = Some(maps.len());
+            }
+            if let Expr::Selector(selector) = &arena[node].expression {
+                let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
+                let clock_values = query.timestamp_selectors[node.0];
+                let smoothed = selector.smooths_values(clock_values);
+                if clock_values && root.absence().is_some()
+                    || smoothed && !matches!(root, SeriesRoot::Values)
+                    || (!fixed && selector.modifiers.start_or_end.is_some())
+                {
+                    return Ok(None);
+                }
+                if fixed && !prepared.flags().invariants[expression.root.0] {
+                    if maps::request_map_depth(&maps, invariant_depth, root).is_none() {
+                        return Ok(None);
+                    }
+                }
+                let lookup = if fixed {
+                    let source = Grid::from(prepared.scope_header(node, header));
+                    if source.start_ms != source.end_ms
+                        || !grid.steps().is_ok_and(|steps| steps > 0)
+                        || prepared.offset(node, selector.modifiers.original_offset) % 1_000_000
+                            != 0
+                        || !crate::evaluator::supports_selector_clock(
+                            node,
+                            &selector.modifiers,
+                            prepared,
+                            clock_values,
+                            lookback_ms,
+                            source,
+                        )
+                    {
+                        return Ok(None);
+                    }
+                    source
+                } else {
+                    grid
+                };
+                let offset_ms = prepared.selector_lookup_offset(
+                    node,
+                    &selector.modifiers,
+                    lookup.start_ms,
+                    lookup.start_ms,
+                    clock_values,
+                ) / 1_000_000;
+                let Some(start_ms) = lookup.start_ms.checked_sub(offset_ms) else {
+                    return Ok(None);
+                };
+                let last = lookup.end_ms - (lookup.end_ms - lookup.start_ms) % lookup.interval_ms;
+                let Some(end_ms) = last.checked_sub(offset_ms) else {
+                    return Ok(None);
+                };
+                let lookback_ns = prepared.lookback_ns(query.options.lookback_ms);
+                if start_ms.checked_sub(lookback_ms).is_none()
+                    || selector.smoothed && end_ms.checked_add(lookback_ms).is_none()
+                    || smoothed && lookback_ns.checked_mul(2).is_none()
+                {
+                    return Ok(None);
+                }
+                let schedule = crate::streaming::selector::SelectorSchedule {
+                    start_ms,
+                    end_ms,
+                    step_ms: lookup.interval_ms,
+                    lookback_ms,
+                };
+                let moving_smooth = if smoothed && !fixed && prepared.header.step_ms != 0 {
+                    let lookback = schedule.lookback_ms;
+                    let width = lookback.checked_mul(2);
+                    let lower_ms = width.and_then(|width| schedule.start_ms.checked_sub(width / 2));
+                    let first = width.and_then(|width| schedule.start_ms.checked_add(width / 2));
+                    let last = width.and_then(|width| schedule.end_ms.checked_add(width / 2));
+                    let (Some(width), Some(lower_ms), Some(first), Some(last)) =
+                        (width, lower_ms, first, last)
+                    else {
+                        return Ok(None);
+                    };
+                    if last.checked_add(schedule.step_ms).is_none()
+                        || (grid.end_ms - grid.start_ms).checked_add(width).is_none()
+                    {
+                        return Ok(None);
+                    }
+                    let Some(seek_ms) = lower_ms.checked_sub(grid.end_ms - grid.start_ms) else {
+                        return Ok(None);
+                    };
+                    let interval = crate::streaming::MatrixInterval {
+                        lower_ms,
+                        end_ms: first,
+                        seek_ms,
+                    };
+                    let scan = MovingScan {
+                        ticks: TimeBounds {
+                            start_ms: first,
+                            end_ms: last,
+                        },
+                        schedule: WindowSchedule {
+                            step_ms: schedule.step_ms,
+                            width,
+                            range_ns: lookback_ns,
+                            max_windows: usize::try_from((width.max(1) - 1) / schedule.step_ms + 1)
+                                .ok()
+                                .unwrap_or(0),
+                        },
+                        statistics_only: selector.skip_histogram_buckets,
+                    };
+                    if scan.schedule.max_windows == 0 {
+                        return Ok(None);
+                    }
+                    Some((scan, interval))
+                } else {
+                    None
+                };
+                if !maps.is_empty()
+                    && root.absence().is_none()
+                    && !clock_values
+                    && !selector.smoothed
+                    && !selector.anchored
+                    && !selector.skip_histogram_buckets
+                    && prepared.offset(node, selector.modifiers.original_offset) == 0
+                    && (fixed || plain_time(&selector.modifiers, 0))
+                    && !maps
+                        .iter()
+                        .any(|map| matches!(map, maps::Map::Labels(_) | maps::Map::Negate))
+                {
+                    return Ok(None);
+                }
+                let copies = if fixed {
+                    Some(grid.steps().expect("validated selection grid"))
+                } else {
+                    None
+                };
+                let mut plan = Plan {
+                    selector: node,
+                    argument: node,
+                    root,
+                    fold: node,
+                    operator: if smoothed {
+                        Operator::Window(WindowOperator::SmoothedSelector)
+                    } else {
+                        Operator::Raw
+                    },
+                    statistics_only: selector.skip_histogram_buckets,
+                    projection: LabelProjection::All,
+                    maps: AccountedVec::new(account, MemoryKind::Workspace),
+                    parameter_nodes: [None; 2],
+                    aggregate: None,
+                    fixed: copies.map(|copies| FixedRaw {
+                        lookup_ms: schedule.start_ms,
+                        copies,
+                    }),
+                    outer: None,
+                    map_grid: grid,
+                    schedule: WindowSchedule {
+                        step_ms: schedule.step_ms,
+                        width: moving_smooth
+                            .map_or(schedule.lookback_ms, |(scan, _)| scan.schedule.width),
+                        range_ns: lookback_ns,
+                        max_windows: moving_smooth.map_or(0, |(scan, _)| scan.schedule.max_windows),
+                    },
+                    first: moving_smooth.map_or(schedule.start_ms, |(scan, _)| scan.ticks.start_ms),
+                    last: moving_smooth.map_or(schedule.end_ms, |(scan, _)| scan.ticks.end_ms),
+                };
+                if let Some((scan, _)) = moving_smooth {
+                    plan.schedule = scan.schedule;
+                }
+                let request_last = grid.end_ms - (grid.end_ms - grid.start_ms) % grid.interval_ms;
+                let direct = (!smoothed).then_some(DirectSpec {
+                    schedule,
+                    offset_ms,
+                    kind: if clock_values {
+                        DirectKind::Clock
+                    } else {
+                        DirectKind::Values
+                    },
+                });
+                let smooth = smoothed.then_some(SmoothSpec {
+                    schedule,
+                    offset_ms,
+                    lookback_ns,
+                    moving: moving_smooth,
+                });
+                let mut graph = Self::raw(
+                    plan,
+                    graph_maps,
+                    grid,
+                    query.options.delayed_name_removal,
+                    query,
+                    prepared,
+                    control,
+                    query.expression.root,
+                    account,
+                    None,
+                )?;
+                graph.root_plan.first = grid.start_ms;
+                graph.root_plan.last = request_last;
+                graph.root_plan.schedule = WindowSchedule {
+                    step_ms: grid.interval_ms,
+                    width: lookback_ms,
+                    range_ns: 0,
+                    max_windows: 0,
+                };
+                match &mut graph.nodes[0].operation {
+                    Operation::Selector(spec) => spec.direct = direct,
+                    Operation::Window(spec) => spec.smooth = smooth,
+                    _ => unreachable!("selection source leaf"),
+                }
+                return Ok(Some(graph));
+            }
+            let Some((operator, child)) =
+                MapOperator::parse(node, query, prepared, control, account)?
+            else {
+                return Ok(None);
+            };
+            let Some(map_child) =
+                maps::map_child(query, prepared, node, &mut maps, control, account)?
+            else {
+                return Ok(None);
+            };
+            if let Some(operator) = operator {
+                graph_maps.push((node, operator));
+            }
+            debug_assert_eq!(child, map_child);
+            node = map_child;
+        }
+    }
+
     pub(super) fn raw(
         mut plan: Plan,
         maps: AccountedVec<(NodeId, MapOperator)>,
@@ -1316,8 +1634,8 @@ impl<'q> Graph<'q> {
             Operation::Binary
         } else {
             match plan.operator {
-                Operator::Raw => Operation::Selector(plan),
-                Operator::Window(_) => Operation::Window(plan),
+                Operator::Raw => Operation::Selector(SelectorSpec::raw(plan)),
+                Operator::Window(_) => Operation::Window(WindowSpec::window(plan)),
                 Operator::Single(_) | Operator::Numeric(_) => {
                     return Err(EvaluationError::Unsupported(
                         "streaming evaluator does not cover this expression",
@@ -1629,14 +1947,26 @@ impl<'q> Graph<'q> {
                 let membership = memberships[nodes[index].metadata.expect("selector membership")]
                     .as_deref()
                     .expect("selector membership table");
-                state.evaluate(plan, membership, time, run, row)?;
+                state.evaluate(&plan.plan, membership, time, run, row)?;
+                Ok(Produced::Vector(index))
+            }
+            (Operation::Selector(_), RuntimeState::Direct(state)) => {
+                state.evaluate(time, run, row)?;
+                Ok(Produced::Vector(index))
+            }
+            (Operation::Selector(_), RuntimeState::Clock(state)) => {
+                state.evaluate(time, run, row)?;
+                Ok(Produced::Vector(index))
+            }
+            (Operation::Window(_), RuntimeState::Smooth(state)) => {
+                state.evaluate(time, run, row)?;
                 Ok(Produced::Vector(index))
             }
             (Operation::Window(plan), RuntimeState::Window(state)) => {
                 let membership = memberships[nodes[index].metadata.expect("window membership")]
                     .as_deref()
                     .expect("window membership table");
-                state.evaluate(plan, membership, time, run, row)?;
+                state.evaluate(&plan.plan, membership, time, run, row)?;
                 Ok(Produced::Vector(index))
             }
             (Operation::Aggregate, RuntimeState::Aggregate(state)) => {
@@ -1775,6 +2105,9 @@ impl<'q> Graph<'q> {
     {
         match &states[index] {
             RuntimeState::Selector(state) => state.len(),
+            RuntimeState::Direct(state) => state.len(),
+            RuntimeState::Clock(state) => state.len(),
+            RuntimeState::Smooth(state) => state.len(),
             RuntimeState::Window(state) => state.len(),
             RuntimeState::Aggregate(state) => state.len(),
             RuntimeState::ComputedAggregate(state) => state.len(),
@@ -1825,15 +2158,33 @@ impl<'q> Graph<'q> {
             );
         }
         match (&nodes[index].operation, &mut states[index]) {
-            (Operation::Selector(plan), RuntimeState::Selector(_)) => {
-                projected_labels(&roster[ordinal].value, plan.projection, control, account)
-                    .map(|(_, labels)| labels)
-                    .map_err(Into::into)
+            (Operation::Selector(plan), RuntimeState::Selector(_)) => projected_labels(
+                &roster[ordinal].value,
+                plan.plan.projection,
+                control,
+                account,
+            )
+            .map(|(_, labels)| labels)
+            .map_err(Into::into),
+            (Operation::Selector(plan), RuntimeState::Direct(_) | RuntimeState::Clock(_)) => {
+                projected_labels(
+                    &roster[ordinal].value,
+                    plan.plan.projection,
+                    control,
+                    account,
+                )
+                .map(|(_, labels)| labels)
+                .map_err(Into::into)
             }
-            (Operation::Window(plan), RuntimeState::Window(_)) => {
-                projected_labels(&roster[ordinal].value, plan.projection, control, account)
-                    .map(|(_, labels)| labels)
-                    .map_err(Into::into)
+            (Operation::Window(plan), RuntimeState::Window(_) | RuntimeState::Smooth(_)) => {
+                projected_labels(
+                    &roster[ordinal].value,
+                    plan.plan.projection,
+                    control,
+                    account,
+                )
+                .map(|(_, labels)| labels)
+                .map_err(Into::into)
             }
             (Operation::Aggregate, RuntimeState::Aggregate(state)) => state.descriptors[ordinal]
                 .labels
@@ -2156,6 +2507,9 @@ impl<'q> Graph<'q> {
                 state.rebind(&children, run)?;
             }
             RuntimeState::Selector(_)
+            | RuntimeState::Direct(_)
+            | RuntimeState::Clock(_)
+            | RuntimeState::Smooth(_)
             | RuntimeState::Window(_)
             | RuntimeState::Aggregate(_)
             | RuntimeState::Binary(_)
@@ -2196,7 +2550,8 @@ impl<'q> Graph<'q> {
             );
         }
         let plan = match &graph.nodes[0].operation {
-            Operation::Selector(plan) | Operation::Window(plan) => plan,
+            Operation::Selector(spec) => &spec.plan,
+            Operation::Window(spec) => &spec.plan,
             _ => unreachable!("graph vector leaf"),
         };
         selectors.push(plan.selector);

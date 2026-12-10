@@ -259,13 +259,10 @@ pub(crate) fn open_clock_member<'a, S: Series>(
     account: &'a QueryAccounting,
 ) -> Result<ClockMember<impl SeriesSource + 'a>, ExecutionError> {
     schedule.validate()?;
-    Ok(ClockMember {
-        reader: open_cursor(series, bounds, control, account)?,
-        lookback_ms: schedule.lookback_ms,
-        latest: None,
-        next_sample_ms: None,
-        exhausted: false,
-    })
+    Ok(ClockMember::at(
+        open_cursor(series, bounds, control, account)?,
+        schedule.lookback_ms,
+    ))
 }
 
 fn within_lookback(time_ms: i64, tick: i64, lookback_ms: i64) -> bool {
@@ -299,6 +296,16 @@ impl crate::instant_select::Projector for ClockProjection {
 }
 
 impl<S: SeriesSource> ClockMember<S> {
+    pub(crate) fn at(reader: SeriesReader<S>, lookback_ms: i64) -> Self {
+        Self {
+            reader,
+            lookback_ms,
+            latest: None,
+            next_sample_ms: None,
+            exhausted: false,
+        }
+    }
+
     /// A fixed lookup can fall outside its offset storage span. Its scheduled seek still observes
     /// the initial page and needs EOF when the lookup lies past the stored endpoint.
     pub(crate) fn fixed_point(
@@ -520,7 +527,9 @@ mod tests {
             bounds: TimeBounds,
             _row: &mut Row,
         ) -> Result<CursorNext<'_>, ExecutionError> {
-            let index = self.pages.partition_point(|page| page.time_ms < self.next_at);
+            let index = self
+                .pages
+                .partition_point(|page| page.time_ms < self.next_at);
             let Some(page) = self.pages.get(index) else {
                 return Ok(CursorNext::End);
             };
@@ -552,7 +561,9 @@ mod tests {
             until_ms: i64,
             _: &mut Row,
         ) -> Result<CursorNext<'_>, ExecutionError> {
-            let index = self.pages.partition_point(|page| page.time_ms < self.replay_at);
+            let index = self
+                .pages
+                .partition_point(|page| page.time_ms < self.replay_at);
             let Some(page) = self.pages.get(index) else {
                 return Ok(CursorNext::End);
             };
@@ -685,7 +696,9 @@ mod tests {
             bounds: TimeBounds,
             _row: &mut Row,
         ) -> Result<CursorNext<'_>, ExecutionError> {
-            let index = self.samples.partition_point(|sample| sample.time_ms < bounds.start_ms);
+            let index = self
+                .samples
+                .partition_point(|sample| sample.time_ms < bounds.start_ms);
             let Some(sample) = self.samples.get(index) else {
                 return Ok(CursorNext::End);
             };
@@ -741,16 +754,15 @@ mod tests {
             })
             .collect();
         let account = EngineAccounting::default().query();
-        let reader =
-            SeriesReader::new(
-                ComputedSamples {
-                    samples: &histograms,
-                    replay: 0,
-                },
-                bounds(1, 10),
-                &account,
-            )
-            .unwrap();
+        let reader = SeriesReader::new(
+            ComputedSamples {
+                samples: &histograms,
+                replay: 0,
+            },
+            bounds(1, 10),
+            &account,
+        )
+        .unwrap();
         let weight = statistics::weight(histograms[0].as_ref().value);
         let mut selected = Vec::new();
         scan_computed(

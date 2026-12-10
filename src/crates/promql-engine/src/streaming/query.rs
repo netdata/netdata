@@ -1303,6 +1303,7 @@ impl Plan {
     }
 }
 
+#[derive(Clone, Copy)]
 struct MovingScan {
     ticks: TimeBounds,
     schedule: WindowSchedule,

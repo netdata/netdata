@@ -146,16 +146,17 @@ where
                 let mut members = None;
                 let mut window_members = None;
                 for index in 0..nodes.len() {
-                    match nodes[index].operation {
-                        Operation::Selector(_)
-                            if plan.aggregate.is_none()
-                                || nodes.iter().any(|parent| {
-                                    matches!(parent.operation, Operation::Map(_))
-                                        && parent
-                                            .children
-                                            .first()
-                                            .is_some_and(|child| *child == index)
-                                }) =>
+                    match &nodes[index].operation {
+                        Operation::Selector(spec)
+                            if spec.direct.is_none()
+                                && (plan.aggregate.is_none()
+                                    || nodes.iter().any(|parent| {
+                                        matches!(parent.operation, Operation::Map(_))
+                                            && parent
+                                                .children
+                                                .first()
+                                                .is_some_and(|child| *child == index)
+                                    })) =>
                         {
                             debug_assert!(
                                 nodes[index].children.is_empty(),
@@ -187,7 +188,7 @@ where
                                     membership
                                 }
                                 Operation::Window(leaf) => {
-                                    let Operator::Window(operator) = leaf.operator else {
+                                    let Operator::Window(operator) = leaf.plan.operator else {
                                         unreachable!("window leaf")
                                     };
                                     let (selected, membership) = plan
@@ -221,7 +222,7 @@ where
                                         (descriptors, membership)
                                     }
                                     Operation::Window(leaf) => {
-                                        let Operator::Window(operator) = leaf.operator else {
+                                        let Operator::Window(operator) = leaf.plan.operator else {
                                             unreachable!("window leaf")
                                         };
                                         let (descriptors, selected, membership) =
@@ -274,7 +275,7 @@ where
                 };
                 for (index, node) in nodes.iter().enumerate() {
                     let state = match &node.operation {
-                        Operation::Selector(_) => {
+                        Operation::Selector(spec) => {
                             let histogram_input = nodes.iter().any(|parent| {
                                 matches!(
                                     parent.operation,
@@ -290,19 +291,41 @@ where
                                             .first()
                                             .is_some_and(|child| *child == index)
                                 });
-                            RuntimeState::Selector(group::SelectorState::new(
-                                &roster,
-                                &mut run,
-                                members.take().expect("one selector runtime"),
-                                !(histogram_input || deferred_map_input),
-                            )?)
+                            match &spec.direct {
+                                Some(direct) => match direct.kind {
+                                    super::graph::DirectKind::Values => {
+                                        RuntimeState::Direct(group::DirectState::new(
+                                            &roster, direct, &spec.plan, &mut run,
+                                        )?)
+                                    }
+                                    super::graph::DirectKind::Clock => {
+                                        RuntimeState::Clock(group::ClockState::new(
+                                            &roster, direct, &spec.plan, &mut run,
+                                        )?)
+                                    }
+                                },
+                                None => RuntimeState::Selector(group::SelectorState::new(
+                                    &roster,
+                                    &mut run,
+                                    members.take().expect("one selector runtime"),
+                                    !(histogram_input || deferred_map_input),
+                                )?),
+                            }
                         }
-                        Operation::Window(plan) => RuntimeState::Window(group::WindowState::new(
-                            &roster,
-                            window_members.take().expect("one window runtime"),
-                            plan,
-                            &mut run,
-                        )?),
+                        Operation::Window(spec) => {
+                            if let Some(smooth) = &spec.smooth {
+                                RuntimeState::Smooth(group::SmoothState::new(
+                                    &roster, smooth, &spec.plan, &mut run,
+                                )?)
+                            } else {
+                                RuntimeState::Window(group::WindowState::new(
+                                    &roster,
+                                    window_members.take().expect("one window runtime"),
+                                    &spec.plan,
+                                    &mut run,
+                                )?)
+                            }
+                        }
                         Operation::Aggregate => {
                             if let Some(descriptors) = descriptor_nodes[index].as_deref() {
                                 RuntimeState::Aggregate(group::AggregateState::new(
@@ -449,10 +472,11 @@ where
                 });
                 outer_positions = AccountedVec::new(account, MemoryKind::Workspace);
                 if !has_binary {
-                    let selector_membership = membership_nodes
-                        [nodes[0].metadata.expect("selector membership")]
-                    .as_deref()
-                    .expect("selector membership table");
+                    let selector_membership = nodes[0].metadata.map(|metadata| {
+                        membership_nodes[metadata]
+                            .as_deref()
+                            .expect("selector membership table")
+                    });
                     for state in &mut *states {
                         match state {
                             RuntimeState::Selector(state) => state.open_readers(
@@ -460,9 +484,16 @@ where
                                 &roster,
                                 scope.data_bounds,
                                 account,
-                                selector_membership,
+                                selector_membership.expect("raw selector membership"),
                                 &mut run,
                             )?,
+                            RuntimeState::Direct(state) => {
+                                state.open_readers(&roster, catalog, &mut run)?
+                            }
+                            RuntimeState::Clock(state) => {
+                                state.open_readers(&roster, catalog, &mut run)?
+                            }
+                            RuntimeState::Smooth(state) => state.open_readers(&mut run)?,
                             RuntimeState::Window(state) => {
                                 let bounds = TimeBounds {
                                     start_ms: (plan.first - plan.schedule.width + 1)
@@ -474,7 +505,7 @@ where
                                     &roster,
                                     bounds,
                                     account,
-                                    selector_membership,
+                                    selector_membership.expect("raw window membership"),
                                     &mut run,
                                 )?;
                             }
