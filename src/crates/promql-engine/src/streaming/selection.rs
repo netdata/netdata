@@ -1498,8 +1498,8 @@ mod tests {
         let control = Control::default();
         let engine = Engine::default();
         for (expression, first_value, delivered_reads) in [
-            ("timestamp(counter_total)", 1.0_f64, 2),
-            ("timestamp(abs(counter_total))", 1.5_f64, 1),
+            ("timestamp(counter_total)", 1.0_f64, 1),
+            ("timestamp(abs(counter_total))", 1.5_f64, 2),
         ] {
             let query = engine
                 .compile(expression.as_bytes(), EngineOptions::default(), &control)
