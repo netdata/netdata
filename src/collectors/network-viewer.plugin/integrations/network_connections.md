@@ -182,7 +182,7 @@ Metrics:
 ## Live Data
 
 This plugin exposes real-time functions for viewing active network connections and,
-on FreeBSD and macOS, system-wide TCP and UDP stack statistics.
+on FreeBSD and macOS, system-wide TCP and UDP stack statistics. On Linux, `proc.plugin` provides the `network-protocols` Function.
 
 
 ### Network Connections
