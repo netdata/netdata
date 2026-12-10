@@ -35,6 +35,16 @@ void rw_spinlock_deadlock_holder_format(char *dst, size_t dst_size,
                                         uint32_t self, uint32_t writer, uint32_t first_writer,
                                         uint32_t readers, uint32_t readers_min, uint32_t readers_max);
 
+// The persisted fatal message holds 511 characters (status-file fatal.message); the deadlock fatal stays within it.
+#define RW_SPINLOCK_DEADLOCK_MESSAGE_MAX 512
+
+// What follows the holder suffix: the writer's thread, or the threads recorded as holding the lock for reading.
+// Separate (with its two helpers) so the unit test can check it.
+void rw_spinlock_deadlock_holder_details(char *dst, size_t dst_size, RW_SPINLOCK *rw_spinlock,
+                                         uint32_t self, uint32_t writer);
+size_t rw_spinlock_readers_sample(RW_SPINLOCK *rw_spinlock, uint32_t *tids, size_t max, bool *self_holds);
+void rw_spinlock_describe_thread(char *dst, size_t dst_size, uint32_t tid);
+
 int rw_spinlock_unittest(void);
 
 #endif //NETDATA_RW_SPINLOCK_H

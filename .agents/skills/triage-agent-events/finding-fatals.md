@@ -145,6 +145,34 @@ holder. A `[holder: ...]` suffix carries what the lock knows:
   `reader count=` with min/max over the checks. These are samples about a minute apart: the reader
   count includes readers caught mid-attempt, and `no writer`
   can be a waiting writer's flicked bit. Treat them as leads.
+- After that, agents with the holder-naming change may add one
+  more block:
+  - A writer in another thread: `[writer tid=N 'NAME' S wchan]`.
+    A writer that is the waiter itself gets no block (the
+    holder text already says `(this thread)`).
+  - No writer: `[readers: ...]`, the threads recorded as read
+    holders, up to two plus `+K more`, or `[readers: none
+    recorded]`. If the waiter itself holds a read lock on it,
+    it comes first as `tid=N (this thread)`; on a write lock
+    fatal that is an R->W upgrade self-deadlock.
+  - Name, state and wchan come from `/proc` on Linux only
+    (other OSes print the tid); a tid that has exited shows as
+    `(gone)`. They are read by tid when the fatal fires: if the
+    holder exited earlier (a writer that leaked the lock) and the
+    Agent reused its tid for a new thread, they describe that
+    thread. Treat the name as a lead, not proof.
+  - The wait channel is a kernel-dependent symbol: `futex_*` =
+    a mutex or condition wait; I/O and poll symbols = waiting on
+    a disk or a socket. A generic syscall frame such as
+    `do_syscall_64` says only that the thread is in a system
+    call (a sleep looked like this on one kernel): confirm with
+    other evidence. State `R` = running, so the thread is busy
+    rather than blocked.
+  - A reader can be missing: a thread records at most 8 read
+    locks held at the same time (each recursion level counts),
+    and a thread that found the 1024-row table full is never
+    recorded. `none recorded` is not proof of no reader; treat
+    the block as a sample.
 - No suffix: plain spinlock, waitq, or an older agent.
 
 `Failed to initialize SQLite` (`rrd_init`, metadata database) is
