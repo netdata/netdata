@@ -60,8 +60,12 @@ static __always_inline void note_loss(__u64 epoch, enum nd_tcp_counter kind)
         return;
     __u64 *slot = kind == ND_TCP_UNKNOWN ? &loss->unknown : &loss->omitted;
     __u64 previous = *slot;
-    __u64 count = (previous >> ND_TCP_LOSS_BITS) == epoch ? previous & ND_TCP_LOSS_MASK : 0;
-    *slot = (epoch << ND_TCP_LOSS_BITS) | (count + 1);
+    // A state change in a softirq can interrupt another hook on this CPU.
+    // A competing first writer to this bank can only be in the same period.
+    if ((previous >> ND_TCP_LOSS_BITS) != epoch &&
+        __sync_val_compare_and_swap(slot, previous, (epoch << ND_TCP_LOSS_BITS) | 1) == previous)
+        return;
+    __sync_fetch_and_add(slot, 1);
 }
 
 // An initiating task can move or exit before transport completion. Copy a
