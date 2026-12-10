@@ -15,6 +15,7 @@ import unittest
 
 
 LISTENER = ("AcceptQueue", "ListenBacklog")
+STREAM = ("SendQueue", "ReceiveQueue")
 
 
 class TCPQueues(unittest.TestCase):
@@ -47,7 +48,7 @@ class TCPQueues(unittest.TestCase):
 
     def test_grouped_view(self):
         columns, _ = self.table("aggregated")
-        self.assertTrue(set(LISTENER).isdisjoint(columns))
+        self.assertTrue(set(LISTENER + STREAM).isdisjoint(columns))
 
     def test_idle_ipv6_listener(self):
         try:
@@ -94,9 +95,47 @@ class TCPQueues(unittest.TestCase):
             self.assertEqual(waiting["State"], "listen")
             self.assertEqual(waiting["AcceptQueue"], 1)
             self.assertEqual(waiting["ListenBacklog"], None if PROCFS else 0)
-            for row in (local(client, "tcp4"), local(udp, "udp4")):
+            datagram = local(udp, "udp4")
+            for row in (waiting, datagram):
+                for key in STREAM:
+                    self.assertIsNone(row[key])
+            for row in (local(client, "tcp4"), datagram):
                 for key in LISTENER:
                     self.assertIsNone(row[key])
+
+    def test_established(self):
+        with socket.socket() as listener, socket.socket() as client:
+            # Leave the receiver's small window full so both queues have data during the scan.
+            listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen(1)
+            client.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 128 * 1024)
+            client.settimeout(3)
+            client.connect(listener.getsockname())
+            server, _ = listener.accept()
+            with server:
+                server.settimeout(3)
+                client.sendall(b"x" * 65536)
+                self.assertEqual(server.recv(1, socket.MSG_PEEK), b"x")
+                columns, rows = self.table("detailed")
+                for key in STREAM:
+                    self.check_column(columns, rows, key, "bytes")
+
+                def endpoint(sock):
+                    local, remote = sock.getsockname(), sock.getpeername()
+                    row, = [r for r in rows if r["Protocol"] == "tcp4"
+                            and (r["LocalIP"], r["LocalPort"]) == local
+                            and (r["RemoteIP"], r["RemotePort"]) == remote]
+                    self.assertEqual(row["State"], "established")
+                    for key in LISTENER:
+                        self.assertIsNone(row[key])
+                    return row
+
+                sender, receiver = endpoint(client), endpoint(server)
+                self.assertGreater(sender["SendQueue"], 0)
+                self.assertEqual(sender["ReceiveQueue"], 0)
+                self.assertEqual(receiver["SendQueue"], 0)
+                self.assertGreater(receiver["ReceiveQueue"], 0)
 
 
 if __name__ == "__main__":

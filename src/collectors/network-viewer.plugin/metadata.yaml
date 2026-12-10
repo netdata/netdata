@@ -216,6 +216,14 @@ modules:
                 type: integer
                 unit: connections
                 description: Backlog limit for this listener. The queue can exceed the limit. The limit is unavailable when the viewer falls back to procfs.
+              - name: Send Queue
+                type: integer
+                unit: bytes
+                description: Bytes on an established connection waiting to be sent or acknowledged by the peer.
+              - name: Receive Queue
+                type: integer
+                unit: bytes
+                description: Bytes on an established connection waiting for the local application to read them.
           performance: ""
           security: ""
           availability: ""

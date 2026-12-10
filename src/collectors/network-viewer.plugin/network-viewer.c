@@ -88,6 +88,8 @@ struct sockets_stats {
 #if defined(OS_LINUX)
         double accept_queue;
         double listen_backlog;
+        double send_queue;
+        double receive_queue;
 #endif
     } max;
 };
@@ -401,6 +403,10 @@ static void local_socket_to_json_array(struct sockets_stats *st, const LOCAL_SOC
             bool listening = n->local.protocol == IPPROTO_TCP && n->state == TCP_LISTEN;
             add_queue_value(wb, listening, n->rqueue, &st->max.accept_queue);
             add_queue_value(wb, listening && n->from_inet_diag, n->wqueue, &st->max.listen_backlog);
+
+            bool established = n->local.protocol == IPPROTO_TCP && n->state == TCP_ESTABLISHED;
+            add_queue_value(wb, established, n->wqueue, &st->max.send_queue);
+            add_queue_value(wb, established, n->rqueue, &st->max.receive_queue);
         }
 #endif
     }
@@ -671,6 +677,8 @@ static BUFFER *network_viewer_result(char *function) {
         // Omit the range maximum when every cell in the column is unavailable.
         .max.accept_queue = NAN,
         .max.listen_backlog = NAN,
+        .max.send_queue = NAN,
+        .max.receive_queue = NAN,
 #endif
     };
     st.container_field_snapshot = dictionary_create_advanced(
@@ -1094,6 +1102,8 @@ static BUFFER *network_viewer_result(char *function) {
             if(!aggregated) {
                 add_queue_column(wb, field_id++, "AcceptQueue", "Accept Queue", "connections", st.max.accept_queue);
                 add_queue_column(wb, field_id++, "ListenBacklog", "Listen Backlog", "connections", st.max.listen_backlog);
+                add_queue_column(wb, field_id++, "SendQueue", "Send Queue", "bytes", st.max.send_queue);
+                add_queue_column(wb, field_id++, "ReceiveQueue", "Receive Queue", "bytes", st.max.receive_queue);
             }
 #endif
         }
