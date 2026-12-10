@@ -889,6 +889,7 @@ fn scheduled<P: Projector, R: ScheduleRow>(
                         account,
                         window.unit_weight,
                         false,
+                        false,
                     )
                 })
                 .transpose()?,
