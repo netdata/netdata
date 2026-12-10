@@ -94,10 +94,10 @@ getconf() {{ case "$1" in LONG_BIT) echo {bits} ;; *) command getconf "$@" ;; es
             src = Path(temp)
             ebpf_dir = Path('src/go/plugin/ebpf')
             probe_names = ('cachestat', 'dcstat', 'disk', 'dns', 'fd', 'filesystem', 'irq', 'mdflush', 'oomkill',
-                           'process', 'shm', 'socket', 'swap', 'syscalls', 'vfs')
+                           'process', 'shm', 'socket', 'swap', 'syscalls', 'tcpoutcome', 'vfs')
             probes = [ebpf_dir / 'bpf' / f'{name}.bpf.c' for name in probe_names]
             probe_inputs = [*probes, ebpf_dir / 'bpf/probe.h', ebpf_dir / 'internal/dcstat/counters.h',
-                            ebpf_dir / 'internal/socket/counters.h',
+                            ebpf_dir / 'internal/socket/counters.h', ebpf_dir / 'internal/tcpoutcome/counters.h',
                             ebpf_dir / 'internal/syscalls/counters.h', ebpf_dir / 'internal/irq/layout.h',
                             ebpf_dir / 'internal/mdflush/layout.h', ebpf_dir / 'internal/disk/layout.h',
                             ebpf_dir / 'internal/filesystem/layout.h', ebpf_dir / 'internal/process/counters.h',

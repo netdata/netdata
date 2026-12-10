@@ -1,0 +1,46 @@
+version: v1
+context_namespace: ebpf
+groups:
+  - family: outbound TCP connections
+    metrics:
+      - tcp_connect_started
+      - tcp_connect_established
+      - tcp_connect_refused
+      - tcp_connect_timed_out
+      - tcp_connect_unreachable
+      - tcp_connect_local_error
+      - tcp_connect_closed_pending
+      - tcp_connect_other_error
+      - tcp_connect_unknown_outcomes
+    charts:
+      - title: Outbound TCP connection attempts
+        context: tcp_connect_attempts
+        units: attempts/s
+        dimensions:
+          - selector: tcp_connect_started
+            name: started
+      - title: Outbound TCP connection outcomes
+        context: tcp_connect_outcomes
+        units: attempts/s
+        type: stacked
+        dimensions:
+          - selector: tcp_connect_established
+            name: established
+          - selector: tcp_connect_refused
+            name: refused
+          - selector: tcp_connect_timed_out
+            name: timed_out
+          - selector: tcp_connect_unreachable
+            name: unreachable
+          - selector: tcp_connect_local_error
+            name: local_error
+          - selector: tcp_connect_closed_pending
+            name: closed_pending
+          - selector: tcp_connect_other_error
+            name: other_error
+      - title: Outbound TCP connection outcomes not observed
+        context: tcp_connect_observation_loss
+        units: attempts/s
+        dimensions:
+          - selector: tcp_connect_unknown_outcomes
+            name: unknown_outcomes

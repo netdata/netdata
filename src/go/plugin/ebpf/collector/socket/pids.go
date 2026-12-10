@@ -3,6 +3,7 @@
 package socket
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"math/bits"
@@ -14,6 +15,25 @@ import (
 )
 
 type pidOutput = pidtracker.Output[pidshm.SocketRow]
+
+func (c *Collector) runPIDs(ctx context.Context, reader native.Reader, pids pidtracker.Collection) error {
+	ticker := time.NewTicker(time.Duration(c.UpdateEvery) * time.Second)
+	defer ticker.Stop()
+	for {
+		if err := reader.RefreshTargets(); err != nil {
+			c.Limit("socket-attach", 1, time.Minute).Warningf("refresh socket PID probes: %v", err)
+		}
+		if err := pids.Collect(ctx); err != nil && ctx.Err() == nil {
+			c.Limit("socket-pids", 1, time.Minute).Warningf("collect socket PID counters: %v", err)
+		}
+
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
 
 func (c *Collector) openPIDTracker(reader native.Reader) (pidtracker.Collection, error) {
 	output, err := c.startPIDs(c.UpdateEvery)

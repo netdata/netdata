@@ -372,6 +372,60 @@ attempting to attach probes.
 sudo env NETDATA_EBPF_TEST_NO_BTF=1 ./coverage.test -test.v -test.run '^TestNoKernelBTF$'
 ```
 
+## Check outbound TCP outcomes
+
+Use a quiet Linux amd64 guest with BTF, IPv4 and IPv6 loopback and client
+TCP Fast Open enabled. Install `ip` and `nft` for the private namespace test.
+Run with privileges for tracing, TCP repair and creating network namespaces.
+The observer sees all network namespaces. Use a local console and keep other
+TCP clients idle for exact comparisons.
+
+Allow 8,192 file descriptors in the test process. The capacity test needs
+4,098 sockets in addition to the reader's maps, programs and links. Set the
+limit inside the privileged shell so that `sudo` cannot reset it.
+
+```sh
+sudo sh -c 'ulimit -n 8192 && exec env NETDATA_EBPF_TEST_TCP_OUTCOMES=1 \
+    ./coverage.test -test.v -test.run "^TestTCPOutcome"'
+```
+
+The test attaches the reader directly. It needs no PID writer or change to
+the socket job configuration. It checks native and IPv4-mapped connections,
+refusals, a transport error before a SYN and a reset after establishment.
+Restoring a socket with `TCP_REPAIR` must leave starts and outcomes unchanged.
+
+The capacity test drops SYNs on its own listener and holds 4,096 connects
+open. One additional attempt must increment the unknown counter once. Cancel
+and retry on the same descriptor, then close and replace a socket without
+draining the others. On kernels with `IP_LOCAL_PORT_RANGE`, the test forces
+a local allocation failure on the retry before reading the old socket error.
+The simultaneous-open test closes one side in `SYN_RECV`. Both attempts
+must count as closed while pending.
+
+The Fast Open test closes a deferred connection without writing data. After
+shutdown and retry, an unread reset from the first attempt makes the second
+outcome unknown, including when the application reads it during the retry.
+A fresh socket and a retry that cleared the reset beforehand must both
+count as closed while pending. The first-write control retries after an
+unread refusal and sends a byte. Both refusals must count because the
+second attempt sent its own SYN.
+
+The inherited-error test uses a private network namespace. It cancels a
+connect after ICMP host unreachable and retries against a silent destination
+on the same socket. It checks both reading `SO_ERROR` while pending and
+waiting for TCP to give up first. On the Debian test kernel the old error
+survives in both cases. Each pair must produce one pending close and one
+unknown outcome. Assigning the old error to the new destination would
+misidentify the failing peer.
+
+The internal chart test uses the socket job's reader factory. To repeat the
+installed-Agent check in a private validation build, use a Go build overlay
+with a copy of `collector/socket/collector.go` that sets
+`openOutcomes: tcpoutcome.Open` in the `New` constructor. Build the development
+plugin with that overlay and enable only the socket module on the test Agent.
+The normal build leaves the reader unset. Keep the overlay out of installation
+and packaging. See [the Debian results](../../validation-findings.md#outbound-tcp-connection-outcomes).
+
 ## Check per-process socket accounting
 
 Run the same test binary in a privileged BTF-enabled amd64 or arm64 guest with
