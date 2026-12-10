@@ -11,9 +11,31 @@
      .divisor = (dim_divisor),                                                                                         \
      .typed = true}
 
+// The dimensions of requests_by_type_rate: a site reads these counters once per collection, for both request
+// charts.
+static struct perflib_chart_dim website_request_methods[] = {
+    PERFLIB_DIM("Options Requests/sec", "options", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Get Requests/sec", "get", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Post Requests/sec", "post", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Head Requests/sec", "head", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Put Requests/sec", "put", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Delete Requests/sec", "delete", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Trace Requests/sec", "trace", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Move Requests/sec", "move", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Copy Requests/sec", "copy", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Mkcol Requests/sec", "mkcol", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Propfind Requests/sec", "propfind", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Proppatch Requests/sec", "proppatch", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Search Requests/sec", "search", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Lock Requests/sec", "lock", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Unlock Requests/sec", "unlock", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+    PERFLIB_DIM("Other Request Methods/sec", "other", 1, 1, RRD_ALGORITHM_INCREMENTAL),
+};
+#define WEBSITE_REQUEST_METHODS _countof(website_request_methods)
+_Static_assert(WEBSITE_REQUEST_METHODS <= PERFLIB_CHART_MAX_DIMS, "requests_by_type_rate dimensions");
+
 struct web_service {
-    // the counters of the requests_by_type_rate row, read once per collection for both request charts
-    COUNTER_DATA methods[PERFLIB_CHART_MAX_DIMS];
+    COUNTER_DATA methods[WEBSITE_REQUEST_METHODS];
     struct perflib_instance_charts charts;
 };
 
@@ -183,27 +205,9 @@ static const struct perflib_chart website_charts[] = {
      .units = "requests/s",
      .priority = PRIO_WEBSITE_IIS_REQUESTS_BY_TYPE_RATE,
      .chart_type = RRDSET_TYPE_STACKED,
-     PERFLIB_DIMS(
-         PERFLIB_DIM("Options Requests/sec", "options", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Get Requests/sec", "get", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Post Requests/sec", "post", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Head Requests/sec", "head", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Put Requests/sec", "put", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Delete Requests/sec", "delete", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Trace Requests/sec", "trace", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Move Requests/sec", "move", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Copy Requests/sec", "copy", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Mkcol Requests/sec", "mkcol", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Propfind Requests/sec", "propfind", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Proppatch Requests/sec", "proppatch", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Search Requests/sec", "search", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Lock Requests/sec", "lock", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Unlock Requests/sec", "unlock", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-         PERFLIB_DIM("Other Request Methods/sec", "other", 1, 1, RRD_ALGORITHM_INCREMENTAL))},
+     .dims = website_request_methods,
+     .dim_count = WEBSITE_REQUEST_METHODS},
 };
-
-#define WEBSITE_REQUESTS_BY_TYPE_ROW 11
-#define WEBSITE_REQUEST_METHODS (website_charts[WEBSITE_REQUESTS_BY_TYPE_ROW].dim_count)
 
 static bool website_requests_rate(
     const struct perflib_chart *chart __maybe_unused,
@@ -542,7 +546,7 @@ dict_web_service_insert_cb(const DICTIONARY_ITEM *item __maybe_unused, void *val
 {
     struct web_service *p = value;
     for (size_t i = 0; i < WEBSITE_REQUEST_METHODS; i++)
-        p->methods[i].key = website_charts[WEBSITE_REQUESTS_BY_TYPE_ROW].dims[i].cd.key;
+        p->methods[i].key = website_request_methods[i].cd.key;
 }
 
 static void
