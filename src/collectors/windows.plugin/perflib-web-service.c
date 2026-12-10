@@ -384,18 +384,6 @@ static void dict_app_pool_delete_cb(const DICTIONARY_ITEM *item __maybe_unused, 
     rrdset_is_obsolete___safe_from_collector_thread(p->st_app_worker_process_failures);
 }
 
-static void app_pool_remove_unseen(void)
-{
-    struct iis_app *p;
-    dfe_start_write(app_pools, p)
-    {
-        if (!p->seen)
-            dictionary_del(app_pools, p_dfe.name);
-    }
-    dfe_done(p);
-    dictionary_garbage_collect(app_pools);
-}
-
 static char *iis_worker_numeric_suffix(char *name)
 {
     char *suffix = strrchr(name, '#');
@@ -494,18 +482,6 @@ dict_wesvc_w3wp_delete_cb(const DICTIONARY_ITEM *item __maybe_unused, void *valu
     rrdset_is_obsolete___safe_from_collector_thread(p->st_w3svc_w3wp_output_cache_active_flushed_items);
     rrdset_is_obsolete___safe_from_collector_thread(p->st_w3svc_w3wp_output_cache_memory_usage);
     rrdset_is_obsolete___safe_from_collector_thread(p->st_w3svc_w3wp_output_cache_flushed_total);
-}
-
-static void w3svc_w3wp_remove_unseen(void)
-{
-    struct ws3svc_w3wp_data *p;
-    dfe_start_write(w3svc_w3wp_service, p)
-    {
-        if (!p->seen)
-            dictionary_del(w3svc_w3wp_service, p_dfe.name);
-    }
-    dfe_done(p);
-    dictionary_garbage_collect(w3svc_w3wp_service);
 }
 
 static void initialize(void)
@@ -1627,9 +1603,7 @@ static bool do_app_pool(PERF_DATA_BLOCK *pDataBlock, int update_every)
     if (!pObjectType)
         return false;
 
-    struct iis_app *existing;
-    dfe_start_write(app_pools, existing) existing->seen = false;
-    dfe_done(existing);
+    perflib_dictionary_mark_unseen(app_pools, offsetof(struct iis_app, seen));
 
     PERF_INSTANCE_DEFINITION *pi = NULL;
     bool complete = true;
@@ -1668,7 +1642,7 @@ static bool do_app_pool(PERF_DATA_BLOCK *pDataBlock, int update_every)
     }
 
     if (complete) {
-        app_pool_remove_unseen();
+        perflib_dictionary_remove_unseen(app_pools, offsetof(struct iis_app, seen));
         app_pool_snapshot_complete = true;
     }
 
@@ -2158,10 +2132,8 @@ static bool do_W3SCV_W3WP(PERF_DATA_BLOCK *pDataBlock, int update_every)
     if (!pObjectType) {
         bool worker_expired = do_PerflibWebServiceExtraWorker(pDataBlock, update_every, NULL);
         if (worker_expired) {
-            struct ws3svc_w3wp_data *p;
-            dfe_start_write(w3svc_w3wp_service, p) p->seen = false;
-            dfe_done(p);
-            w3svc_w3wp_remove_unseen();
+            perflib_dictionary_mark_unseen(w3svc_w3wp_service, offsetof(struct ws3svc_w3wp_data, seen));
+            perflib_dictionary_remove_unseen(w3svc_w3wp_service, offsetof(struct ws3svc_w3wp_data, seen));
         }
         return false;
     }
@@ -2170,9 +2142,7 @@ static bool do_W3SCV_W3WP(PERF_DATA_BLOCK *pDataBlock, int update_every)
         app_pool_snapshot_complete ? NULL : iis_w3svc_worker_instance_names(pDataBlock, pObjectType);
     do_PerflibWebServiceExtraWorker(pDataBlock, update_every, current_worker_instances);
 
-    struct ws3svc_w3wp_data *existing;
-    dfe_start_write(w3svc_w3wp_service, existing) existing->seen = false;
-    dfe_done(existing);
+    perflib_dictionary_mark_unseen(w3svc_w3wp_service, offsetof(struct ws3svc_w3wp_data, seen));
 
     PERF_INSTANCE_DEFINITION *pi = NULL;
     bool complete = true;
@@ -2212,7 +2182,7 @@ static bool do_W3SCV_W3WP(PERF_DATA_BLOCK *pDataBlock, int update_every)
                     counters[n]->current = RAW_DATA_EMPTY;
                 counters[n]->updated = false;
             }
-            perflib_worker_state_mark_all_unseen(p->workers);
+            perflib_dictionary_mark_unseen(p->workers, offsetof(PERFLIB_WORKER_STATE, seen));
         }
         p->seen = true;
 
@@ -2273,11 +2243,11 @@ static bool do_W3SCV_W3WP(PERF_DATA_BLOCK *pDataBlock, int update_every)
     if (complete) {
         dfe_start_write(w3svc_w3wp_service, p)
         {
-            perflib_worker_state_remove_unseen(p->workers);
+            perflib_dictionary_remove_unseen(p->workers, offsetof(PERFLIB_WORKER_STATE, seen));
         }
         dfe_done(p);
 
-        w3svc_w3wp_remove_unseen();
+        perflib_dictionary_remove_unseen(w3svc_w3wp_service, offsetof(struct ws3svc_w3wp_data, seen));
     }
     if (current_worker_instances)
         dictionary_destroy(current_worker_instances);

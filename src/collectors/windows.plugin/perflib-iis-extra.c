@@ -862,23 +862,12 @@ static void iis_extra_instance_delete_cb(const DICTIONARY_ITEM *item __maybe_unu
 
 static void iis_extra_mark_all_unseen(struct iis_extra_group *group)
 {
-    if (!group->instances)
-        return;
-    struct iis_extra_instance *state;
-    dfe_start_write(group->instances, state) state->seen = false;
-    dfe_done(state);
+    perflib_dictionary_mark_unseen(group->instances, offsetof(struct iis_extra_instance, seen));
 }
 
 static void iis_extra_remove_unseen(struct iis_extra_group *group)
 {
-    struct iis_extra_instance *state;
-    dfe_start_write(group->instances, state)
-    {
-        if (!state->seen)
-            dictionary_del(group->instances, state_dfe.name);
-    }
-    dfe_done(state);
-    dictionary_garbage_collect(group->instances);
+    perflib_dictionary_remove_unseen(group->instances, offsetof(struct iis_extra_instance, seen));
 }
 
 static void iis_extra_emit(
@@ -1067,7 +1056,7 @@ static enum iis_extra_group_result do_iis_extra_group(
         if (first_worker_instance) {
             if (!state->workers)
                 state->workers = perflib_worker_dictionary_create(group->dimension_count);
-            perflib_worker_state_mark_all_unseen(state->workers);
+            perflib_dictionary_mark_unseen(state->workers, offsetof(PERFLIB_WORKER_STATE, seen));
             struct iis_extra_iterator iterator = {0};
             const struct iis_extra_chart_definition *chart;
             const struct iis_extra_dimension_definition *dimension;
@@ -1158,7 +1147,7 @@ static enum iis_extra_group_result do_iis_extra_group(
             iis_extra_done_charts(group, state);
 
             if (complete)
-                perflib_worker_state_remove_unseen(state->workers);
+                perflib_dictionary_remove_unseen(state->workers, offsetof(PERFLIB_WORKER_STATE, seen));
         }
         dfe_done(state);
     }

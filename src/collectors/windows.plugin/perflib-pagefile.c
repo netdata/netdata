@@ -56,59 +56,19 @@ static void initialize(void)
     dictionary_register_delete_callback(paging_files, paging_file_delete_cb, NULL);
 }
 
-// The path is truncated to fit the ID limit; the hash of the full path keeps truncated IDs unique.
-static void paging_file_chart_id(char *dst, size_t size, const char *path)
-{
-// Length of a string literal, without its NUL terminator.
-#define PAGEFILE_LITERAL_LENGTH(s) (sizeof(s) - 1)
-// One '_' between path and hash, one between hash and suffix.
-#define PAGEFILE_ID_SEPARATOR_LENGTH 1
-// A 64-bit hash printed as zero-padded hex.
-#define PAGEFILE_HASH_HEX_DIGITS 16
-// The full ID is "<type>.<id>": the type and its '.' share the ID limit.
-#define PAGEFILE_TYPE_SEPARATOR_LENGTH 1
-// RRD_ID_LENGTH_MAX counts the NUL terminator.
-#define PAGEFILE_NUL_LENGTH 1
-
-    const size_t path_length = strnlen(path, sizeof(windows_shared_buffer));
-    XXH64_hash_t hash = XXH3_64bits(path, path_length);
-
-    // Everything in the chart ID except the path itself.
-    const size_t fixed_length = PAGEFILE_LITERAL_LENGTH(PAGEFILE_CHART_ID_PREFIX) + PAGEFILE_ID_SEPARATOR_LENGTH +
-                                PAGEFILE_HASH_HEX_DIGITS + PAGEFILE_ID_SEPARATOR_LENGTH +
-                                PAGEFILE_LITERAL_LENGTH(PAGEFILE_CHART_ID_SUFFIX);
-    const size_t type_prefix_length =
-        PAGEFILE_LITERAL_LENGTH(PAGEFILE_CHART_TYPE) + PAGEFILE_TYPE_SEPARATOR_LENGTH;
-
-    size_t chart_id_limit = RRD_ID_LENGTH_MAX - PAGEFILE_NUL_LENGTH - type_prefix_length;
-    if (chart_id_limit >= size)
-        chart_id_limit = size - PAGEFILE_NUL_LENGTH;
-    size_t visible_path_length = chart_id_limit > fixed_length ? chart_id_limit - fixed_length : 0;
-    if (visible_path_length > path_length)
-        visible_path_length = path_length;
-
-    snprintfz(
-        dst,
-        size,
-        PAGEFILE_CHART_ID_PREFIX "%.*s_%0*llx_" PAGEFILE_CHART_ID_SUFFIX,
-        (int)visible_path_length,
-        path,
-        PAGEFILE_HASH_HEX_DIGITS,
-        (unsigned long long)hash);
-    netdata_fix_chart_name(dst);
-
-#undef PAGEFILE_NUL_LENGTH
-#undef PAGEFILE_TYPE_SEPARATOR_LENGTH
-#undef PAGEFILE_HASH_HEX_DIGITS
-#undef PAGEFILE_ID_SEPARATOR_LENGTH
-#undef PAGEFILE_LITERAL_LENGTH
-}
-
 static void paging_file_chart(struct paging_file *pf, const char *path, uint64_t used_bytes, uint64_t free_bytes, int update_every)
 {
     if (unlikely(!pf->st)) {
+        // The path is truncated to fit the ID limit; the hash of the full path keeps truncated IDs unique.
         char id[RRD_ID_LENGTH_MAX + 1];
-        paging_file_chart_id(id, sizeof(id), path);
+        windows_plugin_instance_chart_id(
+            id,
+            sizeof(id),
+            sizeof(PAGEFILE_CHART_TYPE) - 1,
+            PAGEFILE_CHART_ID_PREFIX,
+            path,
+            PAGEFILE_CHART_ID_SUFFIX,
+            sizeof(PAGEFILE_CHART_ID_SUFFIX) - 1);
 
         pf->st = rrdset_create_localhost(
             PAGEFILE_CHART_TYPE,
@@ -139,14 +99,7 @@ static void paging_file_chart(struct paging_file *pf, const char *path, uint64_t
 
 static void paging_files_evict(usec_t now_ut, bool all)
 {
-    struct paging_file *pf;
-    dfe_start_write(paging_files, pf)
-    {
-        if (all || pf->last_collected != now_ut)
-            dictionary_del(paging_files, pf_dfe.name);
-    }
-    dfe_done(pf);
-    dictionary_garbage_collect(paging_files);
+    perflib_dictionary_remove_stale(paging_files, offsetof(struct paging_file, last_collected), now_ut, all);
 }
 
 static void do_paging_files(PERF_DATA_BLOCK *pDataBlock, int update_every)

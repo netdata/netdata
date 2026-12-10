@@ -37,7 +37,6 @@ void windows_plugin_instance_chart_id(
 // Windows API
 int do_GetSystemUptime(int update_every, usec_t dt);
 int do_GetSystemRAM(int update_every, usec_t dt);
-int do_GetSystemCPU(int update_every, usec_t dt);
 int do_GetPowerSupply(int update_every, usec_t dt);
 int do_GetServicesStatus(int update_every, usec_t dt);
 int do_GetHardwareInfo(int update_every, usec_t dt);
@@ -87,7 +86,6 @@ int do_GetFSRMQuota(int update_every, usec_t dt);
 void do_GetHardwareInfo_cleanup();
 void do_Sensors_cleanup();
 void do_GetServicesStatus_cleanup();
-void do_GetSystemCPU_cleanup();
 void do_GetPowerSupply_cleanup();
 void do_PerflibSMB_cleanup();
 void do_PerflibSMBClient_cleanup(void);

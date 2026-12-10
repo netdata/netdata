@@ -282,13 +282,7 @@ static void smb_share_charts(struct smb_share *share, int update_every, const ch
 
 static void smb_shares_evict_all(void)
 {
-    struct smb_share *share;
-    dfe_start_write(smb_shares, share)
-    {
-        dictionary_del(smb_shares, share_dfe.name);
-    }
-    dfe_done(share);
-    dictionary_garbage_collect(smb_shares);
+    perflib_dictionary_remove_stale(smb_shares, offsetof(struct smb_share, last_collected), 0, true);
 }
 
 struct smb_sample {

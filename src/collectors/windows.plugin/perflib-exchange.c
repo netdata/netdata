@@ -695,16 +695,8 @@ static void netdata_exchange_ad_access(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_
             netdata_exchange_ldap_long_running_ops(ea, windows_shared_buffer, update_every);
     }
 
-    if (complete) {
-        struct exchange_ad_access_process *ea;
-        dfe_start_write(exchange_ad_access_processes, ea)
-        {
-            if (ea->last_collected < now_ut)
-                dictionary_del(exchange_ad_access_processes, ea_dfe.name);
-        }
-        dfe_done(ea);
-        dictionary_garbage_collect(exchange_ad_access_processes);
-    }
+    if (complete)
+        perflib_dictionary_remove_stale(exchange_ad_access_processes, offsetof(struct exchange_ad_access_process, last_collected), now_ut, false);
 }
 
 static void netdata_exchange_mapihttp_active_user_count(COUNTER_DATA *value, int update_every)
@@ -1441,16 +1433,8 @@ static void netdata_exchange_proxy(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE
             netdata_exchange_proxy_request_total(ep, windows_shared_buffer, update_every);
     }
 
-    if (complete) {
-        struct exchange_proxy *ep;
-        dfe_start_write(exchange_proxies, ep)
-        {
-            if (ep->last_collected < now_ut)
-                dictionary_del(exchange_proxies, ep_dfe.name);
-        }
-        dfe_done(ep);
-        dictionary_garbage_collect(exchange_proxies);
-    }
+    if (complete)
+        perflib_dictionary_remove_stale(exchange_proxies, offsetof(struct exchange_proxy, last_collected), now_ut, false);
 }
 
 static void netdata_exchange_workload_active_tasks(struct exchange_workload *ew, char *workload, int update_every)
@@ -1671,16 +1655,8 @@ static void netdata_exchange_workload(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_T
             netdata_exchange_workload_activity_status(ew, windows_shared_buffer, update_every);
     }
 
-    if (complete) {
-        struct exchange_workload *ew;
-        dfe_start_write(exchange_workloads, ew)
-        {
-            if (ew->last_collected < now_ut)
-                dictionary_del(exchange_workloads, ew_dfe.name);
-        }
-        dfe_done(ew);
-        dictionary_garbage_collect(exchange_workloads);
-    }
+    if (complete)
+        perflib_dictionary_remove_stale(exchange_workloads, offsetof(struct exchange_workload, last_collected), now_ut, false);
 }
 
 static void netdata_exchange_queue_active_mailbox(struct exchange_queue *eq, char *priority, int update_every)
@@ -2438,16 +2414,8 @@ static void netdata_exchange_queues(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYP
             netdata_exchange_queue_items_resubmitted_total(eq, windows_shared_buffer, update_every);
     }
 
-    if (complete) {
-        struct exchange_queue *eq;
-        dfe_start_write(exchange_queues, eq)
-        {
-            if (eq->last_collected < now_ut)
-                dictionary_del(exchange_queues, eq_dfe.name);
-        }
-        dfe_done(eq);
-        dictionary_garbage_collect(exchange_queues);
-    }
+    if (complete)
+        perflib_dictionary_remove_stale(exchange_queues, offsetof(struct exchange_queue, last_collected), now_ut, false);
 }
 
 struct netdata_exchange_objects {
