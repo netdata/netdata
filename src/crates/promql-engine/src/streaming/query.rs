@@ -1094,7 +1094,7 @@ impl Plan {
                 self.range_operands(compiled, scope.prepared, control, account)?;
             if self.aggregate.is_none() {
                 let single_kind =
-                    !matches!(self.operator, Operator::Window(op) if op.can_return_histograms());
+                    matches!(self.operator, Operator::Window(op) if !op.can_return_histograms());
                 let proven = map_effects.prepare_moving_trim(rows, single_kind)?;
                 // Preserve previously admitted float-only windows on multi-member rosters.
                 if !proven

@@ -774,13 +774,6 @@ impl<C: SampleCursor> PageVector<C> {
                 let from_ms = if replay { self.replay.from_ms } else { self.forward.from_ms };
                 let last = if replay { self.replay.last } else { self.forward.last };
                 let next_at = if replay { self.replay.next_at } else { self.forward.next_at };
-                if next_at.is_some_and(|next| next > until_ms) {
-                    return Ok(if replay {
-                        CursorNext::End
-                    } else {
-                        CursorNext::BeforeNext
-                    });
-                }
                 // Resume after the last delivered time; the bound alone would rewind forward.
                 let target = match last {
                     Some(delivered) => delivered.saturating_add(1).max(from_ms),

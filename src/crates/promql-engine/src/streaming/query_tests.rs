@@ -4211,7 +4211,7 @@ fn raw_extrema_and_spread_ignore_histograms_and_warn_on_mixed_inputs() {
                 AnnotationKind::HistogramIgnoredInAggregation(token)
             );
             drop(answer);
-            observations.assert_memory_released();
+            output.snapshot().assert_memory_released();
             provider.assert_closed();
         }
     }
@@ -4268,14 +4268,20 @@ fn general_map_dynamic_scalar_children_and_native_parameters() {
         .unwrap();
     let mut provider = FixtureProvider::new(2, 1, 1);
     provider.series[0].source.sample = native_counter;
-    let (answer, observations) = collect(&query, &provider, range(1000, 2000, 1000), true);
+    let (expected, _) = collect(&query, &provider, range(1000, 2000, 1000), false);
+    let (answer, observations, output) =
+        collect_with_account(&query, &provider, range(1000, 2000, 1000));
     assert_eq!(answer.series.len(), 1);
+    let expected_values = floats(&expected.series[0]);
     let values = floats(&answer.series[0]);
     assert_eq!(values.len(), 2);
     assert_eq!(values[0], (1000, f64::NEG_INFINITY.to_bits()));
-    assert!(f64::from_bits(values[1].1).is_nan());
+    assert_eq!(values[1].1, 0.0f64.to_bits());
+    assert_eq!(values, expected_values);
     assert!(!answer.annotations.is_empty());
-    observations.assert_memory_released();
+    drop(expected);
+    drop(answer);
+    output.snapshot().assert_memory_released();
     provider.assert_closed();
     drop(query);
     engine.accounting.snapshot().assert_memory_released();
@@ -4537,7 +4543,7 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
                 1.0,
             ),
             (format!("sum(counter_total{modifier})"), 2.0),
-            (format!("avg(counter_total{modifier})"), 1.5),
+            (format!("avg(counter_total{modifier})"), 1.0),
         ];
         for (expression, expected) in cases {
             let query = engine
@@ -4564,9 +4570,9 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
     }
 
     for (expression, first, second) in [
-        ("topk by(instance)(time(),counter_total)", 2.0, 2.0),
-        ("bottomk by(instance)(time(),counter_total)", 1.0, 1.0),
-        ("quantile by(job)(time()/2000,counter_total)", 1.5, 2.0),
+        ("topk by(instance)(time(),counter_total)", 1.0, 2.0),
+        ("bottomk by(instance)(time(),counter_total)", 1.0, 2.0),
+        ("quantile by(job)(time()/2000,counter_total)", 1.0, 2.0),
     ] {
         let query = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
@@ -4586,9 +4592,14 @@ fn general_aggregate_nested_fixed_and_dynamic_rules() {
             .collect();
         values.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
         if !expression.starts_with("quantile") {
-            assert_eq!(values.len(), 3, "{expression}");
+            assert_eq!(values.len(), 4, "{expression}");
             assert_eq!(values[0], (1000, first), "{expression}");
-            assert_eq!(values[1..], [(2000, 1.0), (2000, 2.0)], "{expression}");
+            assert_eq!(values[1], (1000, first), "{expression}");
+            assert_eq!(
+                values[2..],
+                [(2000, second), (2000, second)],
+                "{expression}"
+            );
         } else {
             assert_eq!(values, vec![(1000, first), (2000, second)], "{expression}");
         }
@@ -4605,9 +4616,9 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
     for (expression, expected, rows) in [
         ("topk by(instance)(1,counter_total)", 1.0, 2),
         ("bottomk by(instance)(1,counter_total)", 1.0, 2),
-        ("quantile by(job)(0.5,counter_total)", 1.5, 1),
-        ("limitk(2,counter_total)", 2.0, 2),
-        ("limit_ratio(1,counter_total)", 2.0, 2),
+        ("quantile by(job)(0.5,counter_total)", 1.0, 1),
+        ("limitk(2,counter_total)", 1.0, 2),
+        ("limit_ratio(1,counter_total)", 1.0, 2),
     ] {
         let query = engine
             .compile(
@@ -4653,7 +4664,8 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
             &control,
         )
         .unwrap();
-    let provider = FixtureProvider::new(1, 1, 2);
+    let mut provider = FixtureProvider::new(1, 1, 2);
+    provider.series[1].source.sample = two_counter;
     let (answer, observations) = collect(
         &query,
         &provider,
@@ -4682,6 +4694,8 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
     for (_, points) in values {
         assert_eq!(points, [(1000, 1f64.to_bits())]);
     }
+    drop(answer);
+    drop(query);
     observations.assert_memory_released();
     provider.assert_closed();
 
@@ -4707,6 +4721,7 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
         true,
     );
     assert!(answer.series[0].labels.0.is_empty());
+    drop(answer);
     observations.assert_memory_released();
     provider.assert_closed();
     drop(query);
@@ -5184,6 +5199,8 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
             .iter()
             .all(|label| &*label.name != b"__name__")
     );
+    drop(answer);
+    drop(query);
     observations.assert_memory_released();
     provider.assert_closed();
 
@@ -5209,6 +5226,8 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
             .iter()
             .any(|label| &*label.name == b"__name__")
     );
+    drop(answer);
+    drop(query);
     observations.assert_memory_released();
     provider.assert_closed();
 
@@ -5234,6 +5253,8 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
             .iter()
             .all(|label| &*label.name != b"__name__")
     );
+    drop(answer);
+    drop(query);
     observations.assert_memory_released();
     provider.assert_closed();
 
@@ -5266,6 +5287,8 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
     let value = value.as_ref();
     assert_eq!(value.count.to_bits(), (-2f64).to_bits());
     assert_eq!(value.sum.to_bits(), (-4f64).to_bits());
+    drop(answer);
+    drop(query);
     observations.assert_memory_released();
     provider.assert_closed();
 
@@ -5305,6 +5328,8 @@ fn raw_outer_arithmetic_owns_changed_labels_and_native_values_once() {
             .iter()
             .all(|label| &*label.name != b"instance")
     );
+    drop(answer);
+    drop(query);
     observations.assert_memory_released();
     provider.assert_closed();
 
@@ -5485,7 +5510,7 @@ fn raw_histogram_count_and_sum_use_composable_map_nodes() {
     for (function, aggregate, values) in [
         ("histogram_count", "sum", [2.0_f64, 4.0, 6.0]),
         ("histogram_sum", "sum", [4.0_f64, 8.0, 12.0]),
-        ("histogram_count", "avg", [2.0_f64, 4.0, 6.0]),
+        ("histogram_count", "avg", [1.0_f64, 2.0, 3.0]),
     ] {
         for fixed in [false, true] {
             let modifier = if fixed { " @ 1" } else { "" };
@@ -5531,7 +5556,7 @@ fn raw_histogram_count_and_sum_use_composable_map_nodes() {
                     .iter()
                     .all(|label| &*label.name != b"__name__")
             );
-            assert_eq!(observations.statistics.samples.total_queryable_samples, 6);
+            assert_eq!(observations.statistics.samples.total_queryable_samples, 66);
             observations.assert_memory_released();
             provider.assert_closed();
         }

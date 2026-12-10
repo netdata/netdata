@@ -363,6 +363,10 @@ impl<S: SeriesSource> ClockMember<S> {
                         _sample: statistics::OwnedSamples::new(account, 1),
                     });
                 }
+                if sample.time_ms == through {
+                    // An exact hit completes this tick without acquiring a successor that cannot be used.
+                    break;
+                }
             }
             let endpoint = self.reader.endpoint();
             self.next_sample_ms = endpoint.next_sample_ms;

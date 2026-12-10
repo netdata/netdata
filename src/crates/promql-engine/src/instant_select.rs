@@ -386,7 +386,7 @@ fn access_with<P: Projector>(
 trait ScheduleRow {
     fn check(&self, control: &Control, cancellation_only: bool) -> Result<(), Interrupted>;
     fn work(&self, account: &QueryAccounting, amount: u64);
-    fn admit<T>(&self, point: &Point<T>, account: &QueryAccounting);
+    fn admit<T>(&self, point: &Point<T>, account: &QueryAccounting, charge_delivered: bool);
     fn access<P: Projector>(
         &self,
         projector: &mut P,
@@ -396,6 +396,7 @@ trait ScheduleRow {
         account: &QueryAccounting,
         unit_weight: bool,
         admitted: bool,
+        charge_delivered: bool,
     ) -> Result<Point<P::Value>, P::Error>;
 }
 
@@ -411,7 +412,7 @@ impl ScheduleRow for CheckedScheduleRow {
     fn work(&self, account: &QueryAccounting, amount: u64) {
         account.work(amount);
     }
-    fn admit<T>(&self, point: &Point<T>, account: &QueryAccounting) {
+    fn admit<T>(&self, point: &Point<T>, account: &QueryAccounting, _charge_delivered: bool) {
         point.admit(account);
     }
     fn access<P: Projector>(
@@ -423,6 +424,7 @@ impl ScheduleRow for CheckedScheduleRow {
         account: &QueryAccounting,
         unit_weight: bool,
         admitted: bool,
+        _charge_delivered: bool,
     ) -> Result<Point<P::Value>, P::Error> {
         access(
             projector,
@@ -444,8 +446,10 @@ impl ScheduleRow for crate::streaming::Row<'_> {
     fn work(&self, _account: &QueryAccounting, amount: u64) {
         self.work(amount);
     }
-    fn admit<T>(&self, point: &Point<T>, _account: &QueryAccounting) {
-        point.admit_with(crate::histogram_work::HistogramWork::streaming(self));
+    fn admit<T>(&self, point: &Point<T>, _account: &QueryAccounting, charge_delivered: bool) {
+        if !charge_delivered {
+            point.admit_with(crate::histogram_work::HistogramWork::streaming(self));
+        }
     }
     fn access<P: Projector>(
         &self,
@@ -456,15 +460,20 @@ impl ScheduleRow for crate::streaming::Row<'_> {
         _account: &QueryAccounting,
         unit_weight: bool,
         admitted: bool,
+        charge_delivered: bool,
     ) -> Result<Point<P::Value>, P::Error> {
-        access_with(
+        let point = access_with(
             projector,
             sample,
             interval_ms,
             crate::histogram_work::HistogramWork::streaming(self),
             unit_weight,
             admitted,
-        )
+        )?;
+        if charge_delivered && !point.stale {
+            self.samples_read(point.units);
+        }
+        Ok(point)
     }
 }
 
@@ -814,6 +823,7 @@ fn scheduled<P: Projector, R: ScheduleRow>(
     control: &Control,
     account: &QueryAccounting,
     schedule_row: &R,
+    charge_delivered: bool,
     mut projector: P,
     mut next_lookup: impl FnMut() -> Result<Option<i64>, StorageError>,
     mut visit: impl FnMut(i64, Option<(i64, i64, &P::Value)>) -> Result<bool, P::Error>,
@@ -925,6 +935,7 @@ fn scheduled<P: Projector, R: ScheduleRow>(
                         account,
                         window.unit_weight,
                         admitted,
+                        charge_delivered,
                     )?);
                     return Ok(CursorAction::Next);
                 }
@@ -944,6 +955,7 @@ fn scheduled<P: Projector, R: ScheduleRow>(
                         account,
                         window.unit_weight,
                         admitted,
+                        charge_delivered,
                     )?)
                 };
                 let offered = if future {
@@ -954,7 +966,7 @@ fn scheduled<P: Projector, R: ScheduleRow>(
                     current.as_ref().filter(|point| !point.stale)
                 };
                 if let Some(point) = offered {
-                    schedule_row.admit(point, account);
+                    schedule_row.admit(point, account, charge_delivered);
                 }
                 if visit(
                     lookup_ms,
@@ -990,7 +1002,7 @@ fn scheduled<P: Projector, R: ScheduleRow>(
                 .as_ref()
                 .and_then(|point| point.valid_ref(lookup_ms, window));
             if let Some(point) = offered {
-                schedule_row.admit(point, account);
+                schedule_row.admit(point, account, charge_delivered);
             }
             if visit(
                 lookup_ms,
