@@ -207,8 +207,9 @@ void perflib_instance_charts_collect(
 // (id is used only when the chart is created):
 // reads the row's keyed counters, runs its value hook, creates the chart (with id and the set's label) on first use
 // and writes the dimensions. Returns the chart with the sample NOT completed: the caller adds what it needs (more
-// labels when *created, chart variables, baseline adjustments) and calls rrdset_done(). NULL: skipped this
-// collection (a read or the value hook failed), nothing written.
+// labels when *created, chart variables, baseline adjustments) and calls rrdset_done(). NULL: nothing written this
+// collection: a read or the value hook failed, or the call is invalid (chart_index out of range, no pi and no set
+// read, more than PERFLIB_CHART_MAX_DIMS dimensions, state bound to another set).
 RRDSET *perflib_instance_chart_update(
     const struct perflib_instance_chart_set *set,
     struct perflib_instance_charts *state,
