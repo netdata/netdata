@@ -736,8 +736,11 @@ static void hyperv_collect_processors(
             break;
         }
 
-        if (!getInstanceName(pDataBlock, pObjectType, pi, windows_shared_buffer, sizeof(windows_shared_buffer)))
+        // An unnamed virtual processor cannot be attributed to its VM: no VM sum is complete then.
+        if (!getInstanceName(pDataBlock, pObjectType, pi, windows_shared_buffer, sizeof(windows_shared_buffer))) {
             strncpyz(windows_shared_buffer, "[unknown]", sizeof(windows_shared_buffer) - 1);
+            walked_all = false;
+        }
 
         if (strcasecmp(windows_shared_buffer, "_Total") == 0)
             continue;
