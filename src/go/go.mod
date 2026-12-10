@@ -31,7 +31,7 @@ require (
 	github.com/blang/semver/v4 v4.0.0
 	github.com/bmatcuk/doublestar/v4 v4.10.7
 	github.com/bougou/go-ipmi v0.9.2
-	github.com/catonetworks/cato-go-sdk v1.2.0
+	github.com/catonetworks/cato-go-sdk v1.3.2
 	github.com/cespare/xxhash/v2 v2.3.0
 	github.com/clbanning/rfile/v2 v2.0.0-20231024120205-ac3fca974b0e
 	github.com/coreos/go-systemd/v22 v22.8.0
