@@ -1071,7 +1071,7 @@ impl Plan {
                 None,
                 None,
             )?;
-            graph.stored_output(output);
+            graph.request_output(output);
             return Ok(PreparedQuery::Graph(graph));
         }
         if plan.subquery.is_none()
@@ -1082,7 +1082,7 @@ impl Plan {
                     plan.operator = Operator::Window(WindowOperator::Present);
                 }
             }
-            return Ok(PreparedQuery::Graph(graph::Graph::raw(
+            let mut graph = graph::Graph::raw(
                 plan,
                 graph_maps,
                 map_grid,
@@ -1094,7 +1094,11 @@ impl Plan {
                 account,
                 None,
                 None,
-            )?));
+            )?;
+            if moving_rate.is_some() {
+                graph.request_output(grid);
+            }
+            return Ok(PreparedQuery::Graph(graph));
         }
         Err(unsupported().into())
     }

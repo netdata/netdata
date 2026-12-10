@@ -913,6 +913,9 @@ impl<T> AccountedVec<T> {
     pub fn truncate(&mut self, len: usize) {
         self.values.truncate(len);
     }
+    pub(crate) fn retain(&mut self, keep: impl FnMut(&T) -> bool) {
+        self.values.retain(keep);
+    }
     pub fn remove(&mut self, index: usize) -> T {
         self.values.remove(index)
     }

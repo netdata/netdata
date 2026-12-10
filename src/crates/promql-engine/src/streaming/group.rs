@@ -48,6 +48,7 @@ pub(super) trait MemberInput: Sized {
         name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
+        publish_time: i64,
         discard_pending: bool,
         row: &mut Row,
         run: &mut FoldRun<'_>,
@@ -123,6 +124,7 @@ impl MemberInput for WindowInput {
         name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
+        publish_time: i64,
         discard_pending: bool,
         row: &mut Row,
         run: &mut FoldRun<'_>,
@@ -133,6 +135,7 @@ impl MemberInput for WindowInput {
             name,
             reader,
             time,
+            publish_time,
             discard_pending,
             row,
             run,
@@ -167,6 +170,7 @@ impl MemberInput for RawSelector {
         name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
+        publish_time: i64,
         discard_pending: bool,
         row: &mut Row,
         run: &mut FoldRun<'_>,
@@ -177,6 +181,7 @@ impl MemberInput for RawSelector {
             name,
             reader,
             time,
+            publish_time,
             discard_pending,
             row,
             run,
@@ -389,6 +394,8 @@ where
                         &mut self.members,
                         &mut self.readers,
                         membership,
+                        0,
+                        None,
                         run,
                     ));
                 }
@@ -463,6 +470,7 @@ where
                     membership[ordinal].name(),
                     &mut self.readers[ordinal],
                     evaluation_time,
+                    evaluation_time,
                     false,
                     row,
                     run,
@@ -474,6 +482,8 @@ where
                         &mut self.members,
                         &mut self.readers,
                         membership,
+                        0,
+                        None,
                         run,
                     ));
                 }
@@ -1259,6 +1269,8 @@ where
     collisions: super::graph::CollisionState,
     operands: RangeOperands,
     fixed_complete: bool,
+    ordinals: Option<AccountedVec<usize>>,
+    len: usize,
     pub(super) output: Option<super::graph::TickVector>,
 }
 
@@ -1289,22 +1301,62 @@ where
             collisions,
             operands: spec.operands.clone(),
             fixed_complete: false,
+            ordinals: None,
+            len: roster.len(),
         })
     }
 
     pub(super) fn len(&self) -> usize {
-        self.members.len()
+        self.len
+    }
+
+    fn source_ordinal(ordinals: Option<&[usize]>, ordinal: usize) -> usize {
+        ordinals.map_or(ordinal, |ordinals| ordinals[ordinal])
     }
 
     pub(super) fn open_readers(
         &mut self,
-        plan: &Plan,
+        spec: &super::graph::WindowSpec,
         roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
         bounds: TimeBounds,
         account: &'r QueryAccounting,
         membership: &[Membership<'_>],
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
+        let plan = &spec.plan;
+        if let Some(initial) = spec.initial_matrix {
+            let workspace = AllocationContext::new(account, MemoryKind::Workspace);
+            let mut readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+            let mut keep = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+            let mut ordinals = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+            for (ordinal, row) in roster.iter().enumerate() {
+                run.control.check()?;
+                let bounds = WindowInput::reader_bounds(&row.value, bounds, plan.schedule.width);
+                match crate::streaming::open_window_cursor(
+                    &row.value,
+                    bounds,
+                    Some(initial),
+                    run.control,
+                    account,
+                )? {
+                    Some(reader) => {
+                        readers.push(reader);
+                        ordinals.push(ordinal);
+                        keep.push(true);
+                    }
+                    None => keep.push(false),
+                }
+            }
+            let mut ordinal = 0;
+            self.members.retain(|_| {
+                let retain = keep[ordinal];
+                ordinal += 1;
+                retain
+            });
+            self.readers = readers;
+            self.ordinals = Some(ordinals);
+            return Ok(());
+        }
         for (ordinal, row) in roster.iter().enumerate() {
             run.control.check()?;
             let bounds = WindowInput::reader_bounds(&row.value, bounds, plan.schedule.width);
@@ -1317,6 +1369,8 @@ where
                         &mut self.members,
                         &mut self.readers,
                         membership,
+                        spec.future_ms,
+                        self.ordinals.as_deref(),
                         run,
                     ));
                 }
@@ -1334,15 +1388,20 @@ where
         row: &mut Row,
     ) -> Result<&mut super::graph::TickVector, ExecutionError> {
         let plan = &spec.plan;
+        let request_time = time;
         if self.fixed_complete {
             let output = self.output.as_mut().expect("window output");
-            output.set_computed_time(time);
+            output.set_computed_time(request_time);
             return Ok(output);
         }
+        let time = request_time
+            .checked_add(spec.future_ms)
+            .ok_or(StorageError::Invalid("invalid window source schedule"))?;
+        let ordinals = self.ordinals.as_deref();
         let numeric = match plan.operator {
             Operator::Numeric(window) => Some(numeric::at_time(
                 window,
-                time,
+                request_time,
                 &mut self.operands,
                 run.control,
                 run.account,
@@ -1350,6 +1409,7 @@ where
             _ => None,
         };
         for ordinal in 0..self.members.len() {
+            let source = Self::source_ordinal(ordinals, ordinal);
             if let Some(window) = numeric {
                 let evaluation_time = plan.fixed.map_or(time, |fixed| fixed.lookup_ms);
                 let range = TimeBounds {
@@ -1374,12 +1434,12 @@ where
                         &mut run.work,
                         &mut run.rank_bits,
                     )?;
-                    let name = membership[ordinal].name();
+                    let name = membership[source].name();
                     run.annotations(&result, Some(window.parameters[0]), name)?;
                     let before = run.progress.units();
                     let produced = run.value(
-                        ordinal,
-                        time,
+                        source,
+                        request_time,
                         result.value.as_ref().map(OwnedValue::as_ref),
                         units,
                         name,
@@ -1415,11 +1475,11 @@ where
                                 }
                             }
                         };
-                        self.members[ordinal].state.pending.put(time, parts);
+                        self.members[ordinal].state.pending.put(request_time, parts);
                     }
                 }
                 self.members[ordinal].examined(
-                    ordinal,
+                    source,
                     plan.fixed
                         .map_or(evaluation_time, |_| plan.last.max(evaluation_time)),
                     false,
@@ -1445,11 +1505,12 @@ where
                 }
             } else {
                 let mut result = plan.advance_group_member(
-                    ordinal,
+                    source,
                     &mut self.members[ordinal],
-                    membership[ordinal].name(),
+                    membership[source].name(),
                     &mut self.readers[ordinal],
                     time,
+                    request_time,
                     false,
                     row,
                     run,
@@ -1464,6 +1525,8 @@ where
                         &mut self.members,
                         &mut self.readers,
                         membership,
+                        spec.future_ms,
+                        ordinals,
                         run,
                     ));
                 }
@@ -1472,22 +1535,25 @@ where
         if plan.fixed.is_some() && spec.repeat {
             for reader in &mut *self.readers {
                 reader.close(row)?;
+                reader.sync_resources();
             }
-            self.sync_resources();
             self.readers.clear();
         }
         let output = self.output.as_mut().expect("window output");
         output.samples.clear();
         for (ordinal, member) in self.members.iter_mut().enumerate() {
-            if let Some(value) = member.state.pending.take(time) {
+            let source = Self::source_ordinal(ordinals, ordinal);
+            if let Some(value) = member.state.pending.take(request_time) {
                 output
                     .samples
                     .push(super::graph::TickSample::computed_value(
-                        ordinal, value, time,
+                        source,
+                        value,
+                        request_time,
                     ));
             }
         }
-        output.set_computed_time(time);
+        output.set_computed_time(request_time);
         self.collisions.check(output, run.control)?;
         self.fixed_complete = plan.fixed.is_some() && spec.repeat;
         Ok(output)
@@ -1716,6 +1782,7 @@ impl Plan {
         name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
+        _publish_time: i64,
         discard_pending: bool,
         row: &mut Row,
         run: &mut FoldRun<'_>,
@@ -1805,6 +1872,7 @@ impl Plan {
         name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
+        publish_time: i64,
         discard_pending: bool,
         row: &mut Row,
         run: &mut FoldRun<'_>,
@@ -1816,6 +1884,7 @@ impl Plan {
             name,
             reader,
             time,
+            publish_time,
             discard_pending,
             row,
             run,
@@ -1829,6 +1898,7 @@ impl Plan {
         name: &[u8],
         reader: &mut SeriesReader<S>,
         time: i64,
+        publish_time: i64,
         discard_pending: bool,
         row: &mut Row,
         run: &mut FoldRun<'_>,
@@ -1868,7 +1938,7 @@ impl Plan {
             let before = run.progress.units();
             let produced = run.value(
                 ordinal,
-                tick,
+                publish_time,
                 result.value.as_ref().map(OwnedValue::as_ref),
                 units,
                 name,
@@ -1908,10 +1978,7 @@ impl Plan {
                         }
                     }
                 };
-                member
-                    .state
-                    .pending
-                    .put(fixed.map_or(tick, |_| time), value);
+                member.state.pending.put(publish_time, value);
             }
             member.examined(
                 ordinal,
@@ -1935,6 +2002,8 @@ impl Plan {
         members: &mut [Member<'_, I>],
         readers: &mut [SeriesReader<S>],
         membership: &[Membership<'_>],
+        future_ms: i64,
+        ordinals: Option<&[usize]>,
         run: &mut FoldRun<'_>,
     ) -> ExecutionError {
         if group_error_bypasses_arbiter(&error) {
@@ -1960,12 +2029,14 @@ impl Plan {
                 };
                 let mut drain_row = Row::new(run.control, run.account);
                 let result = drain_row.begin().and_then(|()| {
+                    let source = ordinals.map_or(earlier, |ordinals| ordinals[earlier]);
                     self.advance_group_member(
-                        earlier,
+                        source,
                         &mut members[earlier],
                         membership[earlier].name(),
                         &mut readers[earlier],
                         tick,
+                        tick - future_ms,
                         true,
                         &mut drain_row,
                         run,

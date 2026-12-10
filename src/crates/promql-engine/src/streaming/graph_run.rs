@@ -515,21 +515,22 @@ where
                     bound.push(initial);
                 }
                 if !has_binary && !has_subquery {
-                    let selector_membership = nodes[0].metadata.map(|metadata| {
-                        membership_nodes[metadata]
-                            .as_deref()
-                            .expect("selector membership table")
-                    });
-                    for state in &mut *states {
+                    for (index, state) in states.iter_mut().enumerate() {
                         match state {
-                            RuntimeState::Selector(state) => state.open_readers(
-                                &plan,
-                                &roster,
-                                scope.data_bounds,
-                                account,
-                                selector_membership.expect("raw selector membership"),
-                                &mut run,
-                            )?,
+                            RuntimeState::Selector(state) => {
+                                let metadata = nodes[index].metadata.expect("selector metadata");
+                                let membership = membership_nodes[metadata]
+                                    .as_deref()
+                                    .expect("selector membership table");
+                                state.open_readers(
+                                    &plan,
+                                    &roster,
+                                    scope.data_bounds,
+                                    account,
+                                    membership,
+                                    &mut run,
+                                )?;
+                            }
                             RuntimeState::Direct(state) => {
                                 state.open_readers(&roster, catalog, &mut run)?
                             }
@@ -538,18 +539,21 @@ where
                             }
                             RuntimeState::Smooth(state) => state.open_readers(&mut run)?,
                             RuntimeState::Window(state) => {
+                                let Operation::Window(spec) = &nodes[index].operation else {
+                                    unreachable!("window operation")
+                                };
+                                let physical = &spec.plan;
                                 let bounds = TimeBounds {
-                                    start_ms: (plan.first - plan.schedule.width + 1)
+                                    start_ms: (physical.first - physical.schedule.width + 1)
                                         .max(scope.data_bounds.start_ms),
                                     end_ms: scope.data_bounds.end_ms,
                                 };
+                                let metadata = nodes[index].metadata.expect("window metadata");
+                                let membership = membership_nodes[metadata]
+                                    .as_deref()
+                                    .expect("window membership table");
                                 state.open_readers(
-                                    &plan,
-                                    &roster,
-                                    bounds,
-                                    account,
-                                    selector_membership.expect("raw window membership"),
-                                    &mut run,
+                                    spec, &roster, bounds, account, membership, &mut run,
                                 )?;
                             }
                             _ => {}

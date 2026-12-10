@@ -368,6 +368,8 @@ pub(super) struct WindowSpec {
     pub(super) computed: bool,
     pub(super) repeat: bool,
     pub(super) operands: RangeOperands,
+    pub(super) initial_matrix: Option<crate::streaming::MatrixInterval>,
+    pub(super) future_ms: i64,
 }
 
 pub(super) struct StoredSpec {
@@ -384,13 +386,53 @@ pub(super) struct SmoothSpec {
 }
 
 impl WindowSpec {
-    fn window(plan: Plan, account: &QueryAccounting) -> Self {
+    fn window(
+        plan: Plan,
+        query: &CompiledQuery,
+        prepared: &Prepared<'_>,
+        account: &QueryAccounting,
+    ) -> Self {
+        let (initial_matrix, future_ms) = if plan.aggregate.is_none() {
+            match plan.operator {
+                Operator::Window(WindowOperator::Rolling(RollingOperator::Extended {
+                    smoothed,
+                    ..
+                })) => {
+                    let tick = plan.schedule.extended_window(plan.first, smoothed).end_ms;
+                    let matrix = stored_window::matrix_interval(
+                        tick,
+                        plan.schedule.range_ns,
+                        prepared.lookback_ns(query.options.lookback_ms),
+                        smoothed,
+                    )
+                    .expect("prepared extended matrix");
+                    (Some(matrix), plan.first - tick)
+                }
+                Operator::Window(window)
+                    if plan.statistics_only
+                        || matches!(window, WindowOperator::Transitions { anchored: true, .. }) =>
+                {
+                    (
+                        Some(crate::streaming::MatrixInterval::new(
+                            plan.first - plan.schedule.width,
+                            plan.first,
+                        )),
+                        0,
+                    )
+                }
+                _ => (None, 0),
+            }
+        } else {
+            (None, 0)
+        };
         Self {
             plan,
             smooth: None,
             computed: false,
             repeat: true,
             operands: AccountedVec::new(account, MemoryKind::Workspace),
+            initial_matrix,
+            future_ms,
         }
     }
 }
@@ -1843,9 +1885,11 @@ impl<'q> Graph<'q> {
         } else {
             match plan.operator {
                 Operator::Raw => Operation::Selector(SelectorSpec::raw(plan)),
-                Operator::Window(_) => Operation::Window(WindowSpec::window(plan, account)),
+                Operator::Window(_) => {
+                    Operation::Window(WindowSpec::window(plan, query, prepared, account))
+                }
                 Operator::Numeric(_) => {
-                    let mut spec = WindowSpec::window(plan, account);
+                    let mut spec = WindowSpec::window(plan, query, prepared, account);
                     spec.operands = spec
                         .plan
                         .range_operands(query, prepared, control, account)?;
@@ -1896,6 +1940,8 @@ impl<'q> Graph<'q> {
                     computed: true,
                     repeat: true,
                     operands: AccountedVec::new(account, MemoryKind::Workspace),
+                    initial_matrix: None,
+                    future_ms: 0,
                 }),
                 projection,
                 fixed: fixed_node,
@@ -2074,8 +2120,11 @@ impl<'q> Graph<'q> {
         )
     }
 
-    pub(super) fn stored_output(&mut self, output: Grid) {
-        debug_assert!(matches!(self.nodes[0].operation, Operation::Stored(_)));
+    pub(super) fn request_output(&mut self, output: Grid) {
+        debug_assert!(matches!(
+            self.nodes[0].operation,
+            Operation::Stored(_) | Operation::Window(_)
+        ));
         self.root_plan.first = output.start_ms;
         self.root_plan.last =
             output.end_ms - (output.end_ms - output.start_ms) % output.interval_ms;
