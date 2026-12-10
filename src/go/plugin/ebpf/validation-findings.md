@@ -120,8 +120,13 @@ A separate invalid-family test exercised the other-error counter.
   while pending.
 - A second test left a refusal unread and wrote one byte after reconnecting.
   The retry sent a new SYN and received its own refusal. Comparing error
-  numbers alone lost that second refusal. Checking whether TCP sent a
-  segment preserved both refusals in two isolated Debian runs.
+  numbers alone lost that second refusal. The probe preserved both
+  refusals in two isolated Debian runs.
+- An outbound segment alone does not prove a new handshake. When the peer
+  connected back before the first write, its retransmitted SYN elicited a
+  challenge ACK while the old reset was still present. In two additional
+  isolated runs, closing locally gave two pending closes and one unknown
+  across the three attempts. The old reset never counted as a peer error.
 - The 4,097th simultaneous attempt incremented unknown outcomes once.
   Canceling a pending connect freed a slot for a retry on the same descriptor.
   Closing and replacing another socket also worked before the rest drained.

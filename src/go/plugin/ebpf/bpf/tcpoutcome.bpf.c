@@ -137,12 +137,16 @@ int tcp_result6(__u64 *ctx)
 
 static __always_inline int inherited_hard_error(__u64 key, const struct attempt *attempt, int error)
 {
-    if (!error || error != attempt->initial_hard_error)
+    if (error != attempt->initial_hard_error)
         return 0;
 
-    // Disconnect resets segs_out. Fast Open can defer clearing sk_err
-    // until the first write, but sending a SYN requires clearing it first.
-    // The same errno after that SYN belongs to the new attempt.
+    // A local close cannot establish ownership. Even a deferred socket
+    // can send a challenge ACK during a simultaneous open.
+    if (attempt->closing)
+        return 1;
+
+    // Disconnect resets segs_out. A deferred first write clears sk_err
+    // before sending the new SYN, which can receive the same error again.
     __u32 sent;
     return BPF_CORE_READ_INTO(&sent, (struct tcp_sock *)key, segs_out) || !sent;
 }
@@ -163,7 +167,9 @@ int tcp_socket_error(__u64 *ctx)
     struct sock *sk = (void *)ctx[0];
     int hard = sk->sk_err;
     int error = hard ? hard : sk->sk_err_soft;
-    if ((error && error == attempt->initial_soft_error) || inherited_hard_error(key, attempt, hard)) {
+    // SO_ERROR can race the first write. Only the serialized state transition
+    // can safely use the segment count to disambiguate an identical hard error.
+    if ((error && error == attempt->initial_soft_error) || (hard && hard == attempt->initial_hard_error)) {
         if (attempt->indication == NO_INDICATION)
             attempt->indication = AMBIGUOUS_ERROR;
     }
