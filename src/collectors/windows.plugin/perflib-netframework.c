@@ -633,13 +633,6 @@ static const struct perflib_instance_chart_set netframework_sets[NETDATA_NETFRAM
     [NETDATA_NETFRAMEWORK_LOCKS_THREADS] = NETFRAMEWORK_CHART_SET(netframework_locks_and_threads_charts),
 };
 
-static void netframework_add_process_id_label(RRDSET *st, ULONGLONG process_id)
-{
-    char process_id_label[UINT64_MAX_LENGTH];
-    snprintfz(process_id_label, sizeof(process_id_label), "%llu", (unsigned long long)process_id);
-    rrdlabels_add(st->rrdlabels, "process_id", process_id_label, RRDLABEL_SRC_AUTO);
-}
-
 static void netframework_rrdset_done(RRDSET *st, struct net_framework_instances *p, size_t chart)
 {
     uint32_t bit = 1U << chart;
@@ -1162,8 +1155,20 @@ static void netframework_update_charts(
 
         if (object == NETDATA_NETFRAMEWORK_MEMORY) {
             p->memory_charts[i] = st;
-            if (created && p->has_process_id && netframework_current_name_unique)
-                netframework_add_process_id_label(st, p->NETFrameworkCLRMemoryProcessId.current.Data);
+            // A new chart may be a revived one holding an older process_id: set or clear it through the helpers,
+            // which notify health when the label changes.
+            if (created) {
+                if (p->has_process_id && netframework_current_name_unique) {
+                    char process_id[UINT64_MAX_LENGTH];
+                    snprintfz(
+                        process_id,
+                        sizeof(process_id),
+                        "%llu",
+                        (unsigned long long)p->NETFrameworkCLRMemoryProcessId.current.Data);
+                    netframework_update_process_id_label(st, process_id);
+                } else
+                    netframework_remove_memory_process_id_label(st);
+            }
         }
 
         netframework_rrdset_done(st, p, i);
