@@ -406,7 +406,9 @@ The Fast Open test closes a deferred connection without writing data. After
 shutdown and retry, an unread reset from the first attempt makes the second
 outcome unknown, including when the application reads it during the retry.
 A fresh socket and a retry that cleared the reset beforehand must both
-count as closed while pending.
+count as closed while pending. The first-write control retries after an
+unread refusal and sends a byte. Both refusals must count because the
+second attempt sent its own SYN.
 
 The inherited-error test uses a private network namespace. It cancels a
 connect after ICMP host unreachable and retries against a silent destination

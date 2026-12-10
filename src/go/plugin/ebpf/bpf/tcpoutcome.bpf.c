@@ -26,6 +26,7 @@ struct sock {
 
 struct tcp_sock {
     unsigned char repair : 1;
+    __u32 segs_out;
 } __attribute__((preserve_access_index));
 
 enum { CONNECT_ENTERED, CONNECT_RETURNED, CONNECT_CLOSED };
@@ -117,14 +118,8 @@ static __always_inline int returned(__u64 *ctx, __u16 family)
         finish(key, classify(-result));
     else if (attempt->connect_state == CONNECT_CLOSED)
         finish(key, ND_TCP_UNKNOWN);
-    else {
-        // A normal connect clears sk_err. Fast Open can defer that reset
-        // until the first write, leaving the previous attempt's error live.
-        struct sock *sk = (void *)ctx[0];
-        if (attempt->initial_hard_error && sk->sk_err != attempt->initial_hard_error)
-            attempt->initial_hard_error = 0;
+    else
         attempt->connect_state = CONNECT_RETURNED;
-    }
     return 0;
 }
 
@@ -138,6 +133,18 @@ SEC("fexit/tcp_v6_connect")
 int tcp_result6(__u64 *ctx)
 {
     return returned(ctx, AF_INET6);
+}
+
+static __always_inline int inherited_hard_error(__u64 key, const struct attempt *attempt, int error)
+{
+    if (!error || error != attempt->initial_hard_error)
+        return 0;
+
+    // Disconnect resets segs_out. Fast Open can defer clearing sk_err
+    // until the first write, but sending a SYN requires clearing it first.
+    // The same errno after that SYN belongs to the new attempt.
+    __u32 sent;
+    return BPF_CORE_READ_INTO(&sent, (struct tcp_sock *)key, segs_out) || !sent;
 }
 
 // SO_ERROR consumes sk_err or, if clear, sk_err_soft. Preserve a kernel
@@ -156,7 +163,7 @@ int tcp_socket_error(__u64 *ctx)
     struct sock *sk = (void *)ctx[0];
     int hard = sk->sk_err;
     int error = hard ? hard : sk->sk_err_soft;
-    if (error && (error == attempt->initial_soft_error || (hard && hard == attempt->initial_hard_error))) {
+    if ((error && error == attempt->initial_soft_error) || inherited_hard_error(key, attempt, hard)) {
         if (attempt->indication == NO_INDICATION)
             attempt->indication = AMBIGUOUS_ERROR;
     }
@@ -220,9 +227,8 @@ int tcp_transition(__u64 *ctx)
     if (BPF_CORE_READ_INTO(&error, (struct sock *)key, sk_err))
         finish(key, ND_TCP_UNKNOWN);
     else if (error) {
-        // TCP may promote an old soft error on timeout or leave a hard
-        // error untouched on a deferred connect. Neither identifies this peer.
-        int inherited = error == attempt->initial_soft_error || error == attempt->initial_hard_error;
+        // TCP can also promote an unread soft error on timeout.
+        int inherited = error == attempt->initial_soft_error || inherited_hard_error(key, attempt, error);
         finish(key, inherited ? ND_TCP_UNKNOWN : classify(error));
     }
     else if ((!attempt->closing && next != TCP_FIN_WAIT1) || attempt->indication == AMBIGUOUS_ERROR)

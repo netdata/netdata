@@ -118,6 +118,10 @@ A separate invalid-family test exercised the other-error counter.
   client reads the reset during the retry. Clearing the error before the
   retry preserved both pending closes. A fresh deferred socket closed once
   while pending.
+- A second test left a refusal unread and wrote one byte after reconnecting.
+  The retry sent a new SYN and received its own refusal. Comparing error
+  numbers alone lost that second refusal. Checking whether TCP sent a
+  segment preserved both refusals in two isolated Debian runs.
 - The 4,097th simultaneous attempt incremented unknown outcomes once.
   Canceling a pending connect freed a slot for a retry on the same descriptor.
   Closing and replacing another socket also worked before the rest drained.

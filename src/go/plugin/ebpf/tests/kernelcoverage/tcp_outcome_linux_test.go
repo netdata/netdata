@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"testing"
 	"time"
+	"unsafe"
 
 	"github.com/stretchr/testify/require"
 	"golang.org/x/sys/unix"
@@ -222,15 +223,28 @@ func TestTCPOutcomeSimultaneousOpen(t *testing.T) {
 	require.NoError(t, unix.SetsockoptInt(first, unix.SOL_SOCKET, unix.SO_DETACH_FILTER, 0))
 	require.ErrorIs(t, unix.Connect(second, a), unix.EINPROGRESS)
 	const synRecv = 3
-	require.Eventually(t, func() bool {
-		info, err := unix.GetsockoptTCPInfo(first, unix.IPPROTO_TCP, unix.TCP_INFO)
-		return err == nil && info.State == synRecv
-	}, time.Second, time.Millisecond)
+	waitForTCPState(t, first, synRecv, time.Second)
 	closeFirst()
 	closeSecond()
 	got, err := reader.Snapshot()
 	require.NoError(t, err)
 	require.Equal(t, tcpoutcome.Counters{Started: 2, ClosedPending: 2}, got)
+}
+
+func waitForTCPState(t *testing.T, fd int, state uint8, timeout time.Duration) *unix.TCPInfo {
+	t.Helper()
+	deadline := time.Now().Add(timeout)
+	for {
+		info, err := unix.GetsockoptTCPInfo(fd, unix.IPPROTO_TCP, unix.TCP_INFO)
+		require.NoError(t, err)
+		if info.State == state {
+			return info
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("waiting for TCP state %d, last state %d", state, info.State)
+		}
+		time.Sleep(time.Millisecond)
+	}
 }
 
 func dropSocketPackets(t *testing.T, fd int) {
@@ -301,6 +315,48 @@ func TestTCPOutcomeFastOpenRetry(t *testing.T) {
 	}
 }
 
+// The first write on a deferred retry can receive the same hard error again.
+// Once a new SYN has gone out, that refusal belongs to the new attempt.
+func TestTCPOutcomeFastOpenFreshRefusal(t *testing.T) {
+	if os.Getenv("NETDATA_EBPF_TEST_TCP_OUTCOMES") != "1" {
+		t.Skip("requires a quiet privileged development VM with client TCP Fast Open")
+	}
+	reserved, _ := openTCPSocket(t, unix.AF_INET)
+	require.NoError(t, unix.Bind(reserved, socketLoopback(unix.AF_INET)))
+	addr, err := unix.Getsockname(reserved)
+	require.NoError(t, err)
+	fd, closeFD := openTCPSocket(t, unix.AF_INET)
+	require.NoError(t, unix.SetNonblock(fd, true))
+	reader, err := tcpoutcome.Open()
+	require.NoError(t, err)
+	defer reader.Close()
+
+	const tcpClose = 7
+	require.ErrorIs(t, unix.Connect(fd, addr), unix.EINPROGRESS)
+	waitForTCPState(t, fd, tcpClose, time.Second)
+	// Reuse the socket without consuming the refusal via SO_ERROR.
+	unspec := unix.RawSockaddr{Family: unix.AF_UNSPEC}
+	_, _, errno := unix.Syscall(unix.SYS_CONNECT, uintptr(fd), uintptr(unsafe.Pointer(&unspec)), unsafe.Sizeof(unspec))
+	require.Zero(t, errno)
+	require.NoError(t, unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_FASTOPEN_CONNECT, 1))
+	require.NoError(t, unix.SetsockoptInt(fd, unix.IPPROTO_TCP, unix.TCP_FASTOPEN_NO_COOKIE, 1))
+	require.NoError(t, unix.Connect(fd, addr))
+	info, err := unix.GetsockoptTCPInfo(fd, unix.IPPROTO_TCP, unix.TCP_INFO)
+	require.NoError(t, err)
+	require.Zero(t, info.Segs_out)
+	n, err := unix.Write(fd, []byte("x"))
+	require.NoError(t, err)
+	require.Equal(t, 1, n)
+	require.NotZero(t, waitForTCPState(t, fd, tcpClose, time.Second).Segs_out)
+	code, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
+	require.NoError(t, err)
+	require.EqualValues(t, unix.ECONNREFUSED, code)
+	closeFD()
+	got, err := reader.Snapshot()
+	require.NoError(t, err)
+	require.Equal(t, tcpoutcome.Counters{Started: 2, Refused: 2}, got)
+}
+
 func TestTCPOutcomeInheritedError(t *testing.T) {
 	if os.Getenv("NETDATA_EBPF_TEST_TCP_OUTCOMES") != "1" {
 		t.Skip("requires a quiet privileged development VM with ip and nft")
@@ -356,10 +412,7 @@ add rule inet retry input iifname "lo" tcp dport 29731 drop
 			// Polling for writability may wake on the inherited soft error.
 			// Wait for TCP_CLOSE without consuming the error instead.
 			const tcpClose = 7
-			require.Eventually(t, func() bool {
-				info, err := unix.GetsockoptTCPInfo(fd, unix.IPPROTO_TCP, unix.TCP_INFO)
-				return err == nil && info.State == tcpClose
-			}, 10*time.Second, 25*time.Millisecond)
+			waitForTCPState(t, fd, tcpClose, 10*time.Second)
 		}
 		code, err := unix.GetsockoptInt(fd, unix.SOL_SOCKET, unix.SO_ERROR)
 		require.NoError(t, err)
