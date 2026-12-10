@@ -6,10 +6,13 @@ filesystem synchronization calls (`sync`), MD array flush requests (`mdflush`),
 block request latency (`disk`), filesystem method latency (`filesystem`),
 OOM victim marks (`oomkill`), VFS operations (`vfs`), System V shared-memory calls (`shm`), task lifecycle events (`process`), logical swap requests (`swap`), interrupt handler time (`softirq`, `hardirq`),
 TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
-Each collector runs as a singleton job with its own update interval. The host-only
-socket job reads procfs. Jobs that attach eBPF probes require readable kernel BTF
-at `/sys/kernel/btf/vmlinux` and report a startup error if it is unavailable. The shipped
-`ebpf-go.plugin` and `ebpf.plugin` have their own kernel requirements.
+Each collector runs as a singleton job with its own update interval.
+The `socket` job traces per-process activity and requires `collect_pids: true`.
+[proc.plugin](/src/collectors/proc.plugin/README.md#host-network-protocols) provides the
+host TCP and UDP counters independently. The socket job and other jobs that attach
+eBPF probes require readable kernel BTF at `/sys/kernel/btf/vmlinux` and report a
+startup error if it is unavailable. The shipped `ebpf-go.plugin` and `ebpf.plugin`
+have their own kernel requirements.
 
 | Context | Dimensions | Unit |
 | --- | --- | --- |
@@ -484,7 +487,8 @@ between interrupts. See the [physical arm64 validation check](tests/kernelcovera
 ## Per-process socket activity
 
 Set `collect_pids: true` in the socket job to publish process activity for cgroup and systemd service
-charts and the `network-connections` Function. The default is false. PID collection requires
+charts and the `network-connections` Function. With the default value of `false`, the socket job
+cannot start. PID collection requires
 the `sock_recv_length` and `sock_send_length` tracepoints and attachable BTF functions for
 splice and zero-copy receive (`sock_splice_read`, `tcp_getsockopt` and `__sys_getsockopt`).
 Kernels that still provide `kernel_sendpage` can bypass TCP completion events for a
@@ -722,7 +726,7 @@ modules:
   process: yes
   shm: yes
   softirq: yes
-  socket: yes
+  socket: yes  # Also set collect_pids: true in the socket job.
   swap: yes
   sync: yes
   vfs: yes
@@ -739,12 +743,12 @@ producer per context so queries have a single source.
 Run the writer with the Agent, apps plugin and network viewer from the same source installation.
 The shared-memory readers and writer need the same libc convention for named POSIX semaphores.
 
-Set `collect_pids: true` in a `cachestat`, `dcstat` or `fd` job to make its PID
-snapshots available to the installed apps and cgroups collectors. The `socket` job uses
-the same option for cgroups and network viewer. All four jobs default to host-only
-collection. Each publishes at its own `update_every`
-interval. Disabling PID collection in one job withdraws its contribution while
-the other jobs continue publishing.
+The `cachestat`, `dcstat` and `fd` jobs collect host totals by default. Set
+`collect_pids: true` to make their PID snapshots available to the apps and cgroups
+collectors. The [socket job](#per-process-socket-activity) requires this option
+to start and publishes PID snapshots for cgroups and Network Viewer. Each job
+publishes at its own `update_every` interval. Disabling PID collection in one job
+withdraws its contribution while the other jobs continue publishing.
 
 - **cachestat** counts page-cache events in a kernel map on amd64 and arm64,
   including on kernels that support ring buffers. Each tracked process has
@@ -805,7 +809,7 @@ the developer plugin reports the conflict and continues collecting host data.
 A fresh VM provides clean shared-memory objects and isolates the reader charts
 when comparing implementations.
 
-Host charts continue while a job is enabled, regardless of `collect_pids`.
+The `cachestat`, `dcstat` and `fd` host charts continue regardless of `collect_pids`.
 Newly observed and replaced tasks start with a fresh counter baseline. The v6
 readers look up rows by numeric PID. A job checks each process in procfs before
 publishing. If cachestat cannot verify a process, it omits that row and keeps

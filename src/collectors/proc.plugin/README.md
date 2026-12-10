@@ -455,6 +455,11 @@ A containerized Agent uses the host procfs under its configured host prefix. Whe
 | TCP | Received and sent count segments per second. Active opens include failed attempts. Passive opens can precede application acceptance. The established gauge counts local endpoints in `ESTABLISHED` or `CLOSE_WAIT`, so a loopback connection can contribute two. Resets count endpoints transitioning directly from either state to `CLOSE`. |
 | UDP | Received and sent count datagrams per second. Receive errors and datagrams addressed to a closed port have separate columns. IPv4-mapped traffic counts once. Combined rates require both families' counters unless the host has verified IPv4-only coverage. |
 
+If the host has no `snmp6` file, the Agent checks whether the kernel has disabled IPv6.
+If the IPv6 module parameter is also absent, the Agent checks the registered transports
+in `/proc/1/net/protocols`. When it cannot verify IPv4-only operation, the family is
+`Unknown` and UDP rates stay blank. TCP counters remain available from `snmp`.
+
 The endpoint gauge is available on the first successful sample. Rates need two comparable samples. A zero is a measured idle interval. Blank cells indicate an inapplicable column or a missing measurement. If neither row has usable counters, data requests return HTTP 503. The `info` request still returns metadata.
 
 ### Key network statistics metric groups

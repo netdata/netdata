@@ -39,7 +39,7 @@ typedef struct {
 } OBSERVATION;
 
 static MIB_SOURCE snmp, snmp6;
-static char netns_path[FILENAME_MAX + 1], ipv6_disable_path[FILENAME_MAX + 1];
+static char netns_path[FILENAME_MAX + 1], ipv6_disable_path[FILENAME_MAX + 1], protocols_path[FILENAME_MAX + 1];
 static OBSERVATION previous;
 
 static const char *const mib_names[PROTOCOL_ROWS][PROTOCOL_COLUMNS] = {
@@ -244,10 +244,43 @@ static bool parse_snmp6(const procfile *ff, COUNTERS *udp6) {
     return observed_ip6 || udp6->valid;
 }
 
+// Linux registers TCPv6 and UDPv6 before allowing IPv6 sockets. A registered
+// transport still counts when it has no open sockets.
+static bool registry_is_ipv4_only(const procfile *ff) {
+    // A registry spanning multiple reads can change between kernel iterations.
+    if (ff->stats.max_read_size != ff->len || strcmp(procfile_lineword(ff, 0, 0), "protocol") ||
+        strcmp(procfile_lineword(ff, 0, 1), "size"))
+        return false;
+
+    bool tcp = false, udp = false;
+    for (size_t line = 1; line < procfile_lines(ff); line++) {
+        if (!line_words(ff, line))
+            continue;
+
+        const char *name = procfile_lineword(ff, line, 0);
+        uint64_t size;
+        if (strendswith(name, "v6") || !parse_counter(procfile_lineword(ff, line, 1), &size))
+            return false;
+
+        tcp |= strcmp(name, "TCP") == 0;
+        udp |= strcmp(name, "UDP") == 0;
+    }
+    return tcp && udp;
+}
+
 static bool ipv6_is_disabled(void) {
     char value[64];
-    if (read_txt_file(ipv6_disable_path, value, sizeof(value)) != 0)
-        return false;
+    int rc = read_txt_file(ipv6_disable_path, value, sizeof(value));
+    if (rc != 0) {
+        // Only a missing parameter at open time can indicate an absent module.
+        if (rc != 1 || errno != ENOENT)
+            return false;
+
+        procfile *ff = procfile_readall(procfile_open_no_log(protocols_path, " \t", PROCFILE_FLAG_DEFAULT));
+        bool ipv4_only = ff && registry_is_ipv4_only(ff);
+        procfile_close(ff);
+        return ipv4_only;
+    }
 
     const char *start = trim(value);
     if (!start)
@@ -362,6 +395,7 @@ static void set_source_paths(const char *host_prefix) {
     snprintfz(snmp.path, FILENAME_MAX, "%s/proc/1/net/snmp", host_prefix);
     snprintfz(snmp6.path, FILENAME_MAX, "%s/proc/1/net/snmp6", host_prefix);
     snprintfz(netns_path, FILENAME_MAX, "%s/proc/1/ns/net", host_prefix);
+    snprintfz(protocols_path, FILENAME_MAX, "%s/proc/1/net/protocols", host_prefix);
     snprintfz(ipv6_disable_path, FILENAME_MAX, "%s/sys/module/ipv6/parameters/disable", host_prefix);
 }
 
@@ -437,12 +471,16 @@ int proc_net_protocols_unittest(void) {
     static const char second6[] = "Ip6InReceives 20\nUdp6InDatagrams 11\nUdp6NoPorts 4\n";
     static const char malformed6[] = "Ip6InReceives 22\nUdp6InDatagrams 13\nUdp6NoPorts 6x\nUdp6NoPorts 8\n";
 
+    static const char protocols4[] = "protocol  size sockets\nUDP 1152 0\nTCP 2368 1\n";
+
     char root[] = "/tmp/netdata-protocols-XXXXXX";
     if (!mkdtemp(root))
         return 1;
 
     set_source_paths(root);
     char path[FILENAME_MAX + 1], chart_path[FILENAME_MAX + 1], previous_path[FILENAME_MAX + 1];
+    char registry_path[FILENAME_MAX + 1];
+    snprintfz(registry_path, FILENAME_MAX, "%s/proc/1/net/protocols", root);
     snprintfz(chart_path, FILENAME_MAX, "%s/proc/net/snmp", root);
     snprintfz(previous_path, FILENAME_MAX, "%s/proc/1/net/snmp.old", root);
     procfile *chart4 = NULL, *chart6 = NULL;
@@ -567,6 +605,42 @@ int proc_net_protocols_unittest(void) {
     sample = unittest_next_sample();
     CHECK_PROTOCOLS(TCP(ESTABLISHED) == 7 && isnan(TCP(RECEIVED)));
 
+    // A kernel without IPv6 may expose neither snmp6 nor the module parameter.
+    CHECK_PROTOCOLS(unlink(snmp6.path) == 0 && unlink(ipv6_disable_path) == 0);
+    sample = unittest_next_sample();
+    CHECK_PROTOCOLS(!strcmp(sample.family, "Unknown") && isnan(UDP(RECEIVED)));
+    CHECK_PROTOCOLS(sample.available && TCP(ESTABLISHED) == 7 && TCP(RECEIVED) == 0);
+
+    CHECK_PROTOCOLS(unittest_write(registry_path, "protocol size sockets\nUDP 1152 0\nTCP 2368 1\nUDPv6 1344 0\n"));
+    sample = unittest_next_sample();
+    CHECK_PROTOCOLS(!strcmp(sample.family, "Unknown") && isnan(UDP(RECEIVED)));
+    CHECK_PROTOCOLS(unittest_write(registry_path, "protocol size sockets\nUDP 1152 0\n"));
+    sample = unittest_next_sample();
+    CHECK_PROTOCOLS(!strcmp(sample.family, "Unknown") && isnan(UDP(RECEIVED)));
+
+    CHECK_PROTOCOLS(unittest_write(registry_path, "protocol size sockets\nUDP 1152 0\nTCP 2368 1\ntruncated\n"));
+    sample = unittest_next_sample();
+    CHECK_PROTOCOLS(!strcmp(sample.family, "Unknown") && isnan(UDP(RECEIVED)));
+
+    CHECK_PROTOCOLS(unittest_write(registry_path, protocols4) && unittest_write(snmp.path, initial));
+    sample = unittest_next_sample();
+    CHECK_PROTOCOLS(!strcmp(sample.family, "IPv4") && isnan(UDP(RECEIVED)));
+    CHECK_PROTOCOLS(unittest_write(snmp.path, second));
+    sample = unittest_next_sample();
+    CHECK_PROTOCOLS(TCP(RECEIVED) == 2 && UDP(RECEIVED) == 1 && UDP(NO_PORT) == 1);
+
+    // A malformed parameter is inconclusive even with an IPv4-only registry.
+    CHECK_PROTOCOLS(unittest_write(ipv6_disable_path, "invalid\n"));
+    sample = unittest_next_sample();
+    CHECK_PROTOCOLS(!strcmp(sample.family, "Unknown") && isnan(UDP(RECEIVED)));
+    // An open error other than ENOENT must not activate the fallback.
+    CHECK_PROTOCOLS(unlink(ipv6_disable_path) == 0 && symlink("disable", ipv6_disable_path) == 0);
+    sample = unittest_next_sample();
+    CHECK_PROTOCOLS(!strcmp(sample.family, "Unknown") && isnan(UDP(RECEIVED)));
+    CHECK_PROTOCOLS(unlink(ipv6_disable_path) == 0 && unittest_write(snmp6.path, second6));
+    sample = unittest_next_sample();
+    CHECK_PROTOCOLS(!strcmp(sample.family, "IPv4+IPv6") && isnan(UDP(RECEIVED)));
+
 cleanup:
     procfile_close(chart4);
     procfile_close(chart6);
@@ -577,6 +651,7 @@ cleanup:
     unlink(ipv6_disable_path);
     unlink(chart_path);
     unlink(previous_path);
+    unlink(registry_path);
     while (created > 0) {
         snprintfz(path, FILENAME_MAX, "%s%s", root, directories[--created]);
         rmdir(path);
