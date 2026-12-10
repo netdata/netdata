@@ -1543,9 +1543,10 @@ impl<'q> Graph<'q> {
                     && !maps
                         .iter()
                         .any(|map| matches!(map, maps::Map::Labels(_) | maps::Map::Negate))
-                    && !maps
-                        .iter()
-                        .any(|map| matches!(map, maps::Map::Histogram { .. }))
+                    && !(maps.len() > 1
+                        && maps
+                            .iter()
+                            .any(|map| matches!(map, maps::Map::Histogram { .. })))
                 {
                     return Ok(None);
                 }
