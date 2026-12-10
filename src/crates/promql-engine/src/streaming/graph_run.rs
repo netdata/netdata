@@ -350,7 +350,7 @@ where
                         Operation::Window(spec) => {
                             if spec.computed {
                                 RuntimeState::ComputedWindow(subquery::ComputedWindowState::new(
-                                    account,
+                                    spec, account,
                                 ))
                             } else if let Some(smooth) = &spec.smooth {
                                 RuntimeState::Smooth(group::SmoothState::new(

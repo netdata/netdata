@@ -14,6 +14,9 @@ use crate::{
 #[derive(Clone, Copy)]
 pub(super) struct Average {
     pub(super) node: NodeId,
+    pub(super) function: RangeFunction,
+    pub(super) parameters: [f64; 2],
+    pub(super) parameter_nodes: [Option<NodeId>; 2],
     pub(super) schedule: WindowSchedule,
     pub(super) ring_capacity: usize,
     pub(super) first: i64,
@@ -626,13 +629,15 @@ where
 
 pub(super) struct ComputedWindowState {
     fixed_complete: bool,
+    operands: RangeOperands,
     output: Option<super::graph::TickVector>,
 }
 
 impl ComputedWindowState {
-    pub(super) fn new(account: &QueryAccounting) -> Self {
+    pub(super) fn new(spec: &super::graph::WindowSpec, account: &QueryAccounting) -> Self {
         Self {
             fixed_complete: false,
+            operands: spec.operands.clone(),
             output: Some(super::graph::TickVector::with_capacity(0, 0, account)),
         }
     }
@@ -653,6 +658,9 @@ impl ComputedWindowState {
                 .expect("computed window output")
                 .set_computed_time(time);
             return Ok(());
+        }
+        if matches!(plan.operator, Operator::Numeric(_)) {
+            return self.evaluate_numeric(source, spec, time, run, row);
         }
         let Operator::Window(operator) = plan.operator else {
             return Err(EvaluationError::Unsupported(
@@ -738,7 +746,107 @@ impl ComputedWindowState {
         }
         output.set_computed_time(time);
         self.output = Some(output);
-        self.fixed_complete = fixed;
+        self.fixed_complete = fixed && spec.repeat;
+        Ok(())
+    }
+
+    fn evaluate_numeric<Q: QueryProvider>(
+        &mut self,
+        source: &mut SubqueryState<'_, '_, Q>,
+        spec: &super::graph::WindowSpec,
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut crate::streaming::Row,
+    ) -> Result<(), ExecutionError> {
+        let plan = &spec.plan;
+        let Operator::Numeric(window) = plan.operator else {
+            unreachable!("numeric computed window")
+        };
+        let window = numeric::at_time(window, time, &mut self.operands, run.control, run.account)?;
+        let mut output = self.output.take().expect("computed numeric output");
+        output.samples.clear();
+        for (ordinal, typed) in source.rows().iter_mut().enumerate() {
+            let range = TimeBounds {
+                start_ms: (time - plan.schedule.width + 1).max(typed.input.bounds().start_ms),
+                end_ms: time.min(typed.input.bounds().end_ms),
+            };
+            if range.start_ms > range.end_ms {
+                continue;
+            }
+            let grid = Grid {
+                start_ms: plan.first,
+                end_ms: time,
+                interval_ms: plan.schedule.step_ms,
+            };
+            let (mut result, units) = numeric::ranked_window(
+                window,
+                &mut typed.input,
+                grid,
+                range,
+                row,
+                run.control,
+                run.account,
+                &mut run.work,
+                &mut run.rank_bits,
+            )?;
+            run.annotations(&result, Some(window.parameters[0]), &typed.metric)?;
+            let produced = run.value(
+                ordinal,
+                time,
+                result.value.as_ref().map(OwnedValue::as_ref),
+                units,
+                &typed.metric,
+                None,
+                |_| Ok(Bytes::Borrowed(&typed.metric)),
+            )?;
+            if let Some(value) = produced {
+                let parts = match value {
+                    SelectorValue::Owned(parts) => parts,
+                    SelectorValue::Borrowed(_) if run.map_effects.is_empty() => ValueParts {
+                        value: result.value.take().expect("computed numeric value"),
+                        float_samples: result.float_samples.take(),
+                    },
+                    SelectorValue::Borrowed(value) => {
+                        let value = OwnedValue::from_sample_with(
+                            value,
+                            run.account,
+                            MemoryKind::Workspace,
+                            crate::histogram_work::HistogramWork::streaming(row),
+                        )?;
+                        let float_samples =
+                            crate::statistics::hold_float(run.account, value.as_ref());
+                        ValueParts {
+                            value,
+                            float_samples,
+                        }
+                    }
+                };
+                output
+                    .samples
+                    .push(super::graph::TickSample::computed_value(
+                        ordinal, parts, time,
+                    ));
+            }
+            let next = time.checked_add(plan.schedule.step_ms);
+            if let Some(scanned) = typed.input.scanned_to() {
+                let through =
+                    next.map_or(scanned, |next| (next - plan.schedule.width).min(scanned));
+                if typed
+                    .input
+                    .keep_from()
+                    .is_some_and(|first| first <= through)
+                {
+                    crate::streaming::Vector::release(
+                        &mut typed.input,
+                        through.saturating_add(1),
+                        row,
+                    )?;
+                }
+            }
+        }
+        output.set_computed_time(time);
+        self.output = Some(output);
+        self.fixed_complete = plan.fixed.is_some() && spec.repeat;
         Ok(())
     }
 

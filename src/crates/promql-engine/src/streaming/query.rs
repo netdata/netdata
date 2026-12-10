@@ -77,6 +77,12 @@ impl<'q> PreparedQuery<'q> {
                 .expression
                 .arena
                 .unparenthesized(query.expression.root, control, account)?;
+        if matches!(
+            query.expression.arena[root].expression,
+            Expr::Subquery { .. }
+        ) {
+            return prepare_bare_subquery(query, prepared, root, control, account).map(Self::Graph);
+        }
         let (series_root, input) =
             SeriesRoot::from_expression(query, prepared, root, control, account)?;
         if vector_vector_binary(query, root) {
@@ -97,6 +103,7 @@ impl<'q> PreparedQuery<'q> {
             input,
             query.expression.root,
             false,
+            None,
             control,
             account,
         )
@@ -423,17 +430,18 @@ impl Plan {
         input: NodeId,
         root_ast: NodeId,
         force_graph: bool,
+        grid_override: Option<Grid>,
         control: &Control,
         account: &'q QueryAccounting,
     ) -> Result<PreparedQuery<'q>, ExecutionError> {
         let unsupported =
             || EvaluationError::Unsupported("streaming evaluator does not cover this expression");
-        let grid = Grid::from(prepared.evaluator_header());
-        let instant = prepared.header.step_ms == 0;
+        let grid = grid_override.unwrap_or_else(|| Grid::from(prepared.evaluator_header()));
+        let instant = grid_override.is_none() && prepared.header.step_ms == 0;
         if !grid.forward_without_wrap()
             || (!instant
                 && (prepared.header.value_type != ValueType::Matrix
-                    || grid.interval_ms != prepared.header.step_ms))
+                    || (grid_override.is_none() && grid.interval_ms != prepared.header.step_ms)))
         {
             return Err(unsupported().into());
         }
@@ -446,10 +454,16 @@ impl Plan {
             function: Some(function),
             arguments,
         } = &arena[root].expression
-            && function.name == "avg_over_time"
-            && let [arg] = &arguments[..]
+            && let Some(range_function) = RangeFunction::parse(function.name)
         {
-            let arg = arena.unparenthesized(*arg, control, account)?;
+            let (matrix, parameters) =
+                if range_function == RangeFunction::Numeric(NumericRangeFunction::Quantile) {
+                    arguments.split_last()
+                } else {
+                    arguments.split_first()
+                }
+                .ok_or_else(unsupported)?;
+            let arg = arena.unparenthesized(*matrix, control, account)?;
             if let Expr::Subquery {
                 expression,
                 range,
@@ -466,12 +480,44 @@ impl Plan {
                 {
                     return Err(unsupported().into());
                 }
+                let count = match range_function {
+                    RangeFunction::Numeric(kind) => kind.parameters(),
+                    _ => 0,
+                };
+                if parameters.len() != count {
+                    return Err(unsupported().into());
+                }
+                let mut values = [0.0; 2];
+                let mut parameter_nodes = [None; 2];
+                for (index, (slot, parameter)) in values.iter_mut().zip(parameters).enumerate() {
+                    let id = arena.unparenthesized(*parameter, control, account)?;
+                    if let Some(value) =
+                        streaming_scalar::parameter(query, prepared, id, control, account)?
+                    {
+                        *slot = value;
+                        continue;
+                    }
+                    if !matches!(
+                        range_function,
+                        RangeFunction::Numeric(
+                            NumericRangeFunction::PredictLinear | NumericRangeFunction::Quantile
+                        )
+                    ) || streaming_scalar::operand(query, prepared, id, control, account)?
+                        .is_none()
+                    {
+                        return Err(unsupported().into());
+                    }
+                    parameter_nodes[index] = Some(id);
+                }
                 let (schedule, last) = window_schedule(grid, *range, 0).ok_or_else(unsupported)?;
                 inner_grid = prepared.subquery_scope(arg, control, account)?;
                 let ring_capacity = computed_ring_capacity(schedule, inner_grid.interval_ms)
                     .ok_or_else(unsupported)?;
                 outer = Some(subquery::Average {
                     node: root,
+                    function: range_function,
+                    parameters: values,
+                    parameter_nodes,
                     first: grid.start_ms,
                     last,
                     schedule,
@@ -512,19 +558,18 @@ impl Plan {
             }
             _ => None,
         };
-        if (outer.is_some() && aggregate.is_none())
-            || (matches!(series_root, SeriesRoot::AbsentOverTime(_)) && aggregate.is_some())
-        {
+        if matches!(series_root, SeriesRoot::AbsentOverTime(_)) && aggregate.is_some() {
             return Err(unsupported().into());
         }
-        let graph_leaf = if force_graph || aggregate.is_some() || !graph_maps.is_empty() {
-            raw_leaf_node(query, node, prepared, control, account)?
-        } else {
-            None
-        };
+        let graph_leaf =
+            if outer.is_some() || force_graph || aggregate.is_some() || !graph_maps.is_empty() {
+                raw_leaf_node(query, node, prepared, control, account)?
+            } else {
+                None
+            };
         if let Some(node) = graph_leaf {
             if vector_vector_binary(query, node) {
-                if outer.is_some() || !matches!(series_root, SeriesRoot::Values) {
+                if !matches!(series_root, SeriesRoot::Values) {
                     return Err(unsupported().into());
                 }
                 let Expr::Binary {
@@ -539,7 +584,7 @@ impl Plan {
                 };
                 let left = prepare_binary_graph(query, prepared, *left, control, account)?;
                 let right = prepare_binary_graph(query, prepared, *right, control, account)?;
-                return Ok(PreparedQuery::Graph(graph::Graph::binary_with_parents(
+                let graph = graph::Graph::binary_with_parents(
                     left,
                     right,
                     *operator,
@@ -554,7 +599,13 @@ impl Plan {
                     control,
                     root_ast,
                     account,
-                )?));
+                )?;
+                if let Some(outer) = outer {
+                    return Ok(PreparedQuery::Graph(graph::Graph::subquery_graph(
+                        graph, outer, query, prepared, control, root_ast, account,
+                    )?));
+                }
+                return Ok(PreparedQuery::Graph(graph));
             }
             let Expr::Selector(selector) = &arena[node].expression else {
                 unreachable!("raw graph leaf")
@@ -1369,6 +1420,62 @@ fn vector_vector_binary(query: &CompiledQuery, node: NodeId) -> bool {
         && query.expression.arena[*right].value_type == ValueType::Vector
 }
 
+fn prepare_bare_subquery<'q>(
+    query: &'q CompiledQuery,
+    prepared: &Prepared<'_>,
+    node: NodeId,
+    control: &Control,
+    account: &'q QueryAccounting,
+) -> Result<graph::Graph<'q>, ExecutionError> {
+    let Expr::Subquery {
+        expression,
+        range_expression,
+        step_expression,
+        modifiers,
+        ..
+    } = &query.expression.arena[node].expression
+    else {
+        unreachable!("bare subquery")
+    };
+    if range_expression.is_some()
+        || step_expression.is_some()
+        || modifiers.original_offset_expression.is_some()
+        || !plain_time(modifiers, modifiers.original_offset)
+    {
+        return Err(EvaluationError::Unsupported(
+            "streaming evaluator does not cover this subquery",
+        )
+        .into());
+    }
+    let inner = prepared.subquery_scope(node, control, account)?;
+    let expression = query
+        .expression
+        .arena
+        .unparenthesized(*expression, control, account)?;
+    let (series_root, input) =
+        SeriesRoot::from_expression(query, prepared, expression, control, account)?;
+    let child = match Plan::prepare(
+        query,
+        prepared,
+        series_root,
+        input,
+        expression,
+        true,
+        Some(inner),
+        control,
+        account,
+    )? {
+        PreparedQuery::Graph(graph) => graph,
+        _ => {
+            return Err(EvaluationError::Unsupported(
+                "streaming evaluator does not cover this subquery child",
+            )
+            .into());
+        }
+    };
+    graph::Graph::bare_subquery(child, inner, query, prepared, control, node, account)
+}
+
 fn prepare_binary_graph<'q>(
     query: &'q CompiledQuery,
     prepared: &Prepared<'_>,
@@ -1414,6 +1521,7 @@ fn prepare_binary_graph<'q>(
         input,
         node,
         true,
+        None,
         control,
         account,
     )? {

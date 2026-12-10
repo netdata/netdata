@@ -1821,7 +1821,8 @@ impl<'q> Graph<'q> {
         }
         let selector = binary_leaf.as_ref().map_or(plan.selector, |spec| spec.ast);
         let selector = subquery_leaf.as_ref().map_or(selector, |_| plan.argument);
-        let outer_plan = subquery_leaf.is_some().then(|| plan.clone());
+        let outer_window = subquery_leaf.as_ref().is_some_and(|spec| !spec.bare);
+        let outer_plan = outer_window.then(|| plan.clone());
         let leaf = if binary_leaf.is_some() {
             Operation::Binary
         } else if subquery_leaf.is_some() {
@@ -1858,7 +1859,7 @@ impl<'q> Graph<'q> {
             rule: None,
             dynamic: false,
         });
-        if subquery_leaf.is_some() {
+        if outer_window {
             let plan = outer_plan.expect("outer subquery plan");
             let projection = plan.projection;
             let ast = plan.argument;
@@ -1882,7 +1883,7 @@ impl<'q> Graph<'q> {
                 dynamic: false,
             });
         }
-        let mut parent = usize::from(subquery_leaf.is_some());
+        let mut parent = usize::from(outer_window);
         for (aggregate, rule, inner_maps) in aggregates.into_iter().rev() {
             for (ast, map) in inner_maps.into_iter().rev() {
                 parent = Self::append_map(
@@ -1997,6 +1998,59 @@ impl<'q> Graph<'q> {
         })
     }
 
+    pub(super) fn bare_subquery(
+        child: Graph<'q>,
+        inner: Grid,
+        query: &'q CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        root_ast: NodeId,
+        account: &'q QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        let parent = Plan {
+            selector: child.root_plan.selector,
+            argument: root_ast,
+            root: SeriesRoot::Values,
+            fold: root_ast,
+            operator: Operator::Raw,
+            statistics_only: false,
+            projection: LabelProjection::All,
+            maps: AccountedVec::new(account, MemoryKind::Workspace),
+            parameter_nodes: [None; 2],
+            aggregate: None,
+            fixed: None,
+            outer: None,
+            map_grid: inner,
+            schedule: WindowSchedule {
+                step_ms: inner.interval_ms,
+                width: 0,
+                range_ns: 0,
+                max_windows: 0,
+            },
+            first: inner.start_ms,
+            last: inner.end_ms,
+        };
+        Self::raw(
+            parent,
+            AccountedVec::new(account, MemoryKind::Workspace),
+            inner,
+            query.options.delayed_name_removal,
+            query,
+            prepared,
+            control,
+            root_ast,
+            account,
+            None,
+            Some(SubquerySpec {
+                child,
+                inner,
+                ring_capacity: None,
+                outer_width_ms: 0,
+                bare: true,
+            }),
+        )
+    }
+
     pub(super) fn repeat_stored(&mut self, output: Grid, repeat: bool) {
         if let Operation::Window(spec) = &mut self.nodes[0].operation {
             spec.repeat = repeat;
@@ -2020,11 +2074,6 @@ impl<'q> Graph<'q> {
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
         let average = child_plan.outer.take().expect("outer average subquery");
-        let inner = Grid {
-            start_ms: child_plan.first,
-            end_ms: child_plan.last,
-            interval_ms: child_plan.schedule.step_ms,
-        };
         let child = Self::raw(
             child_plan,
             maps,
@@ -2038,9 +2087,30 @@ impl<'q> Graph<'q> {
             None,
             None,
         )?;
-        let operator = Operator::Window(WindowOperator::Rolling(RollingOperator::Numeric(
-            crate::range_reduce::FoldKind::Avg,
-        )));
+        Self::subquery_graph(child, average, query, prepared, control, root_ast, account)
+    }
+
+    pub(super) fn subquery_graph(
+        child: Graph<'q>,
+        average: subquery::Average,
+        query: &'q CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        root_ast: NodeId,
+        account: &'q QueryAccounting,
+    ) -> Result<Self, ExecutionError> {
+        let inner = Grid {
+            start_ms: child.root_plan.first,
+            end_ms: child.root_plan.last,
+            interval_ms: child.root_plan.schedule.step_ms,
+        };
+        let operator = Operator::moving(
+            average.function,
+            average.parameters,
+            query.options.start_timestamps,
+            true,
+            false,
+        );
         let grid = Grid::from(prepared.evaluator_header());
         let parent = Plan {
             selector: child.root_plan.selector,
@@ -2051,7 +2121,7 @@ impl<'q> Graph<'q> {
             statistics_only: false,
             projection: operator.labels(),
             maps: AccountedVec::new(account, MemoryKind::Workspace),
-            parameter_nodes: [None; 2],
+            parameter_nodes: average.parameter_nodes,
             aggregate: None,
             fixed: None,
             outer: None,
