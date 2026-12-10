@@ -85,15 +85,10 @@ impl<'q> PreparedQuery<'q> {
         if vector_vector_binary(query, root) {
             return prepare_binary_graph(query, prepared, root, control, account).map(Self::Graph);
         }
-        if let Some(plan) = selection::SelectionPlan::prepare(
-            query,
-            prepared,
-            series_root,
-            input,
-            control,
-            account,
-        )? {
-            return Ok(Self::Selector(plan));
+        if let Some(graph) =
+            graph::Graph::selection(query, prepared, series_root, input, control, account)?
+        {
+            return Ok(Self::Graph(graph));
         }
         if let Some(plan) = matrix::MatrixPlan::prepare(query, prepared, control, account)? {
             return Ok(Self::Matrix(plan));
