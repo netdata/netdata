@@ -35,8 +35,6 @@ mod numeric;
 #[path = "rules.rs"]
 mod rules;
 use numeric::NumericWindow;
-#[path = "selection.rs"]
-mod selection;
 #[path = "stored_window.rs"]
 mod stored_window;
 use stored_window::StoredWindow;
@@ -57,7 +55,6 @@ mod tests;
 pub(super) enum PreparedQuery<'q> {
     Graph(graph::Graph<'q>),
     Scalar(streaming_scalar::ScalarPlan<'q>),
-    Selector(selection::SelectionPlan),
     Matrix(matrix::MatrixPlan),
     Windows(Plan),
     InvalidModifier(crate::evaluator::MatrixModifierError),
@@ -119,7 +116,6 @@ impl<'q> PreparedQuery<'q> {
         let result = match &mut self {
             Self::Graph(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::Scalar(plan) => plan.run(scope, control, account, sink),
-            Self::Selector(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::Matrix(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::Windows(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::InvalidModifier(error) => {

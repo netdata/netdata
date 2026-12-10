@@ -1029,15 +1029,14 @@ where
                         .set_forward_range(schedule.start_ms, schedule.step_ms, width);
                 }
             }
-            let reader = crate::streaming::open_cursor(series, bounds, run.control, run.account)?;
-            self.members.push((
-                ordinal,
-                span,
-                Some(crate::streaming::selector::ClockMember::at(
-                    reader,
-                    schedule.lookback_ms,
-                )),
-            ));
+            let member = crate::streaming::selector::open_clock_member(
+                series,
+                bounds,
+                schedule,
+                run.control,
+                run.account,
+            )?;
+            self.members.push((ordinal, span, Some(member)));
         }
         Ok(())
     }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Instant selection on a prepared clock over one chronological series.
-use super::{Row, SeriesReader, SeriesSource, Vector, open_cursor};
+use super::{CursorSource, Row, SeriesReader, SeriesSource, Vector, open_cursor};
 use crate::{
     accounting::{MemoryKind, QueryAccounting},
     execution::ExecutionError,
@@ -257,7 +257,7 @@ pub(crate) fn open_clock_member<'a, S: Series>(
     schedule: SelectorSchedule,
     control: &Control,
     account: &'a QueryAccounting,
-) -> Result<ClockMember<impl SeriesSource + 'a>, ExecutionError> {
+) -> Result<ClockMember<CursorSource<S::Vector<'a>>>, ExecutionError> {
     schedule.validate()?;
     Ok(ClockMember::at(
         open_cursor(series, bounds, control, account)?,
