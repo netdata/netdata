@@ -655,8 +655,9 @@ int sql_migration_dqs_unittest(void)
         fprintf(stderr, "MIGRATION DQS TEST: v14->v15 failed: %s\n", sqlite3_errmsg(database));
         errors++;
     }
-    else if (dqs_unittest_query_int(database, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'aclk_alert_index_1'") != 0 ||
-             dqs_unittest_query_int(database, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'aclk_alert_indexz1'") != 1) {
+    else if (
+        dqs_unittest_query_int(database, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'aclk_alert_index_1'") != 0 ||
+        dqs_unittest_query_int(database, "SELECT COUNT(*) FROM sqlite_schema WHERE name = 'aclk_alert_indexz1'") != 1) {
         fprintf(stderr, "MIGRATION DQS TEST: v14->v15 dropped the wrong indexes\n");
         errors++;
     }
