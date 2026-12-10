@@ -110,7 +110,7 @@ if(ENABLE_NETDATA_JOURNAL_FILE_READER OR ENABLE_PLUGIN_OTEL OR ENABLE_PLUGIN_NET
     endif()
 
     # otel-plugin and netflow-plugin share most of their dependencies. Give them identical RUSTFLAGS: when both build
-    # into one cargo target directory, any difference makes cargo compile every shared dependency a second time.
+    # into one cargo target directory, differing RUSTFLAGS stop cargo from reusing the dependencies they share.
     set(_nd_rust_plugin_rustflags "")
     if(STATIC_BUILD)
       list(APPEND _nd_rust_plugin_rustflags "-C" "target-feature=+crt-static")
