@@ -888,15 +888,21 @@ void perflib_instance_charts_collect(
     const struct perflib_instance *inst,
     int update_every)
 {
+    if (unlikely(state->set && state->set != set))
+        return;
+
     const char *prefix = set->id_prefix ? set->id_prefix : "";
     for (size_t i = 0; i < set->count; i++) {
-        char id[RRD_ID_LENGTH_MAX + 1];
-        if (set->chart_id)
-            set->chart_id(set, &set->charts[i], instance_id, id, sizeof(id));
-        else if (set->charts[i].id)
-            snprintfz(id, RRD_ID_LENGTH_MAX, "%s%s_%s", prefix, instance_id, set->charts[i].id);
-        else
-            snprintfz(id, RRD_ID_LENGTH_MAX, "%s%s", prefix, instance_id);
+        // the id is used only to create the chart: build it only while the chart does not exist
+        char id[RRD_ID_LENGTH_MAX + 1] = "";
+        if (!state->st || !state->st[i]) {
+            if (set->chart_id)
+                set->chart_id(set, &set->charts[i], instance_id, id, sizeof(id));
+            else if (set->charts[i].id)
+                snprintfz(id, RRD_ID_LENGTH_MAX, "%s%s_%s", prefix, instance_id, set->charts[i].id);
+            else
+                snprintfz(id, RRD_ID_LENGTH_MAX, "%s%s", prefix, instance_id);
+        }
 
         bool created;
         RRDSET *st = perflib_instance_chart_update(set, state, i, id, label_value, inst, update_every, &created);

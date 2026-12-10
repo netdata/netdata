@@ -64,7 +64,7 @@ struct perflib_chart_dim {
     collected_number divisor;
     RRD_ALGORITHM algorithm;
     bool typed; // created by perflib_rrddim_add() and set by perflib_rrddim_set_by_pointer(): the counter type picks
-                // the algorithm and scaling (.algorithm and value hooks do not apply)
+                // the algorithm and scaling (.algorithm and value hooks do not apply); needs a .cd.key
     RRDDIM *rd;
 };
 
@@ -88,7 +88,7 @@ typedef bool (*perflib_instance_value_cb)(
 typedef bool (*perflib_counter_read_cb)(PERF_DATA_BLOCK *pDataBlock, PERF_OBJECT_TYPE *pObjectType, COUNTER_DATA *cd);
 
 struct perflib_chart {
-    const char *type; // NULL: the type given to the collect call
+    const char *type; // NULL: the collect call's type (object scope) or the set's type (per instance)
     const char *id;   // per instance: appended to the instance id with '_'; NULL: the instance id alone
     const char *family;
     const char *context;
@@ -175,7 +175,7 @@ struct perflib_instance_chart_set {
     const char *type;              // chart type of rows without one
     const char *module;
     const char *id_prefix;         // chart id = id_prefix + instance id [+ '_' + row id]; NULL: none
-    const char *label_key;         // one label, key = label_key, value = the collect call's label_value; NULL: none
+    const char *label_key;         // one label, key = label_key, value = label_value (then required); NULL: none
     perflib_instance_read_cb read; // NULL: perflibGetInstanceCounter() on inst->pi
     perflib_instance_chart_id_cb chart_id; // NULL: id_prefix + instance id [+ '_' + row id]
 };
@@ -203,7 +203,8 @@ void perflib_instance_charts_collect(
     const struct perflib_instance *inst,
     int update_every);
 
-// One row of one instance, for files that build their own chart ids or need work before the sample completes:
+// One row of one instance, for files that build their own chart ids or need work before the sample completes
+// (id is used only when the chart is created):
 // reads the row's keyed counters, runs its value hook, creates the chart (with id and the set's label) on first use
 // and writes the dimensions. Returns the chart with the sample NOT completed: the caller adds what it needs (more
 // labels when *created, chart variables, baseline adjustments) and calls rrdset_done(). NULL: skipped this
@@ -219,7 +220,8 @@ RRDSET *perflib_instance_chart_update(
     bool *created);
 
 // Marks the instance's charts obsolete and frees its state (all zero again); from a dictionary delete callback or an
-// explicit cleanup.
+// explicit cleanup. The state MUST be the only owner of its charts' type.id: two instances whose ids collide share
+// one RRDSET, and releasing either would obsolete the chart the other still writes to.
 void perflib_instance_charts_release(struct perflib_instance_charts *state);
 
 #endif //NETDATA_PERFLIB_RRD_H
