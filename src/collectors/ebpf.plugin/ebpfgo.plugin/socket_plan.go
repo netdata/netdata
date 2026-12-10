@@ -54,7 +54,6 @@ type SocketLegacyHandle struct {
 	Runtime      *libbpfloader.SocketRuntime
 	UpdateEvery  int
 	ConfigFound  bool
-	MapsPerCore  bool
 	PidTableSize uint32
 }
 

@@ -5,6 +5,7 @@ package socket
 import (
 	"context"
 	"errors"
+	"io"
 	"math"
 	"slices"
 	"testing"
@@ -17,6 +18,7 @@ import (
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/taskidentity"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
+	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -30,8 +32,7 @@ func TestSocketCollectPIDs(t *testing.T) {
 		sample := pidRead{counts: native.PIDSnapshot{BytesSent: 500, TCPSent: 5}}
 		reader.samples <- sample
 		output := &pidTestOutput{}
-		c.open = func(pids bool) (native.Reader, error) {
-			assert.True(t, pids)
+		c.open = func() (native.Reader, error) {
 			return reader, nil
 		}
 		c.startPIDs = func(interval int) (pidOutput, error) {
@@ -45,15 +46,22 @@ func TestSocketCollectPIDs(t *testing.T) {
 			},
 			PublicationTime: func() (uint64, error) { return 100, nil },
 		}
-		ctx, cancel := context.WithCancel(t.Context())
-		defer cancel()
-		done := make(chan error, 1)
-		go func() { done <- c.Run(ctx, func() {}) }()
+		job := newTestJob(c, io.Discard)
+		require.NoError(t, job.AutoDetectionManaged(t.Context()))
+		defer job.Cleanup()
+		run := jobruntime.NewManagedRun(t.Context(), nil)
+		done := startTestJob(job, run)
+		defer func() {
+			run.Stop(nil)
+			<-done
+		}()
+		<-run.StartupDone()
+		require.NoError(t, run.StartupErr())
+		require.True(t, job.IsRunning())
 		synctest.Wait()
 		baseline := pidshm.SocketRow{PID: 23, Start: 10, Comm: "worker", CT: 100, WindowSeconds: 2}
 		require.Equal(t, []pidshm.SocketRow{baseline}, output.rows)
 
-		sample.hostErr = errors.New("host map unavailable")
 		sample.counts = native.PIDSnapshot{
 			BytesSent: 535, BytesReceived: 60, TCPSent: 7, TCPReceived: 5,
 			UDPSent: 7, UDPReceived: 9, TCPClose: 2, TCPConnectIPv4: 1, TCPConnectIPv6: 3,
@@ -61,8 +69,6 @@ func TestSocketCollectPIDs(t *testing.T) {
 		reader.samples <- sample
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		_, window := c.LatestSample()
-		assert.Zero(t, window)
 		want := pidshm.SocketRow{
 			PID: 23, Start: 10, Comm: "worker", CT: 100, WindowSeconds: 2,
 			BytesSent: 35, BytesReceived: 60, TCPSent: 2, TCPReceived: 5,
@@ -71,13 +77,9 @@ func TestSocketCollectPIDs(t *testing.T) {
 		require.Equal(t, []pidshm.SocketRow{want}, output.rows)
 
 		sample.pidErr = errors.New("PID map unavailable")
-		sample.hostErr, sample.host.TCPSent = nil, 12
 		reader.samples <- sample
 		time.Sleep(2 * time.Second)
 		synctest.Wait()
-		host, window := c.LatestSample()
-		assert.Equal(t, 4*time.Second, window)
-		assert.EqualValues(t, 12, host.TCPSent)
 		assert.Equal(t, 1, output.invalidations)
 		sample.pidErr = nil
 		sample.counts.BytesSent += 40
@@ -88,8 +90,9 @@ func TestSocketCollectPIDs(t *testing.T) {
 		assert.EqualValues(t, 40, output.rows[0].BytesSent)
 		assert.EqualValues(t, 4, output.rows[0].WindowSeconds)
 
-		cancel()
-		require.ErrorIs(t, <-done, context.Canceled)
+		run.Stop(nil)
+		<-done
+		assert.Nil(t, run.Failure())
 		assert.Equal(t, 1, output.closes)
 		assert.Equal(t, 1, reader.closes)
 	})
@@ -174,7 +177,7 @@ func TestSocketPIDStartup(t *testing.T) {
 			reader := &pidReader{}
 			output := &pidTestOutput{}
 			startErr := errors.New("publication unavailable")
-			c.open = func(bool) (native.Reader, error) { return reader, nil }
+			c.open = func() (native.Reader, error) { return reader, nil }
 			c.startPIDs = func(int) (pidOutput, error) {
 				if tc.cancelAfterStart {
 					cancel()
@@ -196,9 +199,8 @@ func TestSocketPIDStartup(t *testing.T) {
 }
 
 type pidRead struct {
-	host            native.Snapshot
-	counts          native.PIDSnapshot
-	hostErr, pidErr error
+	counts native.PIDSnapshot
+	pidErr error
 }
 
 type pidReader struct {
@@ -209,12 +211,11 @@ type pidReader struct {
 }
 
 func (r *pidReader) RefreshTargets() error { return nil }
-func (r *pidReader) Read() (native.Snapshot, error) {
-	r.pidRead = <-r.samples
-	return r.host, r.hostErr
-}
-func (r *pidReader) Close() { r.closes++ }
+func (r *pidReader) Close()                { r.closes++ }
 func (r *pidReader) ReadPIDs(context.Context) ([]pidmap.Sample[native.PIDSnapshot], error) {
+	if r.samples != nil {
+		r.pidRead = <-r.samples
+	}
 	return append([]pidmap.Sample[native.PIDSnapshot]{{PID: 23, Counters: r.counts}}, r.extra...), r.pidErr
 }
 func (r *pidReader) ReadPID(pid uint32) (native.PIDSnapshot, error) {

@@ -39,11 +39,9 @@ func TestSocketConcurrentReceive(t *testing.T) {
 		{"splice", unix.SYS_SPLICE},
 	} {
 		t.Run(operation.name, func(t *testing.T) {
-			reader, err := socket.Open(true)
+			reader, err := socket.Open()
 			require.NoError(t, err)
 			t.Cleanup(reader.Close)
-			pids, ok := reader.(socket.PIDMapReader)
-			require.True(t, ok)
 
 			listener := openSocketListener(t)
 			var senders [concurrentSocketReads]int
@@ -87,7 +85,7 @@ func TestSocketConcurrentReceive(t *testing.T) {
 			waited = true
 			require.NoError(t, err, "%s", output.String())
 
-			row, err := pids.ReadPID(uint32(pid))
+			row, err := reader.ReadPID(uint32(pid))
 			require.NoError(t, err)
 			require.EqualValues(t, concurrentSocketReads*concurrentPayloadLen, row.BytesReceived)
 			require.Positive(t, row.TCPReceived)
@@ -221,11 +219,9 @@ func TestSocketReceiveResults(t *testing.T) {
 	if os.Getenv("NETDATA_EBPF_TEST_SOCKET_COMPLETION") != "1" {
 		t.Skip("requires a privileged development VM with socket completion hooks")
 	}
-	reader, err := socket.Open(true)
+	reader, err := socket.Open()
 	require.NoError(t, err)
 	t.Cleanup(reader.Close)
-	pids, ok := reader.(socket.PIDMapReader)
-	require.True(t, ok)
 	listener := openSocketListener(t)
 	for _, tc := range []struct {
 		name     string
@@ -245,7 +241,7 @@ func TestSocketReceiveResults(t *testing.T) {
 				require.NoError(t, unix.Shutdown(sender, unix.SHUT_WR))
 			}
 			pid := runSocketPIDWorker(t, "receive-results/"+tc.name, receiver)
-			row, err := pids.ReadPID(pid)
+			row, err := reader.ReadPID(pid)
 			require.NoError(t, err)
 			require.Equal(t, tc.wantRead, row.BytesReceived)
 			require.Equal(t, tc.wantSend, row.BytesSent)
@@ -354,7 +350,7 @@ func TestSocketNoCompletionHooks(t *testing.T) {
 	}
 	_, err := os.Stat("/sys/kernel/btf/vmlinux")
 	require.NoError(t, err)
-	reader, err := socket.Open(true)
+	reader, err := socket.Open()
 	if err == nil {
 		reader.Close()
 		t.Fatal("PID socket collection started without completion hooks")
@@ -367,23 +363,4 @@ func TestSocketNoCompletionHooks(t *testing.T) {
 		require.True(t, strings.Contains(diagnostic, "sock_recv_length") || strings.Contains(diagnostic, "sock_send_length"),
 			"diagnostic should identify a missing completion tracepoint: %s", err)
 	}
-
-	reader, err = socket.Open(false)
-	require.NoError(t, err)
-	t.Cleanup(reader.Close)
-	require.NotImplements(t, (*socket.PIDMapReader)(nil), reader)
-	before, err := reader.Read()
-	require.NoError(t, err)
-	sender, receiver := connectSocketPair(t, openSocketListener(t))
-	payload := []byte{42}
-	writeSocketPayload(t, sender, payload)
-	got := make([]byte, len(payload))
-	n, err := unix.Read(int(receiver.Fd()), got)
-	require.NoError(t, err)
-	require.Equal(t, len(payload), n)
-	require.Equal(t, payload, got)
-	after, err := reader.Read()
-	require.NoError(t, err)
-	require.Greater(t, after.TCPSent, before.TCPSent)
-	require.Greater(t, after.TCPReceived, before.TCPReceived)
 }

@@ -44,22 +44,20 @@ func (s *ebpfSharedMemoryStore) UpdateSocketApps(entries []libbpfloader.SocketPI
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	// A successful empty native snapshot can be nil. Only a failed cycle
+	// has no interval and must preserve the previous PID baselines.
+	failed := entries == nil && updateEverySec == 0
 	if s.socketPublishEvery == 0 {
-		// In the legacy path each successful sample replaces the current delta.
-		// A nil snapshot clears the socket rows while keeping the raw baseline.
 		clear(s.socketData)
-		if entries == nil {
+		if failed {
 			s.rebuildEntriesLocked()
 			return
 		}
-	} else if entries == nil && updateEverySec == 0 {
-		// The collection failure path already hid socket rows via
-		// MarkSocketInactive. Keep pending deltas and their raw baseline.
+	} else if failed {
+		// MarkSocketInactive hid the pending deltas from the slower publisher.
 		return
 	}
 
-	// A successful empty snapshot may also be nil, but it carries the
-	// collector's interval and must evict the previous PIDs in mixed mode.
 	s.activeModules |= ebpfgoSHMFlagSocket
 	clear(s.nextPrevSocketData)
 	for _, e := range entries {

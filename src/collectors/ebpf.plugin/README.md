@@ -819,23 +819,11 @@ The following `tracing` are used to collect `mount` & `unmount` call counts:
 
 ### Networking Stack
 
-Socket monitoring is provided by `ebpfgo.plugin` and exposed through the on-demand
-**`network-protocols`** function (FUNCTIONGLOBAL) consumed by the network-viewer. The function
-attaches kprobes or fentry/fexit trampolines to `tcp_sendmsg`, `tcp_cleanup_rbuf`,
-`tcp_v4_connect`, `tcp_v6_connect`, `tcp_close`, `udp_sendmsg`, and `udp_recvmsg`.
-
-> **Migration note** — Prior versions of `ebpf.plugin` (the legacy C plugin) published standalone
-> charts for networking data: TCP/UDP connection counts, bandwidth, function call rates,
-> retransmits, and per-app equivalents. Those standalone charts are **permanently removed**; the
-> data is now available on demand through the `network-protocols` function in network-viewer.
-> Per-cgroup and per-service equivalents (`cgroup.net_*`, `systemd.service.net_*`) are **not
-> removed** — they are now emitted by `cgroups.plugin` via the shared-memory bridge to
-> `ebpfgo.plugin`. On-demand function output does not support alerting or metric retention.
->
-> The `network-sockets-tracing` on-demand Function (which provided per-connection byte
-> accounting and hostname resolution drilldowns) is **permanently removed** and has no direct
-> replacement. The `network-protocols` function exposes aggregate per-PID socket metrics;
-> per-connection drilldowns are a known gap in this release.
+`ebpf-go.plugin` publishes per-PID TCP and UDP activity through shared memory.
+`cgroups.plugin` uses it for the `cgroup.net_*` and `systemd.service.net_*`
+charts. The Linux [network-protocols Function](/src/collectors/proc.plugin/README.md#host-network-protocols)
+gets host transport statistics from `proc.plugin` independently of socket tracing.
+Use Network Viewer's `network-connections` Function to inspect individual connections.
 
 ### Apps
 

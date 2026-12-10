@@ -56,15 +56,21 @@ func TestNoKernelBTF(t *testing.T) {
 	}
 	_, err := os.Stat("/sys/kernel/btf/vmlinux")
 	require.ErrorIs(t, err, os.ErrNotExist, "this check requires a kernel without exported BTF")
-	t.Run("cachestat", func(t *testing.T) { checkNoBTF(t, cachestat.Open) })
-	t.Run("dcstat", func(t *testing.T) { checkNoBTF(t, dcstat.Open) })
-	t.Run("fd", func(t *testing.T) { checkNoBTF(t, fd.Open) })
+	t.Run("cachestat", func(t *testing.T) {
+		checkNoBTF(t, func() (cachestat.Reader, error) { return cachestat.Open(false) })
+	})
+	t.Run("dcstat", func(t *testing.T) {
+		checkNoBTF(t, func() (dcstat.Reader, error) { return dcstat.Open(false) })
+	})
+	t.Run("fd", func(t *testing.T) {
+		checkNoBTF(t, func() (fd.Reader, error) { return fd.Open(false) })
+	})
 	t.Run("socket", func(t *testing.T) { checkNoBTF(t, socket.Open) })
 }
 
-func checkNoBTF[R interface{ Close() }](t *testing.T, open func(bool) (R, error)) {
+func checkNoBTF[R interface{ Close() }](t *testing.T, open func() (R, error)) {
 	t.Helper()
-	r, err := open(false)
+	r, err := open()
 	if err == nil {
 		r.Close()
 		t.Fatal("reader attached without running-kernel BTF")

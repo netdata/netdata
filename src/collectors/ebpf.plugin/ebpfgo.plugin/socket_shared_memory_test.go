@@ -212,3 +212,43 @@ func TestSocketSharedMemorySocketOrFasterPublisherKeepsLatestSample(t *testing.T
 		}
 	}
 }
+
+func TestSocketSharedMemoryEmptySnapshotAvailability(t *testing.T) {
+	const socketEvery = 5
+	for _, publishEvery := range []uint32{0, 3, 5} {
+		store := NewEbpfSharedMemoryStore()
+		store.configureSocketPublication(socketEvery, publishEvery)
+		owner := uint32(ebpfgoSHMFlagSocket)
+		if publishEvery != 0 {
+			owner = ebpfgoSHMFlagCachestat
+		}
+		checkEmpty := func(stage string, available bool) {
+			t.Helper()
+			err := store.publish(func(rows []ebpfPidStat, flags uint32) (int, error) {
+				if len(rows) != 0 || (flags&ebpfgoSHMFlagSocket != 0) != available {
+					t.Fatalf("owner %ds at %s: got %d rows and flags %#x, want no rows and socket availability %t",
+						publishEvery, stage, len(rows), flags, available)
+				}
+				return len(rows), nil
+			}, owner)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		// SnapshotPerPID returns nil, nil when no PIDs are present.
+		store.UpdateSocketApps(nil, socketEvery)
+		checkEmpty("startup", true)
+		store.UpdateSocketApps([]libbpfloader.SocketPIDEntry{{PID: 1, BytesSent: 100}}, socketEvery)
+		store.MarkSocketInactive()
+		store.UpdateSocketApps(nil, 0)
+		checkEmpty("read failure", false)
+		store.UpdateSocketApps(nil, socketEvery)
+		checkEmpty("idle recovery", true)
+
+		store.UpdateSocketApps([]libbpfloader.SocketPIDEntry{{PID: 1, BytesSent: 500}}, socketEvery)
+		if rows := store.Snapshot(); len(rows) != 1 || rows[0].socket.BytesSent != 0 {
+			t.Fatalf("owner %ds: reappearing PID inherited a stale baseline: %v", publishEvery, rows)
+		}
+	}
+}

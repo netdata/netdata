@@ -42,9 +42,8 @@ func runSocketRetransmitWorkload(t *testing.T) {
 	current, err := os.Readlink("/proc/self/ns/net")
 	require.NoError(t, err)
 	require.NotEqual(t, initial, current, "packet loss must run on private loopback")
-	// TCP_INFO also counts tail-loss probes, which use __tcp_retransmit_skb
-	// directly. Exercise the retransmission timer and its tcp_retransmit_skb
-	// entry with tail-loss probes disabled in this namespace.
+	// Exercise the retransmission timer with tail-loss probes disabled in
+	// this namespace.
 	require.NoError(t, os.WriteFile("/proc/sys/net/ipv4/tcp_early_retrans", []byte("0\n"), 0600))
 	control := openWorkloadSocket(t, unix.AF_INET, unix.IPPROTO_UDP)
 	defer unix.Close(control)
@@ -56,14 +55,10 @@ func runSocketRetransmitWorkload(t *testing.T) {
 
 	client, server := openLoopbackTCPPair(t)
 	fd := int(client.Fd())
-	r, err := socket.Open(true)
+	r, err := socket.Open()
 	require.NoError(t, err)
 	defer r.Close()
-	pids, ok := r.(socket.PIDMapReader)
-	require.True(t, ok)
 
-	beforeHost, err := r.Read()
-	require.NoError(t, err)
 	beforeTCP, err := unix.GetsockoptTCPInfo(fd, unix.IPPROTO_TCP, unix.TCP_INFO)
 	require.NoError(t, err)
 	runSocketTC(t, "qdisc", "add", "dev", "lo", "root", "netem", "loss", "100%")
@@ -74,17 +69,13 @@ func runSocketRetransmitWorkload(t *testing.T) {
 	holder := runSocketPIDWorker(t, "retransmit-holder", client)
 	afterTCP, err := unix.GetsockoptTCPInfo(fd, unix.IPPROTO_TCP, unix.TCP_INFO)
 	require.NoError(t, err)
-	afterHost, err := r.Read()
-	require.NoError(t, err)
 	require.Greater(t, afterTCP.Total_retrans, beforeTCP.Total_retrans)
-	retransmits := afterTCP.Total_retrans - beforeTCP.Total_retrans
-	t.Logf("TCP_INFO retransmits: %d, host retransmit calls: %d", retransmits, afterHost.TCPRetransmits-beforeHost.TCPRetransmits)
-	require.GreaterOrEqual(t, afterHost.TCPRetransmits, beforeHost.TCPRetransmits+uint64(retransmits))
+	t.Logf("TCP_INFO retransmits: %d", afterTCP.Total_retrans-beforeTCP.Total_retrans)
 
-	sender, err := pids.ReadPID(uint32(os.Getpid()))
+	sender, err := r.ReadPID(uint32(os.Getpid()))
 	require.NoError(t, err)
 	require.Equal(t, socket.PIDSnapshot{BytesSent: tcpPayload, TCPSent: 1}, sender)
-	_, err = pids.ReadPID(holder)
+	_, err = r.ReadPID(holder)
 	require.ErrorIs(t, err, unix.ENOENT, "socket holder performed no accounted I/O")
 
 	runSocketTC(t, "qdisc", "del", "dev", "lo", "root")

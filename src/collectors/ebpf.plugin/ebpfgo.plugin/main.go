@@ -133,10 +133,6 @@ func main() {
 		store = NewEbpfSharedMemoryStore()
 	}
 
-	// The stdin dispatcher is always started so it can handle function calls
-	// from whichever subset of collectors is enabled.
-	var fnStore *socketFunctionStore
-
 	// Exactly one module owns the shared-memory segment; the others only
 	// contribute rows to the shared store.  Ownership order is cachestat, then
 	// dcstat, then fd, then socket, so a module's cgroup/apps charts keep working
@@ -246,20 +242,6 @@ func main() {
 		if herr != nil {
 			fmt.Fprintf(os.Stderr, "ebpf-go.plugin: socket load failed: %v\n", herr)
 		} else if handle != nil && handle.Runtime != nil {
-			fnStore = newSocketFunctionStore(ue)
-
-			pluginOutputMu.Lock()
-			api.FUNCTIONGLOBAL(netdataapi.FunctionGlobalOpts{
-				Name:     socketFunctionName,
-				Timeout:  socketFunctionTimeout,
-				Help:     socketFunctionHelp,
-				Tags:     socketFunctionTags,
-				Access:   socketFunctionAccess,
-				Priority: socketFunctionPriority,
-				Version:  socketFunctionVersion,
-			})
-			pluginOutputMu.Unlock()
-
 			anyStarted = true
 
 			// Socket owns the SHM publisher only when no earlier module is
@@ -271,7 +253,7 @@ func main() {
 			}
 
 			wg.Go(func() {
-				runSocketGlobalCollector(api, handle, stop, ue, store, fnStore, socketShouldPublish)
+				runSocketPIDCollector(api, handle, stop, ue, store, socketShouldPublish)
 				handle.Close()
 			})
 		}
@@ -295,9 +277,10 @@ func main() {
 		}
 	}
 
-	// Start stdin dispatcher after all function stores are initialised so the
-	// dispatcher sees a consistent fnStore pointer.
-	go runStdinDispatcher(api, fnStore, closeStop)
+	go func() {
+		waitForStdinStop(os.Stdin)
+		closeStop()
+	}()
 
 	if !anyStarted {
 		fmt.Fprintf(os.Stderr, "ebpf-go.plugin: all enabled programs failed to load\n")

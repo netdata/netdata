@@ -15,6 +15,7 @@ ENUM_STR_MAP_DEFINE(RRDF_FIELD_TYPE) = {
     {RRDF_FIELD_TYPE_DURATION, "duration"},
     {RRDF_FIELD_TYPE_TIMESTAMP, "timestamp"},
     {RRDF_FIELD_TYPE_ARRAY, "array"},
+    {RRDF_FIELD_TYPE_FLOAT, "float"},
     {0, NULL}
 };
 
@@ -25,6 +26,7 @@ ENUM_STR_DEFINE_FUNCTIONS(RRDF_FIELD_TYPE, RRDF_FIELD_TYPE_NONE, "none")
 const char *field_type_to_json_scalar_type(RRDF_FIELD_TYPE type) {
     switch (type) {
         case RRDF_FIELD_TYPE_INTEGER:
+        case RRDF_FIELD_TYPE_FLOAT:
         case RRDF_FIELD_TYPE_BAR_WITH_INTEGER:
         case RRDF_FIELD_TYPE_DURATION:
         case RRDF_FIELD_TYPE_TIMESTAMP:

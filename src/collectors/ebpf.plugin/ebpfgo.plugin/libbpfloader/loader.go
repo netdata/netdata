@@ -237,11 +237,6 @@ func (r *SocketRuntime) Attach() error {
 	return ErrDisabled
 }
 
-func (r *SocketRuntime) Snapshot(mapsPerCore bool) (SocketSnapshot, error) {
-	_ = mapsPerCore
-	return SocketSnapshot{}, ErrDisabled
-}
-
 func (r *SocketRuntime) SnapshotPerPID() ([]SocketPIDEntry, error) {
 	return nil, ErrDisabled
 }

@@ -349,7 +349,7 @@ Netdata provides network performance monitoring covering network devices (SNMP),
 - Cross-node dependency map: connections between monitored systems are resolved to process-to-process links (e.g., `web-01 nginx → db-02 postgres`)
 - Group by process, container or PID; aggregated or detailed views
 - Linux, Windows, macOS, FreeBSD
-- Related Functions: `network-connections` (table), `network-protocols`, `dns-queries` (Linux, eBPF)
+- Related Functions: `network-connections` (table), `network-protocols` (provided by proc.plugin on Linux), `dns-queries` (Linux, eBPF)
 
 **[Network flows](/docs/npm/network-flows/README.md)** — `netflow-plugin`
 - NetFlow v5, v7, v9 (including Cisco ASA NSEL), IPFIX, sFlow v5 — auto-detected; UDP 2055 and 6343 by default

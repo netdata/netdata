@@ -43,11 +43,9 @@ func TestSocketZeroCopyReceive(t *testing.T) {
 				t.Skip("requires a guest where loopback preserves a page-backed skb fragment")
 			}
 			client, server := openLoopbackTCPPair(t)
-			r, err := socket.Open(true)
+			r, err := socket.Open()
 			require.NoError(t, err)
 			defer r.Close()
-			pids, ok := r.(socket.PIDMapReader)
-			require.True(t, ok)
 
 			size := tcpPayload
 			if mapped {
@@ -57,7 +55,7 @@ func TestSocketZeroCopyReceive(t *testing.T) {
 				transferWorkloadTCP(t, int(client.Fd()), false)
 			}
 			pid := runSocketPIDWorker(t, "zerocopy/"+mode, server)
-			got, err := pids.ReadPID(pid)
+			got, err := r.ReadPID(pid)
 			require.NoError(t, err, "TCP_ZEROCOPY_RECEIVE worker TGID %d", pid)
 			wantBytes := size
 			if strings.HasSuffix(mode, "copyout-failure") {

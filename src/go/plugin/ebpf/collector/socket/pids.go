@@ -16,10 +16,6 @@ import (
 type pidOutput = pidtracker.Output[pidshm.SocketRow]
 
 func (c *Collector) openPIDTracker(reader native.Reader) (pidtracker.Collection, error) {
-	counts, ok := reader.(native.PIDMapReader)
-	if !ok {
-		return nil, fmt.Errorf("socket reader does not support PID collection")
-	}
 	output, err := c.startPIDs(c.UpdateEvery)
 	if err != nil {
 		return nil, fmt.Errorf("start socket PID publication: %w", err)
@@ -27,7 +23,7 @@ func (c *Collector) openPIDTracker(reader native.Reader) (pidtracker.Collection,
 	convert := func(row pidtracker.Row[native.PIDSnapshot], _ native.PIDSnapshot) pidshm.SocketRow {
 		return socketRow(row, c.UpdateEvery)
 	}
-	return pidtracker.NewMap(counts, output, c.pidSources, convert, pidtracker.WindowedMapRows), nil
+	return pidtracker.NewMap(reader, output, c.pidSources, convert, pidtracker.WindowedMapRows), nil
 }
 
 func socketRow(row pidtracker.Row[native.PIDSnapshot], updateEvery int) pidshm.SocketRow {
@@ -39,7 +35,10 @@ func socketRow(row pidtracker.Row[native.PIDSnapshot], updateEvery int) pidshm.S
 	// For longer gaps, express each delta over the largest representable window.
 	divisor := min(seconds, uint64(math.MaxInt32/1000))
 	delta := func(current, previous uint64) uint64 {
-		n := counterDelta(current, previous)
+		if current < previous {
+			return 0
+		}
+		n := current - previous
 		if divisor == seconds {
 			return n
 		}

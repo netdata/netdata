@@ -12,6 +12,7 @@
 
 #if defined(OS_LINUX)
 #include "collectors/proc.plugin/plugin_proc.h"
+#include "collectors/proc.plugin/proc_net_protocols.h"
 #endif
 
 // sanitize_command_argument_string() needs strlen(result) + 1 bytes; with less it returns false
@@ -3522,6 +3523,9 @@ int run_all_mockup_tests(void)
         return 1;
 
 #if defined(OS_LINUX)
+    if(proc_net_protocols_unittest())
+        return 1;
+
     if(proc_interrupts_unittest())
         return 1;
 #endif

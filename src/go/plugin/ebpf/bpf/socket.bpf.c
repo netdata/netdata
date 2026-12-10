@@ -1,16 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Host counters adapted from netdata/kernel-collector v1.8.0.3 kernel/socket_buffer_kern.c.
 
 #include "probe.h"
 #include <bpf/bpf_core_read.h>
 #include "../internal/socket/counters.h"
-
-struct {
-    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
-    __uint(max_entries, ND_SOCKET_COUNTERS);
-    __type(key, __u32);
-    __type(value, __u64);
-} tbl_socket_host SEC(".maps");
 
 struct {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -25,16 +17,11 @@ enum {
     BPF_LOCAL_STORAGE_GET_F_CREATE = 1,
 };
 
-struct zerocopy_receive {
-    __u64 socket;
-    __u64 bytes;
-};
-
 struct {
     __uint(type, BPF_MAP_TYPE_TASK_STORAGE);
     __uint(map_flags, BPF_F_NO_PREALLOC);
     __type(key, int);
-    __type(value, struct zerocopy_receive);
+    __type(value, struct nd_socket_zerocopy);
 } socket_zerocopy SEC(".maps");
 
 typedef struct {
@@ -166,34 +153,6 @@ static __always_inline void count_tcp_bytes(const struct sock *sk, __u32 counter
         count_pid_socket(counter, bytes);
 }
 
-SEC("kretprobe")
-int inet_csk_accept(struct pt_regs *ctx)
-{
-    __u64 protocol = socket_protocol((const struct sock *)probe_return_value(ctx));
-    if (protocol == IPPROTO_TCP)
-        count_event(&tbl_socket_host, ND_SOCKET_TCP_ACCEPTED);
-    else if (protocol == IPPROTO_UDP)
-        count_event(&tbl_socket_host, ND_SOCKET_UDP_ACCEPTED);
-
-    return 0;
-}
-
-static __always_inline __s32 count_tcp_cleanup(const struct pt_regs *ctx)
-{
-    __s32 copied = (__s32)probe_second_argument(ctx);
-    count_event(&tbl_socket_host, ND_SOCKET_TCP_RECEIVED);
-    if (copied < 0)
-        count_event(&tbl_socket_host, ND_SOCKET_TCP_ERRORS);
-    return copied;
-}
-
-SEC("kprobe")
-int tcp_cleanup_rbuf(struct pt_regs *ctx)
-{
-    count_tcp_cleanup(ctx);
-    return 0;
-}
-
 static __always_inline _Bool is_zerocopy_option(__u64 level, __u64 optname)
 {
     return (__s32)level == SOL_TCP && (__s32)optname == TCP_ZEROCOPY_RECEIVE;
@@ -203,7 +162,7 @@ static __always_inline void begin_zerocopy_receive(__u64 level, __u64 optname)
 {
     if (is_zerocopy_option(level, optname) && socket_user_task()) {
         struct task_struct *task = bpf_get_current_task_btf();
-        struct zerocopy_receive *state =
+        struct nd_socket_zerocopy *state =
             bpf_task_storage_get(&socket_zerocopy, task, 0, BPF_LOCAL_STORAGE_GET_F_CREATE);
         if (state) {
             state->socket = 0;
@@ -218,7 +177,7 @@ static __always_inline void finish_zerocopy_receive(__u64 *ctx, __u64 level, __u
         return;
 
     struct task_struct *task = bpf_get_current_task_btf();
-    struct zerocopy_receive *state = bpf_task_storage_get(&socket_zerocopy, task, 0, 0);
+    struct nd_socket_zerocopy *state = bpf_task_storage_get(&socket_zerocopy, task, 0, 0);
     if (!state)
         return;
 
@@ -251,7 +210,7 @@ int socket_pid_tcp_getsockopt_enter(__u64 *ctx)
     if (!is_zerocopy_option(ctx[1], ctx[2]))
         return 0;
 
-    struct zerocopy_receive *state = bpf_task_storage_get(&socket_zerocopy, bpf_get_current_task_btf(), 0, 0);
+    struct nd_socket_zerocopy *state = bpf_task_storage_get(&socket_zerocopy, bpf_get_current_task_btf(), 0, 0);
     if (state) {
         state->socket = ctx[0];
         state->bytes = 0;
@@ -265,7 +224,7 @@ int socket_pid_tcp_getsockopt_exit(__u64 *ctx)
     if (!is_zerocopy_option(ctx[1], ctx[2]))
         return 0;
 
-    struct zerocopy_receive *state = bpf_task_storage_get(&socket_zerocopy, bpf_get_current_task_btf(), 0, 0);
+    struct nd_socket_zerocopy *state = bpf_task_storage_get(&socket_zerocopy, bpf_get_current_task_btf(), 0, 0);
     if (state && state->socket == ctx[0]) {
         __u64 result = 0;
         if (bpf_get_func_ret(ctx, &result) || (__s32)result)
@@ -278,7 +237,7 @@ int socket_pid_tcp_getsockopt_exit(__u64 *ctx)
 SEC("kprobe")
 int socket_pid_tcp_cleanup_rbuf(struct pt_regs *ctx)
 {
-    __s32 copied = count_tcp_cleanup(ctx);
+    __s32 copied = (__s32)probe_second_argument(ctx);
 
     // Receive callbacks in bottom halves run under bh_lock_sock, with owned
     // clear. When the process lock is held, strparser and TLS callbacks defer
@@ -293,23 +252,15 @@ int socket_pid_tcp_cleanup_rbuf(struct pt_regs *ctx)
         return 0;
 
     // Mapped and copied zerocopy receive paths report cumulative bytes.
-    struct zerocopy_receive *state = bpf_task_storage_get(&socket_zerocopy, bpf_get_current_task_btf(), 0, 0);
+    struct nd_socket_zerocopy *state = bpf_task_storage_get(&socket_zerocopy, bpf_get_current_task_btf(), 0, 0);
     if (state && state->socket == (__u64)sk && state->bytes < (__u64)copied)
         state->bytes = copied;
     return 0;
 }
 
 SEC("kprobe")
-int tcp_sendmsg(struct pt_regs *ctx)
-{
-    count_event(&tbl_socket_host, ND_SOCKET_TCP_SENT);
-    return 0;
-}
-
-SEC("kprobe")
 int socket_pid_tcp_sendmsg(struct pt_regs *ctx)
 {
-    count_event(&tbl_socket_host, ND_SOCKET_TCP_SENT);
     count_pid_socket(ND_SOCKET_PID_TCP_SENT, 1);
     return 0;
 }
@@ -353,75 +304,29 @@ int socket_pid_splice_read(__u64 *ctx)
 }
 
 SEC("kprobe")
-int tcp_close(struct pt_regs *ctx)
-{
-    count_event(&tbl_socket_host, ND_SOCKET_TCP_CLOSE);
-    return 0;
-}
-
-SEC("kprobe")
 int socket_pid_tcp_close(struct pt_regs *ctx)
 {
-    count_event(&tbl_socket_host, ND_SOCKET_TCP_CLOSE);
     count_pid_socket(ND_SOCKET_PID_TCP_CLOSE, 1);
-    return 0;
-}
-
-SEC("kprobe")
-int tcp_retransmit_skb(struct pt_regs *ctx)
-{
-    count_event(&tbl_socket_host, ND_SOCKET_TCP_RETRANSMITS);
-    return 0;
-}
-
-SEC("kprobe")
-int tcp_v4_connect(struct pt_regs *ctx)
-{
-    count_event(&tbl_socket_host, ND_SOCKET_TCP_CONNECT_IPV4);
     return 0;
 }
 
 SEC("kprobe")
 int socket_pid_tcp_v4_connect(struct pt_regs *ctx)
 {
-    count_event(&tbl_socket_host, ND_SOCKET_TCP_CONNECT_IPV4);
     count_pid_socket(ND_SOCKET_PID_TCP_CONNECT_IPV4, 1);
-    return 0;
-}
-
-SEC("kprobe")
-int tcp_v6_connect(struct pt_regs *ctx)
-{
-    count_event(&tbl_socket_host, ND_SOCKET_TCP_CONNECT_IPV6);
     return 0;
 }
 
 SEC("kprobe")
 int socket_pid_tcp_v6_connect(struct pt_regs *ctx)
 {
-    count_event(&tbl_socket_host, ND_SOCKET_TCP_CONNECT_IPV6);
     count_pid_socket(ND_SOCKET_PID_TCP_CONNECT_IPV6, 1);
-    return 0;
-}
-
-SEC("kprobe")
-int udp_recvmsg(struct pt_regs *ctx)
-{
-    count_event(&tbl_socket_host, ND_SOCKET_UDP_RECEIVED);
-    return 0;
-}
-
-SEC("kprobe")
-int udpv6_recvmsg(struct pt_regs *ctx)
-{
-    count_event(&tbl_socket_host, ND_SOCKET_UDP_RECEIVED);
     return 0;
 }
 
 SEC("kprobe")
 int socket_pid_udp_recvmsg(struct pt_regs *ctx)
 {
-    count_event(&tbl_socket_host, ND_SOCKET_UDP_RECEIVED);
     count_pid_socket(ND_SOCKET_PID_UDP_RECEIVED, 1);
     return 0;
 }
@@ -441,28 +346,10 @@ static __always_inline _Bool is_udp_send(const struct pt_regs *ctx)
 }
 
 SEC("kprobe")
-int inet_sendmsg(struct pt_regs *ctx)
-{
-    if (is_udp_send(ctx))
-        count_event(&tbl_socket_host, ND_SOCKET_UDP_SENT);
-    return 0;
-}
-
-SEC("kprobe")
-int inet6_sendmsg(struct pt_regs *ctx)
-{
-    if (is_udp_send(ctx))
-        count_event(&tbl_socket_host, ND_SOCKET_UDP_SENT);
-    return 0;
-}
-
-SEC("kprobe")
 int socket_pid_inet_sendmsg(struct pt_regs *ctx)
 {
-    if (is_udp_send(ctx)) {
-        count_event(&tbl_socket_host, ND_SOCKET_UDP_SENT);
+    if (is_udp_send(ctx))
         count_pid_socket(ND_SOCKET_PID_UDP_SENT, 1);
-    }
     return 0;
 }
 
@@ -487,20 +374,10 @@ static __always_inline _Bool udp_sendpage_starts_send(const struct pt_regs *ctx)
 }
 
 SEC("kprobe")
-int udp_sendpage(struct pt_regs *ctx)
-{
-    if (udp_sendpage_starts_send(ctx))
-        count_event(&tbl_socket_host, ND_SOCKET_UDP_SENT);
-    return 0;
-}
-
-SEC("kprobe")
 int socket_pid_udp_sendpage(struct pt_regs *ctx)
 {
-    if (udp_sendpage_starts_send(ctx)) {
-        count_event(&tbl_socket_host, ND_SOCKET_UDP_SENT);
+    if (udp_sendpage_starts_send(ctx))
         count_pid_socket(ND_SOCKET_PID_UDP_SENT, 1);
-    }
     return 0;
 }
 

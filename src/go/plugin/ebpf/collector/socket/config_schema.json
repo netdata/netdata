@@ -6,28 +6,17 @@
     "properties": {
       "update_every": {
         "title": "Update every",
-        "description": "Time in seconds between samples of host TCP and UDP activity. The default is 10 seconds.",
+        "description": "Time in seconds between samples of per-process TCP and UDP activity. The default is 10 seconds.",
         "type": "integer",
         "minimum": 1,
-        "maximum": 9223372036,
+        "maximum": 4294967295,
         "default": 10
       },
       "collect_pids": {
         "title": "Collect per-process activity",
-        "description": "Publish per-process TCP and UDP activity for cgroup and service charts and the network-connections Function. This mode requires kernel hooks that report completed TCP transfers. The default collects host totals only.",
+        "description": "Publish per-process TCP and UDP activity for cgroup and service charts and the network-connections Function. This mode requires kernel hooks that report completed TCP transfers. Set this option to true to start the socket job.",
         "type": "boolean",
         "default": false
-      }
-    },
-    "if": {
-      "properties": {
-        "collect_pids": { "const": true }
-      },
-      "required": ["collect_pids"]
-    },
-    "then": {
-      "properties": {
-        "update_every": { "maximum": 4294967295 }
       }
     }
   },

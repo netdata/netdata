@@ -391,7 +391,7 @@ The `--pss` option controls PSS sampling behavior:
 
 `apps.plugin` receives per-PID eBPF counters (page-cache hits and socket statistics) from `ebpfgo.plugin` via a shared-memory segment. When `ebpfgo.plugin` is running with the `cachestat` or `socket` programs enabled (configured via `ebpf.d/cachestat.conf` and `ebpf.d/socket.conf` respectively), `apps.plugin` merges those counters into its per-application view and emits eBPF charts under the **eBPF syscall** section.
 
-> **Note** — Per-application network bandwidth charts (previously provided by the C `socket` thread) have been removed. Per-cgroup and per-service network charts are now emitted by `cgroups.plugin`. Network-viewer provides on-demand per-connection detail through the `network-protocols` function.
+> **Note** — Per-application network bandwidth charts (previously provided by the C `socket` thread) have been removed. Per-cgroup and per-service network charts are now emitted by `cgroups.plugin`. Network Viewer provides per-connection detail through the `network-connections` Function.
 
 Also see our [guide on troubleshooting apps with eBPF metrics](/docs/developer-and-contributor-corner/monitor-debug-applications-ebpf.md) for ideas on how to interpret these charts in a few scenarios.
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include "plugin_proc.h"
+#include "proc_net_protocols.h"
 
 #define RRD_TYPE_NET_IP "ip"
 #define RRD_TYPE_NET_IP4 "ipv4"
@@ -470,7 +471,7 @@ static void do_proc_net_snmp6(int update_every) {
         }
     }
 
-    ff_snmp6 = procfile_readall(ff_snmp6);
+    ff_snmp6 = proc_net_protocols_read_chart_mib(ff_snmp6, true);
     if (unlikely(!ff_snmp6))
         return;
 
@@ -1423,7 +1424,7 @@ int do_proc_net_netstat(int update_every, usec_t dt) {
         if(unlikely(!ff_snmp)) return 1;
     }
 
-    ff_snmp = procfile_readall(ff_snmp);
+    ff_snmp = proc_net_protocols_read_chart_mib(ff_snmp, false);
     if(unlikely(!ff_snmp)) return 0; // we return 0, so that we will retry to open it next time
 
     lines = procfile_lines(ff_snmp);
