@@ -8,6 +8,54 @@
 // --------------------------------------------------------------------------------------------------------------------
 // network protocols
 
+// Every protocol chart is an area chart in packets/s.
+#define NETWORK_PROTOCOL_CHART(perflib_object, rrd_type, chart_id, chart_family, chart_title, chart_priority, ...)     \
+    {                                                                                                                  \
+        .object = (perflib_object),                                                                                    \
+        .chart = {                                                                                                     \
+            .type = (rrd_type),                                                                                        \
+            .id = (chart_id),                                                                                          \
+            .family = (chart_family),                                                                                  \
+            .title = (chart_title),                                                                                    \
+            .units = "packets/s",                                                                                      \
+            .priority = (chart_priority),                                                                              \
+            .chart_type = RRDSET_TYPE_AREA,                                                                            \
+            PERFLIB_DIMS(__VA_ARGS__),                                                                                 \
+        },                                                                                                             \
+    }
+
+// Incoming dimensions are positive, outgoing ones negative.
+#define NETWORK_DIM_IN(counter_key, dim_id) PERFLIB_DIM(counter_key, dim_id, 1, 1, RRD_ALGORITHM_INCREMENTAL)
+#define NETWORK_DIM_OUT(counter_key, dim_id) PERFLIB_DIM(counter_key, dim_id, -1, 1, RRD_ALGORITHM_INCREMENTAL)
+
+// One ICMP message type: id InType<N>/OutType<N>, name In<name>/Out<name>.
+#define NETWORK_ICMP_TYPE_DIMS(type, name, in_key, out_key)                                                           \
+    PERFLIB_DIM_NAMED(in_key, "InType" #type, "In" name, 1, 1, RRD_ALGORITHM_INCREMENTAL),                            \
+        PERFLIB_DIM_NAMED(out_key, "OutType" #type, "Out" name, -1, 1, RRD_ALGORITHM_INCREMENTAL)
+
+// The IPv4 and IPv6 objects have the same counter names, and so do ICMP and ICMPv6.
+#define NETWORK_IP_PACKETS_DIMS                                                                                        \
+    NETWORK_DIM_IN("Datagrams Received/sec", "received"), NETWORK_DIM_OUT("Datagrams Sent/sec", "sent"),               \
+        NETWORK_DIM_OUT("Datagrams Forwarded/sec", "forwarded"),                                                       \
+        NETWORK_DIM_IN("Datagrams Received Delivered/sec", "delivered")
+
+#define NETWORK_IP_ERRORS_DIMS                                                                                         \
+    NETWORK_DIM_IN("Datagrams Received Discarded", "InDiscards"),                                                      \
+        NETWORK_DIM_OUT("Datagrams Outbound Discarded", "OutDiscards"),                                                \
+        NETWORK_DIM_IN("Datagrams Received Header Errors", "InHdrErrors"),                                             \
+        NETWORK_DIM_IN("Datagrams Received Address Errors", "InAddrErrors"),                                           \
+        NETWORK_DIM_IN("Datagrams Received Unknown Protocol", "InUnknownProtos"),                                      \
+        NETWORK_DIM_OUT("Datagrams Outbound No Route", "OutNoRoutes")
+
+// ICMPv6 has no Timestamp messages, and the ICMPv6 object has no Timestamp counters: only ICMP adds them.
+#define NETWORK_ICMP_MESSAGE_DIMS                                                                                      \
+    NETWORK_ICMP_TYPE_DIMS(0, "EchoReps", "Received Echo Reply/sec", "Sent Echo Reply/sec"),                           \
+        NETWORK_ICMP_TYPE_DIMS(3, "DestUnreachs", "Received Dest. Unreachable", "Sent Destination Unreachable"),       \
+        NETWORK_ICMP_TYPE_DIMS(5, "Redirects", "Received Redirect/sec", "Sent Redirect/sec"),                          \
+        NETWORK_ICMP_TYPE_DIMS(8, "Echos", "Received Echo/sec", "Sent Echo/sec"),                                     \
+        NETWORK_ICMP_TYPE_DIMS(11, "TimeExcds", "Received Time Exceeded", "Sent Time Exceeded"),                      \
+        NETWORK_ICMP_TYPE_DIMS(12, "ParmProbs", "Received Parameter Problem", "Sent Parameter Problem")
+
 struct network_protocol {
     const char *object; // the perflib object of the counters; NULL: the chart's value hook computes them
     struct perflib_chart chart;
@@ -19,282 +67,89 @@ static bool tcp46_values(
     PERF_OBJECT_TYPE *pObjectType,
     collected_number *values);
 
+// Each row expands to its own dimension array: the helper keeps each chart's counters and dimensions in it.
 static struct network_protocol network_protocols[] = {
-    {
-        .object = "IPv4",
-        .chart =
-            {
-                .type = "ipv4",
-                .id = "packets",
-                .family = "packets",
-                .title = "IPv4 Packets",
-                .units = "packets/s",
-                .priority = NETDATA_CHART_PRIO_IPV4_PACKETS,
-                .chart_type = RRDSET_TYPE_AREA,
-                PERFLIB_DIMS(
-                    PERFLIB_DIM("Datagrams Received/sec", "received", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Sent/sec", "sent", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Forwarded/sec", "forwarded", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Received Delivered/sec", "delivered", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
-            },
-    },
-    {
-        .object = "IPv6",
-        .chart =
-            {
-                .type = "ipv6",
-                .id = "packets",
-                .family = "packets",
-                .title = "IPv6 Packets",
-                .units = "packets/s",
-                .priority = NETDATA_CHART_PRIO_IPV6_PACKETS,
-                .chart_type = RRDSET_TYPE_AREA,
-                PERFLIB_DIMS(
-                    PERFLIB_DIM("Datagrams Received/sec", "received", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Sent/sec", "sent", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Forwarded/sec", "forwarded", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Received Delivered/sec", "delivered", 1, 1, RRD_ALGORITHM_INCREMENTAL)),
-            },
-    },
-    {
-        .object = "TCPv4", // dims 0 and 1 (received, sent) feed ip.tcppackets
-        .chart =
-            {
-                .type = "ipv4",
-                .id = "tcppackets",
-                .family = "tcp",
-                .title = "IPv4 TCP Packets",
-                .units = "packets/s",
-                .priority = NETDATA_CHART_PRIO_IPV4_TCP_PACKETS,
-                .chart_type = RRDSET_TYPE_AREA,
-                PERFLIB_DIMS(
-                    PERFLIB_DIM("Segments Received/sec", "received", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Segments Sent/sec", "sent", -1, 1, RRD_ALGORITHM_INCREMENTAL)),
-            },
-    },
-    {
-        .object = "TCPv6", // dims 0 and 1 (received, sent) feed ip.tcppackets
-        .chart =
-            {
-                .type = "ipv6",
-                .id = "tcppackets",
-                .family = "tcp6",
-                .title = "IPv6 TCP Packets",
-                .units = "packets/s",
-                .priority = NETDATA_CHART_PRIO_IPV6_TCP_PACKETS,
-                .chart_type = RRDSET_TYPE_AREA,
-                PERFLIB_DIMS(
-                    PERFLIB_DIM("Segments Received/sec", "received", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Segments Sent/sec", "sent", -1, 1, RRD_ALGORITHM_INCREMENTAL)),
-            },
-    },
-    {
-        .object = "UDPv4",
-        .chart =
-            {
-                .type = "ipv4",
-                .id = "udppackets",
-                .family = "udp",
-                .title = "IPv4 UDP Packets",
-                .units = "packets/s",
-                .priority = NETDATA_CHART_PRIO_IPV4_UDP_PACKETS,
-                .chart_type = RRDSET_TYPE_AREA,
-                PERFLIB_DIMS(
-                    PERFLIB_DIM("Datagrams Received/sec", "received", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Sent/sec", "sent", -1, 1, RRD_ALGORITHM_INCREMENTAL)),
-            },
-    },
-    {
-        .object = "UDPv6",
-        .chart =
-            {
-                .type = "ipv6",
-                .id = "udppackets",
-                .family = "udp6",
-                .title = "IPv6 UDP Packets",
-                .units = "packets/s",
-                .priority = NETDATA_CHART_PRIO_IPV6_UDP_PACKETS,
-                .chart_type = RRDSET_TYPE_AREA,
-                PERFLIB_DIMS(
-                    PERFLIB_DIM("Datagrams Received/sec", "received", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Sent/sec", "sent", -1, 1, RRD_ALGORITHM_INCREMENTAL)),
-            },
-    },
-    {
-        .object = "ICMP",
-        .chart =
-            {
-                .type = "ipv4",
-                .id = "icmp",
-                .family = "icmp",
-                .title = "IPv4 ICMP Packets",
-                .units = "packets/s",
-                .priority = NETDATA_CHART_PRIO_IPV4_ICMP_PACKETS,
-                .chart_type = RRDSET_TYPE_AREA,
-                PERFLIB_DIMS(
-                    PERFLIB_DIM("Messages Received/sec", "received", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Messages Sent/sec", "sent", -1, 1, RRD_ALGORITHM_INCREMENTAL)),
-            },
-    },
-    {
-        .object = "ICMPv6",
-        .chart =
-            {
-                .type = "ipv6",
-                .id = "icmp",
-                .family = "icmp6",
-                .title = "IPv6 ICMP Packets",
-                .units = "packets/s",
-                .priority = NETDATA_CHART_PRIO_IPV6_ICMP_PACKETS,
-                .chart_type = RRDSET_TYPE_AREA,
-                PERFLIB_DIMS(
-                    PERFLIB_DIM("Messages Received/sec", "received", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Messages Sent/sec", "sent", -1, 1, RRD_ALGORITHM_INCREMENTAL)),
-            },
-    },
-    {
-        .object = "IPv4",
-        .chart =
-            {
-                .type = "ipv4",
-                .id = "errors",
-                .family = "errors",
-                .title = "IPv4 Errors",
-                .units = "packets/s",
-                .priority = NETDATA_CHART_PRIO_IPV4_ERRORS,
-                .chart_type = RRDSET_TYPE_AREA,
-                PERFLIB_DIMS(
-                    PERFLIB_DIM("Datagrams Received Discarded", "InDiscards", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Outbound Discarded", "OutDiscards", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Received Header Errors", "InHdrErrors", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Received Address Errors", "InAddrErrors", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM(
-                        "Datagrams Received Unknown Protocol", "InUnknownProtos", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Outbound No Route", "OutNoRoutes", -1, 1, RRD_ALGORITHM_INCREMENTAL)),
-            },
-    },
-    {
-        .object = "IPv6",
-        .chart =
-            {
-                .type = "ipv6",
-                .id = "errors",
-                .family = "errors",
-                .title = "IPv6 Errors",
-                .units = "packets/s",
-                .priority = NETDATA_CHART_PRIO_IPV6_ERRORS,
-                .chart_type = RRDSET_TYPE_AREA,
-                PERFLIB_DIMS(
-                    PERFLIB_DIM("Datagrams Received Discarded", "InDiscards", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Outbound Discarded", "OutDiscards", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Received Header Errors", "InHdrErrors", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Received Address Errors", "InAddrErrors", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM(
-                        "Datagrams Received Unknown Protocol", "InUnknownProtos", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM("Datagrams Outbound No Route", "OutNoRoutes", -1, 1, RRD_ALGORITHM_INCREMENTAL)),
-            },
-    },
-    {
-        .object = "ICMP",
-        .chart =
-            {
-                .type = "ipv4",
-                .id = "icmpmsg",
-                .family = "icmp",
-                .title = "IPv4 ICMP Packets",
-                .units = "packets/s",
-                .priority = NETDATA_CHART_PRIO_IPV4_ICMP_MESSAGES,
-                .chart_type = RRDSET_TYPE_AREA,
-                PERFLIB_DIMS(
-                    PERFLIB_DIM_NAMED(
-                        "Received Echo Reply/sec", "InType0", "InEchoReps", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Sent Echo Reply/sec", "OutType0", "OutEchoReps", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Received Dest. Unreachable", "InType3", "InDestUnreachs", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Sent Destination Unreachable",
-                        "OutType3",
-                        "OutDestUnreachs",
-                        -1,
-                        1,
-                        RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Received Redirect/sec", "InType5", "InRedirects", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Sent Redirect/sec", "OutType5", "OutRedirects", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED("Received Echo/sec", "InType8", "InEchos", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED("Sent Echo/sec", "OutType8", "OutEchos", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Received Time Exceeded", "InType11", "InTimeExcds", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Sent Time Exceeded", "OutType11", "OutTimeExcds", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Received Parameter Problem", "InType12", "InParmProbs", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Sent Parameter Problem", "OutType12", "OutParmProbs", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Received Timestamp/sec", "InType13", "InTimestamps", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Sent Timestamp/sec", "OutType13", "OutTimestamps", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Received Timestamp Reply/sec",
-                        "InType14",
-                        "InTimestampReps",
-                        1,
-                        1,
-                        RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Sent Timestamp Reply/sec",
-                        "OutType14",
-                        "OutTimestampReps",
-                        -1,
-                        1,
-                        RRD_ALGORITHM_INCREMENTAL)),
-            },
-    },
-    {
-        .object = "ICMPv6",
-        .chart =
-            {
-                .type = "ipv6",
-                .id = "icmpmsg",
-                .family = "icmp",
-                .title = "IPv6 ICMP Packets",
-                .units = "packets/s",
-                .priority = NETDATA_CHART_PRIO_IPV6_ICMP_MESSAGES,
-                .chart_type = RRDSET_TYPE_AREA,
-                // ICMPv6 has no Timestamp messages, and the ICMPv6 object has no Timestamp counters.
-                PERFLIB_DIMS(
-                    PERFLIB_DIM_NAMED(
-                        "Received Echo Reply/sec", "InType0", "InEchoReps", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Sent Echo Reply/sec", "OutType0", "OutEchoReps", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Received Dest. Unreachable", "InType3", "InDestUnreachs", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Sent Destination Unreachable",
-                        "OutType3",
-                        "OutDestUnreachs",
-                        -1,
-                        1,
-                        RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Received Redirect/sec", "InType5", "InRedirects", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Sent Redirect/sec", "OutType5", "OutRedirects", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED("Received Echo/sec", "InType8", "InEchos", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED("Sent Echo/sec", "OutType8", "OutEchos", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Received Time Exceeded", "InType11", "InTimeExcds", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Sent Time Exceeded", "OutType11", "OutTimeExcds", -1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Received Parameter Problem", "InType12", "InParmProbs", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM_NAMED(
-                        "Sent Parameter Problem", "OutType12", "OutParmProbs", -1, 1, RRD_ALGORITHM_INCREMENTAL)),
-            },
-    },
+    NETWORK_PROTOCOL_CHART(
+        "IPv4", "ipv4", "packets", "packets", "IPv4 Packets", NETDATA_CHART_PRIO_IPV4_PACKETS, NETWORK_IP_PACKETS_DIMS),
+    NETWORK_PROTOCOL_CHART(
+        "IPv6", "ipv6", "packets", "packets", "IPv6 Packets", NETDATA_CHART_PRIO_IPV6_PACKETS, NETWORK_IP_PACKETS_DIMS),
+    // TCPv4 and TCPv6: dims 0 and 1 (received, sent) feed ip.tcppackets
+    NETWORK_PROTOCOL_CHART(
+        "TCPv4",
+        "ipv4",
+        "tcppackets",
+        "tcp",
+        "IPv4 TCP Packets",
+        NETDATA_CHART_PRIO_IPV4_TCP_PACKETS,
+        NETWORK_DIM_IN("Segments Received/sec", "received"),
+        NETWORK_DIM_OUT("Segments Sent/sec", "sent")),
+    NETWORK_PROTOCOL_CHART(
+        "TCPv6",
+        "ipv6",
+        "tcppackets",
+        "tcp6",
+        "IPv6 TCP Packets",
+        NETDATA_CHART_PRIO_IPV6_TCP_PACKETS,
+        NETWORK_DIM_IN("Segments Received/sec", "received"),
+        NETWORK_DIM_OUT("Segments Sent/sec", "sent")),
+    NETWORK_PROTOCOL_CHART(
+        "UDPv4",
+        "ipv4",
+        "udppackets",
+        "udp",
+        "IPv4 UDP Packets",
+        NETDATA_CHART_PRIO_IPV4_UDP_PACKETS,
+        NETWORK_DIM_IN("Datagrams Received/sec", "received"),
+        NETWORK_DIM_OUT("Datagrams Sent/sec", "sent")),
+    NETWORK_PROTOCOL_CHART(
+        "UDPv6",
+        "ipv6",
+        "udppackets",
+        "udp6",
+        "IPv6 UDP Packets",
+        NETDATA_CHART_PRIO_IPV6_UDP_PACKETS,
+        NETWORK_DIM_IN("Datagrams Received/sec", "received"),
+        NETWORK_DIM_OUT("Datagrams Sent/sec", "sent")),
+    NETWORK_PROTOCOL_CHART(
+        "ICMP",
+        "ipv4",
+        "icmp",
+        "icmp",
+        "IPv4 ICMP Packets",
+        NETDATA_CHART_PRIO_IPV4_ICMP_PACKETS,
+        NETWORK_DIM_IN("Messages Received/sec", "received"),
+        NETWORK_DIM_OUT("Messages Sent/sec", "sent")),
+    NETWORK_PROTOCOL_CHART(
+        "ICMPv6",
+        "ipv6",
+        "icmp",
+        "icmp6",
+        "IPv6 ICMP Packets",
+        NETDATA_CHART_PRIO_IPV6_ICMP_PACKETS,
+        NETWORK_DIM_IN("Messages Received/sec", "received"),
+        NETWORK_DIM_OUT("Messages Sent/sec", "sent")),
+    NETWORK_PROTOCOL_CHART(
+        "IPv4", "ipv4", "errors", "errors", "IPv4 Errors", NETDATA_CHART_PRIO_IPV4_ERRORS, NETWORK_IP_ERRORS_DIMS),
+    NETWORK_PROTOCOL_CHART(
+        "IPv6", "ipv6", "errors", "errors", "IPv6 Errors", NETDATA_CHART_PRIO_IPV6_ERRORS, NETWORK_IP_ERRORS_DIMS),
+    NETWORK_PROTOCOL_CHART(
+        "ICMP",
+        "ipv4",
+        "icmpmsg",
+        "icmp",
+        "IPv4 ICMP Packets",
+        NETDATA_CHART_PRIO_IPV4_ICMP_MESSAGES,
+        NETWORK_ICMP_MESSAGE_DIMS,
+        NETWORK_ICMP_TYPE_DIMS(13, "Timestamps", "Received Timestamp/sec", "Sent Timestamp/sec"),
+        NETWORK_ICMP_TYPE_DIMS(14, "TimestampReps", "Received Timestamp Reply/sec", "Sent Timestamp Reply/sec")),
+    NETWORK_PROTOCOL_CHART(
+        "ICMPv6",
+        "ipv6",
+        "icmpmsg",
+        "icmp",
+        "IPv6 ICMP Packets",
+        NETDATA_CHART_PRIO_IPV6_ICMP_MESSAGES,
+        NETWORK_ICMP_MESSAGE_DIMS),
     {
         .object = NULL, // TCPv4 + TCPv6: MUST stay after their rows, which are read first in table order
         .chart =
@@ -307,9 +162,7 @@ static struct network_protocol network_protocols[] = {
                 .priority = NETDATA_CHART_PRIO_IP_TCP_PACKETS,
                 .chart_type = RRDSET_TYPE_AREA,
                 .values = tcp46_values,
-                PERFLIB_DIMS(
-                    PERFLIB_DIM(NULL, "received", 1, 1, RRD_ALGORITHM_INCREMENTAL),
-                    PERFLIB_DIM(NULL, "sent", -1, 1, RRD_ALGORITHM_INCREMENTAL)),
+                PERFLIB_DIMS(NETWORK_DIM_IN(NULL, "received"), NETWORK_DIM_OUT(NULL, "sent")),
             },
     },
 };
