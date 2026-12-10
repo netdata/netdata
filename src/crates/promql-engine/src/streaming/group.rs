@@ -626,7 +626,7 @@ where
                 self.readers.clear();
             }
             if self.check_collisions {
-            self.collisions.check(&output, run.control)?;
+                self.collisions.check(&output, run.control)?;
             }
             self.output = Some(output);
         }
@@ -1282,7 +1282,7 @@ impl Plan {
             if let Some(fixed) = self.fixed {
                 logical = crate::statistics::repeated_units(logical, fixed.copies, run.account);
             }
-            run.account.queryable_samples(logical);
+            run.progress.fail(logical);
         }
         error
     }

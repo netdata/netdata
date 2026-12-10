@@ -31,6 +31,7 @@ pub(crate) struct PrimaryProgress<'a> {
     base: u64,
     publish: bool,
     units: std::cell::Cell<u64>,
+    failure: std::cell::Cell<Option<u64>>,
 }
 impl<'a> PrimaryProgress<'a> {
     pub(crate) fn new(account: &'a QueryAccounting, base: u64, publish: bool) -> Self {
@@ -39,6 +40,7 @@ impl<'a> PrimaryProgress<'a> {
             base,
             publish,
             units: std::cell::Cell::new(0),
+            failure: std::cell::Cell::new(None),
         }
     }
     pub(crate) fn add(&self, units: u64) {
@@ -53,6 +55,13 @@ impl<'a> PrimaryProgress<'a> {
     }
     pub(crate) fn units(&self) -> u64 {
         self.units.get()
+    }
+    pub(crate) fn fail(&self, units: u64) {
+        self.failure.set(Some(units));
+        self.account.queryable_samples(units);
+    }
+    pub(crate) fn failure(&self) -> Option<u64> {
+        self.failure.get()
     }
 }
 

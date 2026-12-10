@@ -1312,9 +1312,6 @@ impl<'q> Graph<'q> {
             };
         }
         let selector = binary_leaf.as_ref().map_or(plan.selector, |spec| spec.ast);
-        let binary_dynamic = binary_leaf.as_ref().map(|spec| {
-            spec.left.nodes[spec.left.root].dynamic || spec.right.nodes[spec.right.root].dynamic
-        });
         let leaf = if binary_leaf.is_some() {
             Operation::Binary
         } else {
@@ -1418,7 +1415,7 @@ impl<'q> Graph<'q> {
                     nodes[index].rule.as_ref().is_some_and(rules::Spec::dynamic) || child_dynamic
                 }
                 Operation::Map(MapOperator::HistogramCall(_)) => true,
-                Operation::Binary => binary_dynamic.unwrap_or(false),
+                Operation::Binary => true,
                 Operation::Aggregate | Operation::Map(_) => child_dynamic,
                 Operation::Selector(_)
                 | Operation::Window(_)
@@ -1458,7 +1455,6 @@ impl<'q> Graph<'q> {
         account: &'q QueryAccounting,
     ) -> Self {
         let fixed = left.fixed && right.fixed;
-        let dynamic = left.nodes[left.root].dynamic || right.nodes[right.root].dynamic;
         let mut root_plan = left.root_plan.clone();
         root_plan.fixed = if fixed { left.root_plan.fixed } else { None };
         let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
@@ -1472,7 +1468,7 @@ impl<'q> Graph<'q> {
             label_operation: None,
             histogram: None,
             rule: None,
-            dynamic,
+            dynamic: true,
         });
         Self {
             nodes,
@@ -1902,6 +1898,8 @@ impl<'q> Graph<'q> {
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
         let mut rows = AccountedVec::with_capacity_in(count - start, Some(&workspace));
         for ordinal in start..count {
+            let row_drop_name = drop_name
+                || matches!(&states[input], RuntimeState::Binary(state) if state.drop_name(ordinal));
             let labels = Self::labels(nodes, states, roster, input, ordinal, control, account)?;
             let owned =
                 OwnedLabels::copy_from_checked(&labels, account, MemoryKind::Workspace, control)?;
@@ -1910,7 +1908,7 @@ impl<'q> Graph<'q> {
                 labels: owned,
                 ordinal,
                 hash,
-                drop_name,
+                drop_name: row_drop_name,
                 first_order: ordinal,
                 sources: 0..0,
                 kinds: 3,

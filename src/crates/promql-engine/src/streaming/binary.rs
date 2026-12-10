@@ -3,6 +3,50 @@
 use super::*;
 use crate::position_index::PositionIndex;
 
+struct Publication {
+    ids: AccountedVec<usize>,
+    labels: AccountedVec<OwnedLabels>,
+    hashes: AccountedVec<u64>,
+    index: PositionIndex,
+    stamps: AccountedVec<u64>,
+    generation: u64,
+}
+
+impl Publication {
+    fn new(account: &QueryAccounting) -> Self {
+        Self {
+            ids: AccountedVec::new(account, MemoryKind::Workspace),
+            labels: AccountedVec::new(account, MemoryKind::Workspace),
+            hashes: AccountedVec::new(account, MemoryKind::Workspace),
+            index: PositionIndex::new(account),
+            stamps: AccountedVec::new(account, MemoryKind::Workspace),
+            generation: 0,
+        }
+    }
+
+    fn begin(&mut self) {
+        self.generation = match self.generation.checked_add(1) {
+            Some(generation) => generation,
+            None => {
+                self.stamps.fill(0);
+                1
+            }
+        };
+    }
+
+    fn check(&mut self, id: usize, control: &Control) -> Result<(), ExecutionError> {
+        if self.stamps[id] == self.generation {
+            control.check()?;
+            return Err(EvaluationError::Invalid(
+                "vector cannot contain metrics with the same labelset",
+            )
+            .into());
+        }
+        self.stamps[id] = self.generation;
+        Ok(())
+    }
+}
+
 pub(crate) struct BinaryState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
@@ -19,6 +63,8 @@ where
     output: Option<TickVector>,
     empty_labels: OwnedLabels,
     output_labels: AccountedVec<OwnedLabels>,
+    output_drop_names: AccountedVec<bool>,
+    publication: Option<AccountedBox<Publication>>,
     output_hashes: AccountedVec<u64>,
     output_index: PositionIndex,
     positions: [AccountedVec<usize>; 2],
@@ -86,6 +132,8 @@ where
             output: None,
             empty_labels: OwnedLabels::new(account, MemoryKind::Workspace),
             output_labels: AccountedVec::new(account, MemoryKind::Workspace),
+            output_drop_names: AccountedVec::new(account, MemoryKind::Workspace),
+            publication: None,
             output_hashes: AccountedVec::new(account, MemoryKind::Workspace),
             output_index: PositionIndex::new(account),
             positions: [
@@ -107,6 +155,73 @@ where
         self.output_labels[ordinal]
             .views_checked(account, control)
             .map_err(Into::into)
+    }
+
+    pub(crate) fn drop_name(&self, ordinal: usize) -> bool {
+        self.output_drop_names[ordinal]
+    }
+
+    pub(crate) fn begin_publication(&mut self, account: &QueryAccounting) {
+        let publication = self.publication.get_or_insert_with(|| {
+            AccountedBox::new(
+                Publication::new(account),
+                &AllocationContext::new(account, MemoryKind::Workspace),
+            )
+        });
+        publication.begin();
+    }
+
+    pub(crate) fn publication_labels(
+        &mut self,
+        ordinal: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(usize, AccountedVec<LabelRef<'_>>), ExecutionError> {
+        let output_labels = &self.output_labels;
+        let output_drop_names = &self.output_drop_names;
+        let publication = self.publication.as_deref_mut().expect("publication began");
+        let id = if let Some(id) = publication.ids.get(ordinal).copied()
+            && id != usize::MAX
+        {
+            id
+        } else {
+            let source = output_labels[ordinal].views_checked(account, control)?;
+            let mut labels =
+                OwnedLabels::copy_from_checked(&source, account, MemoryKind::Workspace, control)?;
+            if output_drop_names[ordinal] {
+                crate::evaluator::drop_reserved(&mut labels, false, account, control)?;
+            }
+            let hash = crate::label_hash::full(&labels, control, account)?;
+            let id = if let Some(id) = publication.index.find(
+                hash,
+                |prior| Ok(publication.labels[prior].same(&labels)),
+                control,
+                account,
+            )? {
+                id
+            } else {
+                let id = publication.labels.len();
+                publication.labels.push(labels);
+                publication.hashes.push(hash);
+                publication.stamps.push(0);
+                publication.index.insert_new(
+                    hash,
+                    id,
+                    |prior| Ok(publication.hashes[prior]),
+                    control,
+                    account,
+                )?;
+                id
+            };
+            publication.ids.resize(ordinal + 1, usize::MAX);
+            publication.ids[ordinal] = id;
+            id
+        };
+        publication.check(id, control)?;
+        let labels = publication.labels[id]
+            .views_checked(account, control)
+            .map_err(ExecutionError::from)?;
+        Ok((id, labels))
     }
 
     pub(crate) fn cardinality(&self) -> usize {
@@ -137,6 +252,16 @@ where
             self.left.run.account,
         );
         total
+    }
+
+    pub(crate) fn failure_units(&self, time: i64) -> Option<u64> {
+        if let Some(units) = self.left.failure_units(time) {
+            return Some(units);
+        }
+        let right = self.right.failure_units(time)?;
+        let mut total = self.left.logical_units(time);
+        crate::statistics::add_units(&mut total, right, self.left.run.account);
+        Some(total)
     }
 
     pub(crate) fn sync_resources(&mut self) {
@@ -362,16 +487,19 @@ where
                     )
                     .into_owned(run.account, run.control)?;
                     let hash = crate::label_hash::full(&labels, run.control, run.account)?;
+                    let drop_name = sample.drop_name;
                     let ordinal = if let Some(ordinal) = self.output_index.find(
                         hash,
                         |prior| Ok(self.output_labels[prior].same(&labels)),
                         run.control,
                         run.account,
                     )? {
+                        self.output_drop_names[ordinal] |= drop_name;
                         ordinal
                     } else {
                         let ordinal = self.output_labels.len();
                         self.output_labels.push(labels);
+                        self.output_drop_names.push(drop_name);
                         self.output_hashes.push(hash);
                         self.output_index.insert_new(
                             hash,

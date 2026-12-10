@@ -557,6 +557,19 @@ where
         total
     }
 
+    fn failure_units(&self, time: i64) -> Option<u64> {
+        if let Some(units) = self.run.progress.failure() {
+            return Some(units);
+        }
+        if !self.has_binary {
+            return None;
+        }
+        let RuntimeState::Binary(state) = &self.states[0] else {
+            unreachable!("binary graph leaf")
+        };
+        state.failure_units(time)
+    }
+
     pub(super) fn fixed_complete(&self) -> bool {
         if self.complete.is_none() || !self.nodes[self.root].fixed {
             return false;
@@ -762,6 +775,12 @@ where
                 };
                 let mut vector = self.states[owner].take_output();
                 let publish = (|| {
+                    let publish_binary = self.root == 0
+                        && self.run.compiled.options.delayed_name_removal
+                        && matches!(self.states[0], RuntimeState::Binary(_));
+                    if publish_binary && let RuntimeState::Binary(state) = &mut self.states[0] {
+                        state.begin_publication(self.run.account);
+                    }
                     if let RuntimeState::Map(state) = &mut self.states[self.root] {
                         state.begin_deferred_duplicates();
                     }
@@ -769,18 +788,32 @@ where
                         if let RuntimeState::Map(state) = &mut self.states[self.root] {
                             state.check_deferred_duplicate(sample.ordinal, self.run.control)?;
                         }
-                        let labels = Graph::labels(
-                            self.nodes,
-                            &mut self.states,
-                            &self.roster,
-                            self.root,
-                            sample.ordinal,
-                            self.run.control,
-                            self.run.account,
-                        )?;
+                        let (series_id, labels) = if publish_binary {
+                            let RuntimeState::Binary(state) = &mut self.states[0] else {
+                                unreachable!("direct binary root")
+                            };
+                            state.publication_labels(
+                                sample.ordinal,
+                                self.run.control,
+                                self.run.account,
+                            )?
+                        } else {
+                            (
+                                sample.ordinal,
+                                Graph::labels(
+                                    self.nodes,
+                                    &mut self.states,
+                                    &self.roster,
+                                    self.root,
+                                    sample.ordinal,
+                                    self.run.control,
+                                    self.run.account,
+                                )?,
+                            )
+                        };
                         scheduled_output::emit_point(
                             sink,
-                            sample.ordinal,
+                            series_id,
                             &labels,
                             SampleRef {
                                 time_ms: vector.time_ms,
@@ -805,8 +838,14 @@ where
             }
             row.end();
             if self.has_binary {
-                let units = self.logical_units(time);
-                self.run.account.queryable_samples(units);
+                let units = if tick_result.is_ok() {
+                    Some(self.logical_units(time))
+                } else {
+                    self.failure_units(time)
+                };
+                if let Some(units) = units {
+                    self.run.account.queryable_samples(units);
+                }
             }
             tick_result?;
             tick = time
