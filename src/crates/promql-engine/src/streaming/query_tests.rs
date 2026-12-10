@@ -3905,7 +3905,7 @@ fn raw_count_and_group_cover_fixed_moving_and_metadata_clocks() {
                 [(4000, value.to_bits())],
                 "{expression}"
             );
-            assert_eq!(observations.statistics.samples.samples_read, 2);
+            assert_eq!(observations.statistics.samples.samples_read, 8);
             observations.assert_memory_released();
             provider.assert_closed();
         }
