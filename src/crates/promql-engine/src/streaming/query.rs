@@ -478,58 +478,21 @@ impl Plan {
         let map_grid = inner_grid;
         let mut graph_maps =
             AccountedVec::<(NodeId, graph::MapOperator)>::new(account, MemoryKind::Workspace);
-        if raw_graph_candidate(query, node, control, account)? {
+        if raw_graph_candidate(query, node, prepared, control, account)? {
             while !matches!(
                 arena[node].expression,
                 Expr::Aggregate { .. } | Expr::Selector(_)
             ) {
                 let ast = node;
-                if let Expr::Call {
-                    function: Some(function),
-                    arguments,
-                } = &arena[node].expression
-                {
-                    let operator = match function.name {
-                        "sort" => Some(graph::MapOperator::Sort(false)),
-                        "sort_desc" => Some(graph::MapOperator::Sort(true)),
-                        "scalar" => Some(graph::MapOperator::ToScalar),
-                        "vector" => Some(graph::MapOperator::ToVector),
-                        _ => None,
-                    };
-                    if let Some(operator) = operator {
-                        graph_maps.push((ast, operator));
-                        node = arena.unparenthesized(arguments[0], control, account)?;
-                        continue;
-                    }
-                }
-                if let Expr::Call {
-                    function: Some(function),
-                    arguments,
-                } = &arena[node].expression
-                {
-                    if let Some(histogram) = crate::histogram_call::Function::parse(function.name) {
-                        graph_maps.push((ast, graph::MapOperator::HistogramCall(histogram)));
-                        node = arena.unparenthesized(
-                            arguments[histogram.vector_argument()],
-                            control,
-                            account,
-                        )?;
-                        continue;
-                    }
-                }
-                let mut owner = AccountedVec::new(account, MemoryKind::Workspace);
-                let Some(child) =
-                    maps::map_child(query, prepared, node, &mut owner, control, account)?
+                let Some((operator, child)) =
+                    graph::MapOperator::parse(ast, query, prepared, control, account)?
                 else {
                     return Err(unsupported().into());
                 };
-                if owner.is_empty() {
-                    node = arena.unparenthesized(child, control, account)?;
-                    continue;
+                if let Some(operator) = operator {
+                    graph_maps.push((ast, operator));
                 }
-                let map = owner[0];
-                graph_maps.push((ast, graph::MapOperator::Value(map)));
-                node = arena.unparenthesized(child, control, account)?;
+                node = child;
             }
         }
         let aggregate = match &arena[node].expression {
@@ -562,7 +525,7 @@ impl Plan {
         let graph_leaf = if (outer.is_none() || outer_count)
             && (aggregate.is_some() || !graph_maps.is_empty())
         {
-            raw_leaf_node(query, node, control, account)?
+            raw_leaf_node(query, node, prepared, control, account)?
         } else {
             None
         };
@@ -1323,6 +1286,7 @@ fn graph_aggregate(expression: &Expr) -> bool {
 fn raw_leaf_node(
     query: &CompiledQuery,
     mut node: NodeId,
+    prepared: &Prepared<'_>,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<Option<NodeId>, ExecutionError> {
@@ -1335,6 +1299,14 @@ fn raw_leaf_node(
                 expression: Some(child),
                 ..
             } if graph_aggregate(&arena[node].expression) => node = *child,
+            Expr::Call { .. } | Expr::Binary { .. } => {
+                let Some((_, child)) =
+                    graph::MapOperator::parse(node, query, prepared, control, account)?
+                else {
+                    return Ok(None);
+                };
+                node = child;
+            }
             _ => return Ok(None),
         }
     }
@@ -1343,6 +1315,7 @@ fn raw_leaf_node(
 fn raw_graph_candidate(
     query: &CompiledQuery,
     input: NodeId,
+    prepared: &Prepared<'_>,
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<bool, ExecutionError> {
@@ -1393,7 +1366,8 @@ fn raw_graph_candidate(
                 expression: Some(child),
                 ..
             } if graph_aggregate(&arena[node].expression) => {
-                return raw_leaf_node(query, *child, control, account).map(|leaf| leaf.is_some());
+                return raw_leaf_node(query, *child, prepared, control, account)
+                    .map(|leaf| leaf.is_some());
             }
             Expr::Selector(_) => return Ok(true),
             _ => return Ok(false),

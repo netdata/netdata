@@ -314,9 +314,9 @@ impl SelectionPlan {
                         && !selector.skip_histogram_buckets
                         && prepared.offset(node, selector.modifiers.original_offset) == 0
                         && (fixed || plain_time(&selector.modifiers, 0))
-                        && !maps.iter().any(|map| matches!(map,
-                            maps::Map::Histogram { .. } | maps::Map::Labels(_) | maps::Map::Negate
-                        ))
+                        && !maps
+                            .iter()
+                            .any(|map| matches!(map, maps::Map::Labels(_) | maps::Map::Negate))
                     {
                         // General Map owns ordinary direct chains. Distribution, label and negation maps retain
                         // their qualified selector owner until Graph preserves their complete roster and clocks.

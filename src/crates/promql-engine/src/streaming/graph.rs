@@ -124,12 +124,8 @@ impl TickVector {
                 }
                 TickValue::Computed(parts) => parts.value.as_ref(),
             };
-            let value = OwnedValue::copy_from_checked(
-                source,
-                control,
-                account,
-                MemoryKind::Workspace,
-            )?;
+            let value =
+                OwnedValue::copy_from_checked(source, control, account, MemoryKind::Workspace)?;
             output.samples.push(TickSample {
                 ordinal: sample.ordinal,
                 value: TickValue::Computed(ValueParts::new(value, account)),
@@ -172,6 +168,56 @@ pub(super) enum MapOperator {
     ToScalar,
     ToVector,
     HistogramCall(crate::histogram_call::Function),
+}
+
+impl MapOperator {
+    pub(super) fn parse(
+        ast: NodeId,
+        query: &CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<(Option<Self>, NodeId)>, ExecutionError> {
+        if let Expr::Call {
+            function: Some(function),
+            arguments,
+        } = &query.expression.arena[ast].expression
+        {
+            let operator = match function.name {
+                "sort" => Some(Self::Sort(false)),
+                "sort_desc" => Some(Self::Sort(true)),
+                "scalar" => Some(Self::ToScalar),
+                "vector" => Some(Self::ToVector),
+                _ => None,
+            };
+            if let Some(operator) = operator {
+                let child =
+                    query
+                        .expression
+                        .arena
+                        .unparenthesized(arguments[0], control, account)?;
+                return Ok(Some((Some(operator), child)));
+            }
+            if let Some(histogram) = crate::histogram_call::Function::parse(function.name) {
+                let child = query.expression.arena.unparenthesized(
+                    arguments[histogram.vector_argument()],
+                    control,
+                    account,
+                )?;
+                return Ok(Some((Some(Self::HistogramCall(histogram)), child)));
+            }
+        }
+        let mut owner = AccountedVec::new(account, MemoryKind::Workspace);
+        let Some(child) = maps::map_child(query, prepared, ast, &mut owner, control, account)?
+        else {
+            return Ok(None);
+        };
+        let child = query
+            .expression
+            .arena
+            .unparenthesized(child, control, account)?;
+        Ok(Some((owner.first().copied().map(Self::Value), child)))
+    }
 }
 
 fn child_nodes(indices: &[usize], account: &QueryAccounting) -> AccountedVec<usize> {
@@ -467,13 +513,9 @@ impl CollisionState {
         Ok(())
     }
 
-    pub(super) fn check(
-        &mut self,
-        vector: &TickVector,
-        control: &Control,
-    ) -> Result<(), ExecutionError> {
+    fn begin(&mut self) {
         if self.stamps.is_empty() {
-            return Ok(());
+            return;
         }
         self.generation = match self.generation.checked_add(1) {
             Some(generation) => generation,
@@ -482,10 +524,12 @@ impl CollisionState {
                 1
             }
         };
-        for sample in &vector.samples {
-            let class = self.by_ordinal[sample.ordinal];
+    }
+
+    fn check_one(&mut self, ordinal: usize, control: &Control) -> Result<(), ExecutionError> {
+        let class = self.by_ordinal[ordinal];
             if class == usize::MAX {
-                continue;
+            return Ok(());
             }
             if self.stamps[class] == self.generation {
                 // Match the evaluator's completed-comparison cancellation boundary.
@@ -496,6 +540,17 @@ impl CollisionState {
                 .into());
             }
             self.stamps[class] = self.generation;
+        Ok(())
+    }
+
+    pub(super) fn check(
+        &mut self,
+        vector: &TickVector,
+        control: &Control,
+    ) -> Result<(), ExecutionError> {
+        self.begin();
+        for sample in &vector.samples {
+            self.check_one(sample.ordinal, control)?;
         }
         Ok(())
     }
@@ -512,6 +567,7 @@ enum MapLabels {
 struct MapState {
     fixed: bool,
     fixed_complete: bool,
+    deferred_duplicates: bool,
     labels: Option<MapLabels>,
     scalar_values: AccountedVec<(NodeId, f64)>,
     input_names: AccountedVec<AccountedVec<u8>>,
@@ -519,15 +575,37 @@ struct MapState {
 }
 
 impl MapState {
-    fn new(fixed: bool, account: &QueryAccounting) -> Self {
+    fn new(fixed: bool, deferred_duplicates: bool, account: &QueryAccounting) -> Self {
         Self {
             fixed,
             fixed_complete: false,
+            deferred_duplicates,
             labels: None,
             scalar_values: AccountedVec::new(account, MemoryKind::Workspace),
             input_names: AccountedVec::new(account, MemoryKind::Workspace),
             output: None,
         }
+    }
+
+    fn begin_deferred_duplicates(&mut self) {
+        if self.deferred_duplicates
+            && let Some(MapLabels::Owned { collisions, .. }) = &mut self.labels
+        {
+            collisions.begin();
+        }
+    }
+
+    fn check_deferred_duplicate(
+        &mut self,
+        ordinal: usize,
+        control: &Control,
+    ) -> Result<(), ExecutionError> {
+        if self.deferred_duplicates
+            && let Some(MapLabels::Owned { collisions, .. }) = &mut self.labels
+        {
+            collisions.check_one(ordinal, control)?;
+        }
+        Ok(())
     }
 
     fn evaluate(
@@ -617,10 +695,8 @@ impl MapState {
             match mapped {
                 Some(value) => {
                     if let SelectorValue::Owned(value) = value {
-                        let previous = std::mem::replace(
-                            &mut sample.value,
-                            TickValue::Computed(value),
-                        );
+                        let previous =
+                            std::mem::replace(&mut sample.value, TickValue::Computed(value));
                         if let TickValue::Selected(Some(point)) = previous {
                             resume(ordinal, point)?;
                         }
@@ -644,7 +720,9 @@ impl MapState {
         }
         input.samples.truncate(retained);
         input.set_computed_time(time);
-        if let Some(MapLabels::Owned { collisions, .. }) = &mut self.labels {
+        if !self.deferred_duplicates
+            && let Some(MapLabels::Owned { collisions, .. }) = &mut self.labels
+        {
             collisions.check(input, control)?;
         }
         self.fixed_complete = self.fixed;
@@ -939,6 +1017,161 @@ pub(super) fn scope_end(run: &FoldRun<'_>) -> i64 {
 }
 
 impl<'q> Graph<'q> {
+    fn append_map(
+        ast: NodeId,
+        map: MapOperator,
+        parent: usize,
+        nodes: &mut AccountedVec<Node<'q>>,
+        fixed: bool,
+        query: &'q CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<usize, ExecutionError> {
+        let histogram = match &map {
+            MapOperator::HistogramCall(function) => {
+                let arguments = crate::histogram_call::Arguments::new(
+                    *function,
+                    ast,
+                    &query.expression,
+                    prepared,
+                    control,
+                    account,
+                )?;
+                arguments.validate(control, account)?;
+                let parameters =
+                    arguments.scalar_nodes(ast, &query.expression, prepared, control, account)?;
+                let mut literals = AccountedVec::new(account, MemoryKind::Workspace);
+                for parameter in &parameters {
+                    literals.push(streaming_scalar::parameter(
+                        query, prepared, *parameter, control, account,
+                    )?);
+                }
+                Some(HistogramSpec {
+                    arguments,
+                    parameters,
+                    literals,
+                })
+            }
+            _ => None,
+        };
+        let parameters: &[maps::ScalarParameter] = match &map {
+            MapOperator::Value(Map::Scalar { parameter, .. }) => std::slice::from_ref(parameter),
+            MapOperator::Value(
+                Map::Histogram { parameters, .. } | Map::FunctionParameters { parameters, .. },
+            ) => parameters,
+            _ => &[],
+        };
+        let mut parameter_nodes = AccountedVec::new(account, MemoryKind::Workspace);
+        for parameter in parameters {
+            let maps::ScalarParameter::Tick(parameter) = *parameter else {
+                continue;
+            };
+            let Some(operand) =
+                streaming_scalar::operand(query, prepared, parameter, control, account)?
+            else {
+                return Err(EvaluationError::Unsupported(
+                    "streaming evaluator does not cover this expression",
+                )
+                .into());
+            };
+            nodes.push(Node {
+                ast: parameter,
+                children: child_nodes(&[], account),
+                metadata: None,
+                operation: Operation::Scalar(operand),
+                projection: LabelProjection::All,
+                fixed: false,
+                label_operation: None,
+                histogram: None,
+                rule: None,
+                dynamic: false,
+            });
+            parameter_nodes.push(nodes.len() - 1);
+        }
+        if let Some(spec) = &histogram {
+            for (parameter, literal) in spec.parameters.iter().zip(&spec.literals) {
+                if literal.is_some() {
+                    continue;
+                }
+                let Some(operand) =
+                    streaming_scalar::operand(query, prepared, *parameter, control, account)?
+                else {
+                    return Err(EvaluationError::Unsupported(
+                        "streaming evaluator does not cover this expression",
+                    )
+                    .into());
+                };
+                nodes.push(Node {
+                    ast: *parameter,
+                    children: child_nodes(&[], account),
+                    metadata: None,
+                    operation: Operation::Scalar(operand),
+                    projection: LabelProjection::All,
+                    fixed: false,
+                    label_operation: None,
+                    histogram: None,
+                    rule: None,
+                    dynamic: false,
+                });
+                parameter_nodes.push(nodes.len() - 1);
+            }
+        }
+        let projection = match &map {
+            MapOperator::Value(map) => map.projects(nodes[parent].projection),
+            MapOperator::Sort(_) => nodes[parent].projection,
+            MapOperator::ToScalar | MapOperator::ToVector | MapOperator::HistogramCall(_) => {
+                LabelProjection::All
+            }
+        };
+        let label_operation = match &map {
+            MapOperator::Value(Map::Labels(node)) => {
+                Some(crate::label_functions::LabelOperation::prepare(
+                    &query.expression,
+                    *node,
+                    prepared,
+                    account,
+                    control,
+                )?)
+            }
+            _ => None,
+        };
+        let operation = match map {
+            value @ (MapOperator::Value(_)
+            | MapOperator::Sort(_)
+            | MapOperator::HistogramCall(_)) => Operation::Map(value),
+            MapOperator::ToScalar => Operation::ToScalar,
+            MapOperator::ToVector => Operation::ToVector,
+        };
+        let mut children = child_nodes(&[parent], account);
+        children.extend_from_slice(&parameter_nodes);
+        let fixed_node = prepared.flags().invariants[ast.0]
+            || (fixed
+                && nodes[parent].fixed
+                && matches!(
+                    &operation,
+                    Operation::Map(MapOperator::Value(map))
+                        if !map.dynamic()
+                            && !matches!(
+                                map,
+                                maps::Map::Function(crate::pointwise::PointwiseFunction::Timestamp)
+                            )
+                ));
+        nodes.push(Node {
+            ast,
+            children,
+            metadata: None,
+            operation,
+            projection,
+            fixed: fixed_node,
+            label_operation,
+            histogram,
+            rule: None,
+            dynamic: false,
+        });
+        Ok(nodes.len() - 1)
+    }
+
     pub(super) fn raw(
         mut plan: Plan,
         maps: AccountedVec<(NodeId, MapOperator)>,
@@ -1050,7 +1283,12 @@ impl<'q> Graph<'q> {
             dynamic: false,
         });
         let mut parent = 0;
-        for (aggregate, rule) in aggregates.into_iter().rev() {
+        for (aggregate, rule, inner_maps) in aggregates.into_iter().rev() {
+            for (ast, map) in inner_maps.into_iter().rev() {
+                parent = Self::append_map(
+                    ast, map, parent, &mut nodes, fixed, query, prepared, control, account,
+                )?;
+            }
             let mut children = child_nodes(&[parent], account);
             let mut rule = rule;
             if let Some(spec) = &mut rule
@@ -1091,155 +1329,9 @@ impl<'q> Graph<'q> {
             parent = nodes.len() - 1;
         }
         for (ast, map) in maps.into_iter().rev() {
-            let histogram = match &map {
-                MapOperator::HistogramCall(function) => {
-                    let arguments = crate::histogram_call::Arguments::new(
-                        *function,
-                        ast,
-                        &query.expression,
-                        prepared,
-                        control,
-                        account,
+            parent = Self::append_map(
+                ast, map, parent, &mut nodes, fixed, query, prepared, control, account,
                     )?;
-                    arguments.validate(control, account)?;
-                    let parameters = arguments.scalar_nodes(
-                        ast,
-                        &query.expression,
-                        prepared,
-                        control,
-                        account,
-                    )?;
-                    let mut literals = AccountedVec::new(account, MemoryKind::Workspace);
-                    for parameter in &parameters {
-                        literals.push(streaming_scalar::parameter(
-                            query, prepared, *parameter, control, account,
-                        )?);
-                    }
-                    Some(HistogramSpec {
-                        arguments,
-                        parameters,
-                        literals,
-                    })
-                }
-                _ => None,
-            };
-            let parameters: &[maps::ScalarParameter] = match &map {
-                MapOperator::Value(Map::Scalar { parameter, .. }) => {
-                    std::slice::from_ref(parameter)
-                }
-                MapOperator::Value(
-                    Map::Histogram { parameters, .. } | Map::FunctionParameters { parameters, .. },
-                ) => parameters,
-                _ => &[],
-            };
-            let mut parameter_nodes = AccountedVec::new(account, MemoryKind::Workspace);
-            for parameter in parameters {
-                let maps::ScalarParameter::Tick(parameter) = *parameter else {
-                    continue;
-                };
-                let Some(operand) =
-                    streaming_scalar::operand(query, prepared, parameter, control, account)?
-                else {
-                    return Err(EvaluationError::Unsupported(
-                        "streaming evaluator does not cover this expression",
-                    )
-                    .into());
-                };
-                nodes.push(Node {
-                    ast: parameter,
-                    children: child_nodes(&[], account),
-                    metadata: None,
-                    operation: Operation::Scalar(operand),
-                    projection: LabelProjection::All,
-                    fixed: false,
-                    label_operation: None,
-                    histogram: None,
-                    rule: None,
-                    dynamic: false,
-                });
-                parameter_nodes.push(nodes.len() - 1);
-            }
-            if let Some(spec) = &histogram {
-                for (parameter, literal) in spec.parameters.iter().zip(&spec.literals) {
-                    if literal.is_some() {
-                        continue;
-                    }
-                    let Some(operand) =
-                        streaming_scalar::operand(query, prepared, *parameter, control, account)?
-                    else {
-                        return Err(EvaluationError::Unsupported(
-                            "streaming evaluator does not cover this expression",
-                        )
-                        .into());
-                    };
-                    nodes.push(Node {
-                        ast: *parameter,
-                        children: child_nodes(&[], account),
-                        metadata: None,
-                        operation: Operation::Scalar(operand),
-                        projection: LabelProjection::All,
-                        fixed: false,
-                        label_operation: None,
-                        histogram: None,
-                        rule: None,
-                        dynamic: false,
-                    });
-                    parameter_nodes.push(nodes.len() - 1);
-                }
-            }
-            let projection = match &map {
-                MapOperator::Value(map) => map.projects(nodes[parent].projection),
-                MapOperator::Sort(_) => nodes[parent].projection,
-                MapOperator::ToScalar | MapOperator::ToVector | MapOperator::HistogramCall(_) => {
-                    LabelProjection::All
-                }
-            };
-            let label_operation = match &map {
-                MapOperator::Value(Map::Labels(node)) => {
-                    Some(crate::label_functions::LabelOperation::prepare(
-                        &query.expression,
-                        *node,
-                        prepared,
-                        account,
-                        control,
-                    )?)
-                }
-                _ => None,
-            };
-            let operation = match map {
-                value @ (MapOperator::Value(_)
-                | MapOperator::Sort(_)
-                | MapOperator::HistogramCall(_)) => Operation::Map(value),
-                MapOperator::ToScalar => Operation::ToScalar,
-                MapOperator::ToVector => Operation::ToVector,
-            };
-            let mut children = child_nodes(&[parent], account);
-            children.extend_from_slice(&parameter_nodes);
-            let fixed_node = prepared.flags().invariants[ast.0]
-                || (fixed
-                    && nodes[parent].fixed
-                    && matches!(
-                        &operation,
-                        Operation::Map(MapOperator::Value(map))
-                            if !map.dynamic()
-                                && !matches!(
-                                    map,
-                                    maps::Map::Function(crate::pointwise::PointwiseFunction::Timestamp)
-                                )
-                    ));
-            nodes.push(Node {
-                ast,
-                children,
-                metadata: None,
-                operation,
-                projection,
-                fixed: fixed_node,
-                label_operation,
-                histogram,
-                rule: None,
-                dynamic: false,
-            });
-            parent = nodes.len() - 1;
         }
         if absence.is_some() {
             nodes.push(Node {
@@ -1429,13 +1521,10 @@ impl<'q> Graph<'q> {
                 };
                 if nodes[owner].fixed && !nodes[index].fixed {
                     // A dynamic map must not rewrite the fixed child's cached values for the next tick.
-                    let mut output = TickVector::copy_checked(
-                        inputs[owner].output(),
-                        run.control,
-                        run.account,
-                    )?;
-                    let mut resume = |_: usize, _: ResumePoint<ValueParts>|
-                     -> Result<(), ExecutionError> {
+                    let mut output =
+                        TickVector::copy_checked(inputs[owner].output(), run.control, run.account)?;
+                    let mut resume =
+                        |_: usize, _: ResumePoint<ValueParts>| -> Result<(), ExecutionError> {
                         unreachable!("independent map values need no selector resume")
                     };
                     state.evaluate(
@@ -1743,7 +1832,9 @@ impl<'q> Graph<'q> {
         let collisions = if let Some(mut collisions) = previous_collisions {
             collisions.append(labels.len(), hash, same, control, account)?;
             collisions
-        } else if nodes[input].dynamic || matches!(inputs[input], RuntimeState::ComputedAggregate(_)) {
+        } else if nodes[input].dynamic
+            || matches!(inputs[input], RuntimeState::ComputedAggregate(_))
+        {
             CollisionState::new_appendable(labels.len(), hash, same, control, account)?
         } else {
             CollisionState::new(labels.len(), hash, same, control, account)?
@@ -1969,7 +2060,17 @@ impl<'q> Graph<'q> {
                 let mut window_members = None;
                 for index in 0..self.nodes.len() {
                     match self.nodes[index].operation {
-                        Operation::Selector(_) if plan.aggregate.is_none() => {
+                        Operation::Selector(_)
+                            if plan.aggregate.is_none()
+                                || self.nodes.iter().any(|parent| {
+                                    matches!(parent.operation, Operation::Map(_))
+                                        && parent.children.first().is_some_and(|child| *child == index)
+                                }) =>
+                        {
+                            debug_assert!(
+                                self.nodes[index].children.is_empty(),
+                                "selector must remain a leaf"
+                            );
                             let (selected, membership) =
                                 plan.prepare_selector_members::<Q>(roster, &mut run)?;
                             members = Some(selected);
@@ -2087,10 +2188,23 @@ impl<'q> Graph<'q> {
                 for (index, node) in self.nodes.iter().enumerate() {
                     let state = match &node.operation {
                         Operation::Selector(_) => {
+                            let histogram_input = self.nodes.iter().any(|parent| {
+                                matches!(
+                                    parent.operation,
+                                    Operation::Map(MapOperator::HistogramCall(_))
+                                ) && parent.children.first().is_some_and(|child| *child == index)
+                            });
+                            let deferred_map_input = compiled.options.delayed_name_removal
+                                && self.map_grid.start_ms == self.map_grid.end_ms
+                                && self.nodes.iter().any(|parent| {
+                                    matches!(parent.operation, Operation::Map(_))
+                                        && parent.children.first().is_some_and(|child| *child == index)
+                                });
                             RuntimeState::Selector(group::SelectorState::new(
                                 roster,
                                 &mut run,
                                 members.take().expect("one selector runtime"),
+                                !(histogram_input || deferred_map_input),
                             )?)
                         }
                         Operation::Window(plan) => RuntimeState::Window(group::WindowState::new(
@@ -2146,7 +2260,12 @@ impl<'q> Graph<'q> {
                                 account,
                             ))
                         }
-                        Operation::Map(_) => RuntimeState::Map(MapState::new(node.fixed, account)),
+                        Operation::Map(_) => RuntimeState::Map(MapState::new(
+                            node.fixed,
+                            compiled.options.delayed_name_removal
+                                && self.map_grid.start_ms == self.map_grid.end_ms,
+                            account,
+                        )),
                         Operation::Absence => RuntimeState::Absence(AbsenceState::new(
                             plan.root.absence().expect("absence argument"),
                             compiled,
@@ -2363,7 +2482,13 @@ impl<'q> Graph<'q> {
                         };
                         let mut vector = states[owner].take_output();
                         let publish = (|| {
+                            if let RuntimeState::Map(state) = &mut states[self.root] {
+                                state.begin_deferred_duplicates();
+                            }
                             for sample in &mut vector.samples {
+                                if let RuntimeState::Map(state) = &mut states[self.root] {
+                                    state.check_deferred_duplicate(sample.ordinal, control)?;
+                                }
                                 let labels = Self::labels(
                                     &self.nodes,
                                     &mut states,

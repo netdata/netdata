@@ -5680,7 +5680,13 @@ fn general_map_classic_and_plural_histogram_calls() {
     let query = engine
         .compile(
             br#"histogram_quantiles({job="worker"},"quantile",0.25,0.75)"#,
-            EngineOptions::default(),
+            EngineOptions {
+                parser: ParserOptions {
+                    experimental_functions: true,
+                    ..ParserOptions::default()
+                },
+                ..EngineOptions::default()
+            },
             &control,
         )
         .unwrap();

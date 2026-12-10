@@ -440,6 +440,7 @@ where
     members: AccountedVec<Member<'r, RawSelector>>,
     readers: AccountedVec<RawReader<'r, 'q, Q>>,
     collisions: super::graph::CollisionState,
+    check_collisions: bool,
     pub(super) output: Option<super::graph::TickVector>,
 }
 
@@ -453,6 +454,7 @@ where
         roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
         run: &mut FoldRun<'_>,
         members: AccountedVec<Member<'r, RawSelector>>,
+        check_collisions: bool,
     ) -> Result<Self, ExecutionError> {
         let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
         let readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
@@ -491,6 +493,7 @@ where
             members,
             readers,
             collisions,
+            check_collisions,
             output: None,
         })
     }
@@ -622,7 +625,9 @@ where
                 self.sync_resources();
                 self.readers.clear();
             }
+            if self.check_collisions {
             self.collisions.check(&output, run.control)?;
+            }
             self.output = Some(output);
         }
         let output = self.output.as_mut().expect("evaluated selector");
@@ -1193,7 +1198,10 @@ impl Plan {
                         }
                     }
                 };
-                member.state.pending.put(fixed.map_or(tick, |_| time), value);
+                member
+                    .state
+                    .pending
+                    .put(fixed.map_or(tick, |_| time), value);
             }
             member.examined(
                 ordinal,
