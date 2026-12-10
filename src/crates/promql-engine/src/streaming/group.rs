@@ -301,6 +301,36 @@ fn selector_collisions<'r, 'q, Q: QueryProvider + 'q>(
     )
 }
 
+pub(super) fn projected_collisions<Q: QueryProvider>(
+    roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
+    projection: LabelProjection,
+    run: &mut FoldRun<'_>,
+) -> Result<super::graph::CollisionState, ExecutionError> {
+    let account = run.account;
+    let workspace = AllocationContext::new(account, MemoryKind::Workspace);
+    let mut projected = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+    for row in roster {
+        let (_, labels) = projected_labels(&row.value, projection, run.control, account)?;
+        projected.push(labels);
+    }
+    super::graph::CollisionState::new(
+        roster.len(),
+        |ordinal| {
+            crate::label_hash::full_views(projected[ordinal].iter().copied(), run.control, account)
+                .map_err(Into::into)
+        },
+        |left, right| {
+            Ok(projected[left].len() == projected[right].len()
+                && projected[left]
+                    .iter()
+                    .zip(projected[right].iter())
+                    .all(|(a, b)| a.name == b.name && a.value == b.value))
+        },
+        run.control,
+        account,
+    )
+}
+
 pub(super) struct SelectorState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
@@ -1247,31 +1277,7 @@ where
         let plan = &spec.plan;
         let account = run.account;
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-        let mut projected = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
-        for row in roster {
-            let (_, labels) = projected_labels(&row.value, plan.projection, run.control, account)?;
-            projected.push(labels);
-        }
-        let collisions = super::graph::CollisionState::new(
-            roster.len(),
-            |ordinal| {
-                crate::label_hash::full_views(
-                    projected[ordinal].iter().copied(),
-                    run.control,
-                    account,
-                )
-                .map_err(Into::into)
-            },
-            |left, right| {
-                Ok(projected[left].len() == projected[right].len()
-                    && projected[left]
-                        .iter()
-                        .zip(projected[right].iter())
-                        .all(|(a, b)| a.name == b.name && a.value == b.value))
-            },
-            run.control,
-            account,
-        )?;
+        let collisions = projected_collisions::<Q>(roster, plan.projection, run)?;
         Ok(Self {
             output: Some(super::graph::TickVector::with_capacity(
                 0,
@@ -1434,27 +1440,39 @@ where
                         )?;
                     }
                 }
-            } else if let Err(error) = plan.advance_group_member(
-                ordinal,
-                &mut self.members[ordinal],
-                membership[ordinal].name(),
-                &mut self.readers[ordinal],
-                time,
-                false,
-                row,
-                run,
-            ) {
-                return Err(plan.arbitrate_group_failure(
-                    error,
+                if time == plan.last {
+                    self.readers[ordinal].close(row)?;
+                }
+            } else {
+                let mut result = plan.advance_group_member(
                     ordinal,
-                    &mut self.members,
-                    &mut self.readers,
-                    membership,
+                    &mut self.members[ordinal],
+                    membership[ordinal].name(),
+                    &mut self.readers[ordinal],
+                    time,
+                    false,
+                    row,
                     run,
-                ));
+                );
+                if result.is_ok() && time == plan.last {
+                    result = self.readers[ordinal].close(row);
+                }
+                if let Err(error) = result {
+                    return Err(plan.arbitrate_group_failure(
+                        error,
+                        ordinal,
+                        &mut self.members,
+                        &mut self.readers,
+                        membership,
+                        run,
+                    ));
+                }
             }
         }
         if plan.fixed.is_some() && spec.repeat {
+            for reader in &mut *self.readers {
+                reader.close(row)?;
+            }
             self.sync_resources();
             self.readers.clear();
         }

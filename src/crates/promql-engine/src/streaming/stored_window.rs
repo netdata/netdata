@@ -1,8 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Evaluate one physical matrix window and publish its result on the query clock.
+//! Evaluate one physical matrix window on the independent request clock.
 use super::*;
-
-use crate::{range_float::RateKind, streaming::MatrixInterval};
+use crate::{
+    range_extended::ForwardRange,
+    range_float::{RateKind, RateWindow},
+    range_step::{Kernel, Output},
+    result::OwnedValue,
+    statistics::{ValueParts, add_units, weight},
+    streaming::selector::{SelectorPoint, SelectorValue},
+    streaming::{CursorSource, MatrixInterval, MatrixStream, Read, SeriesSource, open_matrix},
+};
 
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct StoredWindow {
@@ -38,11 +45,462 @@ pub(super) fn matrix_interval(
 }
 
 impl StoredWindow {
+    pub(super) fn changing(self) -> bool {
+        !self.invariant && self.output.start_ms + self.output.interval_ms <= self.output.end_ms
+    }
+
     pub(super) fn labels(self) -> LabelProjection {
         if matches!(self.function, RangeFunction::Fold(kind) if kind.preserves_name()) {
             LabelProjection::All
         } else {
             LabelProjection::DropReserved
         }
+    }
+}
+
+fn at_time(
+    mut window: StoredWindow,
+    operands: &mut RangeOperands,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<StoredWindow, ExecutionError> {
+    for (slot, operand) in operands {
+        window.parameters[*slot] = operand.evaluate(window.value_time_ms, control, account)?;
+    }
+    Ok(window)
+}
+
+type StoredReader<'r, 'q, Q> =
+    MatrixStream<CursorSource<<crate::query_catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>>;
+
+struct StoredMember<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    ordinal: usize,
+    reader: StoredReader<'r, 'q, Q>,
+}
+
+pub(super) struct StoredState<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    members: AccountedVec<StoredMember<'r, 'q, Q>>,
+    collisions: super::graph::CollisionState,
+    operands: RangeOperands,
+    pub(super) output: Option<super::graph::TickVector>,
+    len: usize,
+    changing: bool,
+    first: bool,
+    complete: bool,
+}
+
+impl<'r, 'q, Q> StoredState<'r, 'q, Q>
+where
+    Q: QueryProvider + 'q,
+    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
+    'q: 'r,
+{
+    pub(super) fn new(
+        roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
+        spec: &super::graph::StoredSpec,
+        run: &mut FoldRun<'r>,
+    ) -> Result<Self, ExecutionError> {
+        let changing = spec.window.changing();
+        let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
+        let mut members = AccountedVec::new_in(Some(&workspace));
+        if changing {
+            for (ordinal, row) in roster.iter().enumerate() {
+                run.control.check()?;
+                let Some(reader) = open_matrix(
+                    &row.value,
+                    run.scope.data_bounds,
+                    spec.window.matrix,
+                    run.control,
+                    run.account,
+                )?
+                else {
+                    continue;
+                };
+                members.push(StoredMember {
+                    ordinal,
+                    reader: reader.with_statistics(spec.plan.statistics_only),
+                });
+            }
+        }
+        Ok(Self {
+            members,
+            collisions: super::group::projected_collisions::<Q>(roster, spec.plan.projection, run)?,
+            operands: spec.operands.clone(),
+            output: Some(super::graph::TickVector::with_capacity(
+                0,
+                roster.len(),
+                run.account,
+            )),
+            len: roster.len(),
+            changing,
+            first: true,
+            complete: false,
+        })
+    }
+
+    pub(super) fn len(&self) -> usize {
+        self.len
+    }
+
+    fn physical(spec: &super::graph::StoredSpec, run: &FoldRun<'_>) -> RateWindow {
+        spec.plan.schedule.rate_window(
+            spec.window.source_end_ms,
+            run.compiled.options.start_timestamps,
+        )
+    }
+
+    fn map_value(
+        effects: &mut MapEffects<'_>,
+        value: ValueParts,
+        time: i64,
+        ordinal: usize,
+        series: &impl Series,
+        control: &Control,
+        account: &QueryAccounting,
+        row: &mut crate::streaming::Row,
+    ) -> Result<Option<ValueParts>, ExecutionError> {
+        let point = SelectorPoint {
+            time_ms: time,
+            start_time_ms: 0,
+            value: SelectorValue::Owned(value),
+        };
+        let Some(value) = effects.apply(point, time, ordinal, |_| {
+            Ok(crate::frontend::bytes::Bytes::Borrowed(
+                maps::series_label(series, b"__name__", control, account)?.unwrap_or_default(),
+            ))
+        })?
+        else {
+            return Ok(None);
+        };
+        match value {
+            SelectorValue::Owned(parts) => Ok(Some(parts)),
+            SelectorValue::Borrowed(value) => {
+                let value = OwnedValue::from_sample_with(
+                    value,
+                    account,
+                    MemoryKind::Workspace,
+                    crate::histogram_work::HistogramWork::streaming(row),
+                )?;
+                let float_samples = crate::statistics::hold_float(account, value.as_ref());
+                Ok(Some(ValueParts {
+                    value,
+                    float_samples,
+                }))
+            }
+        }
+    }
+
+    fn evaluate_once(
+        &mut self,
+        spec: &super::graph::StoredSpec,
+        roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
+        run: &mut FoldRun<'_>,
+        row: &mut crate::streaming::Row,
+    ) -> Result<super::graph::TickVector, ExecutionError> {
+        let physical = Self::physical(spec, run);
+        let window = spec.window;
+        let mut output = super::graph::TickVector::with_capacity(
+            window.value_time_ms,
+            roster.len(),
+            run.account,
+        );
+        for (ordinal, series_row) in roster.iter().enumerate() {
+            run.control.check()?;
+            let series = &series_row.value;
+            let Some(reader) = open_matrix(
+                series,
+                run.scope.data_bounds,
+                window.matrix,
+                run.control,
+                run.account,
+            )?
+            else {
+                continue;
+            };
+            let Some(value) = run.evaluate_stored(
+                window,
+                physical,
+                series,
+                &mut self.operands,
+                reader.with_statistics(spec.plan.statistics_only),
+                row,
+            )?
+            else {
+                continue;
+            };
+            let Some(value) = Self::map_value(
+                &mut run.map_effects,
+                value,
+                window.value_time_ms,
+                ordinal,
+                series,
+                run.control,
+                run.account,
+                row,
+            )?
+            else {
+                continue;
+            };
+            output
+                .samples
+                .push(super::graph::TickSample::computed_value(
+                    ordinal,
+                    value,
+                    window.value_time_ms,
+                ));
+        }
+        if window.invariant {
+            row.samples_read(run.progress.units());
+        }
+        Ok(output)
+    }
+
+    fn evaluate_changing(
+        &mut self,
+        spec: &super::graph::StoredSpec,
+        roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut crate::streaming::Row,
+    ) -> Result<(), ExecutionError> {
+        let physical = Self::physical(spec, run);
+        let mut window = spec.window;
+        window.value_time_ms = time;
+        window = at_time(window, &mut self.operands, run.control, run.account)?;
+        let final_tick = time.wrapping_add(window.output.interval_ms) > window.output.end_ms;
+        let read = if self.first {
+            Read::Forward
+        } else {
+            Read::Replay
+        };
+        let mut output = self.output.take().expect("stored output");
+        output.samples.clear();
+        for member in &mut *self.members {
+            let series = &roster[member.ordinal].value;
+            let (result, units) =
+                run.reduce_stored(window, physical, &mut member.reader, read, row)?;
+            if final_tick {
+                member.reader.close(row)?;
+            }
+            let Some(value) = run.stored_output(window, series, result, units)? else {
+                continue;
+            };
+            let Some(value) = Self::map_value(
+                &mut run.map_effects,
+                value,
+                time,
+                member.ordinal,
+                series,
+                run.control,
+                run.account,
+                row,
+            )?
+            else {
+                continue;
+            };
+            output
+                .samples
+                .push(super::graph::TickSample::computed_value(
+                    member.ordinal,
+                    value,
+                    time,
+                ));
+        }
+        self.first = false;
+        output.set_computed_time(time);
+        self.collisions.check(&output, run.control)?;
+        self.output = Some(output);
+        Ok(())
+    }
+
+    pub(super) fn evaluate(
+        &mut self,
+        spec: &super::graph::StoredSpec,
+        roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
+        time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut crate::streaming::Row,
+    ) -> Result<(), ExecutionError> {
+        if self.changing {
+            return self.evaluate_changing(spec, roster, time, run, row);
+        }
+        if !self.complete {
+            let output = self.evaluate_once(spec, roster, run, row)?;
+            self.output = Some(output);
+            self.complete = true;
+        }
+        let output = self.output.as_mut().expect("stored output");
+        output.set_computed_time(time);
+        self.collisions.check(output, run.control)?;
+        Ok(())
+    }
+
+    pub(super) fn sync_resources(&mut self) {
+        for member in &mut *self.members {
+            member.reader.sync_resources();
+        }
+    }
+}
+
+impl FoldRun<'_> {
+    fn evaluate_stored(
+        &mut self,
+        window: StoredWindow,
+        physical: RateWindow,
+        series: &impl Series,
+        range_operands: &mut RangeOperands,
+        reader: MatrixStream<impl SeriesSource>,
+        row: &mut crate::streaming::Row,
+    ) -> Result<Option<ValueParts>, ExecutionError> {
+        let window = at_time(window, range_operands, self.control, self.account)?;
+        let mut reader = reader;
+        let (result, units) =
+            self.reduce_stored(window, physical, &mut reader, Read::Forward, row)?;
+        reader.release(row)?;
+        self.stored_output(window, series, result, units)
+    }
+
+    fn reduce_stored(
+        &mut self,
+        window: StoredWindow,
+        physical: RateWindow,
+        reader: &mut MatrixStream<impl SeriesSource>,
+        read: Read,
+        row: &mut crate::streaming::Row,
+    ) -> Result<(Output, u64), ExecutionError> {
+        let (control, account) = (self.control, self.account);
+        let arithmetic = crate::streaming::Row::new(control, account);
+        let outcome = (|| -> Result<(Output, u64), ExecutionError> {
+            enum Reducer {
+                Window(Kernel),
+                Extended(ForwardRange),
+            }
+            let mut reducer = match window.extended_rate {
+                Some((kind, smoothed)) => {
+                    Reducer::Extended(ForwardRange::new(physical.into(), kind, smoothed, account))
+                }
+                None => Reducer::Window(Kernel::new(
+                    window.function,
+                    window.parameters,
+                    window.value_time_ms,
+                    physical.into(),
+                    account,
+                )),
+            };
+            let mut units = 0;
+            let mut kernel_error = None;
+            // Finish this member's matrix before surfacing an arithmetic error.
+            reader.visit_members(read, row, |_, sample| {
+                add_units(&mut units, weight(sample.value), account);
+                if kernel_error.is_none() {
+                    match &mut reducer {
+                        Reducer::Extended(rate) => rate.receive(sample),
+                        Reducer::Window(Kernel::Fold(step))
+                            if sample.time_ms <= physical.start_ms =>
+                        {
+                            kernel_error = step
+                                .replace_transition_anchor_with(
+                                    sample,
+                                    crate::histogram_work::HistogramWork::streaming(&arithmetic),
+                                )
+                                .err()
+                                .map(Into::into);
+                        }
+                        Reducer::Window(kernel) => {
+                            kernel_error = kernel
+                                .receive_with(
+                                    sample,
+                                    crate::histogram_work::HistogramWork::streaming(&arithmetic),
+                                )
+                                .err()
+                        }
+                    }
+                }
+                Ok(())
+            })?;
+            if read == Read::Forward && !window.invariant {
+                row.samples_read(units);
+            }
+            if let Some(error) = kernel_error {
+                return Err(error.into());
+            }
+            if units == 0 {
+                return Ok((Output::default(), 0));
+            }
+            self.scope.prepared.sample_statistics_time(
+                self.plan.fold,
+                window.value_time_ms,
+                control,
+                account,
+            )?;
+            let result = match reducer {
+                Reducer::Extended(rate) => rate
+                    .finish_with(&arithmetic, |consume| {
+                        reader.visit_members(Read::Replay, row, |index, sample| {
+                            Ok(consume(index, sample)?)
+                        })
+                    })?
+                    .into(),
+                Reducer::Window(mut kernel) => numeric::finish_window(
+                    &mut kernel,
+                    control,
+                    account,
+                    &mut self.work,
+                    &mut self.rank_bits,
+                    &arithmetic,
+                    |consume| {
+                        reader.visit(Read::Replay, row, |sample| {
+                            consume(numeric::at_tick(sample, window.matrix.end_ms))
+                        })
+                    },
+                )?,
+            };
+            Ok((result, units))
+        })();
+        row.absorb(&arithmetic);
+        outcome
+    }
+
+    fn stored_output(
+        &mut self,
+        window: StoredWindow,
+        series: &impl Series,
+        mut result: Output,
+        units: u64,
+    ) -> Result<Option<ValueParts>, ExecutionError> {
+        let (control, account) = (self.control, self.account);
+        if units == 0 {
+            return Ok(None);
+        }
+        self.progress.add(units);
+        if result.invalid_quantile
+            || result.annotations.iter().any(Option::is_some)
+            || matches!(window.function, RangeFunction::Rate(kind) if kind.checks_counter_name())
+        {
+            let name = projected_labels(series, LabelProjection::All, control, account)?.0;
+            result.check_counter_name(window.function, name);
+            self.annotations(&result, Some(window.parameters[0]), name)?;
+        }
+        if let Some(value) = result.value {
+            if window.labels() != LabelProjection::All {
+                let first = (series.label_count() != 0).then(|| series.label(0).name);
+                crate::evaluator::check_reserved_name(first, account, control)?;
+            }
+            return Ok(Some(ValueParts {
+                value,
+                float_samples: result.float_samples,
+            }));
+        }
+        Ok(None)
     }
 }

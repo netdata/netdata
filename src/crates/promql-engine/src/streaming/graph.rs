@@ -370,6 +370,12 @@ pub(super) struct WindowSpec {
     pub(super) operands: RangeOperands,
 }
 
+pub(super) struct StoredSpec {
+    pub(super) plan: Plan,
+    pub(super) window: StoredWindow,
+    pub(super) operands: RangeOperands,
+}
+
 pub(super) struct SmoothSpec {
     pub(super) schedule: crate::streaming::selector::SelectorSchedule,
     pub(super) offset_ms: i64,
@@ -421,6 +427,7 @@ impl<'q> BinarySpec<'q> {
 enum Operation {
     Selector(SelectorSpec),
     Window(WindowSpec),
+    Stored(StoredSpec),
     Aggregate,
     Rule,
     Map(MapOperator),
@@ -454,6 +461,7 @@ where
     Clock(group::ClockState<'r, 'q, Q>),
     Smooth(group::SmoothState<'r, 'q, Q>),
     Window(group::WindowState<'r, 'q, Q>),
+    Stored(stored_window::StoredState<'r, 'q, Q>),
     Aggregate(group::AggregateState<'d, 'r>),
     ComputedAggregate(group::ComputedAggregateState),
     Rule(rules::State),
@@ -483,6 +491,7 @@ where
             Self::Clock(state) => state.sync_resources(),
             Self::Smooth(state) => state.sync_resources(),
             Self::Window(state) => state.sync_resources(),
+            Self::Stored(state) => state.sync_resources(),
             Self::Binary(state) => state.sync_resources(),
             Self::Subquery(state) => state.sync_resources(),
             _ => {}
@@ -496,6 +505,7 @@ where
             Self::Clock(state) => state.output(),
             Self::Smooth(state) => state.output(),
             Self::Window(state) => state.output.as_ref().expect("window output"),
+            Self::Stored(state) => state.output.as_ref().expect("stored output"),
             Self::Aggregate(state) => state.output.as_ref().expect("aggregate output"),
             Self::ComputedAggregate(state) => {
                 state.output.as_ref().expect("computed aggregate output")
@@ -519,6 +529,7 @@ where
             Self::Clock(state) => state.output_mut(),
             Self::Smooth(state) => state.output_mut(),
             Self::Window(state) => state.output.as_mut().expect("window output"),
+            Self::Stored(state) => state.output.as_mut().expect("stored output"),
             Self::Aggregate(state) => state.output.as_mut().expect("aggregate output"),
             Self::ComputedAggregate(state) => {
                 state.output.as_mut().expect("computed aggregate output")
@@ -542,6 +553,7 @@ where
             Self::Clock(state) => state.take_output(),
             Self::Smooth(state) => state.take_output(),
             Self::Window(state) => state.output.take().expect("produced window vector"),
+            Self::Stored(state) => state.output.take().expect("produced stored vector"),
             Self::Aggregate(state) => state.output.take().expect("produced aggregate vector"),
             Self::ComputedAggregate(state) => state
                 .output
@@ -566,6 +578,7 @@ where
             Self::Clock(state) => state.restore_output(output),
             Self::Smooth(state) => state.restore_output(output),
             Self::Window(state) => state.output = Some(output),
+            Self::Stored(state) => state.output = Some(output),
             Self::Aggregate(state) => state.output = Some(output),
             Self::ComputedAggregate(state) => state.output = Some(output),
             Self::Rule(state) => state.output = Some(output),
@@ -1838,13 +1851,22 @@ impl<'q> Graph<'q> {
                         .range_operands(query, prepared, control, account)?;
                     Operation::Window(spec)
                 }
-                Operator::Single(_) => {
-                    return Err(EvaluationError::Unsupported(
-                        "streaming evaluator does not cover this expression",
-                    )
-                    .into());
+                Operator::Single(window) => {
+                    let mut spec = StoredSpec {
+                        plan,
+                        window,
+                        operands: AccountedVec::new(account, MemoryKind::Workspace),
+                    };
+                    spec.operands = spec
+                        .plan
+                        .range_operands(query, prepared, control, account)?;
+                    Operation::Stored(spec)
                 }
             }
+        };
+        let projection = match &leaf {
+            Operation::Stored(spec) => spec.plan.projection,
+            _ => LabelProjection::All,
         };
         let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
         nodes.push(Node {
@@ -1852,7 +1874,7 @@ impl<'q> Graph<'q> {
             children: child_nodes(&[], account),
             metadata: None,
             operation: leaf,
-            projection: LabelProjection::All,
+            projection,
             fixed,
             label_operation: None,
             histogram: None,
@@ -1963,6 +1985,7 @@ impl<'q> Graph<'q> {
                 Operation::Aggregate | Operation::Map(_) => child_dynamic,
                 Operation::Selector(_)
                 | Operation::Window(_)
+                | Operation::Stored(_)
                 | Operation::Absence
                 | Operation::Scalar(_)
                 | Operation::ToScalar
@@ -2051,16 +2074,13 @@ impl<'q> Graph<'q> {
         )
     }
 
-    pub(super) fn repeat_stored(&mut self, output: Grid, repeat: bool) {
-        if let Operation::Window(spec) = &mut self.nodes[0].operation {
-            spec.repeat = repeat;
-        } else {
-            unreachable!("stored graph window")
-        }
+    pub(super) fn stored_output(&mut self, output: Grid) {
+        debug_assert!(matches!(self.nodes[0].operation, Operation::Stored(_)));
         self.root_plan.first = output.start_ms;
         self.root_plan.last =
             output.end_ms - (output.end_ms - output.start_ms) % output.interval_ms;
         self.root_plan.schedule.step_ms = output.interval_ms;
+        self.root_plan.map_grid = output;
     }
 
     pub(super) fn subquery(
@@ -2366,6 +2386,10 @@ impl<'q> Graph<'q> {
                 state.evaluate(plan, membership, time, run, row)?;
                 Ok(Produced::Vector(index))
             }
+            (Operation::Stored(spec), RuntimeState::Stored(state)) => {
+                state.evaluate(spec, roster, time, run, row)?;
+                Ok(Produced::Vector(index))
+            }
             (Operation::Aggregate, RuntimeState::Aggregate(state)) => {
                 let Produced::Vector(owner) = input.expect("aggregate input") else {
                     unreachable!("aggregate requires vector input")
@@ -2520,6 +2544,7 @@ impl<'q> Graph<'q> {
             RuntimeState::Clock(state) => state.len(),
             RuntimeState::Smooth(state) => state.len(),
             RuntimeState::Window(state) => state.len(),
+            RuntimeState::Stored(state) => state.len(),
             RuntimeState::Aggregate(state) => state.len(),
             RuntimeState::ComputedAggregate(state) => state.len(),
             RuntimeState::Rule(state) => state.cardinality(),
@@ -2611,6 +2636,14 @@ impl<'q> Graph<'q> {
                 .map(|(_, labels)| labels)
                 .map_err(Into::into)
             }
+            (Operation::Stored(spec), RuntimeState::Stored(_)) => projected_labels(
+                &roster[ordinal].value,
+                spec.plan.projection,
+                control,
+                account,
+            )
+            .map(|(_, labels)| labels)
+            .map_err(Into::into),
             (Operation::Aggregate, RuntimeState::Aggregate(state)) => state.descriptors[ordinal]
                 .labels
                 .views_checked(account, control)
@@ -2972,6 +3005,7 @@ impl<'q> Graph<'q> {
             | RuntimeState::Clock(_)
             | RuntimeState::Smooth(_)
             | RuntimeState::Window(_)
+            | RuntimeState::Stored(_)
             | RuntimeState::Aggregate(_)
             | RuntimeState::Binary(_)
             | RuntimeState::Subquery(_)
@@ -3025,6 +3059,7 @@ impl<'q> Graph<'q> {
         let plan = match &graph.nodes[0].operation {
             Operation::Selector(spec) => &spec.plan,
             Operation::Window(spec) => &spec.plan,
+            Operation::Stored(spec) => &spec.plan,
             _ => unreachable!("graph vector leaf"),
         };
         selectors.push(plan.selector);

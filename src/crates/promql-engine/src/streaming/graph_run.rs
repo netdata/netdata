@@ -192,7 +192,7 @@ where
                             descriptor_nodes.push(None);
                             membership_nodes.push(Some(membership));
                         }
-                        Operation::Selector(_) | Operation::Window(_) => {
+                        Operation::Selector(_) | Operation::Window(_) | Operation::Stored(_) => {
                             descriptor_nodes.push(None);
                             membership_nodes.push(None);
                         }
@@ -357,6 +357,9 @@ where
                                 )?)
                             }
                         }
+                        Operation::Stored(spec) => RuntimeState::Stored(
+                            stored_window::StoredState::new(&roster, spec, &mut run)?,
+                        ),
                         Operation::Aggregate => {
                             if let Some(descriptors) = descriptor_nodes[index].as_deref() {
                                 RuntimeState::Aggregate(group::AggregateState::new(
@@ -808,7 +811,10 @@ where
         mut self,
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
-        let ordinal_major = self.fixed && self.nodes[self.root].fixed && self.selection.is_some();
+        let ordinal_major = self.fixed
+            && self.nodes[self.root].fixed
+            && self.selection.is_some()
+            && !matches!(&self.nodes[self.root].operation, Operation::Stored(_));
         let mut ordinal_owner = None;
         let mut tick = Some(self.run.plan.first);
         while let Some(time) = tick {

@@ -306,7 +306,7 @@ pub(crate) fn open_matrix<'a, S: Series>(
     interval: MatrixInterval,
     control: &Control,
     account: &'a QueryAccounting,
-) -> Result<Option<MatrixStream<impl SeriesSource + 'a>>, ExecutionError> {
+) -> Result<Option<MatrixStream<CursorSource<S::Vector<'a>>>>, ExecutionError> {
     control.check()?;
     prime_matrix(
         own_cursor(series, physical, control, account)?,

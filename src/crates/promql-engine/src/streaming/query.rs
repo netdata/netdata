@@ -681,11 +681,15 @@ impl Plan {
             )?));
         }
         let mut maps = AccountedVec::new(account, MemoryKind::Workspace);
+        let mut window_maps =
+            AccountedVec::<(NodeId, graph::MapOperator)>::new(account, MemoryKind::Workspace);
         let mut invariant_depth = None;
         let (function, parameters, parameter_nodes, argument) = loop {
             if invariant_depth.is_none() && prepared.flags().invariants[node.0] {
                 invariant_depth = Some(maps.len());
             }
+            let ast = node;
+            let previous_maps = maps.len();
             if let Some(child) =
                 maps::map_child(query, prepared, node, &mut maps, control, account)?
             {
@@ -700,6 +704,17 @@ impl Plan {
                     return Err(unsupported().into());
                 }
                 node = arena.unparenthesized(child, control, account)?;
+                if maps.len() != previous_maps {
+                    let Some((Some(operator), parsed_child)) =
+                        graph::MapOperator::parse(ast, query, prepared, control, account)?
+                    else {
+                        return Err(unsupported().into());
+                    };
+                    if arena.unparenthesized(parsed_child, control, account)? != node {
+                        return Err(unsupported().into());
+                    }
+                    window_maps.push((ast, operator));
+                }
                 continue;
             }
             let Expr::Call {
@@ -1027,33 +1042,26 @@ impl Plan {
             )?));
         }
         if let Operator::Single(stored) = plan.operator {
-            let repeat = !plan.parameter_nodes.iter().any(Option::is_some);
+            debug_assert!(graph_maps.is_empty());
             let output = stored.output;
-            plan.operator = if let Some((kind, smoothed)) = stored.extended_rate {
-                Operator::Window(WindowOperator::Rolling(RollingOperator::Extended {
-                    kind,
-                    smoothed,
-                }))
-            } else {
-                Operator::moving(
-                    stored.function,
-                    stored.parameters,
-                    query.options.start_timestamps,
-                    true,
-                    false,
-                )
-            };
-            plan.fixed = Some(FixedRaw {
+            let request_maps = stored.request_maps;
+            if request_maps > plan.maps.len() || request_maps > window_maps.len() {
+                return Err(ExecutionError::Internal);
+            }
+            plan.maps = plan.maps.split_off(request_maps);
+            window_maps.truncate(request_maps);
+            let request_graph_maps = window_maps;
+            if !request_graph_maps.is_empty() {
+                plan.projection = stored.labels();
+            }
+            plan.fixed = (fixed && !stored.changing()).then(|| FixedRaw {
                 lookup_ms: stored.source_end_ms,
                 copies: output.steps().expect("validated stored output grid"),
             });
-            plan.first = stored.source_end_ms;
-            plan.last = stored.source_end_ms;
-            plan.projection = plan.operator.labels();
             let mut graph = graph::Graph::raw(
                 plan,
-                graph_maps,
-                map_grid,
+                request_graph_maps,
+                output,
                 query.options.delayed_name_removal,
                 query,
                 prepared,
@@ -1063,7 +1071,7 @@ impl Plan {
                 None,
                 None,
             )?;
-            graph.repeat_stored(output, repeat);
+            graph.stored_output(output);
             return Ok(PreparedQuery::Graph(graph));
         }
         if plan.subquery.is_none()
@@ -1073,7 +1081,6 @@ impl Plan {
                 if matches!(plan.root, SeriesRoot::AbsentOverTime(_)) {
                     plan.operator = Operator::Window(WindowOperator::Present);
                 }
-                plan.projection = plan.operator.labels();
             }
             return Ok(PreparedQuery::Graph(graph::Graph::raw(
                 plan,
