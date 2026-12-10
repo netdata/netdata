@@ -372,6 +372,34 @@ attempting to attach probes.
 sudo env NETDATA_EBPF_TEST_NO_BTF=1 ./coverage.test -test.v -test.run '^TestNoKernelBTF$'
 ```
 
+## Check outbound TCP outcomes
+
+Use a quiet Linux amd64 guest with BTF, IPv4 and IPv6 loopback, and at
+least 4,100 free descriptors. The observer sees all network namespaces.
+Run from a local console and keep other TCP clients idle for the exact
+counter comparisons. Use the native test binary built above.
+
+```sh
+sudo env NETDATA_EBPF_TEST_TCP_OUTCOMES=1 \
+    ./coverage.test -test.v -test.run '^TestTCPOutcome'
+```
+
+The test attaches the reader directly. It needs no PID writer or change to
+the socket job configuration. It checks native and IPv4-mapped connections,
+refusals, a transport error before a SYN and a reset after establishment.
+A second test drops SYNs on its own listener and holds 4,096 connects open.
+One additional attempt must increment the unknown counter once. Cancel and
+retry on the same descriptor, then close and replace a socket without draining
+the others. Every admitted attempt must account for one pending close.
+
+The internal chart test uses the socket job's reader factory. To repeat the
+installed-Agent check in a private validation build, use a Go build overlay
+with a copy of `collector/socket/collector.go` that sets
+`openOutcomes: tcpoutcome.Open` in the `New` constructor. Build the development
+plugin with that overlay and enable only the socket module on the test Agent.
+The normal build leaves the reader unset. Keep the overlay out of installation
+and packaging. See [the Debian results](../../validation-findings.md#outbound-tcp-connection-outcomes).
+
 ## Check per-process socket accounting
 
 Run the same test binary in a privileged BTF-enabled amd64 or arm64 guest with

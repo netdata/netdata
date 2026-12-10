@@ -56,6 +56,102 @@ were denied. The native sampler regression also verified that a matching
 chart read is reused even when the file changes before the Function sample
 is published, and that each IP family uses its own read interval.
 
+## Outbound TCP connection outcomes
+
+On December 10, 2026 a private validation build based on `1894ef826b` added
+three socket charts. Ordinary builds still require PID collection and have
+no setting for outcome tracing. The [kernel checks](tests/kernelcoverage/README.md#check-outbound-tcp-outcomes)
+describe the build overlay. The observer counts locally initiated TCP
+transport connects across network namespaces. It excludes accepts and
+errors that occur before transport entry. It stores no endpoint history.
+
+### Counts and recovery
+
+A two-vCPU Debian 13.8 amd64 guest ran Linux `6.12.111+deb13-amd64` with
+kernel BTF, the installed Agent at `838ddd97b4` and the validation plugin
+built with Clang 19 and Go 1.27.0. The guest ran as root with no external
+network interface. The Agent API used a Unix socket so queries could not
+increment the TCP counters. Each run made 17 attempts in the initial
+namespace and 21 in a second namespace. Compare client results, poll and
+socket errors with kernel deltas after drain, then integrate the native
+Agent rate buckets with two idle buckets at the end.
+
+| Outcome | Client and kernel per run | Agent at 1 s | Agent at 10 s |
+|---|---:|---:|---:|
+| Starts | 38 | 38.0000004 | 38.000003 |
+| Established | 13 | 13 | 12.999999 |
+| Refused | 10 | 10.0000001 | 10 |
+| Kernel timeout | 4 | 4 | 4 |
+| Unreachable | 5 | 4.9999995 | 5 |
+| Local error | 2 | 2 | 2.000001 |
+| Closed while pending | 4 | 4 | 3.999999 |
+| Other error or unknown outcome | 0 | 0 | 0 |
+
+All four timeouts crossed chart intervals. Starts and completions can land in
+different intervals. Dividing same-interval outcomes by starts can mislead.
+The workload covered blocking and nonblocking clients, IPv4, IPv6 and mapped
+addresses. A transient unreachable error followed by establishment counted
+as established. A pending close after the error was observed counted as
+unreachable. An ordinary early close gave no evidence of a kernel timeout.
+The local failures exhausted a socket's restricted port range before a SYN.
+The reader groups address allocation and memory or buffer errors as local.
+A separate invalid-family test exercised the other-error counter.
+
+- The 4,097th simultaneous attempt incremented unknown outcomes once.
+  Canceling a pending connect freed a slot for a retry on the same descriptor.
+  Closing and replacing another socket also worked before the rest drained.
+  The same checks passed with a one-slot test build.
+- A missing required hook prevented the combined job from starting. The
+  normal PID-only build, PID-only recovery and the combined validation build
+  each published 60 IPv4 connects in the v6 row for a burst of 60.
+- Replacing the socket job released its maps. The same Agent and plugin
+  retained chart IDs, started a new baseline at zero after nine refusals
+  and counted three subsequent refusals once each.
+- A failed fifth snapshot produced no TCP sample. Check the socket job's
+  `netdata.plugin_data_collection_status` failed dimension and collector log.
+  The Agent can interpolate across an isolated miss. In one replay the
+  counter went from 21 to 34 over two seconds and history showed 6.60
+  attempts/s in the missed bucket. All 46 refusals reached the kernel
+  counter. Read failures and loss of individual connection outcomes are
+  independent.
+
+### Cost of the internal chart path
+
+On the 16-vCPU Debian builder, alternate six pairs of tracing off and on
+in two series. Use pinned client processes in separate cgroups, a separate
+listener and the validation plugin at one-second cadence. The mixed case
+combines 5,000 successes and 15,000 refusals per second. Four clients share
+the 50,000 refusals/s load. The external peer runs across a virtual Ethernet
+pair in another network namespace on the same kernel.
+
+| Workload | Extra client CPU (µs/connect) | Extra peer CPU | Plugin CPU | Paired p95 connect time change | Paired throughput change |
+|---|---:|---:|---:|---:|---:|
+| Loopback, 10,000 successes/s | 6.86 | 2.95 | 0.23 | +18.6% | <0.1% |
+| Loopback, 50,000 refusals/s | 3.21 | 0 | 0.09 | +14.4% | <0.1% |
+| Loopback, mixed | 5.21 | 0.32 | 0.09 | +15.7% | <0.1% |
+| Loopback, unpaced successes | 1.32 | -1.07 | 0.07 | +4.3% | -3.3% |
+| Virtual link, 10,000 successes/s | 1.05 | 0.25 | 0.31 | +0.1% | <0.1% |
+| Virtual link, mixed | 2.16 | -0.12 | 0.12 | +4.2% | <0.1% |
+| Virtual link, unpaced successes | 0.93 | -2.15 | 0.12 | +2.6% | -2.3% |
+
+Values are medians of paired differences. CPU uses µs per client connect in
+all three columns. For multiple workers, compare the median of their p95s.
+The two maps accounted for 331,728 bytes of kernel-reported locked memory.
+The idle plugin used about 0.2% of one CPU. Across 31 loopback collection
+samples, 30 reported 0 ms at whole-millisecond resolution and one reported
+2 ms. These timings include other work on the builder. Background connects
+were visible in node totals, so use the isolated guest for exact counts.
+
+Five separate profiles gave median idle-corrected BPF runtime of 2.26 µs
+per success and 1.58 µs per refusal. That time already contributes to
+application CPU. State transitions and start tracking accounted for most
+of the BPF time. The paced loopback p95 increase exceeded 5% in both
+series. The virtual link did not reproduce a consistent increase. Negative
+CPU differences and variation between series reflect measurement noise.
+Keep tracing off by default and remeasure with the full detail path before
+rollout. This test establishes neither a general overhead bound nor coverage
+on other kernels, arm64 or alternate submission paths such as io_uring.
+
 ## PID transport under bursts
 
 The December 4–5 backend comparisons used 16-vCPU Debian 13 amd64 guests on Linux 6.12.111. The installed Agent ran either the development plugin or the shipped `ebpf-go.plugin`. The shipped loader selected its per-CPU hash on Debian even with arena requested. Both measured arms therefore saw `ID=ubuntu` in a private mount namespace on the same Debian kernel and userspace. Each run verified the actual map types and hook targets. This comparison exercised the shipped arena implementation explicitly.

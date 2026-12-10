@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "probe.h"
+#include <bpf/bpf_core_read.h>
+#include "../internal/tcpoutcome/counters.h"
+
+// Linux UAPI values on the two supported targets.
+enum {
+    AF_INET = 2, AF_INET6 = 10, SOL_SOCKET = 1, SO_ERROR = 4,
+    TCP_ESTABLISHED = 1, TCP_SYN_SENT = 2, TCP_SYN_RECV = 3, TCP_CLOSE = 7,
+    EADDRINUSE = 98, EADDRNOTAVAIL = 99, ENETUNREACH = 101, ENOBUFS = 105,
+    ETIMEDOUT = 110, ECONNREFUSED = 111, EHOSTUNREACH = 113, EINPROGRESS = 115,
+    ENOMEM = 12,
+};
+
+struct sock_common {
+    __u16 skc_family;
+} __attribute__((preserve_access_index));
+
+struct sock {
+    struct sock_common __sk_common;
+    int sk_err;
+    int sk_err_soft;
+} __attribute__((preserve_access_index));
+
+struct attempt {
+    __u16 family;
+    unsigned char returned;
+    unsigned char unreachable;
+    unsigned char closing;
+    unsigned char lost_error;
+};
+
+struct {
+    __uint(type, BPF_MAP_TYPE_HASH);
+    __uint(max_entries, 4096);
+    __type(key, __u64);
+    __type(value, struct attempt);
+} tcp_pending SEC(".maps");
+
+struct {
+    __uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+    __uint(max_entries, ND_TCP_COUNTERS);
+    __type(key, __u32);
+    __type(value, __u64);
+} tcp_totals SEC(".maps");
+
+static __always_inline int unreachable(int error)
+{
+    return error == ENETUNREACH || error == EHOSTUNREACH;
+}
+
+static __always_inline enum nd_tcp_counter classify(int error)
+{
+    if (error == ECONNREFUSED)
+        return ND_TCP_REFUSED;
+    if (error == ETIMEDOUT)
+        return ND_TCP_TIMED_OUT;
+    if (unreachable(error))
+        return ND_TCP_UNREACHABLE;
+    if (error == EADDRNOTAVAIL || error == EADDRINUSE || error == ENOBUFS || error == ENOMEM)
+        return ND_TCP_LOCAL_ERROR;
+    return ND_TCP_OTHER_ERROR;
+}
+
+// State changes and transport returns can describe the same attempt.
+// Consume its entry before charging a terminal result.
+static __always_inline void finish(__u64 key, enum nd_tcp_counter result)
+{
+    if (!bpf_map_delete_elem(&tcp_pending, &key))
+        count_event(&tcp_totals, result);
+}
+
+static __always_inline int start(__u64 key, __u16 family)
+{
+    struct sock *sk = (void *)key;
+    // An IPv4-mapped IPv6 connect calls tcp_v4_connect on the same IPv6 socket.
+    if (family == AF_INET && BPF_CORE_READ(sk, __sk_common.skc_family) != AF_INET)
+        return 0;
+
+    struct attempt attempt = {.family = family};
+    count_event(&tcp_totals, ND_TCP_STARTED);
+    if (bpf_map_update_elem(&tcp_pending, &key, &attempt, BPF_NOEXIST))
+        count_event(&tcp_totals, ND_TCP_UNKNOWN);
+    return 0;
+}
+
+static __always_inline int returned(__u64 *ctx, __u16 family)
+{
+    __u64 key = ctx[0];
+    struct attempt *attempt = bpf_map_lookup_elem(&tcp_pending, &key);
+    if (!attempt || attempt->family != family)
+        return 0;
+
+    // Both transport helpers take (sk, address, length). The return is the fourth slot.
+    int result = (int)ctx[3];
+    if (result < 0 && result != -EINPROGRESS)
+        finish(key, classify(-result));
+    else
+        attempt->returned = 1;
+    return 0;
+}
+
+SEC("fexit/tcp_v4_connect")
+int tcp_result4(__u64 *ctx)
+{
+    return returned(ctx, AF_INET);
+}
+
+SEC("fexit/tcp_v6_connect")
+int tcp_result6(__u64 *ctx)
+{
+    return returned(ctx, AF_INET6);
+}
+
+// SO_ERROR consumes sk_err or, if clear, sk_err_soft. Preserve a kernel
+// unreachable indication before consumption. A later handshake still wins.
+SEC("fentry/sk_getsockopt")
+int tcp_socket_error(__u64 *ctx)
+{
+    if ((int)ctx[1] != SOL_SOCKET || (int)ctx[2] != SO_ERROR)
+        return 0;
+
+    __u64 key = ctx[0];
+    struct attempt *attempt = bpf_map_lookup_elem(&tcp_pending, &key);
+    if (!attempt)
+        return 0;
+
+    struct sock *sk = (void *)key;
+    int error = 0;
+    if (BPF_CORE_READ_INTO(&error, sk, sk_err) ||
+        (!error && BPF_CORE_READ_INTO(&error, sk, sk_err_soft)))
+        attempt->lost_error = 1;
+    else if (unreachable(error))
+        attempt->unreachable = 1;
+    return 0;
+}
+
+static __always_inline int closing(__u64 key)
+{
+    struct attempt *attempt = bpf_map_lookup_elem(&tcp_pending, &key);
+    if (attempt)
+        attempt->closing = 1;
+    return 0;
+}
+
+SEC("fentry/tcp_close")
+int tcp_local_close(__u64 *ctx)
+{
+    return closing(ctx[0]);
+}
+
+// connect(AF_UNSPEC) can cancel a pending connect without closing the fd.
+SEC("fentry/tcp_disconnect")
+int tcp_cancel(__u64 *ctx)
+{
+    return closing(ctx[0]);
+}
+
+SEC("raw_tp/inet_sock_set_state")
+int tcp_transition(__u64 *ctx)
+{
+    __u32 old = ctx[1], next = ctx[2];
+    if (next != TCP_ESTABLISHED && !(next == TCP_CLOSE && (old == TCP_SYN_SENT || old == TCP_SYN_RECV)))
+        return 0;
+
+    __u64 key = ctx[0];
+    struct attempt *attempt = bpf_map_lookup_elem(&tcp_pending, &key);
+    if (!attempt)
+        return 0;
+    if (next == TCP_ESTABLISHED) {
+        finish(key, ND_TCP_ESTABLISHED);
+        return 0;
+    }
+
+    // A local allocation error can go SYN_SENT -> CLOSE with sk_err still
+    // zero inside tcp_v[46]_connect. Its fexit supplies the actual errno.
+    int error = 0;
+    if (BPF_CORE_READ_INTO(&error, (struct sock *)key, sk_err))
+        finish(key, ND_TCP_UNKNOWN);
+    else if (error)
+        finish(key, classify(error));
+    else if (attempt->returned) {
+        if (!attempt->closing || attempt->lost_error)
+            finish(key, ND_TCP_UNKNOWN);
+        else
+            finish(key, attempt->unreachable ? ND_TCP_UNREACHABLE : ND_TCP_CLOSED_PENDING);
+    }
+    return 0;
+}
+
+SEC("fentry/tcp_v4_connect")
+int tcp_start4(__u64 *ctx)
+{
+    return start(ctx[0], AF_INET);
+}
+
+SEC("fentry/tcp_v6_connect")
+int tcp_start6(__u64 *ctx)
+{
+    return start(ctx[0], AF_INET6);
+}
+
+char LICENSE[] SEC("license") = "GPL";
