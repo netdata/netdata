@@ -839,7 +839,7 @@ static inline void netdata_webservice_errors_rate(
                 "errors/s",
                 PLUGIN_WINDOWS_NAME,
                 "PerflibWebService",
-                PRIO_WEBSITE_IIS_USERS,
+                PRIO_WEBSITE_IIS_ERRORS_RATE,
                 update_every,
                 RRDSET_TYPE_STACKED);
 
