@@ -77,4 +77,5 @@ void ctx_sql_flush(bool final);
 int sql_init_context_database(int memory);
 uint64_t sqlite_get_context_space(void);
 int ctx_unittest(void);
+int ctx_dimension_list_dqs_unittest(void);
 #endif //NETDATA_SQLITE_CONTEXT_H

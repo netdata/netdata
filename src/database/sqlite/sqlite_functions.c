@@ -1294,6 +1294,34 @@ static bool sqlite_lease_test_while_busy(struct sqlite_lease_test *t, usec_t sta
     return t->blocked.started_ut && t->blocked.started_ut < started_ut && finished_ut < t->released_ut;
 }
 
+// Unit tests: open an in-memory database with double-quoted string literals disabled, as on an SQLite built
+// with SQLITE_DQS=0, and load the test's fixture. Returns NULL (after logging) if any step fails.
+sqlite3 *sqlite_unittest_open_without_dqs(const char *test_name, const char *fixture_sql)
+{
+    sqlite3 *database = NULL;
+    const char *failed = NULL;
+    const char *detail = "";
+    int dqs_dml = -1, dqs_ddl = -1;
+
+    if (sqlite3_open(":memory:", &database) != SQLITE_OK)
+        failed = "cannot open an in-memory database";
+    else if (
+        sqlite3_db_config(database, SQLITE_DBCONFIG_DQS_DML, 0, &dqs_dml) != SQLITE_OK ||
+        sqlite3_db_config(database, SQLITE_DBCONFIG_DQS_DDL, 0, &dqs_ddl) != SQLITE_OK || dqs_dml || dqs_ddl)
+        failed = "cannot disable double-quoted string literals";
+    else if (sqlite3_exec(database, fixture_sql, NULL, NULL, NULL) != SQLITE_OK) {
+        failed = "cannot create the fixture: ";
+        detail = sqlite3_errmsg(database);
+    }
+
+    if (failed) {
+        fprintf(stderr, "%s: %s%s\n", test_name, failed, detail);
+        sqlite3_close_v2(database);
+        return NULL;
+    }
+    return database;
+}
+
 int sqlite_lease_unittest(void)
 {
     fprintf(stderr, "%s() running...\n", __FUNCTION__);

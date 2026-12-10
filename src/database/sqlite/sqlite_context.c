@@ -137,7 +137,7 @@ done:
 // chart(host_id) and dimension(chart_id) indexes, so SQLite never sorts the whole host in memory (a host-wide
 // ORDER BY d.rowid needs a temp b-tree that fails with SQLITE_NOMEM past the heap limit on large databases).
 #define CTX_GET_DIMENSION_LIST                                                                                     \
-    "SELECT d.dim_id, d.id, d.name, CASE WHEN INSTR(d.options,\"hidden\") > 0 THEN 1 ELSE 0 END, "                    \
+    "SELECT d.dim_id, d.id, d.name, CASE WHEN INSTR(d.options,'hidden') > 0 THEN 1 ELSE 0 END, "                      \
     "c.type||'.'||c.id, c.context, d.algorithm, d.rowid FROM chart c CROSS JOIN dimension d "                      \
     "WHERE c.host_id = @host_id AND d.chart_id = c.chart_id AND d.dim_id IS NOT NULL "                             \
     "ORDER BY c.rowid ASC, d.rowid ASC"
@@ -813,4 +813,62 @@ int ctx_unittest(void)
         sqlite_library_shutdown();
 
     return queue_errors;
+}
+
+// The dimension list query must prepare on an SQLite built with SQLITE_DQS=0, which rejects "x" as a string
+// literal, and still report which dimensions are hidden.
+int ctx_dimension_list_dqs_unittest(void)
+{
+    sqlite3_stmt *res = NULL;
+    int errors = 0;
+
+    sqlite3 *database = sqlite_unittest_open_without_dqs(
+        "DIMENSION LIST DQS TEST",
+        "CREATE TABLE chart(chart_id blob PRIMARY KEY, host_id blob, type text, id text, context text); "
+        "CREATE TABLE dimension(dim_id blob PRIMARY KEY, chart_id blob, id text, name text, "
+        "algorithm int, options text); "
+        "INSERT INTO chart VALUES (x'01', x'aa', 'system', 'cpu', 'system.cpu'); "
+        "INSERT INTO dimension VALUES (x'11', x'01', 'user', 'user', 0, NULL); "
+        "INSERT INTO dimension VALUES (x'12', x'01', 'idle', 'idle', 0, 'hidden');");
+    if (!database)
+        return 1;
+
+    if (sqlite3_prepare_v2(database, CTX_GET_DIMENSION_LIST, -1, &res, 0) != SQLITE_OK) {
+        fprintf(stderr, "DIMENSION LIST DQS TEST: prepare failed: %s\n", sqlite3_errmsg(database));
+        sqlite3_close_v2(database);
+        return 1;
+    }
+
+    static const unsigned char host_id[] = { 0xaa };
+    (void)sqlite3_bind_blob(res, 1, host_id, sizeof(host_id), SQLITE_STATIC);
+
+    static const struct {
+        const char *id;
+        int hidden;
+    } expected[] = { { "user", 0 }, { "idle", 1 } };
+
+    size_t rows = 0;
+    int step_rc;
+    while ((step_rc = sqlite3_step(res)) == SQLITE_ROW) {
+        const char *id = (const char *)sqlite3_column_text(res, 1);
+        if (rows >= _countof(expected) || !id || strcmp(id, expected[rows].id) != 0 ||
+            sqlite3_column_int(res, 3) != expected[rows].hidden) {
+            fprintf(stderr, "DIMENSION LIST DQS TEST: unexpected row %zu (%s)\n", rows, id ? id : "NULL");
+            errors++;
+        }
+        rows++;
+    }
+    if (step_rc != SQLITE_DONE) {
+        fprintf(stderr, "DIMENSION LIST DQS TEST: step failed: %s\n", sqlite3_errmsg(database));
+        errors++;
+    }
+    if (rows != _countof(expected)) {
+        fprintf(stderr, "DIMENSION LIST DQS TEST: got %zu rows, expected %zu\n", rows, _countof(expected));
+        errors++;
+    }
+
+    sqlite3_finalize(res);
+    sqlite3_close_v2(database);
+    fprintf(stderr, "DIMENSION LIST DQS TEST: %s\n", errors ? "FAILED" : "passed");
+    return errors ? 1 : 0;
 }
