@@ -119,8 +119,21 @@ fn output_labels(
     account: &QueryAccounting,
 ) -> Result<AccountedVec<types::Label>, Interrupted> {
     let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
-    for value in values {
-        control.check()?;
+    fill_output_labels(&mut labels, values, control, account)?;
+    Ok(labels)
+}
+
+fn fill_output_labels(
+    labels: &mut AccountedVec<types::Label>,
+    values: &[crate::storage::LabelRef<'_>],
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<(), Interrupted> {
+    labels.clear();
+    for (index, value) in values.iter().enumerate() {
+        if index % 64 == 0 {
+            control.check()?;
+        }
         account.work(1);
         labels.push_with_capacity_hint(
             types::Label {
@@ -130,7 +143,7 @@ fn output_labels(
             values.len(),
         );
     }
-    Ok(labels)
+    Ok(())
 }
 
 pub(crate) struct Sink {
@@ -138,6 +151,7 @@ pub(crate) struct Sink {
     final_identity: Option<types::FinalIdentityCallback>,
     finished: bool,
     account: Option<QueryAccounting>,
+    labels: Option<AccountedVec<types::Label>>,
 }
 impl Sink {
     pub(crate) unsafe fn new(table: *const types::Output) -> Result<Self, Invalid> {
@@ -162,6 +176,7 @@ impl Sink {
             final_identity,
             finished: false,
             account: None,
+            labels: None,
         })
     }
     pub(crate) fn bind(&mut self, account: &QueryAccounting) {
@@ -297,6 +312,7 @@ impl OutputSink for Sink {
         panic!("foreign output requires checked delivery")
     }
     fn abort(&mut self) {
+        self.labels = None;
         if !self.finished {
             self.finished = true;
             let account = self
@@ -333,7 +349,6 @@ impl OutputSink for Sink {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), OutputError> {
-        let labels;
         let mut points;
         let mut histograms;
         let mut integer_histograms;
@@ -384,7 +399,10 @@ impl OutputSink for Sink {
                 labels: source_labels,
                 points: source_points,
             } => {
-                labels = output_labels(source_labels, control, account)?;
+                let labels = self
+                    .labels
+                    .get_or_insert_with(|| AccountedVec::new(account, MemoryKind::Workspace));
+                fill_output_labels(labels, source_labels, control, account)?;
                 let point_view = if let [point] = source_points
                     && let SampleValueRef::Float(value) = point.value
                 {
@@ -485,6 +503,9 @@ impl OutputSink for Sink {
                 &mut error,
             )
         };
+        if let Some(labels) = &mut self.labels {
+            labels.clear();
+        }
         unsafe { self.status(status, error, account) }
     }
     fn commit_checked(
@@ -493,6 +514,7 @@ impl OutputSink for Sink {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), OutputError> {
+        self.labels = None;
         let value = super::observations::query(value);
         control.check()?;
         let mut error = types::Bytes::default();

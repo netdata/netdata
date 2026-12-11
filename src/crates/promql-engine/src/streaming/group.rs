@@ -2471,7 +2471,22 @@ impl Plan {
                         .ok_or(StorageError::Invalid("invalid group window schedule"))?,
                 }
             };
-            scan.advance_tick(reader, tick, &mut member.input.decoder, row)?;
+            let forward = match member.input.operator {
+                WindowOperator::Rolling(RollingOperator::Numeric(
+                    kind @ (FoldKind::Avg | FoldKind::Sum),
+                )) if fixed.is_none()
+                    && self.source_shift_ms() == 0
+                    && !self.statistics_only
+                    && self.schedule.width > 0
+                    && self.schedule.step_ms >= self.schedule.width =>
+                {
+                    scan.advance_disjoint_fold(kind, reader, tick, row, &mut run.work)?
+                }
+                _ => {
+                    scan.advance_tick(reader, tick, &mut member.input.decoder, row)?;
+                    None
+                }
+            };
             let next = tick.checked_add(self.schedule.step_ms);
             let released = next.and_then(|next| {
                 reader
@@ -2486,17 +2501,20 @@ impl Plan {
                 | WindowOperator::Transitions { anchored: true, .. } => Some(tick),
                 _ => None,
             };
-            let (mut result, units, release_from) = scan.evaluate_tick(
-                member.input.operator,
-                reader,
-                tick,
-                nominal_end.map(|end| run.rate_clock(self, end)),
-                released,
-                row,
-                run.control,
-                run.account,
-                &mut run.work,
-            )?;
+            let (mut result, units, release_from) = match forward {
+                Some(result) => result,
+                None => scan.evaluate_tick(
+                    member.input.operator,
+                    reader,
+                    tick,
+                    nominal_end.map(|end| run.rate_clock(self, end)),
+                    released,
+                    row,
+                    run.control,
+                    run.account,
+                    &mut run.work,
+                )?,
+            };
             run.window_notes(&result.annotations, name)?;
             let before = run.progress.units();
             let produced = run.value(

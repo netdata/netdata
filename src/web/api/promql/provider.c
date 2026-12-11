@@ -390,12 +390,21 @@ static time_t projection_keep_from(const PROMQL_CURSOR *cursor) {
     return (time_t)MAX(INT64_C(1), promql_ceil_seconds(cursor->from_ms));
 }
 
+static uint64_t gauge_bits(const STORAGE_POINT *point) {
+    if(isnan(point->sum)) return PROMQL_STALE_BITS;
+    return netdata_promql_double_bits(point->count ? (double)point->sum / point->count : NAN);
+}
+
 static bool projection_sample(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projection,
                               const RRDENG_DEMAND_PAGE *page, uint32_t position,
                               const STORAGE_POINT *point, bool replay, PROMQL_READ_FRAME *frame,
                               const RRDENG_READ_OPERATION *operation, netdata_promql_bytes_t *error,
                               uint64_t *bits) {
     PROMQL_PHYSICAL *physical = cursor->physical;
+    if(!physical->incremental) {
+        *bits = gauge_bits(point);
+        return true;
+    }
     PROMQL_PROVIDER_CONTEXT *owner = physical->query->context;
     if(!page->data && isnan(point->sum)) {
         *bits = PROMQL_STALE_BITS;
@@ -419,21 +428,16 @@ static bool projection_sample(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projecti
         }
         projection->projection_started = true;
     }
-    double value;
-    if(physical->incremental) {
-        bool native_counter = rrdeng_page_type_is_counter(pgd_type(page->data));
-        bool positive = native_counter || owner->absolute;
-        bool valid = native_counter ? storage_counter_fold(&projection->counter, point, positive) :
-                                      storage_counter_fold_legacy(&projection->counter, point, positive);
-        promql_provider_count(owner, &owner->reconstruction_points, 1);
-        if(!valid) {
-            reader_error(cursor, frame, (RRDENG_READ_ERROR){.code = RRDENG_READ_PAYLOAD, .slot = position}, error);
-            return false;
-        }
-        value = projection->counter;
+    bool native_counter = rrdeng_page_type_is_counter(pgd_type(page->data));
+    bool positive = native_counter || owner->absolute;
+    bool valid = native_counter ? storage_counter_fold(&projection->counter, point, positive) :
+                                  storage_counter_fold_legacy(&projection->counter, point, positive);
+    promql_provider_count(owner, &owner->reconstruction_points, 1);
+    if(!valid) {
+        reader_error(cursor, frame, (RRDENG_READ_ERROR){.code = RRDENG_READ_PAYLOAD, .slot = position}, error);
+        return false;
     }
-    else value = point->count ? (double)point->sum / point->count : NAN;
-    *bits = isnan(point->sum) ? PROMQL_STALE_BITS : netdata_promql_double_bits(value);
+    *bits = isnan(point->sum) ? PROMQL_STALE_BITS : netdata_promql_double_bits(projection->counter);
     return true;
 }
 
@@ -692,7 +696,35 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle, int64_t 
         decoded_free(cursor);
         return NETDATA_PROMQL_OK;
     }
-    uint32_t status = project_next(cursor, &cursor->forward, until_ms, false, control, out, error);
+    PROMQL_PHYSICAL *physical = cursor->physical;
+    PROMQL_PROJECTION *forward = &cursor->forward;
+    const RRDENG_DEMAND_PAGE *page = &cursor->forward_page;
+    time_t next = forward->next;
+    uint32_t status;
+    if(cursor->forward_page_retained && !forward->ended && forward->reader && forward->reader_span == 0 &&
+       physical->span_count == 1 && physical->spans[0].tier == 0 &&
+       !physical->incremental && page->cadence == 1 && page->data &&
+       next >= page->first && next >= forward->wanted && next <= page->last &&
+       next <= physical->spans[0].last && next <= cursor->last &&
+       (uint64_t)(next - page->first) < page->entries) {
+        if(next > promql_floor_seconds(until_ms))
+            status = NETDATA_PROMQL_BEFORE_NEXT;
+        else {
+            STORAGE_POINT point = STORAGE_POINT_UNSET;
+            RRDENG_READ_ERROR failure = {0};
+            // The retained front owns validation. No allocation or page-load poll is needed here.
+            if(!rrdeng_reader_point(forward->reader, (uint32_t)(next - page->first), &point, NULL, &failure)) {
+                PROMQL_READ_FRAME frame;
+                promql_read_operation(&frame, control);
+                return reader_error(cursor, &frame, failure, error);
+            }
+            promql_provider_count(physical->query->context, &physical->query->context->storage_points[0], 1);
+            cursor_advance(cursor, forward, next, 1);
+            *out = point_result(next, gauge_bits(&point));
+            status = NETDATA_PROMQL_OK;
+        }
+    }
+    else status = project_next(cursor, forward, until_ms, false, control, out, error);
     if(status == NETDATA_PROMQL_OK) {
         cursor->to_ms = out->sample.time_ms;
         if(cursor->decoded_capacity) decoded_append(cursor, out, control);

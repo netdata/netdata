@@ -1347,7 +1347,12 @@ static bool position_window(RRDENG_READER *reader, time_t first, time_t last, RE
     READER_PAGE *front = published_front(reader);
     READER_PAGE *pin = retained_page_at(reader, first, front);
     uint32_t start = pin ? page_first_position(pin, first) : 0;
-    if(pin && !reader->from.valid) {
+    // Release can preserve a forward checkpoint only when ordinary retained lookup chooses
+    // that exact page and slot. The discarded gauge slots were already decoded and validated.
+    bool reuse_forward = view && pin && pin == front && start < pin->geometry.entries &&
+        reader->cursor.pgd == pin->geometry.data && reader->cursor.position == start &&
+        !rrdeng_page_type_is_counter(pgd_type(pin->geometry.data));
+    if(pin && !reader->from.valid && !reuse_forward) {
         position_from_decoder(reader, pin->geometry.data, start);
         reader->from.owner = pin;
         reader->from.first = first;
@@ -1381,6 +1386,10 @@ static bool position_window(RRDENG_READER *reader, time_t first, time_t last, RE
             reader->error = *error;
             return false;
         }
+    }
+    if(reuse_forward) {
+        view->decoder = reader->cursor;
+    } else if(reader->from.valid && reader->from.owner == pin) {
         // Copy every live decoder field, including Gorilla and native counter state.
         view->decoder = reader->from.decoder;
         while(view->decoder.position < start) {

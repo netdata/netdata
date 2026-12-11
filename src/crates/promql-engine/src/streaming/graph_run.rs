@@ -1737,6 +1737,20 @@ where
                 .is_some_and(|labels| labels.selector_clock.is_some())
             && !matches!(&self.nodes[self.root].operation, Operation::Stored(_));
         let mut ordinal_owner = None;
+        let roster = self.roster;
+        let mut source_labels = Graph::source_projection(&self.nodes[self.root].operation)
+            .filter(|_| {
+                !ordinal_major
+                    && publication.is_none()
+                    && provisional.is_none()
+                    && !matches!(self.states[self.root], RuntimeState::ComputedWindow(_))
+            })
+            .map(|projection| {
+                (
+                    projection,
+                    AccountedVec::new(self.run.account, MemoryKind::Workspace),
+                )
+            });
         let mut tick = Some(self.run.plan.first);
         while let Some(time) = tick {
             let mut row = Row::new(self.run.control, self.run.account);
@@ -1818,13 +1832,15 @@ where
                             cleanup_duplicate = true;
                             continue;
                         }
-                        let (series_id, labels) = if let Some(marks) = &mut provisional {
+                        let owned_labels;
+                        let (series_id, labels): (_, &[_]) = if let Some(marks) = &mut provisional {
                             let ordinal = sample.ordinal;
                             if marks.len() <= ordinal {
                                 marks.resize(ordinal + 1, None);
                             }
                             marks[ordinal] = Some(sample.drop_name);
-                            (ordinal, self.publication_views(runs, ordinal, false)?)
+                            owned_labels = self.publication_views(runs, ordinal, false)?;
+                            (ordinal, &owned_labels)
                         } else if let Some(publication) = &mut publication {
                             let (id, labels) =
                                 self.publication_binding(runs, publication, sample)?;
@@ -1857,22 +1873,26 @@ where
                                 )
                                 .into());
                             }
-                            (id, labels)
+                            owned_labels = labels;
+                            (id, &owned_labels)
+                        } else if let Some((projection, labels)) = &mut source_labels {
+                            let series = &roster[sample.ordinal].value;
+                            collect_projected_labels(series, *projection, labels, |index| {
+                                if index % 64 == 0 {
+                                    control.check()
+                                } else {
+                                    Ok(())
+                                }
+                            })?;
+                            (sample.ordinal, labels)
                         } else {
-                            (
-                                sample.ordinal,
-                                self.labels(
-                                    runs,
-                                    sample.ordinal,
-                                    self.run.control,
-                                    self.run.account,
-                                )?,
-                            )
+                            owned_labels = self.labels(runs, sample.ordinal, control, account)?;
+                            (sample.ordinal, &owned_labels)
                         };
                         emit_series_point(
                             sink,
                             series_id,
-                            &labels,
+                            labels,
                             SampleRef {
                                 time_ms: vector.time_ms,
                                 start_time_ms: 0,

@@ -16,6 +16,17 @@ impl MovingScan {
         decoder: &mut Option<crate::histogram_stats::StatisticsDecoder>,
         row: &mut Row,
     ) -> Result<(), ExecutionError> {
+        self.advance_tick_with(reader, tick, decoder, row, |_| Ok(()))
+    }
+
+    fn advance_tick_with<S: SeriesSource>(
+        &self,
+        reader: &mut SeriesReader<S>,
+        tick: i64,
+        decoder: &mut Option<crate::histogram_stats::StatisticsDecoder>,
+        row: &mut Row,
+        mut member: impl FnMut(SampleRef<'_>) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
         // Matrix priming can tighten the opening bounds; never retain the caller's stale pair.
         let bounds = reader.bounds();
         let through = tick.min(bounds.end_ms);
@@ -48,9 +59,52 @@ impl MovingScan {
             let sample = numeric::first_window_view(sample, grid);
             if sample.time_ms > tick - self.schedule.width && !sample.value.is_stale() {
                 row.samples_read(weight(sample.value));
+                member(sample)?;
             }
         }
         Ok(())
+    }
+
+    pub(super) fn advance_disjoint_fold<S: SeriesSource>(
+        &self,
+        kind: FoldKind,
+        reader: &mut SeriesReader<S>,
+        tick: i64,
+        row: &mut Row,
+        work: &mut WindowWork,
+    ) -> Result<Option<(Output, u64, Option<i64>)>, ExecutionError> {
+        let lower = tick - self.schedule.width;
+        if reader.scanned_to().is_some_and(|through| through > lower) {
+            // A prime or earlier scan already consumed some members of this window.
+            self.advance_tick(reader, tick, &mut None, row)?;
+            return Ok(None);
+        }
+        let mut kernel = Kernel::Fold(crate::range_reduce::FoldStep::new(kind, false));
+        let mut floats_only = true;
+        let mut units = 0;
+        let arithmetic = Row::new(row.control, row.account);
+        let fold_work = crate::histogram_work::HistogramWork::streaming(&arithmetic);
+        self.advance_tick_with(reader, tick, &mut None, row, |sample| {
+            floats_only &= matches!(sample.value, SampleValueRef::Float(_));
+            if floats_only {
+                kernel.receive_with(sample, fold_work)?;
+                units += 1;
+            }
+            Ok(())
+        })?;
+        if !floats_only {
+            return Ok(None);
+        }
+        // The vector contract gives replay identical bits. The forward scan has every member
+        // on this disjoint grid. Check cancellation before carrying the completed result out.
+        row.control.check()?;
+        let Pass::Complete(result) = kernel.finish_pass(row.control, row.account)? else {
+            unreachable!("ordinary float fold completes in one pass");
+        };
+        row.absorb(&arithmetic);
+        work.max_windows = work.max_windows.max(1);
+        work.folds = work.folds.saturating_add(units);
+        Ok(Some((result, units, None)))
     }
 
     pub(super) fn evaluate_tick<S: SeriesSource>(

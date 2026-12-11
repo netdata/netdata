@@ -2842,6 +2842,36 @@ fn wider_steps_reduce_average_fold_work_on_the_same_source_span() {
 }
 
 #[test]
+fn disjoint_float_average_reads_gap_points_without_folding_or_replaying_them() {
+    let query = Engine::default()
+        .compile(
+            b"avg_over_time(counter_total[2s])",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    for page_size in [1, 17] {
+        let provider = FixtureProvider::new(8, page_size, 1);
+        let (answer, stats) = collect(&query, &provider, range(2000, 8000, 3000));
+        // The open-left windows contain (1, 2), (4, 5), and (7, 8). The scan still
+        // reaches 3 and 6 across the gaps, but they neither participate nor get replayed.
+        assert_eq!(
+            floats(&answer.series[0]),
+            [
+                (2000, 1.5_f64.to_bits()),
+                (5000, 4.5_f64.to_bits()),
+                (8000, 7.5_f64.to_bits()),
+            ]
+        );
+        assert_eq!(stats.statistics.samples.total_queryable_samples, 6);
+        assert_eq!(stats.statistics.samples.samples_read, 6);
+        assert_eq!(stats.samples_fetched, 8);
+        drop(answer);
+        stats.assert_memory_released();
+    }
+}
+
+#[test]
 fn overlapping_executions_of_one_compiled_query_keep_their_own_driver_and_grid() {
     use std::{sync::mpsc, time::Duration};
     struct Paused<'a> {

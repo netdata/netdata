@@ -1496,9 +1496,20 @@ fn projected_labels<'a>(
     account: &QueryAccounting,
 ) -> Result<(&'a [u8], AccountedVec<crate::storage::LabelRef<'a>>), ExecutionError> {
     let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
+    let name = collect_projected_labels(series, projection, &mut labels, |_| control.check())?;
+    Ok((name, labels))
+}
+
+fn collect_projected_labels<'a>(
+    series: &'a impl Series,
+    projection: LabelProjection,
+    labels: &mut AccountedVec<crate::storage::LabelRef<'a>>,
+    mut checkpoint: impl FnMut(usize) -> Result<(), crate::storage::Interrupted>,
+) -> Result<&'a [u8], ExecutionError> {
+    labels.clear();
     let mut name = &[][..];
     for i in 0..series.label_count() {
-        control.check()?;
+        checkpoint(i)?;
         let label = series.label(i);
         if label.name == b"__name__" {
             name = label.value;
@@ -1507,5 +1518,5 @@ fn projected_labels<'a>(
             labels.push(label);
         }
     }
-    Ok((name, labels))
+    Ok(name)
 }

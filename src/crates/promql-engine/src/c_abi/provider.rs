@@ -672,7 +672,9 @@ impl Cursor<'_> {
 
     fn invalidate(&mut self) {
         self.point = ValidatedPoint::default();
-        self.borrowed.resize(0);
+        if self.borrowed.bytes() != 0 {
+            self.borrowed.resize(0);
+        }
     }
 
     fn validated_point(
@@ -690,11 +692,11 @@ impl Cursor<'_> {
             PointWork::Direct => provider.account.work(1),
         }
         provider.account.samples_fetched(1);
-        let mut footprint = Footprint::new(provider.account);
         if point.sample.value.kind != types::VALUE_FLOAT {
+            let mut footprint = Footprint::new(provider.account);
             unsafe { histogram_value(point.sample.value, Some(&mut footprint)) }?;
+            self.borrowed.resize(footprint.bytes()?);
         }
-        self.borrowed.resize(footprint.bytes()?);
         if matches!(work, PointWork::Direct) {
             control.check()?;
         }
