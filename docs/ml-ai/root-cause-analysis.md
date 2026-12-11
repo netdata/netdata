@@ -14,7 +14,7 @@ Three parts do the work:
 
 - **The time windows worth looking at.** The [Anomalies tab](/docs/ml-ai/anomaly-advisor.md) finds the periods when many metrics of a node turned anomalous together, and ranks them. You do not need to know when the problem started.
 - **The blast radius of an incident.** For a window, you see which nodes were affected, how strongly, in which order, and which areas of each system were involved.
-- **Ranked suspects.** The metrics that were the most anomalous in the window, and the metrics that changed the most against the period just before it. Both lists cover every metric of the selected nodes, not a set someone chose in advance.
+- **Ranked suspects.** The metrics that were the most anomalous in the window, and the metrics that changed the most against the period just before it. Both lists rank the metrics of the selected nodes and areas, not a set someone chose in advance. Netdata selects the areas that had anomalies, and you can change the selection. **Ask AI** ranks every metric of the selected nodes.
 - **A written analysis.** Netdata AI reads the ranked evidence and reports what happened, what was affected, the likely cause or the working theories, what is still unknown, and what to check next.
 - **The same evidence for any AI assistant.** The scoring engine is available through MCP, so the assistants your team already uses can start from the same ranking.
 
@@ -24,7 +24,7 @@ Three parts do the work:
 
 Each Agent or Parent trains machine learning models for every metric it holds. With the default settings there are 18 models per metric. Each model is trained on 6 hours of data and one is trained every 3 hours, so together they cover about 54 hours of the metric's behavior.
 
-A sample is marked anomalous only when all the models of its metric agree. The verdict is stored with the sample, in the same database and with the same retention. Because of this, an anomaly rate exists for any metric, any time window and any point in the retained history. It is computed when you ask for it.
+A sample is marked anomalous only when every model of its metric that can score it agrees. The verdict is stored with the sample, in the same database and with the same retention. Because of this, an anomaly rate exists for any metric, any time window and any point in the retained history. It is computed when you ask for it.
 
 See [Machine Learning Anomaly Detection](/docs/ml-ai/ml-anomaly-detection/ml-anomaly-detection.md) for the details and [ML Accuracy](/docs/ml-ai/ml-anomaly-detection/ml-accuracy.md) for the theoretical false positive rates.
 
@@ -105,7 +105,9 @@ Netdata AI is asked to report:
 
 It adapts these sections to the incident, keeps facts apart from inference, and can use its tools to check its strongest theories against your data. The analysis runs in an AI conversation, so you can continue with your own questions.
 
-## How to reach the scoring engine
+## Where to start
+
+You start each of these yourself. With the [AI SRE](/docs/netdata-ai/ai-sre.md), the same investigations start automatically, around the clock.
 
 ### From the Anomalies tab
 
@@ -115,7 +117,7 @@ Select a finding or highlight a window, then click **Ask AI**. Netdata prepares 
 
 Click **Ask AI** on an alert. This starts an AI Investigation. A group of AI agents, each with its own specialty (system, processes, services, logs, alerts, forecasting), works under a manager agent that decides the root cause.
 
-The agents begin from the alert. They read the alert, its transitions over the previous 12 hours, and the metric it watches over the same period. When it helps, they ask the scoring engine which metrics were anomalous around the alert. For an alert that explains itself, such as a full disk, they do not need to. They also read processes, logs and the alert history where these are relevant.
+The agents begin from the alert. They read the alert, its transitions over the previous 12 hours, and the metric it watches over the same period. When it helps, they check which nodes and which contexts were the most anomalous around the alert, and sort the metrics of a context by anomaly rate. For an alert that explains itself, such as a full disk, they do not need to. They also read processes, logs and the alert history where these are relevant.
 
 The report covers the alert, the timeline, the root cause, the impact, whether the alert is a false positive, and remediation when the evidence supports it. The agents grade their statements about causes as confirmed, likely, possible or unknown. See [Alert Troubleshooting](/docs/troubleshooting/troubleshoot.md).
 
@@ -139,7 +141,7 @@ Highlight a window on a chart and run [Metric Correlations](/docs/metric-correla
 
 ### From a question
 
-Ask an open question in an [Investigation](/docs/netdata-ai/investigations/index.md). Its agents have the anomaly ranking among their tools and use it when the question needs it.
+Ask an open question in an [Investigation](/docs/netdata-ai/investigations/index.md). Its agents read which nodes and which contexts had the highest anomaly rates, and sort a context's metrics by anomaly rate, when the question needs it.
 
 ## What the terms mean here
 
