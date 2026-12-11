@@ -405,6 +405,27 @@ func TestEvaluate(t *testing.T) {
 				Units:         []Unit{{ID: "s", Owner: "a", Candidates: []string{"a"}}},
 			},
 		},
+		"a held peer's stale list adds no unit": {
+			units: []string{"s"},
+			now:   at(time.Second),
+			peers: []Member{
+				{ID: "b", State: StateForcedStandby, Epoch: 5, Units: []HeldUnit{
+					{ID: "only-b", Collecting: true},
+					{ID: "s", Collecting: true},
+				}},
+				{ID: "c", State: StateActive, Epoch: 2},
+			},
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateStandby,
+					Units: []HeldUnit{{ID: "s", Collecting: true}},
+				},
+				Active:        "c",
+				ActiveMembers: []string{"c"},
+				Units:         []Unit{{ID: "s", Owner: "a", Candidates: []string{"a"}}},
+			},
+		},
 		"a released member that sees an active member is standby": {
 			units: []string{"u"},
 			prep: func(c *Core) {
@@ -530,7 +551,8 @@ func TestEvaluate(t *testing.T) {
 				},
 				Active:        "c",
 				ActiveMembers: []string{"c"},
-				Units:         []Unit{{ID: "v", Candidates: []string{}}},
+				// The pending entry would make b the owner of v; the held one's list is stale and adds nothing.
+				Units: []Unit{},
 			},
 		},
 	}

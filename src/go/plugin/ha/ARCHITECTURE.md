@@ -171,6 +171,19 @@ jobs, but two other paths keep running on every member:
   no active member is visible.
 - A member in forced standby answers `STANDBY` for every local unit, a new one and one only it has included, so its
   consumers stop at their next renewal. Its peers do not see its units; a unit only it has has no owner.
+- The runtime keeps in memory since when each unit has had no owner in its decisions: from the first decision that
+  leaves it without one until a decision gives it an owner or no longer lists it. A new runtime (a job restart, a
+  plugin or Agent restart) does not take these times over, even when it resumes the role of the runtime it replaces:
+  it counts from its own first decision.
+  - A unit counts as without an owner past a normal election (`ha.unit_issues`, `no_owner_overdue`) once that time
+    exceeds twice `hold_down` plus `failure_timeout`, 25 s at the defaults; the count is taken at each collection.
+    The bound assumes every member of the group uses the same `hold_down` and `failure_timeout`.
+  - A member that is not held and sees no active member takes over by its own timer within twice the hold-down, and
+    from then on every unit it or a visible peer has gets an owner, except a unit only held members have.
+  - A held member waits for its peers' election instead. A peer can declare a failed active member failed later
+    than this member, by less than the failure timeout, then takes over by its own timer within twice the hold-down,
+    and its takeover reaches this member after the epoch write and one exchange of advertisements. Twice the
+    hold-down covers the peer's election; the failure timeout covers its later detection, the write and the exchange.
 - A hold takes effect only while the group's runtime runs: a coordinator that is down leaves its consumers on their
   last answer, and a group that is disabled or removed is answered `PENDING` for 30 s after it stops, then `NO_GROUP`,
   so its consumers collect. Nothing fences a member.
@@ -352,7 +365,7 @@ The framework's `update_every` and `autodetection_retry` apply as for any module
 | `ha.members` | `alive`, `failed`, `left` | members | Members as this member sees them, itself included; configured peers that match no known member count as `failed` |
 | `ha.active_members` | `active` | members | Active members this member sees, itself included: 0 none, 1 normal, 2 or more a split |
 | `ha.units` | `owned_here`, `owned_elsewhere`, `no_owner` | units | Units this member or a visible peer has, by owner; on a held member its own units are included, with no owner unless a member that is not held owns them |
-| `ha.unit_issues` | `single_candidate`, `shared_node` | units | Units only one visible member has (no failover for them), and units that report into a node another unit also reports into (the units of held peers are not counted) |
+| `ha.unit_issues` | `single_candidate`, `shared_node`, `no_owner_overdue` | units | Units only one visible member has (no failover for them); units that report into a node another unit also reports into (the units of held peers are not counted); units that have had no owner for longer than a normal election, twice `hold_down` plus `failure_timeout` |
 
 Stock alerts, in `config/health.d/ha.conf`, installed with the plugin (the `plugin-ha` component) into the stock
 health directory. Each template applies per group, evaluates every 10 s, is sent to `sysadmin` and keeps a non-finite
@@ -360,31 +373,10 @@ lookup `UNDEFINED`:
 
 | Alert | Severity | Chart | Raised when | Timing at the defaults |
 |---|---|---|---|---|
-| `ha_peer_unreachable` | warning | `ha.members` | `failed` above 0 for every sample of 30 s | For a peer in this member's `peers`: about 30 to 40 s after it is declared failed; a peer restart under about 30 s is quiet. A lasting graceful departure shows `left` first and raises once the configured peer counts as `failed`, about 60 to 90 s later. A `peers` entry that matches no member raises it for as long as it stays. A member known only through another member is forgotten 30 to 45 s after it fails, so it raises the alert briefly or not at all: list every member in every member's `peers`. |
+| `ha_peer_unreachable` | warning | `ha.members` | `failed` above 0 for every sample of 30 s | For a peer in this member's `peers`: about 30 to 40 s after it is declared failed; a peer restart under about 30 s is quiet. A lasting graceful departure shows `left` first and raises once the configured peer counts as `failed`, about 60 to 90 s later. A `peers` entry that matches no member raises it for as long as it stays. When the Agent starts after a stop of 30 s or more, a configured peer that is absent raises it at one of the first evaluations rather than after 30 s: the chart still holds samples from before the stop, so the lookup runs over the few taken since the start. A member known only through another member is forgotten 30 to 45 s after it fails, so it raises the alert briefly or not at all: list every member in every member's `peers`. |
 | `ha_multiple_active_members` | critical | `ha.active_members` | `active` above 1 for every sample of 10 s | Two active members last until both see each other, one exchange of advertisements after a handover (about one second), so it raises only on advertisements that do not converge, such as members of different builds. |
-| `ha_units_without_owner` | critical | `ha.units` | `no_owner` above 0 for every sample of 40 s | An election leaves units without an owner for at most twice the hold-down plus an exchange, about 20 s; the 40 s window covers `hold_down` up to 15 s. A held member raises it 40 to 50 s after the hold for its units that no member outside forced standby has: all of them when it sees no active member or every member is held, otherwise those only it has. |
+| `ha_units_without_owner` | critical | `ha.unit_issues` | `no_owner_overdue` above 0 in any sample of 10 s | 25 to 35 s after a unit loses its owner, when no owner appears in that time; elections, failovers and restarts stay quiet at any `hold_down`. A held member raises it as long after the hold for its units that no member outside forced standby has, and for its units that no peer still collects while it sees no active member that long, as when it starts that long before any member that is not held. A restart of the group starts the time again. Cleared 10 to 20 s after the units have an owner again. |
 | `ha_forced_standby` | warning | `ha.role` | `forced_standby` set in any sample of 10 s | At the first evaluation after `ha-standby`, within 10 s; cleared 10 to 20 s after `ha-resume` or `ha-takeover`. |
-
-The alerts cannot read a group's timers. With `hold_down` above 15 s, a normal failover or cold start can keep units
-without an owner past 40 s; override `ha_units_without_owner` with a window of at least twice the hold-down plus 10 s
-(a template of the same name in the user's `health.d` replaces the stock one, `src/health/overriding-stock-alerts.md`).
-For `hold_down: 30s`, the whole stock template with only the lookup changed:
-
-```text
-# sudo ./edit-config health.d/ha-overrides.conf
- template: ha_units_without_owner
-       on: ha.units
-    class: Availability
-     type: Netdata
-component: High availability
-   lookup: min -70s unaligned of no_owner
-    units: units
-    every: 10s
-     crit: ($this == nan or $this == inf) ? (nan) : ($this > 0)
-  summary: HA group ${label:_collect_job} units without an owner
-     info: Some units of high availability group ${label:_collect_job} have had no owner for longer than a normal election, so nobody collects them. Causes: no active member is visible, or the members that have them are held in forced standby (ha-status view:units, ha-resume). With hold_down above 15 s, override this alert with a window of at least twice the hold-down plus 10 s.
-       to: sysadmin
-```
 
 `ha-status` returns one row per member of every running group as the local member sees it: itself, every peer
 memberlist knows, and every configured peer that matches no known member (never reached, forgotten after it
@@ -463,6 +455,8 @@ one member each, in a group of five with the default timings (probe interval abo
   departed members forgotten after the retention.
 - `collector/group`: options and their validation, takeover and epoch persistence, the state file's forms and
   writes (a hold, a takeover ending it, refused and failed writes), untrusted state, cancellation, collection,
+  the time a unit has been without an owner and the count past a normal election (a member taking over alone or
+  after deferring to a higher-ranked one, held members, an owner or the unit's departure starting the time again),
   carry-over within and after its lifetime and the saved hold deciding over it, operator requests (results,
   idempotence, the wait for a reply, a stop, save failures before and after the replace, a failed takeover write), a
   held group without a listener across restarts; loopback groups of 2 and 3 electing one active member, failover and
@@ -473,7 +467,8 @@ one member each, in a group of five with the default timings (probe interval abo
   has owned there and shown with one candidate on every member, two units reporting into one node flagged on every
   member, consumers keeping their state when the coordinator stops, a quick coordinator restart that starts and
   stops nothing, a restart after a peer took over ending in standby, a consumer in another process, a held member's
-  consumers standing by for every unit and taking nothing back on resume, and the shared-node count on a held member
+  consumers standing by for every unit and taking nothing back on resume, with the unit only it has counted past the
+  bound until then, and the shared-node count on a held member
   and its peer.
 - `internal/ownersvc`: routing (unknown, empty and known groups, the start window), answers from the published
   decision and the bounded wait, the unit list with shared leases, labels, nodes and expiry, version changes, runtime

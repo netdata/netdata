@@ -328,6 +328,7 @@ func TestCollect(t *testing.T) {
 		"units_owned_here":                        0,
 		"units_owned_elsewhere":                   0,
 		"units_no_owner":                          0,
+		"units_no_owner_overdue":                  0,
 		"units_single_candidate":                  0,
 		"units_shared_node":                       0,
 	}, got)
