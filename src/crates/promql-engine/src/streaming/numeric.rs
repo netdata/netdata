@@ -771,6 +771,67 @@ mod tests {
     }
 
     #[test]
+    fn mad_sorts_an_ambiguous_median_in_accounted_window_ram() {
+        let engine = EngineAccounting::default();
+        let account = engine.query();
+        let control = Control::default();
+        let bounds = TimeBounds {
+            start_ms: 1,
+            end_ms: 13,
+        };
+        let input = GeneratedSeries::new(13, 3, |i| Sample {
+            time_ms: i as i64 + 1,
+            start_time_ms: 0,
+            value: SampleValue::Float(match i {
+                0..=5 => -1.0,
+                6 => -0.0,
+                7 => 0.0,
+                _ => 1.0,
+            }),
+        });
+        let mut reader = crate::streaming::open_cursor(&input, bounds, &control, &account).unwrap();
+        let mut row = Row::new(&control, &account);
+        let mut scratch = AccountedVec::new(&account, MemoryKind::Workspace);
+        let (output, units) = ranked_window(
+            NumericWindow {
+                kind: NumericRangeFunction::Mad,
+                parameters: [0.0; 2],
+            },
+            &mut reader,
+            Grid {
+                start_ms: bounds.end_ms,
+                end_ms: bounds.end_ms,
+                interval_ms: 1,
+            },
+            bounds,
+            &mut row,
+            &control,
+            &account,
+            &mut WindowWork::default(),
+            &mut scratch,
+        )
+        .unwrap();
+        // Either signed zero at the center gives two zero deviations and eleven ones.
+        let Some(OwnedValue::Float(value)) = &output.value else {
+            panic!("expected a float MAD");
+        };
+        assert_eq!(value.to_bits(), 1.0_f64.to_bits());
+        assert_eq!(units, 13);
+        assert_eq!(scratch.len(), 13);
+        drop((output, reader, row));
+        let snapshot = account.snapshot();
+        assert_eq!(
+            snapshot.memory[MemoryKind::Workspace as usize].current,
+            13 * size_of::<u64>() as u64
+        );
+        assert_eq!(snapshot.temporary_storage, Default::default());
+        drop(scratch);
+        account.snapshot().assert_memory_released();
+        drop(account);
+        engine.snapshot().assert_memory_released();
+    }
+
+    #[test]
     fn exceptional_mad_preserves_exact_nan_without_provider_backing() {
         let account = EngineAccounting::default().query();
         let control = Control::default();
