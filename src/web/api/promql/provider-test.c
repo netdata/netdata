@@ -785,7 +785,7 @@ typedef struct {
 typedef struct {
     const char *dimension;
     netdata_promql_engine_t *engine;
-    CURSOR_COST open, front;
+    CURSOR_COST open, front, replay;
     uint64_t lease_bytes, points, folds, elapsed_us;
     bool gauge;
     int errors;
@@ -874,12 +874,19 @@ finished:
         uint64_t before = stats.replay_points;
         test->errors += provider.cursor_release(provider.context, cursor.handle, base + 7000, control, error) != NETDATA_PROMQL_OK;
         test->errors += stats.replay_points != before;
+        CURSOR_COST released = cursor_cost(test, &baseline);
+        test->errors += released.owned != test->front.owned || released.accounting != test->front.accounting ||
+                        released.pinned != test->front.pinned;
         test->errors += provider.cursor_window(provider.context, cursor.handle, base + 7000, control, error) != NETDATA_PROMQL_OK;
         for(unsigned i = 7; i <= 8; i++) {
             if(provider.cursor_window_next(provider.context, cursor.handle, base + 8000, control, &point, error) != NETDATA_PROMQL_OK ||
                point.sample.time_ms != base + i * 1000 || point.sample.value.kind != NETDATA_PROMQL_VALUE_FLOAT ||
                point.sample.value.payload.float_bits != netdata_promql_double_bits(2.0)) { test->errors++; break; }
         }
+        test->replay = cursor_cost(test, &baseline);
+        // A public replay now owns a decoder on the reader's existing lease and the same page.
+        test->errors += test->replay.owned <= test->front.owned || test->replay.accounting != test->front.accounting ||
+                        test->replay.pinned != test->front.pinned;
     }
 close:
     if(cursor.handle) provider.cursor_close(provider.context, cursor.handle, account);
@@ -934,10 +941,11 @@ static int prefix_cost_fixture(netdata_promql_engine_t *engine, RRDSET *chart) {
         printf("{\"prefix_cost\":\"%s\",\"repeat\":%u,\"errors\":%d,\"storage_points\":%"PRIu64
                ",\"provider_folds\":%"PRIu64",\"elapsed_us\":%"PRIu64",\"provider_peak\":%"PRIu64
                ",\"lease_bytes\":%"PRIu64",\"open_owned\":%"PRIu64",\"open_accounting\":%"PRIu64
-               ",\"front_owned\":%"PRIu64",\"front_accounting\":%"PRIu64",\"front_pinned\":%"PRIu64"}\n",
+               ",\"front_owned\":%"PRIu64",\"front_accounting\":%"PRIu64",\"front_pinned\":%"PRIu64
+               ",\"replay_owned\":%"PRIu64"}\n",
                names[kind], repeat, test.errors, test.points, test.folds, test.elapsed_us,
                observations.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].peak, test.lease_bytes, test.open.owned,
-               test.open.accounting, test.front.owned, test.front.accounting, test.front.pinned);
+               test.open.accounting, test.front.owned, test.front.accounting, test.front.pinned, test.replay.owned);
         errors += test.errors;
     }
     return errors;

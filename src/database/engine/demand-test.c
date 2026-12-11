@@ -701,7 +701,7 @@ typedef struct {
     READ_TEST_MODE mode;
     RRDENG_READ_MEMORY_KIND kind;
     RRDENG_READ_ERROR_CODE expected;
-    bool cold, collision, before_open, positive_acquisition, cancel_point;
+    bool cold, collision, before_open, positive_acquisition, cancel_point, first_replay;
 } READ_TEST_CASE;
 
 static int fixture_failure_case(struct rrdengine_instance *ctx, METRIC *metric,
@@ -745,10 +745,20 @@ static int fixture_failure_case(struct rrdengine_instance *ctx, METRIC *metric,
     RRDENG_DEMAND_PAGE page;
     if(!errors && rrdeng_reader_open(metric, NULL, geometry.first, geometry.last, &operation, &reader, &error)) {
         netdata_mutex_lock(&account->lock);
-        account->armed = true;
+        account->armed = !test->first_replay;
         netdata_mutex_unlock(&account->lock);
-        RRDENG_DEMAND_STATUS status = rrdeng_reader_acquire(reader, geometry.first, &operation, &page, &error);
-        if(status == RRDENG_DEMAND_READY) {
+        RRDENG_DEMAND_STATUS status = test->first_replay ?
+            rrdeng_reader_window_next(reader, geometry.first, &operation, &page, &error) :
+            rrdeng_reader_acquire(reader, geometry.first, &operation, &page, &error);
+        if(status == RRDENG_DEMAND_READY && test->first_replay) {
+            netdata_mutex_lock(&account->lock);
+            account->armed = true;
+            netdata_mutex_unlock(&account->lock);
+            time_t lower = geometry.first + geometry.cadence;
+            errors += !rrdeng_reader_window_release(reader, lower, &operation, &error);
+            errors += rrdeng_reader_window_begin(reader, lower, geometry.last, &operation, &error);
+        }
+        else if(status == RRDENG_DEMAND_READY) {
             if(test->cancel_point)
                 __atomic_store_n(&account->cancelled, true, __ATOMIC_RELEASE);
             STORAGE_POINT point = STORAGE_POINT_UNSET;
@@ -1124,6 +1134,8 @@ static int fixture_reader_failures(struct rrdengine_instance *ctx, READ_TEST_ACC
         {.name = "private-refusal-precedes-cancel", .cold = true, .collision = true,
          .mode = READ_TEST_REFUSE_AND_CANCEL_GROWTH, .kind = RRDENG_READ_MEMORY_PAGE,
          .expected = RRDENG_READ_ACCOUNTING},
+        {.name = "refuse-first-replay", .first_replay = true, .mode = READ_TEST_REFUSE_GROWTH,
+         .kind = RRDENG_READ_MEMORY_WORKSPACE, .expected = RRDENG_READ_ACCOUNTING},
     };
     for(size_t i = 0; !errors && i < sizeof(cases) / sizeof(cases[0]); i++)
         errors += fixture_failure_case(ctx, metric, geometry, extent, &cases[i], account);
@@ -1479,10 +1491,10 @@ int promql_dbengine_storage_fixture(void) {
         errors += fixture_reader_window(contexts[0], &account);
     if(!errors && reading_fixture)
         errors += fixture_window_overlap(contexts[0], &account);
-    if(!errors && reading_fixture)
+    if(!errors && reading_fixture) {
         errors += fixture_reader_failures(contexts[0], &account);
-    if(!errors && reading_fixture)
         errors += promql_dbengine_collection_fixture();
+    }
     // Keep the static tier contexts live until their caches and retained file references are destroyed.
     bool saved_unittest = unittest_running;
     unittest_running = false;

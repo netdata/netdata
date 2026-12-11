@@ -14,7 +14,7 @@ import time
 
 REPO = Path(__file__).resolve().parents[2]
 FAULT_CASES = {
-    "warm-success", "cancel-before-open", "refuse-open", "refuse-partial-page", "refuse-warm-view",
+    "warm-success", "refuse-first-replay", "cancel-before-open", "refuse-open", "refuse-partial-page", "refuse-warm-view",
     "cancel-point", "cold-success", "refuse-cold-routing", "refuse-worker-view", "cancel-worker-view",
     "private-collision-success", "private-refusal-precedes-cancel",
 }
