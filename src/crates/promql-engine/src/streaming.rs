@@ -17,6 +17,7 @@ pub(crate) use cursor::{
     MatrixInterval, MatrixStream, open_matrix, open_window_cursor, read_matrix,
 };
 mod memory;
+pub(crate) use memory::{DirectFloatReader, DirectValueReader, TickLanes, direct_floats, direct_values};
 #[cfg(test)]
 pub(crate) use memory::{TYPED_SLOT_BYTES, computed_floats};
 mod scheduled;
