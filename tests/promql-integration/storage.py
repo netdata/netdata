@@ -3,6 +3,7 @@
 """Qualify real isolated counter storage; retain every process log and storage file."""
 
 import argparse
+from collections import Counter
 import hashlib
 import json
 import os
@@ -44,8 +45,10 @@ CHECKPOINT_CALLBACK_CASES = {"native-fresh-positions", "legacy-fresh-positions",
                              "release-inside-replayed-window", "release-to-adjacent-page"}
 DISCOVERY_CASES = {"negative", "reversed", "between-seconds", "zero", "positive-wide", "full-clock", "future-wide"}
 OUTPUT_CASES = {"scalar-no-backing", "string-escaping", "vector-no-backing", "large-no-backing",
-                "plain-2049", "plain-100000", "gzip-2049", "gzip-100000"}
-NATIVE_CASES = {"plain-2049", "plain-100000", "gzip-2049", "gzip-100000"}
+                "plain-2049", "plain-100000", "gzip-2049", "gzip-100000",
+                "final-series-identity", "identity-no-backing", "alternating-ids-2049", "alternating-ids-100000"}
+# Plain and alternating-ID outputs both exercise the plain socket writer.
+NATIVE_CASES = Counter({"plain-2049": 2, "plain-100000": 2, "gzip-2049": 1, "gzip-100000": 1})
 METADATA_REF_CASES = {"retiring-chart-stored-row", "destroyed-chart-outside-retention", "context-prefilters", "immutable-source-views", "archived-cold", "archived-hit", "names-one-context", "names-archived-unloaded", "names-first-witness",
                       "names-later-tier-witness", "names-retention-hole", "names-no-retention"}
 REQUEST_CASES = {"body-first", "escaped-separators", "embedded-nul", "empty-first", "invalid-field", "semicolon-order",
@@ -311,7 +314,10 @@ def main():
                 expected_checkpoint_callbacks = CHECKPOINT_CALLBACK_CASES if phase == "read" else set()
                 expected_discoveries = DISCOVERY_CASES if phase == "read" else set()
                 expected_outputs = OUTPUT_CASES if phase == "read" else set()
-                expected_natives = NATIVE_CASES if phase == "read" else set()
+                expected_natives = NATIVE_CASES if phase == "read" else Counter()
+                expected_readers = {"shared", "private"} if phase == "read" else set()
+                retained_workspace = [row for row in rows if "retained_page_workspace" in row]
+                shared_readers = [row for row in rows if "same_page_readers" in row]
                 expected_refs = METADATA_REF_CASES if phase == "read" else set()
                 expected_descriptions = DESCRIPTION_CASES if phase == "read" else set()
                 expected_description_sorts = DESCRIPTION_SORT_CASES if phase == "read" else set()
@@ -323,7 +329,7 @@ def main():
                 expected_aclk = ACLK_SOURCE_CASES if phase == "read" else set()
                 expected_operations = OPERATION_CASES if phase == "read" else set()
                 expected_routes = API_ROUTE_CASES if phase == "read" else set()
-                if (result or len(rows) != 36 + len(grouped) + len(expected_windows) + len(expected_overlap) + len(expected_prefix) + len(expected_geometry) + len(expected_singletons) + len(expected_faults) + len(expected_collections) + len(expected_providers) + len(expected_checkpoints) + len(expected_checkpoint_callbacks) + len(expected_discoveries) + len(expected_outputs) + len(expected_natives) + len(expected_refs) + len(expected_descriptions) + len(expected_description_sorts) + len(expected_description_costs) + len(expected_description_keys) + len(expected_requests) + len(expected_api) + len(expected_mqtt) + len(expected_aclk) + len(expected_operations) + len(expected_routes)
+                if (result or len(rows) != 36 + len(grouped) + len(expected_windows) + len(expected_overlap) + len(expected_prefix) + len(expected_geometry) + len(expected_singletons) + len(expected_faults) + len(expected_collections) + len(expected_providers) + len(expected_checkpoints) + len(expected_checkpoint_callbacks) + len(expected_discoveries) + len(expected_outputs) + sum(expected_natives.values()) + len(expected_readers) + int(phase == "read") + len(expected_refs) + len(expected_descriptions) + len(expected_description_sorts) + len(expected_description_costs) + len(expected_description_keys) + len(expected_requests) + len(expected_api) + len(expected_mqtt) + len(expected_aclk) + len(expected_operations) + len(expected_routes)
                         or {row["storage_geometry"] for row in geometry} != expected_geometry
                         or any(row["errors"] for row in rows)
                         or {(row["storage_singleton"], row["tier"]) for row in singletons} != expected_singletons
@@ -334,7 +340,11 @@ def main():
                         or {row["checkpoint_callback"] for row in checkpoint_callbacks} != expected_checkpoint_callbacks
                         or {row["discovery_case"] for row in discoveries} != expected_discoveries
                         or {row["output_case"] for row in outputs} != expected_outputs
-                        or {row["native_case"] for row in natives} != expected_natives
+                        or Counter(row["native_case"] for row in natives) != expected_natives
+                        or len(retained_workspace) != int(phase == "read")
+                        or any(row["retained_page_workspace"] is not True for row in retained_workspace)
+                        or {row["same_page_readers"] for row in shared_readers} != expected_readers
+                        or any(row["after_close"] for row in shared_readers)
                         or any(not row["short_write"] or row["bytes"] != row["received"] for row in natives)
                         or {row["metadata_ref_case"] for row in metadata_refs} != expected_refs
                         or {row["metadata_description_case"] for row in descriptions} != expected_descriptions
