@@ -260,6 +260,21 @@ impl QueryAccounting {
     pub(crate) fn samples_read(&self, units: u64) {
         self.count(|value| &mut value.statistics.samples.samples_read, units);
     }
+    pub(crate) fn row_observations(&self, calls: u64, fetched: u64, read: u64, overflow: bool) {
+        if calls == 0 && fetched == 0 && read == 0 && !overflow {
+            return;
+        }
+        let mut observations = lock(&self.0.observations);
+        let mut overflow = overflow || observations.counter_overflowed;
+        add(&mut observations.provider_calls, calls, &mut overflow);
+        add(&mut observations.samples_fetched, fetched, &mut overflow);
+        add(
+            &mut observations.statistics.samples.samples_read,
+            read,
+            &mut overflow,
+        );
+        observations.counter_overflowed = overflow;
+    }
     pub(crate) fn queryable_samples(&self, units: u64) {
         lock(&self.0.observations)
             .statistics

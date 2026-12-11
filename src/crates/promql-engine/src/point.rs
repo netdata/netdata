@@ -2,6 +2,7 @@
 //! One bounded point and the output-row context shared by every storage contract.
 use crate::{
     accounting::QueryAccounting,
+    c_abi::checked::Callback,
     execution::ExecutionError,
     storage::{Control, StorageError},
     value::SampleRef,
@@ -20,8 +21,11 @@ pub struct Point<'a> {
 pub struct Row<'a> {
     pub(crate) control: &'a Control,
     pub(crate) account: &'a QueryAccounting,
+    pub(crate) callback: Callback<'a>,
     pub(crate) work: Cell<u64>,
     pub(crate) samples_read: Cell<u64>,
+    provider_calls: Cell<u64>,
+    samples_fetched: Cell<u64>,
     overflow: Cell<bool>,
 }
 
@@ -30,8 +34,11 @@ impl<'a> Row<'a> {
         Self {
             control,
             account,
+            callback: Callback::new(control, account),
             work: Cell::new(0),
             samples_read: Cell::new(0),
+            provider_calls: Cell::new(0),
+            samples_fetched: Cell::new(0),
             overflow: Cell::new(false),
         }
     }
@@ -39,6 +46,8 @@ impl<'a> Row<'a> {
     pub(crate) fn begin(&self) -> Result<(), ExecutionError> {
         debug_assert_eq!(self.work.get(), 0);
         debug_assert_eq!(self.samples_read.get(), 0);
+        debug_assert_eq!(self.provider_calls.get(), 0);
+        debug_assert_eq!(self.samples_fetched.get(), 0);
         self.control.check()?;
         Ok(())
     }
@@ -63,9 +72,26 @@ impl<'a> Row<'a> {
         );
     }
 
+    fn add_provider_count(&self, counter: &Cell<u64>, amount: u64) {
+        counter.set(counter.get().checked_add(amount).unwrap_or_else(|| {
+            self.overflow.set(true);
+            u64::MAX
+        }));
+    }
+
+    pub(crate) fn provider_call(&self) {
+        self.add_provider_count(&self.provider_calls, 1);
+    }
+
+    pub(crate) fn sample_fetched(&self) {
+        self.add_provider_count(&self.samples_fetched, 1);
+    }
+
     pub(crate) fn absorb(&self, other: &Row) {
         self.work(other.work.take());
         self.samples_read(other.samples_read.take());
+        self.add_provider_count(&self.provider_calls, other.provider_calls.take());
+        self.add_provider_count(&self.samples_fetched, other.samples_fetched.take());
         if other.overflow.take() {
             self.overflow.set(true);
         }
@@ -80,13 +106,12 @@ impl<'a> Row<'a> {
         if work != 0 {
             self.account.work(work);
         }
-        let samples_read = self.samples_read.take();
-        if samples_read != 0 {
-            self.account.samples_read(samples_read);
-        }
-        if self.overflow.take() {
-            self.account.statistics_overflow();
-        }
+        self.account.row_observations(
+            self.provider_calls.take(),
+            self.samples_fetched.take(),
+            self.samples_read.take(),
+            self.overflow.take(),
+        );
     }
 }
 

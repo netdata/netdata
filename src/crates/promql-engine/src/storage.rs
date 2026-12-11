@@ -972,7 +972,7 @@ pub trait VectorCursor {
     ) -> Result<CursorNext<'_>, StorageError> {
         let next = self.next(until_ms, row.control)?;
         if matches!(next, CursorNext::Point(_)) {
-            row.account.samples_fetched(1);
+            row.sample_fetched();
         }
         Ok(next)
     }
@@ -1005,7 +1005,7 @@ pub trait VectorCursor {
     ) -> Result<CursorNext<'_>, StorageError> {
         let next = self.window_next(until_ms, row.control)?;
         if matches!(next, CursorNext::Point(_)) {
-            row.account.samples_fetched(1);
+            row.sample_fetched();
         }
         Ok(next)
     }

@@ -33,6 +33,12 @@ impl MovingScan {
         if through < bounds.start_ms {
             return Ok(());
         }
+        let lower = tick - self.schedule.width;
+        let grid = Grid {
+            start_ms: self.ticks.start_ms,
+            end_ms: tick,
+            interval_ms: self.schedule.step_ms,
+        };
         while reader.scanned_to() != Some(through) {
             let Some(point) = reader.next_until(through, row)? else {
                 break;
@@ -51,13 +57,8 @@ impl MovingScan {
                 value: value.as_ref(),
                 ..sample
             });
-            let grid = Grid {
-                start_ms: self.ticks.start_ms,
-                end_ms: tick,
-                interval_ms: self.schedule.step_ms,
-            };
             let sample = numeric::first_window_view(sample, grid);
-            if sample.time_ms > tick - self.schedule.width && !sample.value.is_stale() {
+            if sample.time_ms > lower && !sample.value.is_stale() {
                 row.samples_read(weight(sample.value));
                 member(sample)?;
             }

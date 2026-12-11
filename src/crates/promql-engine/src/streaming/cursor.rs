@@ -85,7 +85,7 @@ fn next_raw<'a, C: VectorCursor>(
     until_ms: i64,
     row: &mut Row<'_>,
 ) -> Result<CursorNext<'a>, StorageError> {
-    row.account.provider_call();
+    row.provider_call();
     cursor
         .value
         .next_with(until_ms, row)
@@ -582,7 +582,7 @@ impl<C: VectorCursor> SeriesSource for CursorSource<C> {
         until_ms: i64,
         row: &mut Row,
     ) -> Result<CursorNext<'_>, ExecutionError> {
-        row.account.provider_call();
+        row.provider_call();
         let next = self
             .cursor
             .value

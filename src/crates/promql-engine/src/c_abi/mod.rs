@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Synchronous C embedding. See include/netdata-promql.h for pointer and paired-release contracts.
-mod checked;
+pub(crate) mod checked;
 mod discovery;
 pub use discovery::netdata_promql_discover;
 mod getters;

@@ -36,6 +36,8 @@ fn bounds(value: TimeBounds) -> types::Bounds {
 pub(crate) struct Provider<'a> {
     table: types::Provider,
     account: &'a QueryAccounting,
+    next: types::NextCallback,
+    replay_next: types::NextCallback,
 }
 impl<'a> Provider<'a> {
     pub(crate) unsafe fn new(
@@ -43,6 +45,9 @@ impl<'a> Provider<'a> {
         account: &'a QueryAccounting,
     ) -> Result<Self, Invalid> {
         let table = unsafe { checked::versioned(table) }?;
+        let (Some(next), Some(replay_next)) = (table.cursor_next, table.cursor_window_next) else {
+            return Err(Invalid("missing provider callback"));
+        };
         if table.query_open.is_none()
             || table.query_close.is_none()
             || table.query_resources.is_none()
@@ -55,10 +60,8 @@ impl<'a> Provider<'a> {
             || table.cursor_open.is_none()
             || table.cursor_close.is_none()
             || table.cursor_resources.is_none()
-            || table.cursor_next.is_none()
             || table.cursor_release.is_none()
             || table.cursor_window.is_none()
-            || table.cursor_window_next.is_none()
         {
             return Err(Invalid("missing provider callback"));
         }
@@ -75,7 +78,12 @@ impl<'a> Provider<'a> {
         if temporary != 0 && temporary != 5 {
             return Err(Invalid("incomplete temporary storage callbacks"));
         }
-        Ok(Self { table, account })
+        Ok(Self {
+            table,
+            account,
+            next,
+            replay_next,
+        })
     }
     unsafe fn status(&self, status: u32, error: types::Bytes) -> Result<(), StorageError> {
         match status {
@@ -656,11 +664,6 @@ impl storage::Series for Series<'_> {
         self.cursor(bounds, control)
     }
 }
-enum PointWork<'a> {
-    Direct,
-    Row(&'a mut dyn FnMut(u64)),
-}
-
 impl Cursor<'_> {
     fn page_samples(&self) -> PageSamples<'_> {
         PageSamples::Adapted(AdaptedPage {
@@ -671,7 +674,7 @@ impl Cursor<'_> {
     }
 
     fn invalidate(&mut self) {
-        self.point = ValidatedPoint::default();
+        self.point.valid = false;
         if self.borrowed.bytes() != 0 {
             self.borrowed.resize(0);
         }
@@ -679,68 +682,75 @@ impl Cursor<'_> {
 
     fn validated_point(
         &mut self,
-        point: types::Point,
-        control: &Control,
-        work: &mut PointWork<'_>,
-    ) -> Result<(), StorageError> {
-        let provider = self.owner.provider;
+        callback: &checked::Callback<'_>,
+        row: Option<&crate::point::Row<'_>>,
+    ) -> Result<crate::point::Point<'_>, StorageError> {
+        let point = &self.point.point;
+        let sample = &point.sample;
         if point.reserved != 0 || point.sample.value.reserved != 0 {
             return Err(Invalid("nonzero reserved point field").into());
         }
-        match work {
-            PointWork::Row(charge) => charge(1),
-            PointWork::Direct => provider.account.work(1),
+        if let Some(row) = row {
+            row.work(1);
+            row.sample_fetched();
+        } else {
+            callback.account.work(1);
+            callback.account.samples_fetched(1);
         }
-        provider.account.samples_fetched(1);
-        if point.sample.value.kind != types::VALUE_FLOAT {
-            let mut footprint = Footprint::new(provider.account);
-            unsafe { histogram_value(point.sample.value, Some(&mut footprint)) }?;
+        let value = if sample.value.kind == types::VALUE_FLOAT {
+            SampleValueRef::Float(f64::from_bits(unsafe { sample.value.payload.float_bits }))
+        } else {
+            let mut footprint = Footprint::new(callback.account);
+            let value = unsafe { histogram_value(sample.value, Some(&mut footprint)) }?;
             self.borrowed.resize(footprint.bytes()?);
+            value
+        };
+        if row.is_none() {
+            callback.control.check()?;
         }
-        if matches!(work, PointWork::Direct) {
-            control.check()?;
-        }
-        self.point = ValidatedPoint { point, valid: true };
-        Ok(())
+        self.point.valid = true;
+        Ok(crate::point::Point {
+            sample: SampleRef {
+                time_ms: sample.time_ms,
+                start_time_ms: sample.start_time_ms,
+                value,
+            },
+            rollup_interval_s: point.rollup_interval_s,
+        })
     }
 
-    fn next_impl(
+    fn next_impl<const REPLAY: bool>(
         &mut self,
         until_ms: i64,
-        control: &Control,
-        replay: bool,
-        work: &mut PointWork<'_>,
+        callback: &checked::Callback<'_>,
+        row: Option<&crate::point::Row<'_>>,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
         self.invalidate();
         let provider = self.owner.provider;
-        let callback = if replay {
-            provider.table.cursor_window_next.expect("validated window next")
+        let next = if REPLAY {
+            provider.replay_next
         } else {
-            provider.table.cursor_next.expect("validated cursor next")
+            provider.next
         };
-        let mut point = types::Point::default();
+        // An external provider can omit writes. Keep initialized ABI fields for each call.
+        self.point.point = types::Point::default();
         let mut error = types::Bytes::default();
         let status = unsafe {
-            callback(
+            next(
                 provider.table.context,
                 self.owner.handle,
                 until_ms,
-                checked::Callback::new(control, provider.account).as_ptr(),
-                &mut point,
+                callback.as_ptr(),
+                &mut self.point.point,
                 &mut error,
             )
         };
         match status {
-            types::OK => {
-                self.validated_point(point, control, work)?;
-                let sample = self.point.sample(0);
-                Ok(storage::CursorNext::Point(crate::point::Point {
-                    sample,
-                    rollup_interval_s: self.point.point.rollup_interval_s,
-                }))
-            }
+            types::OK => self
+                .validated_point(callback, row)
+                .map(storage::CursorNext::Point),
             types::END => Ok(storage::CursorNext::End),
-            types::BEFORE_NEXT if !replay => Ok(storage::CursorNext::BeforeNext),
+            types::BEFORE_NEXT if !REPLAY => Ok(storage::CursorNext::BeforeNext),
             types::BEFORE_NEXT => Err(StorageError::Invalid("replay returned BEFORE_NEXT")),
             _ => {
                 unsafe { provider.status(status, error) }?;
@@ -783,19 +793,19 @@ impl Cursor<'_> {
 
     fn frozen_next(
         &mut self,
-        control: &Control,
+        callback: &checked::Callback<'_>,
         snapshot: &mut ProviderResources,
-        work: &mut PointWork<'_>,
+        row: Option<&crate::point::Row<'_>>,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
         let result = if self.replay && !self.replay_done {
             let until = self.to.unwrap_or(self.bounds.end_ms);
-            match self.next_impl(until, control, true, work) {
+            match self.next_impl::<true>(until, callback, row) {
                 Ok(storage::CursorNext::Point(_)) => Ok(Some(())),
                 Ok(storage::CursorNext::End) => {
                     // A replay ending at `to` is not terminal: resume with the first unread point.
                     self.replay = false;
                     self.replay_done = false;
-                    return self.frozen_next(control, snapshot, work);
+                    return self.frozen_next(callback, snapshot, row);
                 }
                 Ok(storage::CursorNext::BeforeNext) => {
                     Err(StorageError::Invalid("replay returned BEFORE_NEXT"))
@@ -805,7 +815,7 @@ impl Cursor<'_> {
         } else {
             self.replay = false;
             self.replay_done = false;
-            match self.next_impl(self.bounds.end_ms, control, false, work) {
+            match self.next_impl::<false>(self.bounds.end_ms, callback, row) {
                 Ok(storage::CursorNext::Point(point)) => {
                     self.to = Some(point.sample.time_ms);
                     Ok(Some(()))
@@ -861,9 +871,9 @@ impl storage::SampleCursor for Cursor<'_> {
         self.replay = false;
         self.replay_done = false;
         let through = target.saturating_sub(1);
+        let callback = checked::Callback::new(control, self.owner.provider.account);
         while self.to.is_none_or(|to| to < through) {
-            let mut work = PointWork::Direct;
-            match self.next_impl(through, control, false, &mut work)? {
+            match self.next_impl::<false>(through, &callback, None)? {
                 storage::CursorNext::Point(point) => self.to = Some(point.sample.time_ms),
                 storage::CursorNext::BeforeNext => {
                     self.to = Some(through);
@@ -882,7 +892,8 @@ impl storage::SampleCursor for Cursor<'_> {
         control: &Control,
         snapshot: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        self.frozen_next(control, snapshot, &mut PointWork::Direct)
+        let callback = checked::Callback::new(control, self.owner.provider.account);
+        self.frozen_next(&callback, snapshot, None)
     }
     #[cfg(any(test, feature = "qualification"))]
     fn next_with(
@@ -890,8 +901,7 @@ impl storage::SampleCursor for Cursor<'_> {
         row: &mut crate::point::Row,
         snapshot: &mut ProviderResources,
     ) -> Result<Option<SamplePage<'_>>, StorageError> {
-        let mut charge = |amount| row.work(amount);
-        self.frozen_next(row.control, snapshot, &mut PointWork::Row(&mut charge))
+        self.frozen_next(&row.callback, snapshot, Some(row))
     }
 }
 
@@ -905,17 +915,15 @@ impl storage::VectorCursor for Cursor<'_> {
         until_ms: i64,
         control: &Control,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
-        let mut work = PointWork::Direct;
-        self.next_impl(until_ms, control, false, &mut work)
+        let callback = checked::Callback::new(control, self.owner.provider.account);
+        self.next_impl::<false>(until_ms, &callback, None)
     }
     fn next_with(
         &mut self,
         until_ms: i64,
         row: &mut crate::point::Row,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
-        let mut charge = |amount| row.work(amount);
-        let mut work = PointWork::Row(&mut charge);
-        self.next_impl(until_ms, row.control, false, &mut work)
+        self.next_impl::<false>(until_ms, &row.callback, Some(row))
     }
     fn release(&mut self, from_ms: i64, control: &Control) -> Result<(), StorageError> {
         self.release_impl(from_ms, control)
@@ -928,17 +936,15 @@ impl storage::VectorCursor for Cursor<'_> {
         until_ms: i64,
         control: &Control,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
-        let mut work = PointWork::Direct;
-        self.next_impl(until_ms, control, true, &mut work)
+        let callback = checked::Callback::new(control, self.owner.provider.account);
+        self.next_impl::<true>(until_ms, &callback, None)
     }
     fn window_next_with(
         &mut self,
         until_ms: i64,
         row: &mut crate::point::Row,
     ) -> Result<storage::CursorNext<'_>, StorageError> {
-        let mut charge = |amount| row.work(amount);
-        let mut work = PointWork::Row(&mut charge);
-        self.next_impl(until_ms, row.control, true, &mut work)
+        self.next_impl::<true>(until_ms, &row.callback, Some(row))
     }
 }
 

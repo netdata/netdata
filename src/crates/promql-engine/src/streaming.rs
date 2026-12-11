@@ -469,7 +469,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         };
         let mut previous = self.previous();
         let source = self.source.as_mut().expect("checked stream");
-        row.account.provider_call();
+        row.provider_call();
         let result = source.value.next_point(bounds, row);
         match result {
             Ok(CursorNext::Point(point)) => {
@@ -558,7 +558,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         self.check_stream()?;
         if !self.eof {
             let source = self.source.as_mut().expect("checked stream");
-            row.account.provider_call();
+            row.provider_call();
             match source.value.next_point(
                 TimeBounds {
                     start_ms: self.bounds.end_ms.saturating_add(1),
