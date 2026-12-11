@@ -547,7 +547,7 @@ PDC *pdc_create(METRIC *metric, time_t start, time_t end, STORAGE_PRIORITY prior
     return pdc;
 }
 
-bool pdc_demand_page(PDC *pdc, const RRDENG_READ_OPERATION *operation, bool grouped) {
+bool pdc_demand_page(PDC *pdc, const RRDENG_READ_OPERATION *operation, bool reserve_worker) {
     RRDENG_READ_LEASE allocation;
     if(!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE,
                                  aral_actual_element_size(pdc_globals.pd.ar), &allocation))
@@ -555,8 +555,8 @@ bool pdc_demand_page(PDC *pdc, const RRDENG_READ_OPERATION *operation, bool grou
     struct page_details *pd = page_details_get();
     pd->allocation = allocation;
     pd->demand = true;
-    // A group reserves worker leases only for the members it dispatches to disk.
-    if(!grouped &&
+    // A cache hit needs only its page pin. Grouped disk dispatch owns its worker leases.
+    if(reserve_worker &&
        (!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->scratch_allocation) ||
         !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_PAGE, 0, &pd->private_allocation) ||
         !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_BORROWED, 0, &pd->borrowed_allocation) ||

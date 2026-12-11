@@ -66,12 +66,10 @@ uint32_t promql_qualification_series(uint64_t site, const void *handle) {
 
 typedef struct {
     RRDENG_READER *reader;
-    RRDENG_DEMAND_PAGE page;
     uint32_t reader_span, checked_boundary;
-    time_t next, wanted, last;
+    time_t next, wanted;
     double counter;
-    int64_t window_until_ms;
-    bool projection_started, ended, page_retained;
+    bool projection_started, ended;
 } PROMQL_PROJECTION;
 
 typedef struct {
@@ -83,11 +81,11 @@ typedef struct {
 typedef struct {
     PROMQL_PHYSICAL *physical;
     netdata_promql_bounds_t bounds;
-    PROMQL_SPAN_STATE *spans;
+    RRDENG_DEMAND_PAGE forward_page;
     PROMQL_PROJECTION forward, from, replay;
     int64_t from_ms, to_ms, pending_marker_ms;
-    time_t pending_marker_next;
-    bool replay_active, pending_marker;
+    time_t last, pending_marker_next;
+    bool replay_active, pending_marker, forward_page_retained;
     uint32_t pending_marker_interval;
     uint32_t error_status;
 #ifdef NETDATA_PROMQL_QUALIFICATION
@@ -95,6 +93,7 @@ typedef struct {
     int64_t traced_first, traced_last;
     bool repeated_position;
 #endif
+    PROMQL_SPAN_STATE spans[];
 } PROMQL_CURSOR;
 
 static uint32_t temporary_failure(PROMQL_PROVIDER_CONTEXT *context, PROMQL_READ_FRAME *frame, int cause,
@@ -223,19 +222,16 @@ static void series_close(void *context __maybe_unused, void *handle,
 
 static void projection_initialize(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projection) {
     PROMQL_PHYSICAL *physical = cursor->physical;
-    projection->last = (time_t)MAX(INT64_C(0),
-        MIN(promql_floor_seconds(cursor->bounds.end_ms), (int64_t)physical->query->last));
     projection->reader_span = UINT32_MAX;
     projection->next = MIN(physical->query->first, physical->span_count ? physical->spans[0].first : 0);
     projection->wanted = MAX(promql_ceil_seconds(cursor->bounds.start_ms), INT64_C(1));
     if(!physical->incremental) projection->next = MAX(projection->next, projection->wanted);
-    projection->ended = physical->query->empty || projection->wanted > projection->last;
-    projection->page_retained = false;
+    projection->ended = physical->query->empty || projection->wanted > cursor->last;
 }
 
-static void cursor_advance(PROMQL_PROJECTION *projection, time_t timestamp, uint32_t increment) {
-    if(nd_time_t_add_compare(timestamp, increment, projection->last) > 0) {
-        projection->next = projection->last;
+static void cursor_advance(const PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projection, time_t timestamp, uint32_t increment) {
+    if(nd_time_t_add_compare(timestamp, increment, cursor->last) > 0) {
+        projection->next = cursor->last;
         projection->ended = true;
     }
     else projection->next = nd_time_t_add_saturating(timestamp, increment);
@@ -249,18 +245,15 @@ static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t
     if(!promql_read_poll(&frame)) return frame.interrupted;
     PROMQL_PHYSICAL *physical = ((PROMQL_SERIES *)handle)->physical;
     PROMQL_PROVIDER_CONTEXT *owner = context;
-    PROMQL_CURSOR *cursor = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, sizeof(*cursor));
+    size_t spans = physical->span_count;
+    if(spans > (SIZE_MAX - sizeof(PROMQL_CURSOR)) / sizeof(PROMQL_SPAN_STATE))
+        return promql_provider_error(owner, "cannot account cursor spans", error);
+    PROMQL_CURSOR *cursor = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD,
+                                          sizeof(*cursor) + spans * sizeof(*cursor->spans));
     if(!cursor) return promql_provider_error(owner, "cannot account point cursor", error);
-    if(physical->span_count) {
-        cursor->spans = promql_malloc(frame.account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD,
-                                      sizeof(*cursor->spans) * physical->span_count);
-        if(!cursor->spans) {
-            promql_free(cursor);
-            return promql_provider_error(owner, "cannot account cursor spans", error);
-        }
-    }
     cursor->physical = physical;
     cursor->bounds = bounds;
+    cursor->last = (time_t)MAX(INT64_C(0), MIN(promql_floor_seconds(bounds.end_ms), (int64_t)physical->query->last));
     cursor->from_ms = bounds.start_ms;
     cursor->to_ms = bounds.start_ms;
     projection_initialize(cursor, &cursor->forward);
@@ -322,7 +315,6 @@ static void cursor_close(void *context __maybe_unused, void *handle,
                          const netdata_promql_accounting_context_t *account __maybe_unused) {
     PROMQL_CURSOR *cursor = handle;
     cursor_destroy(cursor);
-    promql_free(cursor->spans);
     promql_free(cursor);
 }
 
@@ -348,8 +340,10 @@ static bool projection_reader(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projecti
     if(projection->reader_span == index && projection->reader) return true;
     projection->reader_span = index;
     projection->reader = cursor->spans[index].reader;
-    projection->page = (RRDENG_DEMAND_PAGE){0};
-    projection->page_retained = false;
+    if(projection == &cursor->forward) {
+        cursor->forward_page = (RRDENG_DEMAND_PAGE){0};
+        cursor->forward_page_retained = false;
+    }
     if(projection->reader) return true;
     const RRDENG_READ_TIER_SPAN *span = &cursor->physical->spans[index];
     time_t first = span->first;
@@ -457,7 +451,7 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
             time_t boundary_at = 0;
             if(index && index != projection->checked_boundary && physical->spans[index - 1].counter_boundary_s &&
                projection->next <= (boundary_at = physical->spans[index - 1].last + physical->spans[index - 1].counter_boundary_s) &&
-               boundary_at <= projection->last && boundary_at <= promql_floor_seconds(until_ms)) {
+               boundary_at <= cursor->last && boundary_at <= promql_floor_seconds(until_ms)) {
                 uint32_t boundary_span = index - 1;
                 RRDENG_READ_TIER_SPAN coarse = physical->spans[boundary_span];
                 if(!projection_reader(cursor, projection, boundary_span, boundary_at, &frame, &operation, error))
@@ -486,7 +480,7 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
                                           &frame, &operation, error, &boundary_bits))
                         return cursor->error_status;
                     projection->checked_boundary = index;
-                    cursor_advance(projection, boundary_at, 1);
+                    cursor_advance(cursor, projection, boundary_at, 1);
                     flush_span_work(cursor, &cursor->spans[boundary_span]);
                     // The boundary read replaced the forward page, so every replay window re-arms.
                     for(uint32_t i = 0; i < physical->span_count; i++) cursor->spans[i].replay_open = false;
@@ -497,28 +491,28 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
                 // An invalid coarse boundary never wins over the fine input at this position.
                 projection->checked_boundary = index;
             }
-            if(read_at > projection->last || read_at > promql_floor_seconds(until_ms)) return NETDATA_PROMQL_END;
+            if(read_at > cursor->last || read_at > promql_floor_seconds(until_ms)) return NETDATA_PROMQL_END;
             if(!projection_reader(cursor, projection, index, read_at, &frame, &operation, error))
                 return cursor->error_status;
             PROMQL_SPAN_STATE *owner_span = &cursor->spans[index];
             RRDENG_READ_ERROR failure = {0};
             if(!owner_span->replay_open) {
-                time_t last = MAX(read_at, promql_floor_seconds(projection->window_until_ms));
+                time_t last = MAX(read_at, promql_floor_seconds(until_ms));
                 if(!rrdeng_reader_window_begin(projection->reader, read_at, last, &operation, &failure))
                     return reader_error(cursor, &frame, failure, error);
                 owner_span->replay_open = true;
             }
             else if(!rrdeng_reader_window_extend(projection->reader,
-                                                 promql_floor_seconds(projection->window_until_ms), &failure))
+                                                 promql_floor_seconds(until_ms), &failure))
                 return reader_error(cursor, &frame, failure, error);
             STORAGE_POINT point = STORAGE_POINT_UNSET;
             RRDENG_DEMAND_STATUS status = rrdeng_reader_window_read(projection->reader, &point, &operation, &failure);
             if(status == RRDENG_DEMAND_ERROR) return reader_error(cursor, &frame, failure, error);
             if(status == RRDENG_DEMAND_END) {
                 // The active decoder reached its current window end. A later larger bound extends it.
-                if(promql_floor_seconds(projection->window_until_ms) < span.last + span.counter_boundary_s)
+                if(promql_floor_seconds(until_ms) < span.last + span.counter_boundary_s)
                     return NETDATA_PROMQL_END;
-                cursor_advance(projection, span.last, 1);
+                cursor_advance(cursor, projection, span.last, 1);
                 continue;
             }
             flush_span_work(cursor, &cursor->spans[index]);
@@ -529,7 +523,7 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
             uint64_t bits;
             if(!projection_sample(cursor, projection, &page, position, &point, true, &frame, &operation, error, &bits))
                 return cursor->error_status;
-            cursor_advance(projection, point.end_time_s, 1);
+            cursor_advance(cursor, projection, point.end_time_s, 1);
             if(point.end_time_s < projection->wanted) continue;
             *out = point_result(point.end_time_s, bits, point_interval(cursor, index, page.cadence));
             return NETDATA_PROMQL_OK;
@@ -547,18 +541,18 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
         RRDENG_READ_TIER_SPAN span = physical->spans[span_index];
         if(!boundary) {
             projection->next = MAX(projection->next, span.first);
-            if(projection->next > projection->last) break;
+            if(projection->next > cursor->last) break;
             read_at = projection->next;
         }
         if(!projection_reader(cursor, projection, span_index, read_at, &frame, &operation, error))
             return cursor->error_status;
-        RRDENG_DEMAND_PAGE previous = projection->page;
-        RRDENG_DEMAND_PAGE page = projection->page;
+        RRDENG_DEMAND_PAGE previous = cursor->forward_page;
+        RRDENG_DEMAND_PAGE page = cursor->forward_page;
         RRDENG_DEMAND_STATUS status = RRDENG_DEMAND_READY;
         RRDENG_READ_ERROR failure = {0};
         // A retained page that still covers the position is reused, so sequential points never restart its codec.
-        if(!projection->page_retained || !page.data || read_at < page.first || read_at > page.last) {
-            projection->page_retained = false;
+        if(!cursor->forward_page_retained || !page.data || read_at < page.first || read_at > page.last) {
+            cursor->forward_page_retained = false;
             do {
                 status = rrdeng_reader_window_next(projection->reader, projection_keep_from(cursor),
                                                    &operation, &page, &failure);
@@ -566,19 +560,19 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
         }
         if(status == RRDENG_DEMAND_ERROR) return reader_error(cursor, &frame, failure, error);
         if(status == RRDENG_DEMAND_END) {
-            projection->page_retained = false;
+            cursor->forward_page_retained = false;
             // An invalid coarse boundary must not skip the fine input at this position.
             if(boundary) continue;
-            cursor_advance(projection, span.last, 1);
+            cursor_advance(cursor, projection, span.last, 1);
             continue;
         }
         if(status == RRDENG_DEMAND_GAP) {
-            projection->page_retained = false;
+            cursor->forward_page_retained = false;
             if(boundary) continue;
             time_t duration = page.last - page.first + 1;
             if(page.cadence && duration >= (time_t)page.cadence) {
                 time_t marker = MAX(page.first + duration % page.cadence, projection->wanted);
-                if(marker <= MIN(MIN(page.last, span.last), projection->last)) {
+                if(marker <= MIN(MIN(page.last, span.last), cursor->last)) {
                     if(marker > promql_floor_seconds(until_ms)) {
                         cursor->pending_marker = true;
                         cursor->pending_marker_ms = marker * 1000;
@@ -586,17 +580,17 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
                         cursor->pending_marker_interval = point_interval(cursor, span_index, page.cadence);
                         return NETDATA_PROMQL_BEFORE_NEXT;
                     }
-                    cursor_advance(projection, MIN(page.last, span.last), 1);
+                    cursor_advance(cursor, projection, MIN(page.last, span.last), 1);
                     *out = point_result(marker, PROMQL_STALE_BITS, point_interval(cursor, span_index, page.cadence));
                     return NETDATA_PROMQL_OK;
                 }
             }
-            cursor_advance(projection, MIN(page.last, span.last), 1);
+            cursor_advance(cursor, projection, MIN(page.last, span.last), 1);
             continue;
         }
         bool new_page = previous.data != page.data || previous.first != page.first;
-        projection->page = page;
-        projection->page_retained = true;
+        cursor->forward_page = page;
+        cursor->forward_page_retained = true;
         if(new_page) promql_provider_count(owner, &owner->storage_pages[span.tier], 1);
         uint32_t position = read_at > page.first ?
             (uint32_t)(((uint64_t)(read_at - page.first) + page.cadence - 1) / page.cadence) : 0;
@@ -604,18 +598,18 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
         if(boundary) {
             if(position >= page.entries || page.cadence != physical->promises[span.tier].cadence ||
                page.first + (time_t)position * page.cadence != read_at) continue;
-            if(read_at > projection->last) {
+            if(read_at > cursor->last) {
                 projection->ended = true;
                 break;
             }
             span.last = read_at;
         }
         if(position >= page.entries) {
-            cursor_advance(projection, MIN(page.last, span.last), 1);
+            cursor_advance(cursor, projection, MIN(page.last, span.last), 1);
             continue;
         }
         time_t timestamp = page.first + (time_t)position * page.cadence;
-        if(timestamp > span.last || timestamp > projection->last || timestamp > promql_floor_seconds(until_ms))
+        if(timestamp > span.last || timestamp > cursor->last || timestamp > promql_floor_seconds(until_ms))
             return NETDATA_PROMQL_BEFORE_NEXT;
         // The ABI checks cancellation on the row and on page load. Slot and promise validation still run here.
         if(!rrdeng_reader_point(projection->reader, position, &point, NULL, &failure))
@@ -624,7 +618,7 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
         uint64_t bits;
         if(!projection_sample(cursor, projection, &page, position, &point, false, &frame, &operation, error, &bits))
             return cursor->error_status;
-        cursor_advance(projection, timestamp, 1);
+        cursor_advance(cursor, projection, timestamp, 1);
         if(new_page) flush_span_work(cursor, &cursor->spans[span_index]);
         if(timestamp < projection->wanted) continue;
         *out = point_result(timestamp, bits, point_interval(cursor, span_index, page.cadence));
@@ -644,7 +638,7 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle, int64_t 
             return NETDATA_PROMQL_BEFORE_NEXT;
         }
         cursor->pending_marker = false;
-        cursor_advance(&cursor->forward, cursor->pending_marker_next, 1);
+        cursor_advance(cursor, &cursor->forward, cursor->pending_marker_next, 1);
         *out = point_result((time_t)(cursor->pending_marker_ms / 1000), PROMQL_STALE_BITS,
                             cursor->pending_marker_interval);
         cursor->to_ms = cursor->pending_marker_ms;
@@ -658,20 +652,21 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle, int64_t 
 }
 
 static void forget_reader(PROMQL_CURSOR *cursor, RRDENG_READER *reader) {
+    if(cursor->forward.reader == reader) {
+        cursor->forward_page = (RRDENG_DEMAND_PAGE){0};
+        cursor->forward_page_retained = false;
+    }
     PROMQL_PROJECTION *projections[] = {&cursor->forward, &cursor->from, &cursor->replay};
     for(size_t i = 0; i < sizeof(projections) / sizeof(projections[0]); i++) {
         if(projections[i]->reader == reader) {
             projections[i]->reader = NULL;
             projections[i]->reader_span = UINT32_MAX;
-            projections[i]->page = (RRDENG_DEMAND_PAGE){0};
-            projections[i]->page_retained = false;
         }
     }
 }
 
-static void start_replay(PROMQL_CURSOR *cursor, int64_t until_ms) {
+static void start_replay(PROMQL_CURSOR *cursor) {
     cursor->replay = cursor->from;
-    cursor->replay.window_until_ms = until_ms;
     for(uint32_t i = 0; i < cursor->physical->span_count; i++)
         cursor->spans[i].replay_open = false;
 }
@@ -681,12 +676,12 @@ static bool gauge_lower_after_point(const PROMQL_CURSOR *cursor, time_t first) {
     const PROMQL_PHYSICAL *physical = cursor->physical;
     const PROMQL_PROJECTION *forward = &cursor->forward;
     if(physical->incremental || physical->span_count != 1 || physical->spans[0].tier != 0 ||
-       !forward->page_retained || !forward->page.data || !forward->page.cadence ||
-       first <= physical->spans[0].first || first > physical->spans[0].last || first > forward->last)
+       !cursor->forward_page_retained || !cursor->forward_page.data || !cursor->forward_page.cadence ||
+       first <= physical->spans[0].first || first > physical->spans[0].last || first > cursor->last)
         return false;
     time_t previous = first - 1;
-    return previous < forward->next && previous >= forward->page.first && previous <= forward->page.last &&
-        (previous - forward->page.first) % forward->page.cadence == 0;
+    return previous < forward->next && previous >= cursor->forward_page.first && previous <= cursor->forward_page.last &&
+        (previous - cursor->forward_page.first) % cursor->forward_page.cadence == 0;
 }
 
 static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64_t from_ms,
@@ -700,7 +695,7 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
     if(cursor->pending_marker && cursor->pending_marker_ms < from_ms) {
         // A stale marker below the new lower bound is discarded with its gap.
         cursor->pending_marker = false;
-        cursor_advance(&cursor->forward, cursor->pending_marker_next, 1);
+        cursor_advance(cursor, &cursor->forward, cursor->pending_marker_next, 1);
     }
     time_t first = promql_ceil_seconds(from_ms);
     if(from_ms > cursor->to_ms) {
@@ -723,7 +718,7 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
     }
     else {
         // Folding the discarded prefix starts a new replay from the saved lower anchor.
-        start_replay(cursor, before_timestamp(from_ms));
+        start_replay(cursor);
         while(!cursor->replay.ended) {
             netdata_promql_point_t point;
             uint32_t status = project_next(cursor, &cursor->replay, before_timestamp(from_ms), true, control,
@@ -740,18 +735,15 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
         if(first > physical->spans[i].last + physical->spans[i].counter_boundary_s) {
             flush_span_work(cursor, span);
             RRDENG_READER *reader = span->reader;
+            forget_reader(cursor, reader);
             rrdeng_reader_close(reader, &operation);
             span->reader = NULL;
             span->replay_open = false;
-            forget_reader(cursor, reader);
             continue;
         }
         RRDENG_READ_ERROR failure = {0};
         if(!rrdeng_reader_window_release(span->reader, first, &operation, &failure))
             return reader_error(cursor, &frame, failure, error);
-        // Prefix folding preserves the forward decoder and any page that still covers its successor.
-        cursor->from.page_retained = false;
-        cursor->replay.page_retained = false;
         flush_span_work(cursor, span);
     }
     cursor->from_ms = from_ms;
@@ -765,7 +757,7 @@ static uint32_t cursor_window(void *context __maybe_unused, void *handle, int64_
     if(cursor->error_status) return cursor->error_status;
     if(first_ms < cursor->from_ms || first_ms > MAX(cursor->from_ms, cursor->to_ms))
         return promql_provider_error(cursor->physical->query->context, "window outside retained input", error);
-    start_replay(cursor, before_timestamp(first_ms));
+    start_replay(cursor);
     cursor->replay_active = true;
     if(first_ms > cursor->to_ms) {
         // The new lower anchor is still unread after a release past to.
@@ -774,15 +766,15 @@ static uint32_t cursor_window(void *context __maybe_unused, void *handle, int64_
     }
     time_t first = promql_ceil_seconds(first_ms);
     cursor->replay.wanted = first;
+    const int64_t before = before_timestamp(first_ms);
     while(!cursor->replay.ended) {
         netdata_promql_point_t point;
-        uint32_t status = project_next(cursor, &cursor->replay, cursor->replay.window_until_ms, true, control, &point, error);
+        uint32_t status = project_next(cursor, &cursor->replay, before, true, control, &point, error);
         if(status == NETDATA_PROMQL_OK) continue;
         if(status == NETDATA_PROMQL_END || status == NETDATA_PROMQL_BEFORE_NEXT) break;
         return status;
     }
     if(!cursor->physical->incremental) cursor->replay.next = MAX(cursor->replay.next, first);
-    cursor->replay.window_until_ms = cursor->to_ms;
     return NETDATA_PROMQL_OK;
 }
 
@@ -792,8 +784,7 @@ static uint32_t cursor_window_next(void *context __maybe_unused, void *handle, i
     PROMQL_CURSOR *cursor = handle;
     if(!cursor->replay_active)
         return promql_provider_error(cursor->physical->query->context, "window replay was not started", error);
-    cursor->replay.window_until_ms = MIN(until_ms, cursor->to_ms);
-    uint32_t status = project_next(cursor, &cursor->replay, cursor->replay.window_until_ms, true, control, out, error);
+    uint32_t status = project_next(cursor, &cursor->replay, MIN(until_ms, cursor->to_ms), true, control, out, error);
     return status == NETDATA_PROMQL_BEFORE_NEXT ? NETDATA_PROMQL_END : status;
 }
 

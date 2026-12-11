@@ -779,11 +779,28 @@ static int checkpoint_callbacks(netdata_promql_engine_t *engine, unsigned points
 }
 
 typedef struct {
+    uint64_t owned, accounting, pinned;
+} CURSOR_COST;
+
+typedef struct {
     const char *dimension;
-    uint64_t points, folds, elapsed_us;
+    netdata_promql_engine_t *engine;
+    CURSOR_COST open, front;
+    uint64_t lease_bytes, points, folds, elapsed_us;
     bool gauge;
     int errors;
 } PREFIX_COST;
+
+static CURSOR_COST cursor_cost(PREFIX_COST *test, const netdata_promql_engine_observations_t *base) {
+    netdata_promql_engine_observations_t now = {0};
+    test->errors += netdata_promql_engine_observations(test->engine, &now) != NETDATA_PROMQL_OK;
+    return (CURSOR_COST){
+        .owned = now.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current - base->memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current +
+                 now.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].current - base->memory[NETDATA_PROMQL_MEMORY_WORKSPACE].current,
+        .accounting = now.memory[NETDATA_PROMQL_MEMORY_ACCOUNTING].current - base->memory[NETDATA_PROMQL_MEMORY_ACCOUNTING].current,
+        .pinned = now.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current - base->memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current,
+    };
+}
 
 static uint32_t prefix_cost_begin(void *handle, const netdata_promql_output_header_t *header __maybe_unused,
                                   const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
@@ -830,16 +847,29 @@ static uint32_t prefix_cost_begin(void *handle, const netdata_promql_output_head
 finished:
     test->points = context.storage_points[0];
     test->folds = context.reconstruction_points;
+    netdata_promql_engine_observations_t baseline = {0};
     if(!test->errors && test->gauge) {
+        netdata_promql_allocation_handle_t *one = NULL;
+        if(netdata_promql_engine_observations(test->engine, &baseline) != NETDATA_PROMQL_OK ||
+           netdata_promql_allocation_acquire(account, NETDATA_PROMQL_MEMORY_PROVIDER_HELD, 0, &one) != NETDATA_PROMQL_OK) {
+            test->errors++; goto close;
+        }
+        test->lease_bytes = cursor_cost(test, &baseline).accounting;
+        netdata_promql_allocation_release(one);
         if(provider.cursor_open(provider.context, series.handle, bounds, control, &cursor, error) != NETDATA_PROMQL_OK) {
             test->errors++; goto close;
         }
+        test->open = cursor_cost(test, &baseline);
         const int64_t base = (int64_t)PROVIDER_BASE * 1000;
         netdata_promql_point_t point;
         for(unsigned i = 1; i <= 8; i++) {
             if(provider.cursor_next(provider.context, cursor.handle, base + 8000, control, &point, error) != NETDATA_PROMQL_OK ||
                point.sample.time_ms != base + i * 1000) { test->errors++; break; }
         }
+        test->front = cursor_cost(test, &baseline);
+        // The span shares the cursor lease. A warm front needs only the reader, demand control, descriptor and PGC pin.
+        test->errors += !test->lease_bytes || test->open.accounting != test->lease_bytes ||
+                        test->front.accounting > 5 * test->lease_bytes || !test->front.pinned;
         // Slots 6 and 7 have already been visited. Releasing to 7 must not fold slots 1–6 again.
         uint64_t before = stats.replay_points;
         test->errors += provider.cursor_release(provider.context, cursor.handle, base + 7000, control, error) != NETDATA_PROMQL_OK;
@@ -853,6 +883,10 @@ finished:
     }
 close:
     if(cursor.handle) provider.cursor_close(provider.context, cursor.handle, account);
+    if(test->lease_bytes) {
+        CURSOR_COST closed = cursor_cost(test, &baseline);
+        test->errors += closed.owned || closed.accounting || closed.pinned;
+    }
     if(series.handle) provider.series_close(provider.context, series.handle, account);
     if(query) provider.query_close(provider.context, query, account);
     if(test->errors) { *error = promql_bytes("moving counter window fixture failed"); return NETDATA_PROMQL_OUTPUT_ERROR; }
@@ -872,7 +906,7 @@ static int prefix_cost_fixture(netdata_promql_engine_t *engine, RRDSET *chart) {
     }
     int errors = 0;
     for(unsigned repeat = 0; repeat < 6; repeat++) for(unsigned kind = 0; kind < 3; kind++) {
-        PREFIX_COST test = {.dimension = names[kind], .gauge = kind == 2};
+        PREFIX_COST test = {.dimension = names[kind], .engine = engine, .gauge = kind == 2};
         PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
                                           .backing_directory = netdata_configured_cache_dir};
         netdata_promql_provider_t provider = promql_provider(&context);
@@ -898,9 +932,12 @@ static int prefix_cost_fixture(netdata_promql_engine_t *engine, RRDSET *chart) {
             remaining.memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current != 0;
         if(test.gauge) test.errors += test.points != 510 || test.folds != 0;
         printf("{\"prefix_cost\":\"%s\",\"repeat\":%u,\"errors\":%d,\"storage_points\":%"PRIu64
-               ",\"provider_folds\":%"PRIu64",\"elapsed_us\":%"PRIu64",\"provider_peak\":%"PRIu64"}\n",
+               ",\"provider_folds\":%"PRIu64",\"elapsed_us\":%"PRIu64",\"provider_peak\":%"PRIu64
+               ",\"lease_bytes\":%"PRIu64",\"open_owned\":%"PRIu64",\"open_accounting\":%"PRIu64
+               ",\"front_owned\":%"PRIu64",\"front_accounting\":%"PRIu64",\"front_pinned\":%"PRIu64"}\n",
                names[kind], repeat, test.errors, test.points, test.folds, test.elapsed_us,
-               observations.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].peak);
+               observations.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].peak, test.lease_bytes, test.open.owned,
+               test.open.accounting, test.front.owned, test.front.accounting, test.front.pinned);
         errors += test.errors;
     }
     return errors;

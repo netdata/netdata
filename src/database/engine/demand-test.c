@@ -1108,7 +1108,7 @@ static int fixture_reader_failures(struct rrdengine_instance *ctx, READ_TEST_ACC
         {.name = "cancel-before-open", .before_open = true, .expected = RRDENG_READ_CANCELLED},
         {.name = "refuse-open", .before_open = true, .mode = READ_TEST_REFUSE_ACQUIRE,
          .kind = RRDENG_READ_MEMORY_WORKSPACE, .expected = RRDENG_READ_ACCOUNTING},
-        {.name = "refuse-partial-page", .mode = READ_TEST_REFUSE_ACQUIRE,
+        {.name = "refuse-partial-page", .cold = true, .mode = READ_TEST_REFUSE_ACQUIRE,
          .kind = RRDENG_READ_MEMORY_PAGE, .expected = RRDENG_READ_ACCOUNTING},
         {.name = "refuse-warm-view", .mode = READ_TEST_REFUSE_ACQUIRE, .positive_acquisition = true,
          .kind = RRDENG_READ_MEMORY_BORROWED, .expected = RRDENG_READ_ACCOUNTING},

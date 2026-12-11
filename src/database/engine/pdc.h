@@ -53,7 +53,7 @@ struct page_details;
 void pdc_release_page_details(struct page_details *pd);
 void pdc_demand_release_page(struct page_details_control *pdc);
 bool pdc_demand_drained(struct page_details_control *pdc);
-bool pdc_demand_page(struct page_details_control *pdc, const RRDENG_READ_OPERATION *operation, bool grouped);
+bool pdc_demand_page(struct page_details_control *pdc, const RRDENG_READ_OPERATION *operation, bool reserve_worker);
 void page_details_init(void);
 void epdl_init(void);
 void deol_init(void);

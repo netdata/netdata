@@ -607,7 +607,7 @@ static RRDENG_DEMAND_STATUS prepare_page(RRDENG_READER *reader, time_t minimum, 
         candidate_release(reader, &candidate);
         return RRDENG_DEMAND_GAP;
     }
-    if(!pdc_demand_page(reader->pdc, operation, grouped)) {
+    if(!pdc_demand_page(reader->pdc, operation, !grouped && !candidate.page)) {
         candidate_release(reader, &candidate);
         error->code = RRDENG_READ_ACCOUNTING;
         goto failed;
