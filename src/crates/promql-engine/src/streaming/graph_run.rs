@@ -1857,6 +1857,8 @@ where
                 if let Some(units) = units {
                     self.run.progress.publish_total(units);
                 }
+            } else if self.fixed && tick_result.is_ok() {
+                self.run.progress.publish_total(self.own_units(time));
             }
             tick_result?;
             tick = time

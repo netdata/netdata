@@ -1042,6 +1042,7 @@ where
         run: &mut FoldRun<'_>,
         row: &mut Row,
     ) -> Result<(), ExecutionError> {
+        row.work(1);
         if self.fixed_complete {
             self.output
                 .as_mut()
@@ -1054,7 +1055,6 @@ where
         } else {
             time - self.offset_ms
         };
-        row.work(1);
         let mut output = self.output.take().expect("projected output");
         output.samples.clear();
         // Acquire the whole tick before transferring selected points to its consumer.

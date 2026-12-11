@@ -2176,7 +2176,9 @@ mod tests {
                 )))
             ));
             let samples = report.observations.statistics.samples;
-            assert_eq!(samples.samples_read, 2);
+            // Each of the two lookups reads the 1s, 2s and 3s points once.
+            // Each completed request tick then credits the two selected floats.
+            assert_eq!(samples.samples_read, 6);
             assert!(
                 samples.total_queryable_samples > 0 && samples.total_queryable_samples < 200002
             );
@@ -5923,7 +5925,10 @@ mod tests {
                     assert_eq!(float_bits(point), value.to_bits());
                 }
                 assert!(report.annotations.is_empty());
-                let last = acquisitions(&input);
+                // The two occurrences on either side of OR each need one cursor.
+                // Both open before either operand delivers its first page.
+                let last = 2;
+                assert_eq!(acquisitions(&input), last);
                 input.assert_closed();
                 drop(report);
 
@@ -5937,7 +5942,7 @@ mod tests {
                 assert!(matches!(&report.result, Err(ExecutionError::Sink(bytes))
                     if &**bytes == b"sink failure"));
                 let first = acquisitions(&first_input);
-                assert!(first <= last);
+                assert_eq!(first, last);
                 first_input.assert_closed();
                 report.assert_retained_callback_error_memory();
                 drop(report);
@@ -5951,8 +5956,9 @@ mod tests {
                         EvaluationError::Storage(StorageError::Provider(bytes))))
                         if &**bytes == b"injected page failure"));
                     assert!(sink.begun && sink.aborted && !sink.committed);
-                    assert_eq!(acquisitions(&input), acquisition);
-                    assert_eq!(sink.chunks, usize::from(acquisition > first));
+                    assert_eq!(acquisitions(&input), last);
+                    // Each injection fires on its cursor's first page, before OR can emit.
+                    assert_eq!(sink.chunks, 0);
                     assert_eq!(report.observations.output_samples, sink.chunks as u64);
                     assert!(report.annotations.is_empty());
                     report.assert_retained_callback_error_memory();

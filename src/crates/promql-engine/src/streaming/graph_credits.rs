@@ -17,7 +17,7 @@ where
     crate::query_catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    fn own_units(&self, time: i64) -> u64 {
+    pub(super) fn own_units(&self, time: i64) -> u64 {
         let copies = self.run.plan.fixed.map_or(0, |fixed| {
             let elapsed = time.saturating_sub(self.run.plan.first);
             if elapsed < 0 {
