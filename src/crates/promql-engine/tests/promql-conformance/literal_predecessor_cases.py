@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Literal Changes/Resets preparation with native, timestamp and predecessor controls."""
+import reference_json
 from copy import deepcopy
 from pathlib import Path
 import json
@@ -15,7 +16,7 @@ FUNCTIONS = ('changes', 'resets')
 
 
 def _supplement():
-    packed = json.loads(Path(__file__).with_name('literal_predecessor_inputs.json').read_text())
+    packed = reference_json.load(Path(__file__).with_name('literal_predecessor_inputs.json.gz'))
     def expand(case):
         case = deepcopy(case)
         case['dataset'] = packed['datasets'][case.pop('dataset_index')]

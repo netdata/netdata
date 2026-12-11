@@ -68,7 +68,7 @@ The mixed-batch one-inner-clock release control instead measured 296.10 to 320.2
 single-query repeat measured 288.17 to 287.79 ms, so that slowdown was not reproduced in the isolated control.
 Both observations remain in the report. All measurements use the shared development workstation.
 
-[The qualification receipt](mapped-group-intervals-qualification.json) retains 152 timing/resource rows, the
+[The qualification receipt](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/mapped-group-intervals-qualification.json) retains 152 timing/resource rows, the
 separate control, exact source/binary identities, 128,652 builtin comparisons, 18,192 retained cursor comparisons,
 7,200 new mapped comparisons, and 231,540 SRE evaluations. The builtin panel retains its original per-request
 numeric comparison policy; the mapped and SRE panels require exact paired results. This does not claim complete

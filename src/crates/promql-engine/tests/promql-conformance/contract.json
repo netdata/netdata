@@ -36,7 +36,7 @@
       "files": 21,
       "eval_commands": 2243,
       "profile": "upstream-tests",
-      "current_status": "All 2243 source DSL commands captured with original assertions. Fresh native candidate replay passes all 21442 generated requests in both builds at pages 1/17/1024 with no unsupported outcome, mismatch or paired bit difference in that panel. Compiled foreign expression panels and the final control/accounting follow-up are separately source-bound in core-qualification.json; finite evidence is not arbitrary-input proof.",
+      "current_status": "All 2243 source DSL commands captured with original assertions. Fresh native candidate replay passes all 21442 generated requests in both builds at pages 1/17/1024 with no unsupported outcome, mismatch or paired bit difference in that panel. Compiled foreign expression panels and the final control/accounting follow-up are separately source-bound in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json; finite evidence is not arbitrary-input proof.",
       "evaluation_variants": 21442,
       "datasets": 296,
       "capture_tool": "capture.py",
@@ -48,7 +48,7 @@
         "promql/parser/parse_test.go",
         "promql/parser/lex_test.go"
       ],
-      "current_status": "Complete unchanged lexer/string, literal, parser/profile and regex panels pass on compiled AMD64/ARM64/ARM32 in release/release-min: 135936 records. Their actual source checkpoint and the independently assessed final control/accounting follow-up are recorded separately in core-qualification.json; finite evidence is not arbitrary-input proof.",
+      "current_status": "Complete unchanged lexer/string, literal, parser/profile and regex panels pass on compiled AMD64/ARM64/ARM32 in release/release-min: 135936 records. Their actual source checkpoint and the independently assessed final control/accounting follow-up are recorded separately in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json; finite evidence is not arbitrary-input proof.",
       "lexer_cases": 157,
       "expression_cases": 356,
       "lexer_declared_failures": 52,
@@ -76,7 +76,7 @@
     "regex_accounting": "Approved option 8.C: retain the qualified matcher. Explicitly estimate opaque backend/selector-table memory; precisely account observable engine-owned buffers and borrowed pages. Disclose hidden regex temporary peaks; totals including estimates are not exact requested bytes or guaranteed bounds.",
     "enforcement": "All engine resource caps disabled for now. Caller cancellation/deadlines remain explicit.",
     "future_policy": "Device-adaptive enforcement remains a later runtime/integration design; no fixed profile or adaptive formula selected.",
-    "status": "Implemented independent Rust/C ABI4 expression runtime; finite native/foreign, ownership and C caller cohorts retain their actual source and interface versions in core-qualification.json. Netdata contexts/DBengine and live API integration is implemented and qualified separately in the containing repository's tests/promql-integration/.",
+    "status": "Implemented independent Rust/C ABI4 expression runtime; finite native/foreign, ownership and C caller cohorts retain their actual source and interface versions in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json. Netdata contexts/DBengine and live API integration is implemented and qualified separately in the containing repository's tests/promql-integration/.",
     "cooperative_control": {
       "query_walks": "Labels, validation, diagnostic formatting/merging, metadata rosters/filters, task scheduling and parenthesis projection poll existing cancellation/deadline control and record work. Compilation checks each variadic argument before enqueue.",
       "provider_failure_precedence": "An already returned provider failure keeps precedence while transporting its diagnostics; success/END callbacks poll before diagnostic conversion. Query-prefix work remains accounted while later cancellation is suppressed.",
@@ -143,7 +143,7 @@
       "normalize": 46
     },
     "backend": "Owned flat Go program to iterative regex-automata 0.4.16 Thompson Builder/PikeVM; regex-syntax 0.8.11 UTF-8 range encoding. No backend grammar or recursive HIR compiler.",
-    "status": "Finite source-bound byte/metadata/capture/replacement and selector qualification, plus complete pinned expression panels. RE2/Fowler/exhaustive and other independent helper suites are outside current evidence. Finite boolean-selector complete-query throughput and allocation measurements are in selector-boolean-qualification.json; arbitrary-pattern performance remains unqualified."
+    "status": "Finite source-bound byte/metadata/capture/replacement and selector qualification, plus complete pinned expression panels. RE2/Fowler/exhaustive and other independent helper suites are outside current evidence. Finite boolean-selector complete-query throughput and allocation measurements are in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/selector-boolean-qualification.json; arbitrary-pattern performance remains unqualified."
   },
   "initial_value_kernels": {
     "capture_tool": "histogram_capture.py",
@@ -252,7 +252,7 @@
     "label_encoding": "Approved 17.A: every materialized label name/value must be shorter than 16777216 bytes. Reject the exactly-2^24-byte upstream corrupted-length boundary. This is per-field representation validity, not enabled query resource enforcement."
   },
   "current_native_qualification": {
-    "source_cohort": "Source/binary cohorts and the minimal control/accounting follow-up are separately identified in core-qualification.json; older panels retain original attribution.",
+    "source_cohort": "Source/binary cohorts and the minimal control/accounting follow-up are separately identified in https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json; older panels retain original attribution.",
     "builds": [
       "release",
       "release-min"
@@ -333,6 +333,6 @@
       "release",
       "release-min"
     ],
-    "evidence": "core-qualification.json"
+    "evidence": "https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json"
   }
 }

@@ -1,4 +1,5 @@
 """Validate source-bound native helper inputs, diagnostics and original assertion scopes."""
+import reference_json
 import hashlib
 import json
 import math
@@ -69,7 +70,7 @@ def definitions(value):
 
 
 def input_ledger():
-    return json.loads((HERE / "histogram-functions-original-inputs.json").read_bytes())
+    return reference_json.load(HERE / "histogram-functions-original-inputs.json.gz")
 
 
 def roster(source_commands):

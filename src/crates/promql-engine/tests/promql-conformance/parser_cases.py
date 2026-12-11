@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Capture and qualify public parser regressions in all sixteen option combinations."""
+import reference_json
 import argparse
 import base64
 import hashlib
@@ -55,7 +56,7 @@ def capture(cache):
 
 
 def load(path):
-    data = json.loads(Path(path).read_bytes())
+    data = reference_json.load(path)
     requests = json.loads(REQUESTS.read_bytes())
     if (data["schema_version"] != 1 or data["commit"] != "5241a27fe3c6983549fccc32f6e65917408c63cd"
             or data["go_version"] != "go1.27.1" or data["unicode_version"] != "17.0.0" or data["go_arch"] != "amd64"
@@ -116,4 +117,4 @@ if __name__ == "__main__":
     if args.mod_cache:
         capture(args.mod_cache)
     else:
-        qualify(args.reference or HERE / "parser-cases.json")
+        qualify(args.reference or HERE / "parser-cases.json.gz")

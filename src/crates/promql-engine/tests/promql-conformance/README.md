@@ -137,8 +137,8 @@ Parenthesized matrix arguments inside unvisited scalar aggregation parameters fo
 function path, including its successful results and distinct errors.
 
 The standalone expression core is qualified against these pinned panels and independently assessed source scopes.
-[Catalog coverage](catalog-coverage.json) identifies successful expression witnesses, and
-[core qualification](core-qualification.json) records the original source/binary cohorts, comparison policy,
+[Catalog coverage](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/catalog-coverage.json) identifies successful expression witnesses, and
+[core qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json) records the original source/binary cohorts, comparison policy,
 qualified scope and limitations. These panels do not establish equivalence for every possible input.
 Controlled live dbengine/API integration is qualified separately in the current runtime cohorts and the
 [Netdata integration guide](../../../../../tests/promql-integration/README.md). Alert scheduling and Cloud distribution
@@ -204,7 +204,7 @@ subquery controls in both parser profiles and instant/range modes. The complete-
 The short C/C++ caller mode `--absence-only` checks collected top-k/quantile results and provider-failure cleanup
 at pages 1/17/1024 in both query modes.
 
-[Absence argument qualification](absence-argument-qualification.json) preserves the original failing runtime,
+[Absence argument qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/absence-argument-qualification.json) preserves the original failing runtime,
 fresh pinned-oracle evaluations, actual compiler identities, complete outcome comparisons and resource observations.
 Both native optimized builds pass 644 library tests and 984 complete original comparisons. Compiled ARM64/ARM32
 execution passes 656 complete comparisons and 24 selected unit executions across both profiles. Twelve actual
@@ -555,7 +555,7 @@ the independent language catalog. The owned Pratt parser and ordered typed valid
 stacks. `parser.py` executes all 356 captured expression cases and compares complete AST fields and ordered error
 bytes/positions. **356/356 match exactly**, including the 41,001-node AST and 10,999-error case. Compiled selectors
 use the owned regex frontend below. The parser driver fails on any difference and writes differences to ignored `.tmp/`.
-The committed `parser-cases.json` adds **784/784 exact public regression/profile cases**, captured independently
+The committed `parser-cases.json.gz` adds **784/784 exact public regression/profile cases**, captured independently
 from Go for all sixteen parser-option combinations. They cover trailing argument commas, malformed grouping,
 fixed-arity duration calls, repeated commas, surviving parentheses after recovery, chained offset signs and
 experimental gates. Regenerate with
@@ -682,7 +682,7 @@ python3 tests/promql-conformance/selector_prefix_cases.py \
   --compare "${PROMQL_PREFIX_DIR:?}/original.json" "${PROMQL_PREFIX_DIR:?}/candidate.jsonl"
 ```
 
-The [qualification record](selector-prefix-qualification.json) contains 416 exact comparisons: all 104 expressions
+The [qualification record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/selector-prefix-qualification.json) contains 416 exact comparisons: all 104 expressions
 on retained native release/release-min and ARM32/ARM64 release fixtures, with page size 17 and QEMU for ARM.
 All 348 prior runtime inputs are byte-identical; no engine rebuild or fix was needed. Seven focused validator tests,
 six actual extractor rejection controls and three CLI checks qualify the new capture workflow. This adds finite
@@ -723,7 +723,7 @@ Run the three unchanged prefix/suffix/optional-character original test functions
 results; authenticating an older probe does not authenticate new requests. Check the fresh `original.json` and
 candidate with the suffix adapter's `--check-original` and `--compare` options, following the prefix command pattern.
 
-The [qualification record](selector-suffix-qualification.json) retains 800 new complete comparisons and 416 unchanged
+The [qualification record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/selector-suffix-qualification.json) retains 800 new complete comparisons and 416 unchanged
 prefix comparisons across native release/release-min and ARM32/ARM64 release fixtures, page 17 with QEMU for ARM.
 All 349 prior runtime inputs remain unchanged, so these are the exact already-qualified binaries. Eleven tooling
 validators, ten actual extractor rejection controls, literal-position checks and CLI checks cover the shared tools.
@@ -763,7 +763,7 @@ Engine elapsed excludes compilation and fixture transport; these shared-host syn
 live API, concurrent-query, physical ARM or RSS performance. Actual source/binary identities, all timing samples,
 resource equality and code-size costs belong in `utf8-work-qualification.json`.
 
-The [source-bound qualification](utf8-work-qualification.json) passes 686 native units per profile,
+The [source-bound qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/utf8-work-qualification.json) passes 686 native units per profile,
 127,920 original regex outcomes, 6,840 original parser outcomes, 640 native and 248 foreign complete query
 comparisons, and 12 actual C/C++ callers. All 632 native executed-query observation groups remain equal; eight
 parse-only packets remain exactly equal without observations. Foreign units focus on work and regex owners.
@@ -1104,7 +1104,7 @@ This improves Rust collection and C convenience collection; HTTP streaming uses 
 Shared-host synthetic measurements do not establish live HTTP, concurrency, maximum throughput, RSS, cold-disk
 or physical-ARM performance. Raw input paging and disabled implicit caps retain their existing contracts.
 
-The [qualification record](dense-collection-qualification.json) retains the complete finite panel and costs.
+The [qualification record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/dense-collection-qualification.json) retains the complete finite panel and costs.
 At 256 jobs, 30 buckets, two workers and three result ticks, owned raw-selector collection improves 13.74–19.28 times
 and the grouped-rate control improves 1.63–1.72 times across the two native profiles. All eight measured memory
 categories are unchanged, and native Collector layout remains 200 bytes. The primary panel retains 20 slower
@@ -1145,7 +1145,7 @@ uses seconds 3, 4 and 5 and page size 17. Compare complete original results befo
 Fixed alternating before/candidate processes include small and unchanged controls; retain all slower rows and all
 eight memory categories. The fixture includes owned result collection; the grouped control emits one row per
 bucket, while the quantile emits one per group. Subtracting the control does not isolate quantile evaluation.
-The [qualification record](classic-quantile-probes-qualification.json) retains actual
+The [qualification record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/classic-quantile-probes-qualification.json) retains actual
 source/build identities and finite scope. These synthetic observations do not establish RSS, concurrency, live API,
 cold-disk or physical-ARM performance.
 
@@ -2497,7 +2497,7 @@ nightly with Miri and rust-src; do not let a missing channel trigger installatio
 These interpret Rust implementations of the foreign callbacks. They qualify selected ownership paths, without
 executing a C compiler's code or replacing actual native/foreign C/C++ caller qualification.
 
-The [source-bound page qualification](borrowed-page-qualification.json) retains the meaningful memory failure,
+The [source-bound page qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/borrowed-page-qualification.json) retains the meaningful memory failure,
 current unit/Miri/caller cohorts and matched C measurements. First-page retained descriptor workspace falls from
 576/4,608/147,456 bytes to zero at pages 1/17/1024; borrowed sample bytes remain 32/544/32,768. In the complete
 synthetic sum fixture, a 1,024-sample page reduces workspace peak from 227,504 to 7,875 bytes in both profiles.
@@ -2574,7 +2574,7 @@ as separate reports using the original control captures. LIMIT qualification als
 capture. Inspect each helper's callable `qualify` interface: a known strict ordering failure must not prevent
 the separate policy gate from running. Follow the conformance workflow's recorded process-owner route for these
 helpers when process signals have not been approved. The current source, helper and binary bindings are recorded
-under `lookup_index_qualification` in [core-qualification.json](core-qualification.json).
+under `lookup_index_qualification` in [core-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json).
 
 ## Four-byte position slots
 
@@ -2589,7 +2589,7 @@ order. Both allocations remain accounted until successful replacement, including
 width-only promotion can temporarily hold more bytes than an always-wide steady table; that overlap is measured.
 Cold growth routines share borrowed callbacks; hot equality predicates remain specialized.
 
-The [qualification report](compact-slots-qualification.json) retains source/binary/input identities and all costs.
+The [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/compact-slots-qualification.json) retains source/binary/input identities and all costs.
 The release fixture at page 17 records these whole-query observations:
 
 | Query case | Workspace peak before → after | Workspace acquired before → after |
@@ -2679,7 +2679,7 @@ The snapshot adds accounted metadata; the fixture's peak is dominated by existin
 describe generated inputs, not production throughput or RSS. General computed joins and selector prefix traversal
 remain separate costs.
 
-The [join qualification](binary-replay-qualification.json) binds the exact engine sources, both optimized
+The [join qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/binary-replay-qualification.json) binds the exact engine sources, both optimized
 profiles, original expression panels, actual C callers and separately rebuilt DBengine/API checks. It preserves
 the earlier qualification cohorts and their original source identities.
 
@@ -2750,7 +2750,7 @@ parse/compile/JSON/compression. No universal/concurrent/live/API throughput, phy
 foreign suite, new Go capture, MSRV execution or containing-Agent rebuild claim follows. Implicit caps remain
 disabled.
 
-The [finite qualification](root-delayed-name-qualification.json) retains actual source/binary identities, complete
+The [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/root-delayed-name-qualification.json) retains actual source/binary identities, complete
 outcomes, all costs and every timing sample. Earlier cohorts retain their original attribution.
 
 ## Completed grouped float join scans
@@ -2768,7 +2768,7 @@ duplicates, diagnostics and control before publishing membership. Later rows rea
 Only pair positions and the existing single-clock bitmap survive. No raw values, history array, extra cache,
 provider contract, ABI, resource limit or dependency is introduced.
 
-The [grouped qualification](grouped-pair-replay-qualification.json) binds:
+The [grouped qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-pair-replay-qualification.json) binds:
 
 - The actual old runtime completes 18 result/label/clock/bit/release checks before failing the growth bound.
   The candidate passes at pages 1/17/1024 with noncommutative division, reversed physical inputs and fresh values.
@@ -2847,7 +2847,7 @@ Final matched measurements cover 40 groups across both optimized profiles, three
 repetitions. All tracked workspace peaks are unchanged. Page17 quantile medians improve about 1.95–2.08× for
 one/four/16 series; the mixed zero/NaN backing case creates one completed store instead of two.
 
-The [instant-fold qualification](instant-fold-qualification.json) binds final optimized profiles, original
+The [instant-fold qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/instant-fold-qualification.json) binds final optimized profiles, original
 expression panels, actual C caller targets and separately rebuilt Agent checks. Earlier receipts keep their actual
 source identities. Numeric summaries can still grow with selected-series cardinality; raw paging remains bounded.
 
@@ -2887,7 +2887,7 @@ Native call traces verify final evaluation, with no preparation frames. Output b
 so a cursor constant armed there cannot establish this phase. All cases retain transactional abort/commit and
 resource release. The original join and numeric-fold controls remain in the roster.
 
-The [rate-join qualification](rate-join-qualification.json) binds the final engine, optimized profiles, expression
+The [rate-join qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/rate-join-qualification.json) binds the final engine, optimized profiles, expression
 panels, C callers and rebuilt Agent checks. Earlier cohorts retain their own source and binary identities.
 
 ## Compact one-to-one result labels
@@ -2918,7 +2918,7 @@ this cohort establishes a memory improvement, not a throughput gain. These are g
 observations, not production disk throughput or process RSS. Input metadata, complete keys and collected output
 remain separate costs that grow with cardinality. Contexts/provider ownership and raw paging are unchanged.
 
-The [projected-label qualification](projected-label-qualification.json) binds the final source/profile/caller and
+The [projected-label qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/projected-label-qualification.json) binds the final source/profile/caller and
 rebuilt Agent cohorts. Earlier qualifications keep their actual source and binary identities.
 
 ## Single-series range head preparation
@@ -2947,7 +2947,7 @@ The timings describe synthetic query execution, not production API or disk throu
 query memory, not RSS. Other uniqueness and final replay costs remain; total preparation is still nonlinear,
 and raw reads do not fall in this cohort.
 
-The [range-head qualification](range-head-qualification.json) binds the final engine, callers and rebuilt Agent
+The [range-head qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/range-head-qualification.json) binds the final engine, callers and rebuilt Agent
 checks. Earlier qualifications retain their actual source and binary identities.
 
 ## Range preparation label uniqueness
@@ -2978,7 +2978,7 @@ collection metadata. Timings describe generated query execution, not production 
 is tracked query memory, not RSS. Collisions can still require repeated probes, and other preparation/replay costs
 remain; this does not establish linear total execution.
 
-The [range uniqueness qualification](range-uniqueness-qualification.json) binds 555 units per profile, retained
+The [range uniqueness qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/range-uniqueness-qualification.json) binds 555 units per profile, retained
 expression/SRE panels, actual C callers and a rebuilt Agent's storage/API checks. Earlier ledger entries keep their
 actual source and binary identities.
 
@@ -3054,7 +3054,7 @@ sample statistics remain equal. Extra metadata is real even when another phase d
 
 Native C text changes by −10,648/+6,284 bytes in release/min; fixture text changes by +16,996/+4,964 bytes. Full
 file/data/BSS costs and actual candidate layouts, including ARM32 Frame 208 B and index box 56 B, remain in the
-[mapped identity qualification](mapped-identity-qualification.json). Format, strict default/fixture Clippy and installed
+[mapped identity qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/mapped-identity-qualification.json). Format, strict default/fixture Clippy and installed
 Rust 1.91 all-target compilation pass; this is compile-only MSRV evidence. Earlier ledger objects retain their
 actual source and binary attribution.
 
@@ -3133,7 +3133,7 @@ rate and ordinary-map bypass controls remain alongside both name-removal profile
 | release-min | 4,096 groups, root unary minus | 483.301 → 278.952 ms | 42.3% |
 | release-min | 4,096 groups, delayed-name map | 567.346 → 378.516 ms | 33.3% |
 
-All 29 slower final primary medians remain in the [output identity qualification](output-identity-qualification.json).
+All 29 slower final primary medians remain in the [output identity qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/output-identity-qualification.json).
 The predeclared ≥5% rule selects 8 groups for 320 further complete outcomes and 20 additional samples per side. The
 largest follow-up ratio is 1.1303 on `output-n0:server-default:instant:0` (release): 9.630 → 10.885 µs. Primary
 observations are retained. These shared-host timings do not establish that every input is faster or identify one CPU
@@ -3347,7 +3347,7 @@ cancellation, wider bounds, overflow, NaN payloads, signed zero, stale values an
 Fifteen C cases check full results/credits, first-final provider failures, later failures after output and stale
 histogram fallback. Six native traces confirm the actual final-execution phase; output begin is insufficient.
 
-[Average reuse qualification](average-read-reuse-qualification.json) records the final source, binaries,
+[Average reuse qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/average-read-reuse-qualification.json) records the final source, binaries,
 complete comparisons and measured changes. Fixture timings and tracked workspace are separate from production
 disk throughput and process RSS. Earlier qualification evidence retains its original source and binary bindings.
 
@@ -3415,7 +3415,7 @@ nonelapsed observation groups match the actual published predecessor.
 `rate_acquisition_cases.performance_cases()` reproduces all 27 fixed scaling/fallback/control inputs. Five
 alternating pairs per native profile check every complete warm/measured result and each binary's own nonelapsed
 observations: 1,080 responses plus 108 anchors, producing 54 timing groups. All owned qualification jobs finish
-before timing begins. The [source-bound report](rate-acquisition-qualification.json) retains every sample, result
+before timing begins. The [source-bound report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/rate-acquisition-qualification.json) retains every sample, result
 binding, observation category, binary and code-size cost.
 
 At 1,024 groups, five-sample median engine milliseconds are:
@@ -3454,7 +3454,7 @@ eight malformed/NaN/infinity/zero bound cases, 68 calibrated constructor interru
 lookups. Complete regression outputs, logical/read statistics, fetched counters and cleanup precede the work bound.
 Later active-group discovery, binding, numerical and replay scans remain separate costs.
 
-[Histogram key qualification](histogram-key-qualification.json) binds the actual final sources, binaries,
+[Histogram key qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-key-qualification.json) binds the actual final sources, binaries,
 comparisons and measurements. The earlier measured candidate remains separately identified: it increased work
 for two groups with long labels, prompting the final direct-comparison choice. Finite fixture timings and tracked
 workspace do not establish production throughput, process RSS or arbitrary-input equivalence.
@@ -3489,7 +3489,7 @@ groups within an eighteen-group plan preserve twelve exact bounds; calibrated in
 before value selection. Direct preparation work falls from 64,912 to 18,498 at 128 groups and from 871,756 to 96,559
 at 512 groups. These are accounted work units, not timing ratios.
 
-[Active distribution qualification](histogram-distribution-qualification.json) binds the final current source,
+[Active distribution qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-distribution-qualification.json) binds the final current source,
 binaries, complete outputs/statistics/release and actual measurements. The earlier through-two candidate remains
 separately identified: it added 22 instant/440 range work units at four groups and showed small-query timing cost,
 prompting the final through-four crossover. Historical source and binary identities are preserved.
@@ -3562,7 +3562,7 @@ Selected/unverified acquisitions and later histogram/projection replay remain in
 its accounted owners can add a small workspace allocation; reduced reads are not a universal memory reduction,
 production disk-throughput claim or arbitrary-input equivalence proof.
 
-[Set discovery qualification](set-discovery-qualification.json) binds the final sources and both profiles,
+[Set discovery qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/set-discovery-qualification.json) binds the final sources and both profiles,
 581 units per profile, 128,652 builtin and 2,070 focused comparisons, 231,540 exact SRE comparisons,
 68 executed ARM discovery-owner checks and 734 C/C++ artifacts. The rebuilt Debug Agent passes 672 storage
 records and 82 live HTTP/readiness checks; the unchanged six-group range uses the ordinary 30s client allowance
@@ -3626,7 +3626,7 @@ SRE replay, with 105 warmed observations per phase/profile/case, measures 0.993�
 1.014× in release-min. The larger initial slowdown is not reproduced; the release median is still about 0.7%
 slower. Both observations remain preserved, and neither establishes universal throughput.
 
-[Bitmap reconstruction qualification](set-member-bitmap-qualification.json) binds the actual sources/binaries,
+[Bitmap reconstruction qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/set-member-bitmap-qualification.json) binds the actual sources/binaries,
 596 units per profile, 128,652 builtin, 2,070 focused and 231,540 exact SRE comparisons, 132 ARM owner executions
 over 128 distinct target/profile/test slots, and 18 C/C++ callers. The freshly rebuilt Agent passes 672 storage
 records and 82 HTTP/readiness checks. Historical cohorts retain their original identities.
@@ -3673,7 +3673,7 @@ reduces 4,116→231 entries and adds 1,240 peak bytes; prelabelled classic and d
 reads/work/peaks. These are finite generic-provider observations, separate from live DBengine measurements.
 The retained admission-only pilot had no read gain and added metadata; it is not counted as a speedup.
 
-[Instant set qualification](instant-set-qualification.json) binds 693 units in each optimized build,
+[Instant set qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/instant-set-qualification.json) binds 693 units in each optimized build,
 4,242 strict original set-expression comparisons and 432 actual C/C++ lifecycle arms. The generated panel preserves
 all 528 complete before/current result pairs, including row-array order. Its 54 timing groups retain 756 measured and
 108 warmup responses. Page 17 median engine times are:
@@ -3727,7 +3727,7 @@ establish that boundary because the surrounding loop also polls.
 Complete workload controls check labels, ticks, float bits, diagnostics, logical totals, useful/fetched reads,
 single-cursor paging and release before imposing the new acquisition bound.
 
-[Set prefix qualification](set-prefix-qualification.json) retains the actual source-bound cohorts and measured
+[Set prefix qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/set-prefix-qualification.json) retains the actual source-bound cohorts and measured
 tradeoffs. Existing discovery-only, red, provisional and failed control/helper receipts preserve their original
 identities. Full hashing of requested/unverified operands, active-membership reconstruction and later projection/histogram work
 remain independent costs; reduced reads are not a general production disk-throughput or process-RSS claim.
@@ -3779,7 +3779,7 @@ the new implementation passes. A directly calibrated skipped helper reconstructs
 the final seen insertion. Cancellation at the actual terminal work prevents the phase transition and releases state.
 The original whole-body budgets remain general controls; their outer polls do not prove the helper's terminal check.
 
-[Canonical hash qualification](set-prefix-hash-qualification.json) binds 593 units per profile, 128,652 builtin,
+[Canonical hash qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/set-prefix-hash-qualification.json) binds 593 units per profile, 128,652 builtin,
 2,070 focused and 231,540 exact SRE comparisons. ARM64 and ARM32 execute 120 discovery/prefix checks covering 116
 distinct target/profile/test slots; the existing layouts are unchanged. Fresh C/C++ qualification retains 18 caller
 variants, ABI3 rejection, layouts and the native caller sanitizer/abort checks. The rebuilt Debug Agent passes 672
@@ -3870,7 +3870,7 @@ the 0.823x top-k range measures 1.084x, and the 0.862x nested sum range measures
 cases remain about 3% slower. These observations remain disclosed; lower allocation volume does not guarantee
 lower elapsed time for every query on a shared host.
 
-[Copied grouping qualification](grouped-label-qualification.json) binds the actual red/development/final phases,
+[Copied grouping qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-label-qualification.json) binds the actual red/development/final phases,
 600 units per profile, 128,652 retained builtin and 2,070 focused comparisons, and 231,540 exact SRE comparisons.
 All 18 C/C++ callers, 72 distinct ARM target/profile grouping checks, 672 storage records and 82 live HTTP/readiness
 checks pass. The cohort preserves all 46 preceding ledger objects and their source/binary identities. Caller
@@ -3985,7 +3985,7 @@ cargo test --locked --features fixtures --release preparation_
 cargo test --locked --features fixtures --profile release-min preparation_
 ```
 
-The [parameterized preparation qualification](parameterized-preparation-qualification.json) binds exact
+The [parameterized preparation qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/parameterized-preparation-qualification.json) binds exact
 current and comparison sources, binaries, complete results and costs. Compressed historical captures retain
 their actual attribution and are verified through EOF with raw/compressed digests; new captures are compressed
 from the start. Public language, ABI, provider, contexts, storage, arithmetic, defaults and disabled caps are unchanged.
@@ -4112,7 +4112,7 @@ cargo test --locked --features fixtures --release group_preparation_
 cargo test --locked --features fixtures --profile release-min group_preparation_
 ```
 
-The [prepared grouping qualification](group-preparation-qualification.json) binds exact sources, actual runtimes,
+The [prepared grouping qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/group-preparation-qualification.json) binds exact sources, actual runtimes,
 complete results and all measured costs. Historical lossless compressed captures are verified through EOF with
 both compressed/raw digests and retain original attribution; new query captures are compressed from the start.
 No metadata provider, raw-history container, dependency, public interface, language feature or implicit cap is added.
@@ -4176,7 +4176,7 @@ cargo test --locked --features fixtures --release borrowed_group_hash_
 cargo test --locked --features fixtures --profile release-min borrowed_group_hash_
 ```
 
-The [borrowed lookup qualification](borrowed-aggregate-qualification.json) records source/binary identities, all
+The [borrowed lookup qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/borrowed-aggregate-qualification.json) records source/binary identities, all
 timing/resource rows and retained local raw-evidence paths. Public focused tests are portable; complete
 comparative captures remain local, and no new whole-panel replay runner is provided. Existing input generators
 and conformance procedures retain their original roles. No new metadata provider, persistent label owner, raw-
@@ -4245,7 +4245,7 @@ cargo test --locked --features fixtures --release sample_labels::tests::
 cargo test --locked --features fixtures --profile release-min aggregate_label_borrows_outlive_machines_and_materialize_at_descriptor_boundaries
 ```
 
-The [aggregate-result label qualification](aggregate-result-labels-qualification.json) records exact
+The [aggregate-result label qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/aggregate-result-labels-qualification.json) records exact
 source/binary identities, actual layout comparisons and every timing/resource/code-cost row. Portable focused
 tests are committed; full comparative captures remain local, with no new whole-panel replay runner. This
 introduces no new metadata provider, retained label cache, raw-history array, implicit cap or operator workflow.
@@ -4304,7 +4304,7 @@ cargo test --locked --features fixtures --profile release-min \
   aggregate_label_borrows_outlive_machines_and_materialize_at_descriptor_boundaries
 ```
 
-The [quantile-label qualification](quantile-result-labels-qualification.json) binds actual current/before inputs,
+The [quantile-label qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/quantile-result-labels-qualification.json) binds actual current/before inputs,
 original/policy identities, every resource/timing/linked cost and failed attempts. Full comparative captures stay
 local; committed controls exercise the current owners. MSRV evidence is compilation only; foreign execution is
 emulated release. Broad fixture results omit logical sample statistics; the actual C triples above are separate.
@@ -4387,7 +4387,7 @@ cargo test --locked --features fixtures --profile release-min \
 python tests/promql-conformance/c_embedding.py --help
 ```
 
-The [ranking-result qualification](ranking-result-labels-qualification.json) binds actual source/runtime,
+The [ranking-result qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-result-labels-qualification.json) binds actual source/runtime,
 complete outcomes, resource/timing/linked costs and failed attempts. Full comparative captures stay local and
 compressed; their hashes, lengths and decoded EOF are verified. Finite evidence establishes no universal
 compatibility, throughput or memory bound.
@@ -4457,7 +4457,7 @@ From src/crates/promql-engine, run the extended source test in either optimized 
 cargo test --locked --features fixtures --release aggregate_label_borrows_outlive_machines_and_materialize_at_descriptor_boundaries
 ```
 
-The [projection-result qualification](projection-result-labels-qualification.json) records source, runtime and
+The [projection-result qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/projection-result-labels-qualification.json) records source, runtime and
 complete resource/timing identities. New query captures stream to gzip; full EOF comparison verifies raw
 hashes/counts and compressed hashes. Resource baselines match page, architecture and profile; elapsed strings
 become integers only in analysis. The source tests are committed; full comparative captures remain local. No
@@ -4545,7 +4545,7 @@ cargo test --locked --features fixtures --release \
   aggregate_label_borrows_outlive_machines_and_materialize_at_descriptor_boundaries
 ```
 
-The [binary-result qualification](binary-result-labels-qualification.json) binds complete original outcomes,
+The [binary-result qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/binary-result-labels-qualification.json) binds complete original outcomes,
 source/controller/binary identities, actual C statistics, resource observations and all timing/code costs. New
 captures stream gzip from the start and verify raw/compressed hashes after full EOF. Portable source controls
 are committed; full comparative captures remain local.
@@ -4606,7 +4606,7 @@ The first candidate and its separate same-CPU diagnostic are retained in the rep
 varied substantially, and raw/Set controls outside frozen-Pair lookup moved too. These shared-host timings do not isolate a code-specific
 throughput effect. The refinement removes independently observed per-fragment accounting calls.
 Timing covers engine preparation/evaluation/collection and excludes parsing/compilation and serialization.
-The [qualification report](frozen-pair-key-qualification.json) retains all timing, memory and ten linked costs,
+The [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/frozen-pair-key-qualification.json) retains all timing, memory and ten linked costs,
 including unchanged measured persistent layouts. It does not establish universal or concurrent throughput,
 RSS, whole-query stack, physical-device performance or a containing-Agent rebuild.
 
@@ -4696,7 +4696,7 @@ These are finite shared-host preparation/evaluation/collection timings; parsing,
 are excluded. No universal/concurrent/live API throughput, physical ARM timing, foreign C/full suite, MSRV
 execution, RSS/stack or containing-Agent rebuild is established. Raw history stays paged and implicit caps stay disabled.
 
-The [finite qualification](operand-key-qualification.json) records complete outputs and all costs. The earlier
+The [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/operand-key-qualification.json) records complete outputs and all costs. The earlier
 frozen-key-only measurements above retain their original attribution.
 
 
@@ -4748,7 +4748,7 @@ The fixed 80-case/profile timings retain 21 release and
 >=5% follow-ups leave zero persistent threshold medians. Each side has nine measured samples per case; no winner
 reruns replace slower samples. Raw controls vary too, so these shared-host observations do not isolate every cause.
 Default C caller text grows 28,960 B in release and 424 B in release-min; all six linked fixture/C pairs and data/BSS
-costs remain in the [finite report](matching-signature-qualification.json). No universal/live/concurrent throughput,
+costs remain in the [finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/matching-signature-qualification.json). No universal/live/concurrent throughput,
 physical-ARM timing, foreign C/full suite, containing-Agent rebuild, MSRV execution, RSS or stack claim follows.
 
 ### Fresh Pair result digests
@@ -4799,7 +4799,7 @@ fetched 595,200 entries from 768 input points; digest reuse did not address that
 
 Ten matched linked executables retain text/data/BSS/file costs. The measured 64-bit Step remains 688 bytes and
 ARM32 Step 504 bytes; all measured discovery/index layouts stay equal. No whole-query stack or live-Agent claim
-follows. The [fresh Pair qualification](fresh-pair-hash-qualification.json) binds actual sources, callers,
+follows. The [fresh Pair qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/fresh-pair-hash-qualification.json) binds actual sources, callers,
 complete comparisons, timing samples, failed attempts and cost evidence. The existing borrowed-binary workflow
 remains the qualification owner.
 
@@ -4875,7 +4875,7 @@ Warmed empty/tiny ratios range from 0.957 to 1.045 with unchanged work and acqui
 synthetic measurements without CPU isolation. They do not establish universal speed, an optimal crossover, RSS
 or production disk throughput, and the later followups do not replace the original observations.
 
-The [sort publication qualification](sort-publication-qualification.json) preserves the actual source and executable
+The [sort publication qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/sort-publication-qualification.json) preserves the actual source and executable
 phases, initial compiler failure, corrected meaningful red, first prototype observations and final qualification.
 The formatter-overlap development run is explicitly unqualified; its passing test diagnostics do not replace a
 source-frozen run. Final qualification passes 608 units per profile, 128,652 built-in and 2,070 focused comparisons,
@@ -4969,7 +4969,7 @@ release and 1.017/1.021 in release-min for numeric/label sorting. Its 32-input r
 The trial was rejected; the selected source is exactly the original qualified candidate. Its own source, binaries,
 complete outcomes and slower observations remain separately bound in the qualification record.
 
-[Completed sort-emission qualification](sort-emission-qualification.json) preserves the meaningful query-growth red,
+[Completed sort-emission qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/sort-emission-qualification.json) preserves the meaningful query-growth red,
 the terminal-credit red, earlier compiler/test-expectation/lint phases and all actual source/binary identities.
 Final checks pass 618 units per profile, 128,652 built-in and 2,070 focused comparisons, 231,540 exact SRE evaluations,
 456 retained sort originals and 960 expanded special/native responses. All 18 C/C++ callers and 180 distinct ARM
@@ -4993,7 +4993,7 @@ An old live Step credits its exact snapshot. A replacement starts at zero; parti
 The single atomic word replaces the old bool within unchanged measured Plan/Snapshot/Step layouts on AMD64,
 ARM64 and ARM32. The Plan remains serial; the snapshot keeps its existing sharing traits.
 
-[Nested-sort qualification](nested-sort-prefixes-qualification.json) binds:
+[Nested-sort qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/nested-sort-prefixes-qualification.json) binds:
 
 - A meaningful old-runtime growth failure after all 18 complete result/statistics/release checks, followed by the
   passing candidate. Sparse nonmonotone permutations, fresh values, absent targets, exact keys, old live owners,
@@ -5054,7 +5054,7 @@ uses the same prepared effective lookback, timestamp markers and grid, and prese
 The former temporary evaluator only supplied these borrowed values; it performed no evaluation, work charge,
 control poll or provider callback. Actual evaluators and every existing binary certification rule remain in place.
 
-The [binary scheduling qualification](binary-schedule-qualification.json) compares 1,020 complete current results
+The [binary scheduling qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/binary-schedule-qualification.json) compares 1,020 complete current results
 with the accepted engine: raw/raw, rate/rate, mixed, computed, set, offset and fixed-time expressions, cardinalities
 0/1/4/32/128, pages1/17/1024, both right-side orders and instant/range execution. Native add/equality and precise
 lookback controls retain their complete accepted results. Analytic float checks verify membership, values and clocks;
@@ -5108,7 +5108,7 @@ float output rows. Sparse ordinals, stale membership and different side orders r
 that fail the existing uniqueness proof retain ordinary evaluation: disjoint float/native aliases can still succeed,
 while an unwrapped side retaining both metric names can report the original many-to-one error.
 
-The [abs join qualification](abs-join-qualification.json) records 1,854 complete native accepted-engine matches and
+The [abs join qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/abs-join-qualification.json) records 1,854 complete native accepted-engine matches and
 3,708 compiled ARM64/ARM32 matches across both profiles. It covers left/right/both operands, negative values and
 signed zero, comparison/boolean results, native/mixed histories, aliases, fractional/precise clocks and rate peers.
 Nested, indirect, fixed, grouped and delayed-name controls retain their existing evaluation routes.
@@ -5172,7 +5172,7 @@ error, an error after the final visitor, or terminal cancellation still prevents
 small Rank-only adapter reuses the literal selector, records each sample's work immediately and adds no control
 poll or allocation. Internal scheduled replays suppress annotations; preparation still owns final diagnostics.
 
-The [rank traversal qualification](quantile-rank-traversal-qualification.json) binds 864 complete native before/after
+The [rank traversal qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/quantile-rank-traversal-qualification.json) binds 864 complete native before/after
 matches, 776 compiled ARM64/ARM32 matches, 56,124 retained reducer outcomes and 14,664 retained temporal/backing/scheduled
 outcomes. Original reducer order differences remain separate from the passing approved ordering reports. Both final
 native profiles pass 624 units. Formatting, production/fixtures lint and the Rust 1.91 compile check pass. Four actual
@@ -5229,7 +5229,7 @@ lane and numerical operations retain their order. The caller's separate charge a
 Source inspection establishes two fewer accounting-mutex acquisitions per classified float; it is not a measured
 whole-query lock count. This change adds no field, allocation, raw history, cache or query cap.
 
-The [work-accounting qualification](rank-work-accounting-qualification.json) binds 936 complete native matches and
+The [work-accounting qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/rank-work-accounting-qualification.json) binds 936 complete native matches and
 800 compiled ARM64/ARM32 matches. Every exported native nonelapsed observation matches exactly, including work,
 page reads, output counts, all memory owners and temporary backing. The baseline includes 72 independently
 analytic MAD outcomes. Both native profiles pass 626 units, format/lint/MSRV checks and four C/C++ callers with
@@ -5281,7 +5281,7 @@ Its measurements below retain their original source and binary identities.
 The shared temporal quantile/MAD selector stops refining a rank when a complete successful replay proves that both
 candidate populations each contain one normalized key. Repeated values can therefore finish before all sixteen
 four-bit passes. This changes physical reads and work; selected ranks, interpolation and logical sample participation
-keep their existing owners. The [rank completion qualification](rank-completion-qualification.json) records the
+keep their existing owners. The [rank completion qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/rank-completion-qualification.json) records the
 actual source, binary, result, resource and timing cohorts.
 
 The selector reuses its two prefix words to retain the first admitted full key in each lane. Admission masks both
@@ -5381,7 +5381,7 @@ original identities. No new operator command or installation procedure is introd
 
 The temporal quantile/MAD selector now skips groups of key bits that a completed replay proves constant. This
 extends uniform-population completion: distinct nearly equal values can avoid intermediate passes while retaining
-the same fixed-size state. The [qualification](rank-prefix-qualification.json) records complete results and costs
+the same fixed-size state. The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/rank-prefix-qualification.json) records complete results and costs
 against the previous uniform-only implementation.
 
 One byte records the minimum common leading length within both admitted populations. Each lane keeps its own
@@ -5483,7 +5483,7 @@ discovery, arithmetic, filtering, duplicate checks and diagnostics before reuse 
 selected wrapper operands afresh. Wrapper ordinals remain distinct from physical source positions. Domain NaNs
 remain present floats; native histogram points use the existing filtering owner. No raw history array is added.
 
-The [float-map join qualification](float-map-join-qualification.json) records 10,372 complete native accepted-engine
+The [float-map join qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/float-map-join-qualification.json) records 10,372 complete native accepted-engine
 matches and 3,656 compiled ARM64/ARM32 matches. It covers all 32 maps, ordinary and special values, native/stale
 membership, aliases, boolean/filter outcomes, offsets/fixed/precise fallbacks, and pages 1/17/1024. Three invalid
 clamps per native profile preserve their compile errors and absent observations. Both native profiles passed 627
@@ -5566,7 +5566,7 @@ and 3, and exactly four points of 0.5 at second 2. NaN bounds remain present flo
 positive zero. Sparse native/stale controls check independently calculated clipped values and shuffled physical
 positions. Raw samples remain paged across both axes.
 
-The [parameter-map qualification](parameter-map-join-qualification.json) records 6,664 complete native
+The [parameter-map qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/parameter-map-join-qualification.json) records 6,664 complete native
 accepted/candidate matches and 4,352 compiled ARM64/ARM32 matches at pages 1/17/1024. It covers 17 parameter forms,
 ordinary/special/native/stale inputs, aliases, arithmetic/filter/boolean joins, changing membership, source-reading
 scalar parameters, and retained fallbacks and one-argument maps. Errors remain errors; three invalid clamps per
@@ -5639,7 +5639,7 @@ A concurrent snapshot no longer sees the page increment before the sample increm
 call. Completed counters and the next callback/control snapshot remain exact. No query state, retained sample,
 metadata owner, allocation, ABI, storage format, numerical behavior, default or resource cap is added.
 
-Fresh evidence in [the page accounting qualification](page-credit-qualification.json) includes:
+Fresh evidence in [the page accounting qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/page-credit-qualification.json) includes:
 
 - Both native profiles: 123 complete queries each, including 12 independently checked long float/native sums
   and 12 exact provider errors. All exported nonelapsed observations, including every memory field, match the
@@ -5733,7 +5733,7 @@ operands/output satisfy the existing Float certificate. First-final delivery sti
 later rows evaluate their selected original operands afresh. Empty/populated/empty scope replacement, present NaN,
 required provider errors and provisional abort remain distinct. The zero-bucket histogram fixtures retain the pinned 11-unit sample weight.
 
-The [composed-map qualification](composed-map-join-qualification.json) binds 4,126 complete native matches, 420 independent
+The [composed-map qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/composed-map-join-qualification.json) binds 4,126 complete native matches, 420 independent
 full-value checks, 8,156 compiled ARM64/ARM32 matches, 632 native units per profile and 16 focused compiled ARM unit executions.
 Twelve actual native/ARM C/C++ callers pass 44 records each. Four added C queries use post-output fault arming; distinct
 Rust owners establish native projection values and cold/pre-first-output phases. Native format, strict production/
@@ -5803,7 +5803,7 @@ suffix after first output, and warm selected failures with every unselected phys
 scalars in either position finish before vector acquisition. Empty/populated/empty scopes and present NaNs remain
 distinct. No new production field, owner, cache, raw history array, metadata authority or public contract is added.
 
-The [earned-operand qualification](earned-operand-join-qualification.json) records:
+The [earned-operand qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/earned-operand-join-qualification.json) records:
 
 - 993 queries/profile: direct arithmetic, unary/paren, scalar-position filtering and bool, label rewrites,
   irregular timestamps, integer/float native histograms, sparse/stale/zero/signed data and ordinary fallbacks.
@@ -5867,7 +5867,7 @@ original-byte prefix checks, subject normalization and offsets, Input/span and f
 remain. Full capture, FindAll and label replacement use the same setup and finish while their scratch remains alive.
 The backend's full initial slot tables remain allocated; this change adds no persistent cache or public option.
 
-The [selector qualification](selector-boolean-qualification.json) records:
+The [selector qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/selector-boolean-qualification.json) records:
 
 - 242 fixed queries/profile: 224 positive/negative selectors, 12 capture/replacement controls, four reached provider
   errors and two unselected-error controls. Sizes 32/512/4,096, page 17, direct/count and instant/range outputs cover
@@ -5938,7 +5938,7 @@ Contexts ownership, raw paging, public interfaces and disabled query limits are 
 
 Required owned label copies are qualified separately in [bounded owned-label copies](#bounded-owned-label-copies).
 
-The [capacity qualification](label-descriptor-capacity-qualification.json) records:
+The [capacity qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/label-descriptor-capacity-qualification.json) records:
 
 - Nine label counts (0/1/3/4/5/8/9/16/17), 63 byte/pointer/lifetime checks and 17 malformed/cancellation scenarios.
   The old runtime completes label and cleanup checks before failing the intended final capacity assertion.
@@ -5992,7 +5992,7 @@ ordinary power-of-two boundary, with the existing minimum of four slots. Thus 3/
 than 6/18/34. Ordinary growth, untracked vectors, existing larger capacity and the shared allocator stay unchanged.
 No byte copy, control/work charge, swap, error or cleanup phase moves.
 
-The [owned-label qualification](owned-label-capacity-qualification.json) records:
+The [owned-label qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/owned-label-capacity-qualification.json) records:
 
 - Six new units, including 40 complete byte/order/work/ownership/release checks before the old runtime fails its
   final capacity bound. Filtering visits each reached predicate once; interruption preserves failure priority,
@@ -6044,7 +6044,7 @@ keeps the original parsed names, flat program and prefix/OnePass decisions befor
 zero remains. Capture-producing GoRegex entry points and label replacement keep the full backend representation.
 No extra matcher field, retained cache, query limit or public ABI is introduced.
 
-The [capture-table qualification](selector-capture-tables-qualification.json) records finite evidence:
+The [capture-table qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/selector-capture-tables-qualification.json) records finite evidence:
 
 - The original runtime completes 21 matching/accounting checks across seven capture-bearing patterns, then fails
   only the final unused-storage bound. The selected implementation retains two implicit-group slots. Named, sparse,
@@ -6143,7 +6143,7 @@ scalar-before-vector phases, scheduling admission and the second diagnostic drai
 The first source-to-owned copy is still required. This change adds no cache, field, provider/metadata lifetime,
 public interface, dependency or limit. Raw data remains paged across both series and time.
 
-The [label transfer qualification](scheduled-label-transfer-qualification.json) records:
+The [label transfer qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/scheduled-label-transfer-qualification.json) records:
 
 - An end-to-end streamed regression: 64/128 ticks, pages 1/17/1,024, both name-removal modes and a 32 KiB arbitrary-byte
   label. All 12 complete label/value/clock, provider-close and accounting-release cases finish before the unchanged
@@ -6207,7 +6207,7 @@ released without reserving a replacement. Unused selected points are released be
 annotations, selector guards, control checks and both evaluation drains keep their existing phases. Errors and
 panics drop the active evaluation before unwinding through the provider. Ordinary and raw-reader construction remain.
 
-The [frame reuse qualification](scheduled-frame-reuse-qualification.json) records:
+The [frame reuse qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/scheduled-frame-reuse-qualification.json) records:
 
 - Three new owner tests cover fresh state, bounded capacity, unused-point release, 34 variable-histogram-page and
   callback/source-failure cases, and 12 complete streamed allocation cases. The unchanged runtime finishes those
@@ -6294,7 +6294,7 @@ output error. All144 native mapped observation pairs match the three exported ba
 the native JSON fixture does not export them. The Rust failure unit separately calibrates preparation and first/
 second-output cursor landmarks before failing a required cold suffix or selected raw operand after one output.
 
-The [qualification](mapped-rate-join-qualification.json) preserves actual original/compiler/binary identities,
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/mapped-rate-join-qualification.json) preserves actual original/compiler/binary identities,
 all resource increases, timing samples and failed development fixture checks. The old runtime completes all24
 mapped regression cases before its final test-only work bound fails; current optimized suites pass that bound.
 Earlier broad language, SRE, live-Agent and Debug cohorts retain their own identities and are not reattributed.
@@ -6364,7 +6364,7 @@ bound. That bound is not an enabled query cap. Format, strict production/fixture
 all-targets fixture compilation pass; the latter is a compile-only MSRV check.
 
 Final native query-fixture `.text` changes: release -16 B, release-min +32 B. The
-[qualification](range-rate-join-qualification.json) binds actual source/compiler/input/binary versions, the
+[qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/range-rate-join-qualification.json) binds actual source/compiler/input/binary versions, the
 first candidate and bounded refinement, all timing samples and resource increases. These are synthetic engine
 measurements on a shared host, not live DBengine disk I/O, HTTP, concurrent throughput, device performance or
 RSS. No language feature is added or dropped. Raw inputs stay paged on both axes; complete owned results and
@@ -6445,7 +6445,7 @@ the nonadvancing original is not executed by this cohort.
 Format, strict production/fixture Clippy and installed Rust1.91all-targets fixture compilation pass. The latter
 is a compile-only MSRV check. New regression/failure owners are selected by the `per_series_fold_joins` unit filter.
 
-Query-fixture `.text` changes: release +224 B, release-min +80 B. The [qualification](fold-join-qualification.json)
+Query-fixture `.text` changes: release +224 B, release-min +80 B. The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/fold-join-qualification.json)
 binds actual source/input/compiler/binary identities and retains all timing/resource costs. These are synthetic
 engine measurements on a shared host, without CPU/frequency isolation. They do not establish live HTTP, DBengine
 disk I/O, concurrent throughput, device performance or RSS. Raw samples stay paged across both axes; owned output
@@ -6511,7 +6511,7 @@ not reproduce that slowdown. Primary samples are never replaced. Six matched GNU
 all executable costs: fixture text grows 20–248 B; C text changes −12/+148 B, with 8 B extra data in release-min.
 There is no new live Agent, concurrent throughput, physical ARM or RSS claim. These measurements precede the
 [single-clock selector change](#single-clock-plain-selectors); required Float exhaustion still remains. Later [certified derived Float completion](#certified-derived-float-completion) can finish an eligible current child without restarting it. See the
-[complete finite qualification](derived-kind-qualification.json).
+[complete finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/derived-kind-qualification.json).
 
 ## Single-clock Plain selectors
 
@@ -6573,7 +6573,7 @@ none reaches the declared 5% follow-up threshold. Medians below are microseconds
 The six matched linked-cost comparisons retain all changes: fixture text changes −7,956…+316 B, and native
 default C text grows 320/256 B. No process RSS, concurrent throughput, physical ARM or live API latency is claimed.
 
-The [finite qualification](plain-lookup-qualification.json) retains exact outcomes, positive callback costs,
+The [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/plain-lookup-qualification.json) retains exact outcomes, positive callback costs,
 all eight memory categories, sample statistics, actual C/C++ callers, a rebuilt Agent, matched timings and limits.
 The [integration guide](../../../../../tests/promql-integration/README.md#counter-checkpoint-memory) describes
 the cold native/legacy/reset-gap reconstruction controls. Rust fetched-entry savings do not establish fewer
@@ -6645,7 +6645,7 @@ five-pair follow-up, totaling 1140 queries; primary samples are never replaced. 
 retain all executable costs. Fixture text grows 9,004–28,644 B; the C programs change by −4,908/+7,908 B.
 These shared-host fixtures establish neither universal speed nor live API, concurrent, physical ARM or RSS
 improvements. Delayed-name nested joins and complex subqueries still have substantial repeated work. See the
-[complete finite qualification](single-group-values-qualification.json) for every slower sample, positive memory
+[complete finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/single-group-values-qualification.json) for every slower sample, positive memory
 row, preserved failed attempt, source/binary identity and actual C observation.
 
 ## Shared scheduling and group proof owner
@@ -6700,7 +6700,7 @@ totaling 240 queries, without replacing primary samples. Six unique linked pairs
 costs, including a 22,424 B text increase in the release C program. Accounted memory and fixture timings
 establish neither RSS bounds nor universal, live API,
 concurrent, default-C-library or physical ARM speed. No language, public API or storage contract changes.
-See the [shared-owner qualification](shared-proof-owner-qualification.json) for complete samples, source/binary
+See the [shared-owner qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/shared-proof-owner-qualification.json) for complete samples, source/binary
 identities, inherited raw failures and costs.
 
 ## Empty group owners
@@ -6763,7 +6763,7 @@ at least 5% slower receives a fixed five-pair follow-up, totaling 240 queries, w
 the primary samples. Six unique linked pairs include both native C programs; two caller modes reuse each exact
 binary and do not count as extra linked programs. Shared-host fixture timing does not establish live API,
 concurrent, default-C-library or physical ARM speed. Initial test/C calibration failures remain separately bound.
-See the [empty-owner qualification](empty-group-owner-qualification.json) for all samples, raw failures, exact
+See the [empty-owner qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/empty-group-owner-qualification.json) for all samples, raw failures, exact
 source/binary attribution and linked costs.
 
 ## Selection group contributors
@@ -6841,7 +6841,7 @@ The 416 separate preflight queries have a 90.7 ms maximum baseline, below the 5 
 
 Format, strict default/fixture Clippy and installed MSRV compilation pass. All six linked pairs remain, including
 8,184 extra ARM64 fixture text bytes and 16 fewer native C text bytes/profile. The
-[selection-group qualification](selection-group-contributor-qualification.json) binds all timing samples, costs,
+[selection-group qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/selection-group-contributor-qualification.json) binds all timing samples, costs,
 source/binary/receipt identities, raw failures and comparison corrections. These synthetic shared-host timings
 establish no live/API/default-library/concurrent latency, device speed or RSS. Metadata and owned output can grow;
 implicit limits remain disabled.
@@ -6918,7 +6918,7 @@ are not replaced and no unmeasured cause is assigned. Preflight adds 96 separate
 
 Formatting, strict default/fixture Clippy and installed MSRV compilation pass. All six linked-size pairs remain,
 including 16 extra C text bytes per native profile. The
-[quantile-group qualification](quantile-group-contributor-qualification.json) binds complete outcomes, all costs,
+[quantile-group qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/quantile-group-contributor-qualification.json) binds complete outcomes, all costs,
 source/binary/capture identities and the retained calibration correction. These
 shared-host fixture timings establish no live/API/default-library/concurrent latency, RSS or physical ARM speed.
 Metadata and owned complete output can grow; implicit limits remain disabled.
@@ -7019,7 +7019,7 @@ its cause; the complete timing arrays and all other control cases remain in the 
 
 Format, strict production/fixture Clippy and installed Rust1.91 all-targets fixture compilation pass; MSRV evidence
 is compile-only. Query-fixture `.text` grows 48,656/8,496 B in release/release-min. The
-[qualification](group-contributor-qualification.json) binds actual source, input, compiler, binary and process evidence.
+[qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/group-contributor-qualification.json) binds actual source, input, compiler, binary and process evidence.
 Timings use a synthetic engine/provider on a shared host without CPU/frequency isolation. They do not establish
 live HTTP, DBengine disk I/O, concurrent throughput, device performance or RSS. Owned output and derived metadata
 can grow; all implicit caps remain disabled. Earlier language, SRE and live-Agent panels retain their identities.
@@ -7109,7 +7109,7 @@ size rises 72 B. The release C files rise 264–272 B with unchanged text/data/b
 ARM32 fixture text rises 8 B and file size falls 48 B; ARM64 text falls 8,192 B and file size falls 192 B.
 GNU text includes read-only data. No new representation or node field is introduced.
 
-The [qualification](projected-group-contributor-qualification.json) binds current/before source, binaries, original
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/projected-group-contributor-qualification.json) binds current/before source, binaries, original
 captures and all resource/timing costs. Measurements use a serial synthetic provider on a shared host. They do not
 establish live HTTP, dbengine disk I/O, concurrent throughput, device performance or RSS. Owned output and derived
 membership can grow; all implicit caps remain disabled. Earlier language, SRE and live-Agent evidence retains its
@@ -7184,7 +7184,7 @@ establish isolated CPU causality. Across all 90 timing groups, workspace peak in
 changes by −319,919,542 to +632 B; every field in the other seven memory categories stays equal. Linked C text changes
 by −912/+188 B and fixture text by +124/−268 B in release/release-min; all data/BSS changes are also retained.
 
-The [qualification](mapped-group-contributors-qualification.json) retains actual source and binary identities,
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/mapped-group-contributors-qualification.json) retains actual source and binary identities,
 complete original comparisons, all memory categories, linked sizes and all slower timing cases. Diagnostic callback
 counters establish visitation, rather than ordinary speed. Larger earlier runs are historical scaling witnesses;
 they do not replace alternating before/candidate timing. Synthetic shared-host engine measurements do not establish
@@ -7298,7 +7298,7 @@ Existing-query controls from the same panel retain slower candidate medians as w
 | sum_over_time clamp | 5.93 → 5.99 ms | 10.55 → 10.48 ms |
 
 All 124 case/profile timing arrays and resource costs are retained in the
-[qualification](wrapped-group-qualification.json). No median is over 10% slower in this finite panel; that does not
+[qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/wrapped-group-qualification.json). No median is over 10% slower in this finite panel; that does not
 prove zero overhead or assign a cause to small changes. Native timing began alongside one remaining ARM64 emulator
 on a host exposing 112 available CPUs. These are synthetic shared-host paged-provider measurements without
 CPU/frequency isolation, not live HTTP, DBengine disk I/O, concurrent throughput, device performance or RSS evidence.
@@ -7376,7 +7376,7 @@ median remains visible: the largest is 5.66% in release-min. Both cases above th
 100 additional queries and 20 measured samples per side; their repeated medians are 0.63% and 3.61% slower.
 Primary rows are not replaced by those repeats. These costs and benefits describe the finite fixture panel.
 
-The [ordered-binary qualification](ordered-binary-discovery-qualification.json) retains complete source/binary
+The [ordered-binary qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ordered-binary-discovery-qualification.json) retains complete source/binary
 attribution, every cost, all ten linked-size pairs and bounded paired timing. Timings use ordinary raw/pair/wrapped
 controls beside sum, average and dynamic-parameter parents; every slower median and threshold repeat remains
 visible. Query captures stream gzip level 1 and verify full raw/compressed hashes. These fixture measurements do not
@@ -7455,7 +7455,7 @@ The 16-group nested sum/dynamic cases improve 12.7–28.1 times. All 13 slower p
 10.94%. All eight cases above the predefined 5% threshold receive 480 followup queries and 20 measured results per
 side. Their ratios range from 0.9924 to 1.0233. Primary measurements are not replaced. Preflight is 96 separate queries.
 
-The [local-grouped qualification](local-grouped-join-qualification.json) retains all ten linked-size pairs, including
+The [local-grouped qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/local-grouped-join-qualification.json) retains all ten linked-size pairs, including
 244–276 bytes of extra native C text in release and 464 in release-min, and all fixture/data/BSS/file-size changes.
 It preserves source/binary identities, failed development attempts, original diagnostics and every measured cost.
 These shared-host fixture timings do not establish live/API, default-library or concurrent latency, physical ARM
@@ -7587,7 +7587,7 @@ do not prove zero overhead or identify the cause of small timing changes.
 
 All 80 timing arrays, every scaling observation, all eight memory categories, native/foreign layouts, binary/source
 identities, unchanged sample-statistics counts and explicit costs are retained in the
-[qualification](pair-frontier-qualification.json). It verifies 266 consumed terminal process records and preserves
+[qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/pair-frontier-qualification.json). It verifies 266 consumed terminal process records and preserves
 all 72 pre-existing top-level qualification-ledger entries. Timings began after the owned builds and ARM checks
 closed. The host remains shared, without CPU/frequency isolation; these measurements establish no live HTTP,
 DBengine disk I/O, concurrent throughput, physical-device performance or process RSS result.
@@ -7626,7 +7626,7 @@ C transcripts; a reader change does not turn an earlier execution into a new lib
 
 Recorded singleton output results
 
-The [qualification](singleton-output-qualification.json) retains the complete before/current records and source
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/singleton-output-qualification.json) retains the complete before/current records and source
 identities. Both optimized profiles pass 696 full units before a test-only module-declaration reorder; fresh final
 binaries pass 52 C-interface and 15 accounting tests per profile. Eight actual current C11/C++17 callers cover both
 native profiles and ARM32/ARM64 release under QEMU, each passing the full 103-record roster and 72 label-output
@@ -7689,7 +7689,7 @@ intermediate `AllocationContext`. Acquiring that lease before the infallible emp
 unwind state. An empty tracked vector still retains exactly one query owner; optional-context `new_in`, untracked
 vectors, later growth, checked shared-owner guards and accounting/control boundaries are unchanged.
 
-The [qualification](empty-vector-owner-qualification.json) preserves immutable before, first-candidate and final
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/empty-vector-owner-qualification.json) preserves immutable before, first-candidate and final
 source/binary identities. Both final optimized profiles pass 696 units with two explicitly ignored measurements.
 Eight actual C11/C++17 programs cover both native profiles and ARM32/ARM64 release under QEMU; each preserves all
 103 full-suite records and 72 label-output arms. Formatting, strict production/fixture Clippy and installed Rust
@@ -7766,7 +7766,7 @@ selector/grid eligibility, child output ordinals, successful full-child completi
 clearing still govern filtering. Values use their original evaluators. No raw-history array, value cache, copied
 child labels or persistent per-node context array is added.
 
-The [qualification](histogram-contributor-qualification.json) records both optimized profiles: 698 passing units and
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-contributor-qualification.json) records both optimized profiles: 698 passing units and
 two ignored measurements each. The 436-request bridge covers all three consumers/eight reducers, independent name
 modes, by/without, native/mixed inputs, aliases, maps/nesting, sparse/missing data, fixed/offset scopes and
 unsupported fallbacks. All 2,616 native and 2,616 compiled ARM32/ARM64 release comparisons at pages 1/17/1024 match
@@ -7881,7 +7881,7 @@ unit filters are `frozen_histogram_emission_reuses_selected_identity_with_bounde
 `histogram_full_hash_collisions_keep_uncertified_merge_and_duplicate_behavior`. The growth control checks complete
 outputs and cleanup before measuring emission alone, keeping group-presence scans outside the measured interval.
 Repeated selected ordinals emit once; actual disjoint/overlapping collision timelines retain merge/error behavior.
-The [separate qualification](histogram-emission-qualification.json) records its actual source, binaries and costs.
+The [separate qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-emission-qualification.json) records its actual source, binaries and costs.
 
 The emission qualification passes 703 units with two ignored measurements per optimized native profile, 4,344 native
 original comparisons at pages 1/17/1024 and 1,448 compiled ARM32/ARM64 release comparisons at page 17. Four current
@@ -7895,7 +7895,7 @@ quantile range medians are 332.44/326.77 ms, and fraction medians are 305.75/298
 724 same-input cases, workspace peak changes are -32..0 bytes and allocation traffic changes are -16,704..0 bytes;
 the other seven memory categories are unchanged. Keep traffic, simultaneous peak and process RSS distinct.
 
-The initial adapter [qualification](histogram-streaming-qualification.json) records 700 passing units and two ignored measurements
+The initial adapter [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-streaming-qualification.json) records 700 passing units and two ignored measurements
 in each optimized native profile. All 4,344 native and 4,344 compiled ARM32/ARM64 release comparisons match the
 pinned original semantically and bitwise at pages 1/17/1024. The release page-17 cohort reuses the verified output
 of the identical earlier candidate binary. Earlier release/ARM32/containing artifacts keep their actual source
@@ -7990,7 +7990,7 @@ linker padding and ARM64's extra 20,400 B of text to five additional zero-filled
 also grows 66,024 B, including a 64-KiB segment-offset change. These layout costs remain real deployment costs;
 the inspection does not measure mapped residency, whole-query stack or RSS.
 
-See [the complete qualification](reserved-detection-qualification.json). Historical upstream/reducer cohorts retain
+See [the complete qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/reserved-detection-qualification.json). Historical upstream/reducer cohorts retain
 their earlier source and runtime identities; they were not rerun or credited as fresh Go captures in this step.
 
 ## Grouping helper inlining experiment
@@ -8044,7 +8044,7 @@ full C/C++ execution and broad upstream/reducer campaigns were not run or claime
 their actual source/runtime identities. The accepted engine source is unchanged. No universal, causal general,
 live, concurrent or physical-device improvement, or remedy for earlier Stage98 timing costs, follows.
 
-See [the complete rejected experiment](group-key-inlining-experiment.json), including every sample, observation,
+See [the complete rejected experiment](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/group-key-inlining-experiment.json), including every sample, observation,
 compiled cost, source/runtime binding and inspection correction. The continuous optimization work remains open.
 
 
@@ -8154,7 +8154,7 @@ cargo test --locked --features fixtures --profile release-min completed_ranking_
 `ranking_delivery.c` is a standalone caller of the default static library. Compile it with the same header,
 platform flags and native libraries used by `c_embedding.py`, replacing that runner's `c_embedding.c` source.
 Repeat for C11 and C++17 and both native profiles; the source includes the shared fixture implementation itself.
-The [qualification report](completed-ranking-delivery-qualification.json) binds the exact candidate, historical
+The [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/completed-ranking-delivery-qualification.json) binds the exact candidate, historical
 baseline, complete outcomes, every changed resource field, fixed timings, linked costs and actual failed attempts.
 Full new query captures stay gzip-compressed and are checked through EOF with raw and compressed hashes.
 
@@ -8256,7 +8256,7 @@ cargo test --locked --features fixtures --profile release-min ranking_winner_sub
 Use the [completed-delivery C instructions](#completed-ranking-delivery) for the expanded `ranking_delivery.c`.
 
 The later metadata-routing optimization is qualified in [direct completed ranking-group lookup](#direct-completed-ranking-group-lookup).
-The [subset qualification report](ranking-winner-subsets-qualification.json) binds exact source/runtime cohorts,
+The [subset qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-winner-subsets-qualification.json) binds exact source/runtime cohorts,
 complete results, resource changes, timings, costs and retained failed attempts. The initial source-flag and
 public-ID test assumptions were corrected without changing production behavior; both earlier failures remain
 attributed to their actual source. New query captures are gzip-compressed and verified through EOF.
@@ -8349,7 +8349,7 @@ equal103. Six matched fixture/default-C linked costs are retained. Native entry-
 without claiming a cross-ISA stack total. No lower peak-memory, RSS, physical-device throughput,
 live/concurrent API, whole-Agent or Cloud requalification follows from this panel. Cold preparation,
 within-heap scanning and larger winner heaps remain; this is not linear total-query work or a universal
-speedup. See the [routing qualification report](ranking-heap-routing-qualification.json).
+speedup. See the [routing qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-heap-routing-qualification.json).
 
 
 ## Certified derived Float completion
@@ -8432,7 +8432,7 @@ each grow8bytes; measured workspace peak grows at most16bytes. Current Input is1
 units did not print it. Default C text changes−4236/+2296bytes for release/release-min. Native compiled
 Machine entry reservation changes0bytes except release-min fixture−16; this is not runtime stack peak.
 No lower-peak, RSS, physical-device, concurrent/live API, C-provider timing, whole-Agent or Cloud claim
-follows. See the [complete finite report](derived-float-completion-qualification.json).
+follows. See the [complete finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/derived-float-completion-qualification.json).
 
 ## Generated-label lookup indexes
 
@@ -8511,7 +8511,7 @@ primaries are38/84 and49/84. Four release empty controls remain slower on follow
 primary medians are1.00845/1.03261; their slower primaries are11/16 and14/16, with one persistent release-min
 projection case1.05184,+9960ns. Default-C linked text grows43312/9340bytes; data grows344/360bytes.
 All six linked costs, actual types, compiled entry observations and every slower sample remain in the
-[finite qualification report](count-values-lookup-qualification.json). The report retains the first candidate
+[finite qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-values-lookup-qualification.json). The report retains the first candidate
 and distinguishes authenticated old functional captures from fresh alternating timing arms. Removing these
 two linear searches does not bound arbitrary replay, sorting or label construction, or prove universal speed,
 lower peak/RSS, physical-ARM, concurrent/live API, C-provider, whole-Agent or Cloud performance.
@@ -8524,7 +8524,7 @@ The cache is now constructed lazily for the same exact COUNT_VALUES nodes. Its b
 the replay Machines; after their base drops, the complete owner moves into the existing Plan. Empty and nested
 COUNT_VALUES nodes retain their caches. Other cache families and public interfaces are unchanged.
 
-The [source-bound report](conditional-count-preparation-qualification.json) compares accepted106 with this change:
+The [source-bound report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/conditional-count-preparation-qualification.json) compares accepted106 with this change:
 9,056 complete result/nonelapsed pairs, including 6,368 comparisons against retained Go originals, both native
 profiles, focused emulated ARM checks and actual C/C++ callers. Existing [COUNT_VALUES controls](#generated-label-lookup-indexes)
 remain the canonical semantic/ownership panel. No additional language case or implementation-mirroring test was added.
@@ -8605,7 +8605,7 @@ Receiver entry stack decrements grow 272/48bytes in release/release-min.
 
 Matched linked code costs for release/release-min are default-embedding-C:-17556/+2868bytes; fixture:-4980/+2508bytes;
 all data/BSS,file,foreign and receiver-entry costs are retained separately. Entry stack reservation is
-not runtime stack high-water. The [finite report](count-values-borrowed-inputs-qualification.json) records
+not runtime stack high-water. The [finite report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-values-borrowed-inputs-qualification.json) records
 the private retention trade-off,all small/all-retained costs and failed intermediate controls. The corpus
 mixes owned/borrowed/empty/error routes;the C wrapper does not establish the isolated16KiB result. These
 measurements do not establish universal throughput,lower process RSS,physical-ARM,live/concurrent,whole-Agent
@@ -8616,7 +8616,7 @@ or Cloud performance.
 Three candidates attempted to avoid copying retained labels before an existing COUNT_VALUES group lookup.
 All were rejected by the unchanged retention condition. The engine source remains exactly the accepted
 baseline; this investigation adds no language feature or query limit. The complete record is
-[count-values-hit-investigation.json](count-values-hit-investigation.json).
+[count-values-hit-investigation.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-values-hit-investigation.json).
 
 The candidates shared complete virtual modified-label validation before hashing or probing:
 
@@ -8665,7 +8665,7 @@ One private candidate replaced the deep copy of a frozen histogram binding with 
 view. Mutable preparation kept its independent copy. The candidate passed its semantic and ownership
 checks but failed the predeclared throughput condition, so all three experimental source/test changes
 were reversed. The engine still uses the accepted label-copying path. The complete negative record is
-[histogram-label-borrow-investigation.json](histogram-label-borrow-investigation.json).
+[histogram-label-borrow-investigation.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-label-borrow-investigation.json).
 
 The candidate reused the existing label-view enum, with no normalization, new persistent field or provider
 change. Its explicit post-lookup control replaced the removed copy boundary. Lookup, first binding,
@@ -8767,7 +8767,7 @@ query time. These case medians are not traffic-weighted production measurements.
 
 Release has40slower primary medians and11prescribed follow-ups; release-min has25and0. No follow-up remains
 at>=1.05. Every slower primary and all timing samples remain in the
-[finite qualification](completed-no-reset-rate-qualification.json). Native default-C text grows2,880/8,052B
+[finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/completed-no-reset-rate-qualification.json). Native default-C text grows2,880/8,052B
 in release/release-min; fixture text grows3,488/1,756B and ARM32/ARM64text grows1,692/12,580B. All data/BSS/file
 and actual standalone function/prologue costs are retained. Actual native debug before/current private sizes
 remain208B FloatStep and424B RateStep; current optimized sizes are208/424native and ARM64,208/416ARM32.
@@ -8839,7 +8839,7 @@ primary mixed-family medians are about 17–25% slower. These cases also perform
 that fallback discards; their share of the measured timing penalty has not been isolated.
 The selected float-query benefit motivates this private tradeoff; native/mixed semantics remain supported.
 Every sample, slower control and actual work/resource delta is retained in the
-[finite qualification](instant-rate-acquisition-qualification.json).
+[finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/instant-rate-acquisition-qualification.json).
 
 | Linked binary | Cohort | Text-byte change |
 | --- | --- | ---: |
@@ -8880,7 +8880,7 @@ not predict the ARM fixture costs:
 The selected 48 float cases had candidate/before median timing ratios 1.006457 in release and
 0.995607 in release-min. All effective-family timing gates passed. The fixed 112-case panel used
 nine measured samples per arm and one identical follow-up per primary ratio >=1.05; every sample and
-slower control remains in the [negative qualification](rejected-instant-fallback-qualification.json).
+slower control remains in the [negative qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/rejected-instant-fallback-qualification.json).
 These timing results do not override the failed footprint gate.
 
 The rejected candidate passed 839 existing tests plus two existing ignored checks per native profile,
@@ -8919,7 +8919,7 @@ The candidate passes that guard for raw and eligible-matrix histories of 0/1/2/4
 controls check cancellation at actual expired credit, independent-query attribution and an output peak of 3 sample units.
 The observer counts real handle constructions and credit releases; it does not count heap allocations.
 
-The [finite qualification](instant-owner-reuse-qualification.json) reports selected 48-query median
+The [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/instant-owner-reuse-qualification.json) reports selected 48-query median
 current/before time ratios 0.961515 in release and 0.954940 in release-min: about 4% less query time in
 this fixture panel. The fixed 112-case panel has nine measured samples per arm in three alternating
 blocks, with one identical follow-up per primary ratio >=1.05. All effective-family medians pass <=1.05.
@@ -8960,7 +8960,7 @@ Raw histories remain paged across both axes and implicit limits stay disabled.
 
 ## Reused Last Float ownership
 
-[`last-owner-reuse-qualification.json`](last-owner-reuse-qualification.json) records the finite qualification of
+[`last-owner-reuse-qualification.json`](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/last-owner-reuse-qualification.json) records the finite qualification of
 selected Float ownership in `last_over_time`. The reducer reuses its existing same-query sample lease instead of
 constructing one for every replacement. First/Last output still transfers the selected value and lease; query
 consumers keep their existing independently accounted copies.
@@ -9002,7 +9002,7 @@ actual source identities; this finite result does not complete the continuous im
 
 ## Rejected Float predecessor ownership reuse
 
-[`previous-owner-reuse-rejected-qualification.json`](previous-owner-reuse-rejected-qualification.json) records a
+[`previous-owner-reuse-rejected-qualification.json`](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/previous-owner-reuse-rejected-qualification.json) records a
 private `changes`/`resets` experiment that was rejected. That trial left the accepted engine unchanged.
 The later [qualified retry](#reused-float-predecessor-ownership) has separate current-source measurements.
 
@@ -9022,7 +9022,7 @@ unchanged; the continuous improvement goal remains active.
 ## Reproduced unchanged ARM64 baseline
 
 A fresh private-target build of the accepted engine reproduces the retained ARM64 fixture byte for byte.
-[`arm64-baseline-reproduction-qualification.json`](arm64-baseline-reproduction-qualification.json) records the
+[`arm64-baseline-reproduction-qualification.json`](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/arm64-baseline-reproduction-qualification.json) records the
 binary, compiler settings, tools and verbose commands. File size, GNU/ELF sections and selected function rows
 match exactly. All 847 page-17 query pairs, 831 serialized nonelapsed observation pairs and 575 retained upstream
 comparisons match. Historical source identities and original ordering policies remain explicit.
@@ -9038,7 +9038,7 @@ before the series is retained, rejected or reported. This removes a redundant te
 it adds no persistent metadata store and copies no label bytes. First-view storage errors, direct matcher
 interruptions, validation before filtering, provider diagnostics and cleanup keep their existing boundaries.
 
-[`catalog-validated-view-reuse-qualification.json`](catalog-validated-view-reuse-qualification.json) records the
+[`catalog-validated-view-reuse-qualification.json`](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/catalog-validated-view-reuse-qualification.json) records the
 actual original/candidate controls, source phases, timings and costs. The original producer finishes all 144
 outcome/release cases before failing the redundant-enumeration guard; the candidate passes. Invalid nonmatches,
 first-view cancellation and direct matcher interruption retain their distinct errors and release all owners.
@@ -9057,7 +9057,7 @@ No language, public interface, build profile, storage, contexts, raw paging, lim
 
 ## Rejected zero counter-update fast path
 
-[`zero-counter-update-rejected-qualification.json`](zero-counter-update-rejected-qualification.json) records a
+[`zero-counter-update-rejected-qualification.json`](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/zero-counter-update-rejected-qualification.json) records a
 private accounting experiment that was rejected. All accepted engine inputs remain byte-for-byte unchanged.
 
 The candidate skipped the observation mutex and field access for zero additions inside the private counter helper.
@@ -9101,14 +9101,14 @@ Build that fixture with `cargo build --locked --release --features fixtures --bi
 The adapter generates and checks packets; it launches no subprocesses. It compares all labels, timestamps, values,
 warnings and errors, including exact floating-point bits. A successful check reports six passing cases.
 
-[`public-hour-qualification.json`](public-hour-qualification.json) records 24 exact comparisons on the accepted
+[`public-hour-qualification.json`](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/public-hour-qualification.json) records 24 exact comparisons on the accepted
 native release/release-min and emulated ARM32/ARM64 fixtures. The real checker rejects a result changed from 22 to
 21. The historical catalog and its private nested witness retain their original identities. This is a public
 evidence supplement, with no new language support, runtime change, speed claim or full-corpus qualification.
 
 ## Set-aside inherited ranking completion
 
-[`ranking-parent-completion-set-aside-qualification.json`](ranking-parent-completion-set-aside-qualification.json)
+[`ranking-parent-completion-set-aside-qualification.json`](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-parent-completion-set-aside-qualification.json)
 records a completed experiment that is **absent from the accepted runtime**. All 377 prior inputs were restored
 exactly. The complete candidate and its measurements remain saved; a requested policy exception is unanswered.
 
@@ -9132,7 +9132,7 @@ the continuous improvement work proceeds from the accepted engine without assumi
 
 ## Bounded ranking-buffer capacity
 
-[The capacity report](ranking-buffer-capacity-qualification.json) qualifies one private change:
+[The capacity report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-buffer-capacity-qualification.json) qualifies one private change:
 ranking-index growth uses the existing resolved `k` as its allocation hint. It keeps geometric growth
 until that bound and avoids unused final slots. It adds no query cap, eager reservation or sample array.
 All persistent Plan/Snapshot/Step layouts and numerical/provider behavior stay unchanged.
@@ -9174,7 +9174,7 @@ The independent input factories are `topk_cases.capacity_cases()` and `capacity_
 
 ## Set-aside cold ranking routing
 
-[The experiment report](cold-ranking-routing-set-aside-qualification.json) records a rejected private optimization. It used existing
+[The experiment report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/cold-ranking-routing-set-aside-qualification.json) records a rejected private optimization. It used existing
 canonical-row metadata to skip unrelated heaps during cold `topk`/`bottomk` Vector delivery.
 The runtime, new test and input factory were restored exactly to accepted122; this entry changes documentation only.
 
@@ -9198,7 +9198,7 @@ Future navigation work needs actual whole-query admission and material benefit b
 
 ## Set-aside incoming ranking-value reuse
 
-[The experiment report](ranking-push-value-set-aside-qualification.json) records a rejected private `topk`/`bottomk` optimization.
+[The experiment report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-push-value-set-aside-qualification.json) records a rejected private `topk`/`bottomk` optimization.
 It reused one already validated incoming Float during heap insertion, through existing scratch and its query-owned
 sample lease. Fresh ancestors, heap fixes, final sorting and emitted values kept their existing acquisition paths.
 The runtime, added causal test and timing factory were restored exactly to accepted122.
@@ -9226,7 +9226,7 @@ accepted engine, including the same small-query controls.
 
 ## Set-aside first ranking-item controller
 
-[The experiment report](ranking-first-item-set-aside-qualification.json) records a rejected private optimization. It skipped the initial
+[The experiment report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ranking-first-item-set-aside-qualification.json) records a rejected private optimization. It skipped the initial
 `heap_push(1)` controller after the first accepted member of each group. This controller performs two transitions
 and no comparison or swap. Initial validation, filtering, allocation, sample expiry and later programs stayed ordinary.
 Runtime, tests, timing factory and the test-only C statistic observer were restored exactly to accepted122.
@@ -9254,7 +9254,7 @@ source/binary attribution. No new language coverage, lower raw-data memory or un
 
 ## Set-aside histogram constructor key borrowing
 
-[The measured report](histogram-constructor-borrowing-set-aside-qualification.json) records a rejected private ownership experiment. Construction-local
+[The measured report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-constructor-borrowing-set-aside-qualification.json) records a rejected private ownership experiment. Construction-local
 keys referenced labels already owned by input rows instead of encoding duplicate buffers. It preserved complete
 selected-field validation, raw identity, separate classic/native passes, tiny-set lookup and first group order.
 No persistent field, metadata provider, raw sample array, public interface or limit was added.
@@ -9282,7 +9282,7 @@ identities. These finite shared-host measurements establish no new language cove
 
 ## Set-aside histogram delivery lookup
 
-[The measured report](histogram-delivery-lookup-set-aside-qualification.json) records a rejected private
+[The measured report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-delivery-lookup-set-aside-qualification.json) records a rejected private
 metadata lookup experiment. It sorted the existing active-group vector by numeric ID for frozen nonplural
 populations above four, used checked binary presence lookup, and reused resolved positions during delivery.
 Logical/plural ordering and cache IDs stayed separate. It added no persistent field, index or raw sample array.
@@ -9306,7 +9306,7 @@ identities and failures; this record adds no language coverage, public/data cont
 
 ## Set-aside shared histogram group ordering
 
-[The measured report](histogram-shared-order-set-aside-qualification.json) records a rejected private
+[The measured report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-shared-order-set-aside-qualification.json) records a rejected private
 metadata lookup experiment. It reused one enumeration comparator closure with a numeric-mode boolean for frozen nonplural
 populations above four, used checked binary presence lookup, and reused resolved positions during delivery.
 Logical/plural/tiny paths retained the original label/drop comparator; plural re-sorting explicitly passed false.
@@ -9332,7 +9332,7 @@ identities and failures; this record adds no language coverage, public/data cont
 
 ## Set-aside typed histogram selection
 
-[The measured report](histogram-typed-selection-set-aside-qualification.json) records a rejected private
+[The measured report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-typed-selection-set-aside-qualification.json) records a rejected private
 histogram delivery experiment. It combined shared numeric group ordering and checked presence lookup with a
 two-variant local selection type. Resolved positions replaced repeated group searches; persistent global
 identities, logical/plural ordering and successful replay-publication points stayed unchanged.
@@ -9366,7 +9366,7 @@ stale histograms, retain consuming validation and later native arithmetic. Wider
 projection, buffering and no-matrix calls retain their previous paths. No raw-history cache or persistent field
 is added; query limits remain disabled.
 
-The [Sum qualification](sum-acquisition-qualification.json) records 1,248 complete before/current query pairs.
+The [Sum qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/sum-acquisition-qualification.json) records 1,248 complete before/current query pairs.
 The fixed target is 32 series with 128 points, three range ticks, bare/grouped/joined Sum and pages 1/17/1024.
 Median current/before engine-time ratios are 0.561 for release and 0.578 for release-min: about 44% and 42% less
 time. Every measured Sum case halves fetched entries; measured query peaks and allocation traffic do not increase.
@@ -9411,7 +9411,7 @@ median time ratio of 1.0994, above the frozen 1.05 allowance. The single planned
 adds 120 matching pairs; it does not replace the failed primary result or prove a stable unrelated-query slowdown.
 
 The candidate and its test edits were restored to the accepted source. Count retains its existing traversal.
-[count-acquisition-investigation.json](count-acquisition-investigation.json) preserves measurements, exact source
+[count-acquisition-investigation.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-acquisition-investigation.json) preserves measurements, exact source
 and binary identities, the failed criterion and restoration. Foreign execution, full optimized suites, C execution
 and original/SRE replay were not run for this rejected candidate. Prepared reference selection is not coverage.
 These finite shared-host measurements do not describe live dbengine throughput or process RSS.
@@ -9425,7 +9425,7 @@ passed, including 30 complete Count cases and 70 actual read/seek failures.
 The native release C executable grew **72,116 bytes**: 72,084 text and 32 data bytes, with unchanged BSS.
 This exceeds the frozen 8,192-byte limit. The candidate was restored before timing, full optimized suites,
 C execution, other profiles/targets or original/SRE replay. The 285 prepared originals are not new coverage.
-[count-specialization-investigation.json](count-specialization-investigation.json) retains exact source, build,
+[count-specialization-investigation.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-specialization-investigation.json) retains exact source, build,
 size and restoration evidence. No runtime change or performance gain from this experiment is shipped.
 
 ## Rejected Present acquisition helper
@@ -9440,7 +9440,7 @@ bounded raw histories. The native release C executable grew **34,852 bytes**: 34
 with unchanged BSS. This exceeds the frozen 8,192-byte limit; runtime and tests were restored.
 
 No timing, full optimized suites, C execution, other profiles/targets or original/SRE replay was run.
-[present-acquisition-investigation.json](present-acquisition-investigation.json) records the failed criterion,
+[present-acquisition-investigation.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/present-acquisition-investigation.json) records the failed criterion,
 actual tests and exact restoration. No performance or coverage gain from this experiment is shipped.
 
 ## Shared acquisition validation visitor
@@ -9450,7 +9450,7 @@ closure also carried the consuming callback's type into compilation, creating du
 The consuming callbacks, page traversal, validation, errors, cancellation, credits and cleanup are unchanged.
 No fields, allocations or raw-history buffers are added. This does not enable the rejected Present optimization.
 
-The [qualification report](acquisition-visitor-qualification.json) records the measured text/data/BSS totals of
+The [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/acquisition-visitor-qualification.json) records the measured text/data/BSS totals of
 actual C consumers. Native release has 20 emitted acquisition-validation walkers before this change and three
 afterward, counted by unique address/size pairs. Their summed body sizes fall from 143,180 to 21,477 bytes;
 the larger linked reduction includes additional compiler effects.
@@ -9502,7 +9502,7 @@ New compiled growth is measured against the smaller shared-visitor baseline and 
 | arm32 | 2788 bytes |
 | arm64 | -10760 bytes |
 
-The [qualification](shared-present-acquisition-qualification.json) retains every section separately, including fixture
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/shared-present-acquisition-qualification.json) retains every section separately, including fixture
 changes. These measurements describe actual C consumers, not a whole Netdata executable or process RSS.
 
 There are 936 complete before/current query pairs per native profile. Every measured Present/absence case halves
@@ -9540,7 +9540,7 @@ The remaining no-op Sum/Avg consuming callback now uses the existing named valid
 callbacks and the independent reference-test closure remain unchanged. This removes a redundant compiled
 traversal without changing query phases, admission, arithmetic, diagnostics, credits or result ownership.
 
-The [qualification](shared-fold-visitor-qualification.json) compares against the accepted Present build:
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/shared-fold-visitor-qualification.json) compares against the accepted Present build:
 
 | Build | C-consumer section growth | Fixture section growth |
 | --- | ---: | ---: |
@@ -9570,7 +9570,7 @@ The existing admission proof excludes statistics, buffering and wider bounds. Ea
 one unit; ordinary NaNs count and stale values do not. Histogram allocation keeps the consuming pass and its
 actual membership, weighted credits and failure phases. Direct and anchored paths retain their ordinary behavior.
 
-The [qualification](count-acquisition-units-qualification.json) compares against the accepted shared-fold-visitor build:
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-acquisition-units-qualification.json) compares against the accepted shared-fold-visitor build:
 
 | Build | C-consumer section growth | Fixture section growth |
 | --- | ---: | ---: |
@@ -9606,7 +9606,7 @@ C executable grew 1,008 bytes. These traffic savings do not establish equivalent
 
 The trial failed its frozen timing gate: the raw-ratio shape median was 1.059856 times the baseline, above the
 1.05 ceiling. The whole-panel median was 1.023790. All individual timings remain in the
-[experiment report](singleton-group-capacity-set-aside-qualification.json). These shared-host measurements
+[experiment report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/singleton-group-capacity-set-aside-qualification.json). These shared-host measurements
 are finite evidence; they do not establish a universal slowdown. No repeat measurements replaced the failure.
 Both runtime and test-only diagnostic edits were restored exactly. Remaining native/ARM, original/SRE,
 C execution and static gates were not run after the early failure. The accepted engine is unchanged.
@@ -9619,7 +9619,7 @@ The first evaluation still validates the complete child; subsequent same-key sel
 freshly. Preparation clearing, diagnostics, cancellation and next-clock validation remain unchanged. Instant,
 equal-range, fixed-clock and unsupported-child paths retain their existing behavior. This adds no language feature.
 
-The [qualification](native-group-map-contributors-qualification.json) records 2,808 complete measured pairs.
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/native-group-map-contributors-qualification.json) records 2,808 complete measured pairs.
 Larger targeted query-time medians fall about 91% in both native profiles; all predefined control medians pass.
 For 128 groups at page 17, `histogram_sum(sum by(job)(h))` fetches 26,576 entries instead of 800,768. Tracked Workspace
 allocation traffic falls from 113,971,864 B to 5,214,392 B; its peak rises from 251,684 B to 256,060 B for contributor metadata.
@@ -9657,7 +9657,7 @@ membership reuse. Bucket arithmetic, schedule purity, statistics-only decode exc
 with their existing owners. The first selected group still completes the full child; later selections can skip
 already-validated nonmembers at the same clock. No language feature, ABI, storage format or implicit limit changes.
 
-The [qualification](variance-group-map-contributors-qualification.json) records 2,184 complete measured pairs.
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/variance-group-map-contributors-qualification.json) records 2,184 complete measured pairs.
 Larger targeted medians improve 90.3%/89.8% in release/release-min. All frozen control, memory and compiled-cost gates
 pass; slower individual timings remain reported. The 128-group page17 variance example fetches
 26,576 entries instead of 800,768; Workspace peak changes from
@@ -9695,7 +9695,7 @@ requires the actual running, nonstreaming, plural ordered consumer. Instant/equa
 grouped or nested scalar aggregates, fixed clocks, native results and absent results retain ordinary evaluation.
 Literal-sided scalar arithmetic is covered by the subsequent extension below; other wrappers keep ordinary evaluation.
 
-The [qualification](scalar-group-values-qualification.json) records 3,120 complete measured pairs. Larger
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/scalar-group-values-qualification.json) records 3,120 complete measured pairs. Larger
 target queries take 0.0979/0.0982
 of previous elapsed time in release/release-min. All frozen control, memory and executable-size gates pass.
 One small target in each profile is about 6.3% slower; those samples are retained. No measured query byte peak
@@ -9727,7 +9727,7 @@ native aggregate output. The temporary compiler-layout witness restores the qual
 A trial extended completed aggregate reuse to expressions such as `m/(scalar(sum(n))+1)`.
 It passed 5,616 complete measured pairs and reduced larger target elapsed times to about 12% of baseline
 in both native profiles, with no measured pilot byte-peak increase. Five individual cases were over 5%
-slower; all samples remain in the [rejected-trial report](scalar-arithmetic-rejected-qualification.json).
+slower; all samples remain in the [rejected-trial report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/scalar-arithmetic-rejected-qualification.json).
 
 The ARM64 default C executable grew by 8,892 bytes, exceeding the pre-recorded 8,192-byte ceiling.
 The trial was rejected and all 402 accepted source inputs were restored exactly. At that checkpoint, the
@@ -9748,7 +9748,7 @@ check. The actual ARM64 default C executable grew by 17,376 bytes, again exceedi
 ceiling. The fixture executable shrank by 10,764 bytes; that does not establish a smaller shipping consumer.
 The early footprint gate rejected this variant before any query, unit, timing or memory panels were run.
 
-All 403 accepted source inputs were restored exactly. The [negative record](scalar-structural-rejected-qualification.json)
+All 403 accepted source inputs were restored exactly. The [negative record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/scalar-structural-rejected-qualification.json)
 retains the actual compiler/linker evidence and trial sources. At that checkpoint, neither arithmetic trial
 was present in the accepted runtime. Earlier trial timings cannot be attributed to this variant.
 
@@ -9760,7 +9760,7 @@ The default C executable still grew by 17,376 bytes against the unchanged 8,192-
 binary hash is distinct; identical code text does not mean identical executables.
 
 The trial was rejected before query, unit, timing or memory execution. All 404 accepted inputs were restored;
-the [negative record](scalar-inline-rejected-qualification.json) preserves actual code/size evidence and source
+the [negative record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/scalar-inline-rejected-qualification.json) preserves actual code/size evidence and source
 identities. The earlier arithmetic speed measurements do not qualify this variant. Further arbitrary layout
 variants were not selected; that checkpoint retained scalar-only aggregate reuse.
 
@@ -9770,7 +9770,7 @@ A trial reused the existing capacity hint for metadata and query-output label de
 consumer grew by 24,636 bytes, exceeding the frozen 8,192-byte ceiling. Six extra linker gaps account for
 24,480 bytes; the two changed functions grew by 12 bytes each. Compiler options and CPU workarounds were unchanged.
 
-The [negative record](output-label-capacity-rejected-qualification.json) retains both native baseline C pilots,
+The [negative record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/output-label-capacity-rejected-qualification.json) retains both native baseline C pilots,
 source/binary identities, exact linked-size attribution and restoration of all 405 accepted inputs. No candidate
 queries or memory/timing comparisons ran after rejection. The accepted provider-input hint remains unchanged;
 this output-side experiment establishes no runtime benefit.
@@ -9784,7 +9784,7 @@ chains qualify only through the actual pending operand; another data-dependent s
 The sibling must be an immediate number node. Parenthesized, unary and compound siblings retain ordinary evaluation.
 Call-based `min_of`/`max_of` remain separate, even though their evaluator state is shared.
 
-The [qualification](scalar-arithmetic-qualification.json) records
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/scalar-arithmetic-qualification.json) records
 5,616 complete measured pairs.
 Large target elapsed-time ratios are 0.1199 and
 0.1192 in release and release-min.
@@ -9814,7 +9814,7 @@ Both metadata discovery and ordinary Series output use the known label count as 
 The existing per-label control check and work charge still precede each push. Label bytes remain borrowed
 for the synchronous callback. Empty labels allocate no descriptor payload; callback status and cleanup are unchanged.
 
-The [qualification](output-label-capacity-qualification.json) records 1,200 paired C calls, including warmups,
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/output-label-capacity-qualification.json) records 1,200 paired C calls, including warmups,
 across both native profiles. Fifty cases per profile cover metadata/query output, label widths
 0/1/3/4/5/8/9/16/17 and 1/512/2,048 rows (empty labels use one row). All measured memory fields are nonincreasing.
 At 17 labels and 2,048 rows, both paths avoid 983,040 bytes of cumulative Workspace allocation traffic.
@@ -9846,7 +9846,7 @@ baseline under the proportional fixed-footprint policy. No compiler workaround o
 
 A small trial reused an input sample-accounting lease after successful scalar arithmetic, following the existing
 scalar-conversion path. It avoided release/recreation bookkeeping without changing numeric operations or adding state.
-The [negative qualification](scalar-owner-rejected-qualification.json) preserves the experiment and exact restoration.
+The [negative qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/scalar-owner-rejected-qualification.json) preserves the experiment and exact restoration.
 
 The fixed pilot compares 27 cases per native profile across five alternating blocks: one warmup and three measured
 calls per case/block. All 1,080 before/after pairs match complete results and fixture non-time observations, including
@@ -9864,7 +9864,7 @@ compiled-footprint policy is unchanged; this experiment ended on runtime benefit
 Direct Float one-to-one binary subqueries can reuse evidence that an earlier complete pass validated a contiguous
 set of evaluation clocks. A later row still discovers its left and right operands freshly and uses ordinary pair
 matching, comparison filtering and arithmetic. The engine retains a constant-size clock interval, not raw values
-or membership arrays across time. The [qualification report](derived-binary-clocks-qualification.json) binds inputs,
+or membership arrays across time. The [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/derived-binary-clocks-qualification.json) binds inputs,
 binaries, complete outputs, failures and finite measurements.
 
 The original direct-selector path requires bare selectors, an immutable unique Float-pair proof and an actual range consumer,
@@ -9926,7 +9926,7 @@ No API/provider/storage change, new language feature or live-provider performanc
 The engine still asks the provider for every resource snapshot. After validating that all leases belong to the
 same query, it skips ledger mutation if every requested byte count is already current. Changed batches retain
 both accounting locks and release-before-acquire transfer ordering. No buffer, cache or new resource limit is added.
-The [qualification report](unchanged-resource-snapshots-qualification.json) preserves the exact source and measurements.
+The [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/unchanged-resource-snapshots-qualification.json) preserves the exact source and measurements.
 
 The fixed 1,200-pair pilot measures target-family time ratios of 0.8639/0.8599 for release/release-min: about 14%
 less time. Control-family ratios are 0.8931/0.9134. Every complete output and every reported fixture counter other
@@ -9960,7 +9960,7 @@ maximum-alias assertion are not an additional public accounting guarantee. Satur
 Direct grouped `sum(rate(...))` subqueries can reuse completed child-scan intervals. For example,
 `max_over_time((sum by(id)(rate(m_total[3s])))[8s:1s])` no longer scans unrelated groups at every replayed clock.
 Selected contributors still supply fresh values and execute ordinary rate and SUM arithmetic. The
-[qualification report](grouped-subquery-clocks-qualification.json) records the actual scope and evidence.
+[qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-subquery-clocks-qualification.json) records the actual scope and evidence.
 For division of two grouped operands, follow the additional [composition procedure](#completed-clocks-in-grouped-ratio-subqueries).
 
 Admission requires a complete Float-output rate roster and unambiguous heads, through transparent parentheses.
@@ -10001,7 +10001,7 @@ The fixture called numeric cancellation is distinct from cancellation-token test
 The same completed-clock path now admits direct `sum(increase(...))` and `sum(delta(...))` subqueries.
 All admission and completion rules above still apply. Each function executes its original kernel: increase is
 never synthesized from a rate result, and delta retains negative-gauge and counter-reset behavior. There are no
-new runtime fields or raw-value buffers. The [qualification report](grouped-rate-family-qualification.json)
+new runtime fields or raw-value buffers. The [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-rate-family-qualification.json)
 records function-specific results, actual costs and the frozen timing gate.
 
 The 1,040-pair pilot gives increase/delta/control median time ratios of 0.3598/0.3557/1.0003 in release
@@ -10048,7 +10048,7 @@ pair. At a truncated final endpoint, both operand groups may have finished while
 clock has the same ReplayKey; all progress clears between preparation and final delivery. Selected values are
 fresh and no metric-by-time value buffer is introduced.
 
-The [qualification report](grouped-ratio-clocks-qualification.json) retains complete comparisons and all measured
+The [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-ratio-clocks-qualification.json) retains complete comparisons and all measured
 costs. At 16 groups/two contributors per side/page 17, fetched entries fall 765,952→111,232, work 8,724,560→1,258,975,
 and peak workspace 98,357→97,350 B. Four-group workspace rises 38,878→39,222 B (+344 B), and remains 39,222 B across
 all 27 function/page/window cases at 8/32/64 seconds. Borrowed raw residency stays page-bounded. These counters are
@@ -10093,7 +10093,7 @@ plan expands those buckets to raw series; fresh reads determine current values a
 does not certify histogram arithmetic. Preparation credit clears before final delivery, and no bucket-value
 cache or complete time/series array is added.
 
-The [qualification report](histogram-discovery-qualification.json) retains exact comparisons and all costs.
+The [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-discovery-qualification.json) retains exact comparisons and all costs.
 At 16 services/four buckets/two contributors/page 17, the measured subquery fetches 487,424→70,784 sample entries,
 work falls 9,814,332→2,695,430 and workspace peaks 186,278→184,510 B. One-service workspace rises 30,426→30,602 B
 (+176 B). The separate four-service time-extent panel stays at 41,696 B across 8/32/64-second windows and all
@@ -10132,7 +10132,7 @@ clock and contributor metadata as SUM. The shared admission also covers supporte
 literal classic-histogram consumers. It keeps the existing Float-only child proof, clock checks, native/delayed
 fallback and cold full traversal. Each selected group computes a fresh average with its current contributor count.
 
-The [finite qualification](grouped-average-clocks-qualification.json) retains 498 complete baseline pairs per
+The [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-average-clocks-qualification.json) retains 498 complete baseline pairs per
 profile and 996 comparisons against 166 fresh pinned Go outcomes. Unequal/changing populations distinguish AVG
 from SUM in direct queries, mixed ratios and histogram buckets. Overflow, missing data, resets and native/mixed
 fallback are included. All policy-qualified outcomes match with zero numerical bit differences; 294 strict
@@ -10170,7 +10170,7 @@ SUM and AVG. This also covers supported ratio and classic-histogram subqueries. 
 values for each selected group. It preserves contributor order, counts, signed-zero/NaN choices and variance
 arithmetic. Existing native, delayed-name and incompatible-clock fallbacks remain.
 
-The [finite qualification](ordinary-grouped-clocks-qualification.json) records 6,444 exact baseline pairs and
+The [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ordinary-grouped-clocks-qualification.json) records 6,444 exact baseline pairs and
 6,444 comparisons against 1,074 fresh pinned Go outcomes. Numerical bits match; 1,806 strict instant-order
 differences remain separately recorded. Edge cases include signed-zero ties, all-NaN groups, singleton infinity
 and ordered variance values of 4 versus 8/3. Changing/unequal populations and native/mixed histories cover all
@@ -10223,7 +10223,7 @@ crossing is admitted. Dynamic scalars, nested maps, comparisons inside ratio ope
 histogram wrappers retain their prior paths. A passing or failing comparison does not certify its child: Group
 and Pair completion remain independent, and preparation credit clears before final delivery.
 
-The [finite qualification](grouped-comparison-clocks-qualification.json) records 1,980 exact baseline pairs and
+The [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-comparison-clocks-qualification.json) records 1,980 exact baseline pairs and
 1,980 comparisons with 330 fresh pinned Go outcomes. Numerical bits match. The 954 strict instant-order failures
 remain recorded separately from approved order-policy matches. A supplemental excluded-histogram-wrapper panel
 adds 36 exact baseline pairs and 36 original comparisons from six fresh outcomes. Both native profiles pass 906 units, with two
@@ -10273,7 +10273,7 @@ already remove reserved metadata before grouping; the label-result controls do n
 Group and Pair completion remain distinct, and preparation progress clears before final delivery. Computed scalars,
 nested wrappers, arithmetic inside ratio operands, raw pairs and histogram producers retain their existing paths.
 
-The [finite qualification](grouped-arithmetic-clocks-qualification.json) records 2,352 exact baseline pairs and
+The [finite qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-arithmetic-clocks-qualification.json) records 2,352 exact baseline pairs and
 2,352 comparisons with 392 fresh pinned Go outcomes. There are no numerical-bit differences; all 1,770 strict
 instant-order failures remain recorded separately from approved unspecified-order matches. Both native profiles
 pass 910 units with two existing ignored tests. Four new tests cover 168 complete-result queries using 56 independent
@@ -10326,7 +10326,7 @@ modulo through all four callback outcomes. Preserve every old helper caller when
 
 ## Rejected broad fixed-map grouped reuse
 
-The [rejected experiment](grouped-fixed-maps-rejected-qualification.json) admitted Float-function and unary
+The [rejected experiment](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-fixed-maps-rejected-qualification.json) admitted Float-function and unary
 wrappers over both grouped rate-family expressions and their ratios. Its frozen target required each target-family
 median to be at most 0.95 of baseline time in both profiles. The ratio family measured **0.998 / 1.022** and failed.
 All five runtime/test changes were reversed to the accepted arithmetic-wrapper baseline; no part was shipped.
@@ -10349,7 +10349,7 @@ fallback. It must preserve this failed gate and use a new prospective scope; the
 ## Completed clocks through qualified fixed maps
 
 One fixed Float function over a qualified group, or one unary operator over a group/ratio, can reuse completed
-scans in a consumed subquery. [Qualification](qualified-fixed-map-clocks-qualification.json) records the finite
+scans in a consumed subquery. [Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/qualified-fixed-map-clocks-qualification.json) records the finite
 results and costs. Existing literal arithmetic/comparison behavior remains.
 
 This earlier qualification required an explicit vector, immediate-number parameters and a resolved Aggregate
@@ -10357,7 +10357,7 @@ child for Float calls. Float-over-ratio calls then stayed generic because Group 
 Pair Done. The later [ratio-prefix extension](#successful-prefixes-in-grouped-ratios) adds separate proof for that
 case. The earlier measurements and rejection record below retain their original scope and source identities.
 
-The broad predecessor remains [rejected](grouped-fixed-maps-rejected-qualification.json). The refined experiment
+The broad predecessor remains [rejected](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-fixed-maps-rejected-qualification.json). The refined experiment
 had its own prospective scope and frozen gate; its measurements do not rewrite the earlier failure.
 
 | Profile | Group | Unary ratio | Increase | Delta | Other controls | Float-ratio fallback |
@@ -10406,7 +10406,7 @@ The later [unary/Float composition](#completed-clocks-through-unary-float-groups
 ## Successful prefixes in grouped ratios
 
 One fixed Float function over a qualified grouped division can reuse successful input discovery and pair
-processing across subquery clocks. [Qualification](grouped-ratio-prefix-qualification.json) records all results
+processing across subquery clocks. [Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-ratio-prefix-qualification.json) records all results
 and costs. This extends the earlier single-map implementation without granting partial work full Pair Done.
 
 The accounted certificate stores a covered clock interval and a common physical-row prefix. A constant-size
@@ -10464,7 +10464,7 @@ scope; the paged C consumers cover success, read failure, cancellation and deadl
 
 One outer unary `+` or `-` around one fixed Float function over a qualified group can reuse completed scans
 across subquery clocks. Examples include `-round(sum by(id)(rate(m_total[3s])),1)` inside a subquery.
-[Qualification](unary-float-group-clocks-qualification.json) records the results and every measured cost.
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/unary-float-group-clocks-qualification.json) records the results and every measured cost.
 
 The shared recognizer keeps the immediate evaluation edge through parentheses. Preparation propagates demand
 through each real edge, and runtime checks the same shape and clock. Only actual Group completion earns credit;
@@ -10525,7 +10525,7 @@ Stale, out-of-bounds and undelivered histograms do not trigger this shortcut. Na
 annotations and useful-read credit keep their original phases. This adds one local Boolean and no persistent
 buffer, raw-history cache, provider change or query limit.
 
-[Qualification](mixed-instant-probe-qualification.json) retains complete results, resource effects and costs.
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/mixed-instant-probe-qualification.json) retains complete results, resource effects and costs.
 
 | Native profile | Mixed irate time ratio | Mixed idelta time ratio | Control ratio |
 |---|---:|---:|---:|
@@ -10580,7 +10580,7 @@ additionally follow [nested group completion](#completed-clocks-in-nested-groupe
 between selected clock ticks need not disqualify an otherwise Float-only result. Existing map, ratio and
 histogram compositions remain rate-only; this change does not expand those optimizations.
 
-[Qualification](grouped-selector-clocks-qualification.json) retains results, costs and source identities.
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/grouped-selector-clocks-qualification.json) retains results, costs and source identities.
 
 | Native profile | Target time ratio | Control time ratio |
 |---|---:|---:|
@@ -10643,7 +10643,7 @@ Mixed native history can produce Float-only comparison outputs while dropping an
 Completed preparation owns those diagnostics independently of later membership reuse. A false `bool` value
 is present in a set; it is not filtered out. Qualification checks both distinctions.
 
-[Qualification](comparison-set-discovery-qualification.json) records complete results, source identities and costs.
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/comparison-set-discovery-qualification.json) records complete results, source identities and costs.
 
 | Native profile | Target time ratio | Control time ratio |
 |---|---:|---:|
@@ -10701,7 +10701,7 @@ comparison wrappers and fixed/extended geometry retain their existing paths. Dir
 excluded; an existing label wrapper can still delegate to a separately qualified nested set. These boundaries
 limit this optimization, not PromQL support.
 
-[Qualification](window-set-discovery-qualification.json) retains complete results, sources and measured costs.
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/window-set-discovery-qualification.json) retains complete results, sources and measured costs.
 
 | Native profile | Compared-rate target ratio | Direct-rate target ratio | Control ratio |
 |---|---:|---:|---:|
@@ -10767,7 +10767,7 @@ runtime ancestry must cross exactly one collecting aggregate parent before its d
 map/ratio/histogram-wrapped nested forms, nonordinary reducers and unsupported clocks retain existing paths.
 These boundaries restrict the optimization, not the language. Earlier one-level map/ratio proofs are unchanged.
 
-[Qualification](nested-grouped-clocks-qualification.json) records complete results and actual source identities.
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/nested-grouped-clocks-qualification.json) records complete results and actual source identities.
 
 | Native profile | Nested selector time ratio | Nested rate time ratio | Control ratio |
 |---|---:|---:|---:|
@@ -10832,7 +10832,7 @@ All-Float ordinary groups have contiguous source ordinals; a nonmerging projecti
 Time-disjoint groups exercise sparse per-tick membership, not nonidentity bindings. Existing generic translation
 remains unchanged.
 
-[Qualification](projected-grouped-clocks-qualification.json) retains the complete source and measurement evidence.
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/projected-grouped-clocks-qualification.json) retains the complete source and measurement evidence.
 
 | Native profile | Join selector ratio | Join rate ratio | Replace selector ratio | Replace rate ratio | Control ratio |
 |---|---:|---:|---:|---:|---:|
@@ -10893,7 +10893,7 @@ The lease can exist earlier during acquisition. A page-one fault must occur afte
 to test that lifetime: the first repeated page fetch precedes emission. Failed acquisition releases the
 extremum and all page owners without crediting unfinished reads.
 
-[Qualification](extrema-acquisition-qualification.json) records 1,728 complete baseline and original-policy
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/extrema-acquisition-qualification.json) records 1,728 complete baseline and original-policy
 comparisons across both profiles and pages 1/17/1024, with no numeric-bit differences. The 288 original
 requests include negative/zero/nonfinite/stale/sparse/native/mixed/empty histories, offsets, fixed clocks,
 derived ranges and eight upstream modifier errors. Twenty-one instant requests per panel differ only under
@@ -10940,7 +10940,7 @@ terminal controls precede publication. Float-only reuse credits reads after succ
 histogram consumption credits each reached sample. Populated histogram allocations, including stale history,
 retain consuming validation. Anchored, statistics, buffered, wider-bound and derived evaluation is unchanged.
 
-[Qualification](variance-acquisition-qualification.json) records 1,728 main complete baseline/original-policy
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/variance-acquisition-qualification.json) records 1,728 main complete baseline/original-policy
 comparisons across both profiles and pages 1/17/1024. Another 288 comparisons cover 48 original requests with
 closely spaced large finite values in different orders, overflow, underflow and signaling NaNs. No numeric-bit
 differences occur. Seventeen instant requests per main panel differ only under strict original row ordering;
@@ -10992,7 +10992,7 @@ partial buffers, and later cursor failures must discard the provisional value. T
 copying, require the fixture's full reserved destination capacity; nonzero Workspace also counts page bookkeeping.
 Last continues to account for both values during replacement.
 
-[Qualification](endpoint-acquisition-qualification.json) records 1,920 main baseline/original-policy comparisons
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/endpoint-acquisition-qualification.json) records 1,920 main baseline/original-policy comparisons
 and 192 additional exact comparisons with wider and changing histogram sizes. No numeric-bit differences occur;
 22 instant requests per main panel differ only under strict original row ordering. Eight modifier errors are
 negative controls. Another 512 complete results match independent ascending-history expectations.
@@ -11039,7 +11039,7 @@ Prediction retains the evaluation-time origin. For samples (1s,9), (2s,11), (3s,
 Pinned originals independently confirm this result and slope 2. Long-history tests retain timestamp zero and
 upstream rounding, including the 100,000-point case; they do not substitute ideal real-number arithmetic.
 
-[Qualification](regression-acquisition-qualification.json) records 2,496 complete baseline/original-policy
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/regression-acquisition-qualification.json) records 2,496 complete baseline/original-policy
 comparisons from 416 fresh originals and 512 independent linear-history results, across both profiles and
 pages 1/17/1024. Numeric bits agree. The report retains strict row-order disagreements and eight modifier errors.
 
@@ -11090,7 +11090,7 @@ after successful acquisition; required histogram consumption credits each reache
 retained on later cancellation or failure. Raw duplicate timestamps still fail storage validation; derived equal-time merge handling and `resets()` retain their paths.
 Anchored, statistics, buffered, wider-window and non-matrix fallbacks also retain their existing behavior.
 
-[Qualification](changes-acquisition-qualification.json) records 2,400 complete baseline/original-policy
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/changes-acquisition-qualification.json) records 2,400 complete baseline/original-policy
 comparisons from 400 fresh Prometheus outcomes, across both native profiles and pages 1/17/1024. Numeric bits
 agree. Strict instant-row order differences and four smoothed-modifier errors remain separately reported; four anchored requests succeed.
 Another 512 complete linear-history outcomes have independently calculated values, labels and timestamps.
@@ -11131,7 +11131,7 @@ costs include that disclosed adjustment and remain separate from query memory.
 
 ## Rejected Float Resets acquisition
 
-The [rejected experiment](resets-acquisition-rejection.json) provisionally evaluated a Float prefix during
+The [rejected experiment](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/resets-acquisition-rejection.json) provisionally evaluated a Float prefix during
 `resets()` acquisition, then discarded it before mandatory native/mixed consumption. This preserved native
 operation-error order and all 2,742 complete baseline/original-policy results, but repeated Float work when
 histogram consumption remained necessary. The accepted runtime was restored exactly.
@@ -11157,7 +11157,7 @@ comparison and replacement; output keeps an independent owner. Native values, er
 acquisition and consumption retain their existing behavior. This avoids reference-count operations, not a
 per-sample heap allocation. No field, input buffer, cache, API or installation change is introduced.
 
-[Qualification](previous-owner-reuse-qualification.json) records 2,934 complete baseline/original-policy pairs
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/previous-owner-reuse-qualification.json) records 2,934 complete baseline/original-policy pairs
 from 489 fresh pinned Prometheus outcomes across pages 1/17/1024 and both profiles. Numeric bits agree;
 180 strict instant-order differences remain recorded. All serialized observations except elapsed time match,
 including eight memory categories, sample peaks, reads, work and allocation traffic.
@@ -11199,7 +11199,7 @@ from two to three units in an interrupted prefix; it adds no field or raw-histor
 owners include both correction transitions, actual callback errors, multiple resets, exact exceptional values,
 uncertified controls and 2,048/100,000-point histories at pages 1/17/1024.
 
-[Qualification](single-reset-rate-qualification.json) records 408 fresh pinned Prometheus outcomes and
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/single-reset-rate-qualification.json) records 408 fresh pinned Prometheus outcomes and
 2,448 complete baseline/original comparisons across both profiles and all three pages. No order or numeric-bit
 difference occurred. All eight measured query-memory peaks are equal. A representative 16-series, 256-point
 single-reset query fetches 26,208 → 8,736 entries; zero-reset and two-reset controls keep their prior counts.
@@ -11245,7 +11245,7 @@ Sparse ordinals, labels and logical sample totals are retained. Empty completed 
 output is not evidence. Native-surviving, nested, dynamic, filtering, range and modified-clock cases keep
 generic preparation. Literal arithmetic now follows the [extension below](#completed-instant-literal-rate-arithmetic). Mixed histories that suppress native output retain the child's warnings.
 
-[Qualification](boolean-rate-preparation-qualification.json) records 624 fresh pinned original outcomes and
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/boolean-rate-preparation-qualification.json) records 624 fresh pinned original outcomes and
 3,744 complete baseline/original comparisons across both profiles at pages 1/17/1024, with zero order or
 numeric-bit differences. Four default-profile construction errors per panel are compared as errors; the
 remaining 3,720 executions provide resource observations. All eight memory categories have no peak increase.
@@ -11291,7 +11291,7 @@ before the new sample receives credit. If copying fails or unwinds, the consumed
 storage with zero replacement credit. Shared mutation behavior is unchanged. An owner originally converted
 from an integer histogram can qualify for a later FloatHistogram replacement.
 
-[Qualification](native-endpoint-reuse-qualification.json) records 66 fresh pinned original outcomes and
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/native-endpoint-reuse-qualification.json) records 66 fresh pinned original outcomes and
 396 complete baseline/original comparisons across both profiles at pages 1/17/1024, with zero order or
 numeric-bit differences. All eight memory peaks, fetched entries and work counts are unchanged. In a
 four-series, 256-point, 256-bucket case, workspace allocation traffic falls from 5,466,096 to 605,552 bytes;
@@ -11339,7 +11339,7 @@ clocks and completed Float-only descriptors. Sparse and empty results preserve i
 retain child diagnostics. Native output, filters, trims, nested/dynamic expressions, modified clocks and
 range requests retain generic preparation. These are optimization boundaries, not language exclusions.
 
-[Qualification](literal-rate-preparation-qualification.json) records 844 fresh pinned original outcomes
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/literal-rate-preparation-qualification.json) records 844 fresh pinned original outcomes
 and 5,064 exact complete baseline/original comparisons across both profiles and pages 1/17/1024, with
 zero order or numeric-bit differences. Four construction errors per panel are compared as errors;
 5,040 executions supply resource observations. No measured memory-category peak increases. A representative
@@ -11373,7 +11373,7 @@ The report retains proportional cumulative compiled costs separately from per-qu
 
 ## Rejected descriptor hash reuse
 
-The [experiment](descriptor-hash-rejection.json) reused a descriptor's full hash after an exact ordinal-and-label
+The [experiment](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/descriptor-hash-rejection.json) reused a descriptor's full hash after an exact ordinal-and-label
 match. It retained first-miss field validation and allocation order, and introduced no persistent query state.
 The accepted runtime was restored exactly after the candidate failed its predefined timing gate.
 
@@ -11401,7 +11401,7 @@ normalizing copy. Reset detection uses original fields; subtraction, compaction,
 retain their order. Float endpoint leases survive until output accounting. No buffer, cache or public
 interface is added.
 
-[Qualification](native-final-owner-qualification.json) records 200 fresh pinned Prometheus outcomes and
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/native-final-owner-qualification.json) records 200 fresh pinned Prometheus outcomes and
 1,200 exact baseline/original comparisons across both release profiles and pages 1/17/1024. There are no
 order failures, exclusions or numeric-bit differences. `native_final_cases.native_final_cases()` reproduces
 these inputs; `native_final_performance_cases()` reproduces the 100 timing inputs.
@@ -11433,7 +11433,7 @@ preparation when a separate final endpoint exists. Two-point windows keep the se
 singleton and unsuccessful preparation paths retain their behavior. The zero histogram created for an
 initial reset owns independent custom bounds. Subsequent reads and arithmetic remain unchanged.
 
-[Qualification](native-second-owner-qualification.json) records 288 fresh original outcomes and 1,728 exact
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/native-second-owner-qualification.json) records 288 fresh original outcomes and 1,728 exact
 baseline comparisons over both release profiles and pages 1/17/1024. All original comparisons pass the
 approved unspecified-order policy, with no numeric-bit differences or exclusions. The 24 strict ordering
 failures remain recorded: four instant derived results per profile/page. The generator
@@ -11462,7 +11462,7 @@ query memory. No public interface, cache or raw-history buffer is introduced.
 
 ## Rejected terminal native predecessor retirement
 
-The [experiment](native-terminal-predecessor-rejection.json) retired the native reset predecessor after the
+The [experiment](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/native-terminal-predecessor-rejection.json) retired the native reset predecessor after the
 last correction, avoiding the final Float histogram copy and releasing the required Integer conversion.
 It preserved conversion/arithmetic order, checked interruption and cursor draining. The accepted runtime
 and trial-only tests were restored exactly after the candidate failed its predefined timing gate.
@@ -11489,7 +11489,7 @@ A future experiment must retain this result and qualify its own implementation; 
 
 ## Rejected dense single-span histogram compaction
 
-The [experiment](dense-compaction-rejection.json) skipped a redundant compaction traversal after recognizing
+The [experiment](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/dense-compaction-rejection.json) skipped a redundant compaction traversal after recognizing
 one complete, nonempty span with no zero buckets. Initial/scan/span checks and the paired-length assertion
 remained; zeros, multiple spans, empty arrays and incomplete layouts retained their existing paths.
 The candidate predicate and trial-only tests were reversed exactly after the frozen timing gate failed.
@@ -11524,7 +11524,7 @@ and operand order remain. Admission requires exact bucket and correction lengths
 and no threshold-skipped prefix. Unequal, multiple, empty, one-bucket, malformed and threshold-skipped layouts
 retain the general merge path. No buffer, cache or retained state is added.
 
-[Qualification](aligned-merge-qualification.json) records 1,992 exact baseline comparisons across both release
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/aligned-merge-qualification.json) records 1,992 exact baseline comparisons across both release
 profiles and pages 1/17/1024. All pass the original ordering policy without numerical differences; 30 strict
 unspecified-order failures remain recorded separately. The 332 query originals were verified and reused from
 the prior experiment. A further 216 fresh arithmetic originals supplement 6,440 retained histogram requests:
@@ -11555,7 +11555,7 @@ The trial moved full date decomposition into the five calendar functions that ne
 dispatch changed as intended, but complete-query measurements missed the frozen acceptance criteria.
 The runtime was restored exactly; this optimization does not ship.
 
-[Rejection evidence](calendar-dispatch-rejection.json) records 78 fresh pinned Go query originals, six reused
+[Rejection evidence](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/calendar-dispatch-rejection.json) records 78 fresh pinned Go query originals, six reused
 public hour examples and 112 historical calendar kernel originals. Both release profiles at pages 1/17/1024
 pass 504 exact baseline and original query comparisons with no order or numeric differences. The kernels
 pass 448 exact original comparisons and 224 baseline pairs, including extreme timestamps and conversion cases.
@@ -11584,7 +11584,7 @@ the final value evaluation still reads the provider afresh. The existing rate/in
 behavior through `execution::literal_range_child`, without a new buffer, cache or retained history.
 Range requests, modified clocks, dynamic/nested expressions and surviving native results keep general preparation.
 
-[Qualification](literal-fold-preparation-qualification.json) records 932 fresh pinned Go1.27.1 outcomes and
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/literal-fold-preparation-qualification.json) records 932 fresh pinned Go1.27.1 outcomes and
 5,592 exact baseline/original comparisons across both release profiles and pages 1/17/1024, with no exclusions,
 strict-order failures or numerical bit differences. Of these, 24 are expected construction errors for default
 anchored/smoothed requests; 5,568 executed pairs provide resource observations. Arithmetic, all six Boolean
@@ -11623,7 +11623,7 @@ or cache. Native Count produces Float results and qualifies; native-only Min/Max
 Mixed Min/Max keeps its Float result and ignored-histogram annotation. Final evaluation remains fresh, including
 ignored native rows when another Float row survives; only an entirely empty result avoids those final reads.
 
-[Qualification](literal-count-extrema-preparation-qualification.json) records 1,400 fresh pinned Go1.27.1
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/literal-count-extrema-preparation-qualification.json) records 1,400 fresh pinned Go1.27.1
 outcomes and 8,400 exact baseline/original comparisons across both release profiles and pages 1/17/1024.
 There are no exclusions, strict-order failures or numerical bit differences. The 36 expected construction
 errors are separate from 8,364 executed resource pairs. Seven existing causal owners cover singleton/sparse
@@ -11660,7 +11660,7 @@ arithmetic/Boolean preparation shortcut. It removed redundant metadata evaluatio
 arithmetic and reads. It missed the frozen timing gate, so the runtime and coupled tests were restored exactly.
 This optimization does not ship; the previous Sum/Avg and Count/Min/Max improvements remain unchanged.
 
-[Rejection evidence](literal-variance-preparation-rejection.json) records 1,098 fresh pinned Go1.27.1 outcomes
+[Rejection evidence](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/literal-variance-preparation-rejection.json) records 1,098 fresh pinned Go1.27.1 outcomes
 and 6,588 exact baseline/original comparisons across both release profiles and pages 1/17/1024. There are no
 order or numerical-bit differences or original exclusions. The 24 construction errors remain separate from
 6,564 executed resource pairs. Seven extended causal owners passed; old-engine arithmetic and Boolean tests
@@ -11698,7 +11698,7 @@ and mixed histories. Existing root, literal, selector, clock and descriptor rest
 are read afresh. Ordinary alert filters remain generic. For these two functions, only syntactically direct
 Matrix arguments enter this optimization; parenthesized windows remain supported through generic evaluation.
 
-[Qualification](literal-predecessor-preparation-qualification.json) records 1,682 fresh pinned Go1.27.1
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/literal-predecessor-preparation-qualification.json) records 1,682 fresh pinned Go1.27.1
 outcomes and 10,092 exact baseline comparisons across both release profiles and pages 1/17/1024. There are
 no numerical bit differences or excluded outcomes. The 24 expected construction errors are separate from
 10,068 executed resource pairs. Seven existing causal owners cover singleton zero, sparse identity, native
@@ -11756,7 +11756,7 @@ root vector is empty. This fixture has 12 logical/read units alone; with an ordi
 16 logical units and 32 reads, including fresh traversal of both rows. Histogram-only input has no warning;
 singletons are absent, while constant finite values with enough points produce positive zero.
 
-[Qualification](literal-deriv-preparation-qualification.json) records 1,248 fresh pinned Go1.27.1 outcomes
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/literal-deriv-preparation-qualification.json) records 1,248 fresh pinned Go1.27.1 outcomes
 and 7,488 exact baseline comparisons across both release profiles and pages 1/17/1024. There are no numerical
 bit differences or excluded outcomes. The 24 expected construction errors are separate from 7,464 executed
 resource pairs. Seven existing causal owners cover sparse identity, native weights, empty mixed warnings,
@@ -11796,7 +11796,7 @@ panels retain their actual source and binary identities.
 
 ## Rejected instant literal rate comparison reuse
 
-[literal-filter-reuse-rejected-qualification.json](literal-filter-reuse-rejected-qualification.json) records a
+[literal-filter-reuse-rejected-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/literal-filter-reuse-rejected-qualification.json) records a
 rejected candidate for ordinary instant comparisons such as `rate(m[5m]) > 0`. It retained the direct child's
 existing completed Float/absent folds during literal and comparison preparation, then kept final reads fresh.
 The candidate added no per-series array. The branch runtime was restored exactly after the failed gate.
@@ -11821,7 +11821,7 @@ an investigated trade-off; it does not change supported PromQL or establish a li
 
 ## Rejected instant Sum/Count preparation reuse
 
-[window-ratio-reuse-rejected-qualification.json](window-ratio-reuse-rejected-qualification.json) records an early
+[window-ratio-reuse-rejected-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/window-ratio-reuse-rejected-qualification.json) records an early
 rejected experiment for `sum_over_time(m[5m]) / count_over_time(m[5m])`, including one-to-one label matching.
 It retained both completed child caches during ordinary division preparation; arithmetic and final fresh reads
 were unchanged. The accepted runtime was restored exactly.
@@ -11844,7 +11844,7 @@ comparisons, not Prometheus originals. All 211 baseline source bindings matched 
 
 ## Rejected fold-cache position reuse
 
-[fold-position-reuse-rejected-qualification.json](fold-position-reuse-rejected-qualification.json) records an
+[fold-position-reuse-rejected-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/fold-position-reuse-rejected-qualification.json) records an
 experiment that reused a checked record position after computing a range-function value. It preserved exact keys,
 cache lifetimes and allocation sizes, and used the ordinary search if a nested callback invalidated the position.
 The candidate and its new tests were restored after the timing gate failed.
@@ -11870,7 +11870,7 @@ stored cursor progress keeps its other fields and reconstructs geometry from tha
 This also applies when returning prior progress for a later clock. Reconstructing from the new
 request would incorrectly bypass the existing window-mismatch check.
 
-The [qualification report](fold-geometry-qualification.json) records the frozen corpus, source/binary
+The [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/fold-geometry-qualification.json) records the frozen corpus, source/binary
 identities, complete results, both-profile timing, layouts, C consumers and compiled costs.
 [fold_geometry_cases.py](fold_geometry_cases.py) reproduces the finite input panel. It covers all
 27 range-function names with Float, native, mixed, custom, stale and empty histories, modifiers,
@@ -11903,7 +11903,7 @@ cache use, concurrent performance or physical ARM throughput.
 
 ## Completed instant literal rate filters
 
-[observed-filter-preparation-qualification.json](observed-filter-preparation-qualification.json) records completed
+[observed-filter-preparation-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/observed-filter-preparation-qualification.json) records completed
 Float/absent fold reuse for direct instant comparisons such as `rate(m[5m]) > 0` and `0 < increase(m[5m])`.
 The engine checks actual output kinds during its existing descriptor traversal, then reuses completed folds for
 comparison preparation. Final evaluation still reads fresh data. Native histograms and unsupported optimization
@@ -11932,7 +11932,7 @@ Logical sample statistics are checked by the Rust and C owners, not by the query
 
 ## Compact precise range keys
 
-[fold-range-key-qualification.json](fold-range-key-qualification.json) records removal of a duplicate duration
+[fold-range-key-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/fold-range-key-qualification.json) records removal of a duplicate duration
 from completed fold-cache keys. The exact nanosecond duration remains in the key; no expression, arithmetic,
 provider or storage contract changes.
 
@@ -11961,7 +11961,7 @@ provider throughput. Logical statistics remain checked by the Rust and C owners.
 
 ## Rejected generated label-buffer transfer
 
-[generated-label-value-rejected-qualification.json](generated-label-value-rejected-qualification.json) records an
+[generated-label-value-rejected-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/generated-label-value-rejected-qualification.json) records an
 experiment to reuse generated `label_join()` and `label_replace()` buffers. Transfer preserved the capacity that
 ordinary copying would retain, including later replacements, and kept the existing work and cancellation checks.
 The candidate and its added tests were removed after the timing gate failed; the accepted runtime is unchanged.
@@ -11984,7 +11984,7 @@ not run after the early rejection. This record changes neither PromQL support no
 
 ## Rejected outlining of generated label assignment
 
-[generated-label-outline-rejected-qualification.json](generated-label-outline-rejected-qualification.json) records
+[generated-label-outline-rejected-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/generated-label-outline-rejected-qualification.json) records
 a separate experiment using the same generated-buffer transfer with `set_generated` explicitly kept out of line.
 The intended compiled change occurred: release-min's label-operation body fell from 6,466 to 5,614 bytes, calling
 a 796-byte setter. Release's executable code/data sections remained identical to the prior rejected candidate.
@@ -12005,7 +12005,7 @@ the earlier slowdown. Function-size reduction alone did not establish sufficient
 
 ## Rejected compact physical endpoint keys
 
-[fold-endpoint-key-rejected-qualification.json](fold-endpoint-key-rejected-qualification.json) records removal
+[fold-endpoint-key-rejected-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/fold-endpoint-key-rejected-qualification.json) records removal
 of two repeated physical endpoints from completed fold snapshots. Final window geometry determines them;
 the candidate checked that relationship and retained exact nanoseconds and independent extrapolation bounds.
 
@@ -12030,7 +12030,7 @@ layout result is distinct from actual containing allocations and whole-query mem
 
 ## Rejected first native aggregate ownership transfer
 
-[native-group-owner-rejected-qualification.json](native-group-owner-rejected-qualification.json) records an
+[native-group-owner-rejected-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/native-group-owner-rejected-qualification.json) records an
 attempt to reuse an already-owned first SUM/AVG native histogram instead of copying it. Admission required
 the same query, identical copy fields and exactly the capacities a fresh copy would allocate. Custom,
 present-empty, oversized and foreign-query inputs retained the existing copy path.
@@ -12060,7 +12060,7 @@ Overflow still takes that mutex before publishing both saturation and its sticky
 while reading work and the other fields. Exact addition to `u64::MAX`, zero additions, control polling and
 work-triggered interruption retain their existing behavior. There is no batching or deferred work publication.
 
-[atomic-work-qualification.json](atomic-work-qualification.json) records 468 exact baseline comparisons:
+[atomic-work-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/atomic-work-qualification.json) records 468 exact baseline comparisons:
 444 strict original matches from 74 fresh Prometheus outcomes, plus 24 provider-error comparisons. There are
 no ordering or numeric-bit differences. Work, reads, cancellation references, output and temporary-storage
 observations are exact. The only memory change is one fixed query-accounting field: **888 → 896 bytes** on
@@ -12109,7 +12109,7 @@ required diagnostic scans remain complete; successful clock completion permits f
 group's contributors. Failed, cancelled and truncated traversals do not earn missing completion credit.
 No raw-value cache, state field, API/ABI change, default-option change or implicit limit is introduced.
 
-[Qualification](delayed-group-clocks-qualification.json) and the reproducible
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/delayed-group-clocks-qualification.json) and the reproducible
 [corpus](delayed_group_cases.py) retain complete results, original comparisons, source/binary identities,
 individual timings, memory and fixed executable costs. The trial uses 436 functional cases and 40 timing
 cases. Delayed timing targets use the explicit upstream-test query profile; early-mode controls use the
@@ -12155,7 +12155,7 @@ division; cancelled, failed and truncated traversals cannot earn missing credit.
 Raw selector pairs, metadata-retaining groups, nested ratio operands and mapped/prefix paths retain their existing delayed
 handling. There is no raw history cache, new retained state field, default-option change or implicit cap.
 
-The [qualification](delayed-ratio-clocks-qualification.json) and [corpus](delayed_ratio_cases.py) record 280 functional
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/delayed-ratio-clocks-qualification.json) and [corpus](delayed_ratio_cases.py) record 280 functional
 cases, 56 timing cases and all source, binary, compiler and capture identities. Timing targets use server-default
 options with only delayed name removal enabled. Early-mode controls and delayed fallbacks are measured separately.
 Both build profiles pass 1,680 complete baseline-result/resource comparisons and pinned-original comparisons under
@@ -12202,7 +12202,7 @@ Third-level aggregates, projections, maps, pairs and metadata-retaining groups k
 Requiring the outer grouping to omit reserved labels is a conservative scope boundary: an ordinary outer
 group cannot recreate a label already removed by the inner group.
 
-The [qualification](delayed-nested-clocks-qualification.json) and [corpus](delayed_nested_cases.py) bind 360
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/delayed-nested-clocks-qualification.json) and [corpus](delayed_nested_cases.py) bind 360
 functional cases and 40 timing cases to actual source, inputs and binaries. Timing queries use server-default
 options with the explicit delayed flag; early-mode and delayed fallback controls are separate. Five alternating
 blocks produce 1,600 complete before/after timing pairs. Target median ratios are 0.4731/release and
@@ -12250,7 +12250,7 @@ labels. It avoids hashing both operand label streams again. The indexed entry mu
 requested original-side row pair; otherwise the ordinary complete-key lookup runs. Mutable preparation,
 fills and unqualified requests retain that lookup. No field, cache, raw history or public option is added.
 
-The [qualification report](frozen-pair-ordinal-qualification.json) records 11,598 complete comparisons over
+The [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/frozen-pair-ordinal-qualification.json) records 11,598 complete comparisons over
 1,933 retained-original cases: 1,644 binary/ownership cases, 280 delayed grouped-ratio cases and nine portable
 fill/numerical cases. Both native profiles run pages 1, 17 and 1024. Results match the accepted baseline exactly,
 with zero paired numerical-bit differences. The existing 147 strict instant-row permutations per panel remain
@@ -12285,7 +12285,7 @@ exhaustive equivalence, live-dbengine throughput, concurrent throughput, process
 
 ## Rejected certified result-hash omission
 
-The [finite experiment](certified-result-hash-rejected-qualification.json) omitted result-label hashing only
+The [finite experiment](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/certified-result-hash-rejected-qualification.json) omitted result-label hashing only
 for frozen borrowed labels inside an already certified pair frontier. Its two hash consumers ignore that
 value; mutable preparation and generic execution retained hashing. No fields, caches or raw history were added.
 
@@ -12309,7 +12309,7 @@ as execution evidence. The earlier accepted [pair lookup](#certified-frozen-pair
 
 ## Rejected ordered-label identity shortcut
 
-The [finite experiment](ordered-label-identity-rejected-qualification.json) skipped equality byte scans when
+The [finite experiment](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/ordered-label-identity-rejected-qualification.json) skipped equality byte scans when
 ordered output and its descriptor referenced the same label object. Full hashing, nonempty cancellation checks,
 distinct-object comparisons and canonical copying remained. No fields, caches or raw history were added.
 
@@ -12348,7 +12348,7 @@ Preparation credit is cleared before delivery; the first final traversal validat
 prefixes, selected values remain fresh, and the next timestamp starts cold. No persistent field, raw sample
 array or new cache is added. Failed, cancelled and partial traversals keep the existing cleanup owners.
 
-The [qualification report](delayed-raw-pairs-qualification.json) records 23,448 complete before/after comparisons
+The [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/delayed-raw-pairs-qualification.json) records 23,448 complete before/after comparisons
 over 3,700 authenticated retained cases and 208 [new corpus cases](delayed_raw_pair_cases.py), on pages 1, 17 and
 1024 in both native profiles. All candidate outcomes match the baseline exactly. The retained originals preserve
 147 strict instant-row differences per panel; the established scoped order policy passes with no numeric-bit
@@ -12411,7 +12411,7 @@ concurrent throughput, process RSS, or physical ARM performance. Fixed executabl
 
 ## Rejected empty merge-buffer release
 
-The [finite experiment](empty-merge-guard-rejected-qualification.json) released hash-buffer capacity when
+The [finite experiment](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/empty-merge-guard-rejected-qualification.json) released hash-buffer capacity when
 compaction left an immutable merge guard empty. It preserved sorting, collision handling, accounting context,
 work and cancellation checks. No fields, caches or raw history were added.
 
@@ -12437,7 +12437,7 @@ These finite synthetic measurements establish neither universal behavior nor liv
 
 ## Rejected borrowed cleanup hashing
 
-The [finite experiment](borrowed-cleanup-hash-rejected-qualification.json) calculated final cleanup hashes
+The [finite experiment](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/borrowed-cleanup-hash-rejected-qualification.json) calculated final cleanup hashes
 from immutable descriptor labels, avoiding a temporary copy. It retained entry cancellation, the conditional
 empty-first-name error and the existing length-prefixed full hash; metadata filtering removed exactly
 `__name__`, `__type__` and `__unit__`. Output labels and merge-guard behavior remained unchanged.
@@ -12467,7 +12467,7 @@ claim follows from this finite synthetic experiment.
 
 ## Rejected unique-group index insertion
 
-The [finite experiment](unique-group-index-rejected-qualification.json) removed an existence probe before each
+The [finite experiment](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/unique-group-index-rejected-qualification.json) removed an existence probe before each
 insertion when constructing an ordinary aggregate's lookup. Preparation already merges equal grouping hashes;
 active filters preserve unique original ordinals. Insertion order, table growth, sample lookup and arithmetic
 were unchanged. Quantile has a separate parameterized kernel and was outside this edit.
@@ -12495,7 +12495,7 @@ evidence. These finite results imply no universal or live/concurrent performance
 
 ## Rejected prepared root group lookup
 
-The [finite experiment](prepared-root-index-rejected-qualification.json) retained the existing ordinary root
+The [finite experiment](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/prepared-root-index-rejected-qualification.json) retained the existing ordinary root
 aggregate lookup across query clocks. Unfiltered frames borrowed it; filtered and nonroot frames kept their
 owned indexes. An inline optional value avoided another heap allocation and per-node metadata growth.
 
@@ -12537,7 +12537,7 @@ Admission is deliberately narrow: global grouping or `by` with one key; the latt
 input label. Wider `by`, `without`, native histograms, smoothed selectors, intervening expression frames,
 and scheduled preowned samples retain their original ownership paths. A missing active group also falls back.
 
-The [qualification](selector-group-labels-qualification.json) records **12.31% less time in release and
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/selector-group-labels-qualification.json) records **12.31% less time in release and
 18.80% less in release-min** for the median targeted query ratio. These are finite synthetic measurements,
 not a universal speedup. Control medians are **1.010936 / 0.992109**; all six prescribed individual followups
 pass, with a maximum ratio of **1.045944**. All **11,344 timing pairs** check complete results and resources,
@@ -12597,7 +12597,7 @@ by `__name__`, `__type__` or `__unit__` keeps full labels. Wider grouping, `with
 anchored/smoothed windows, derived inputs and intervening expressions keep their existing ownership paths.
 Counter-name warnings, range arithmetic and sample credits finish before borrowing the existing group key.
 
-The [qualification](rate-group-labels-qualification.json) measures **9.50% less time in release and 12.45%
+The [qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/rate-group-labels-qualification.json) measures **9.50% less time in release and 12.45%
 less in release-min** across the median targeted query ratio. Control medians are **0.985136 / 0.994171**;
 all 13 prescribed slower-case followups pass. The [424-case corpus](rate_group_label_cases.py) includes
 360 timing shapes and 112 targets. All **14,712 timing pairs** compare complete results and resources,
@@ -12646,7 +12646,7 @@ A candidate extended the existing group-label shortcut to completed Float `sum_o
 **rejected and fully reverted** after five control queries failed the frozen timing gate.
 The published rate/increase optimization remains unchanged.
 
-The [investigation](fold-group-labels-investigation.json) records a [584-case corpus](fold_group_label_cases.py),
+The [investigation](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/fold-group-labels-investigation.json) records a [584-case corpus](fold_group_label_cases.py),
 including 488 timing shapes and 112 targets. Median targeted query times fell 6.68% in release and 13.23%
 in release-min; control median ratios were 1.004551 and 1.007786. Those family averages did not override
 individual failures. Exactly one prescribed followup was run for each of 26 slower cases:
@@ -12682,7 +12682,7 @@ A private output helper was tested with the existing lazy capacity hint, using i
 It borrows label bytes and is consumed by four internal output paths. The public unchecked helper stayed
 unchanged. **The candidate was rejected and the complete source file restored.**
 
-The [investigation](checked-label-views-investigation.json) retains the [552-case corpus](checked_label_view_cases.py),
+The [investigation](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/checked-label-views-investigation.json) retains the [552-case corpus](checked_label_view_cases.py),
 1,104 analytical baseline checks, 1,104 complete before/after pairs, 93 focused passing tests and one
 explicitly ignored test. Tests covered exact descriptor capacity, borrowed pointers, allocation overlap,
 entry/growth/terminal interruption and all four output consumers. A nonexistent test-runner namespace was
@@ -12712,7 +12712,7 @@ candidate retried; the accepted engine remains unchanged.
 
 ## Unchanged-binary timing calibration
 
-The [calibration](timing-repeatability-qualification.json) runs the **same accepted executable on both sides**.
+The [calibration](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/timing-repeatability-qualification.json) runs the **same accepted executable on both sides**.
 It follows the baseline variation observed in the rejected label-view experiment and does not reopen that
 candidate. All **20,520 pairs** had identical complete outputs and nonelapsed engine observations.
 
@@ -12746,7 +12746,7 @@ query limit or language support was modified.
 
 ## Complete mapped-label availability census
 
-A [test-only census](mapped-label-census.json) checked whether `sum by(instance)(abs(counter_total))`
+A [test-only census](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/mapped-label-census.json) checked whether `sum by(instance)(abs(counter_total))`
 already holds complete labels that could replace repeated selector copies. The original copy still ran;
 **no runtime optimization was implemented**. The temporary instrumentation was then restored exactly.
 
@@ -12780,7 +12780,7 @@ alone are insufficient. Only the proven Float/ordinary-selector/frame/source cha
 other case retains its copy. Existing metadata reads, duplicate detection, output ownership and
 cancellation remain in place.
 
-[Qualification](mapped-label-borrow-qualification.json) covers 1,248 early query pairs, 27,768 broader
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/mapped-label-borrow-qualification.json) covers 1,248 early query pairs, 27,768 broader
 pairs, both native test profiles, selected ARM tests and 5,184 C/C++ pairs. The changed-provider test
 observed 1,944 matching completions and 1,944 mismatches; complete outcomes match disabled borrowing.
 Existing original ordering and numerical disagreements remain explicitly recorded failures.
@@ -12807,7 +12807,7 @@ Checked complete-label reuse now also covers numeric maps such as `ceil`, `round
 checks apply. Scalar parameters, filtering, metadata validation, duplicate detection and cancellation
 keep their original order. Timestamp and native-histogram maps retain their previous paths.
 
-[Qualification](float-map-label-borrow-qualification.json) includes 1,808 early before/after pairs,
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/float-map-label-borrow-qualification.json) includes 1,808 early before/after pairs,
 27,768 broader pairs, 18 focused tests, both complete native test profiles, selected ARM tests and
 8,640 C/C++ pairs. All 36 numeric-map forms demonstrably reach the borrowed path. Tests compare
 complete results and diagnostics, including changing labels, float/native transitions and clamp
@@ -12836,7 +12836,7 @@ single-source owner agree. This covers `+`, `-`, `*`, `/`, `%`, `^` and `atan2`,
 either side. Arithmetic and parameter evaluation keep their original order. Comparisons and unary
 maps retain their previous paths. No cache, public interface or data format was added.
 
-[Qualification](scalar-map-label-borrow-qualification.json) includes 2,172 early before/after pairs,
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/scalar-map-label-borrow-qualification.json) includes 2,172 early before/after pairs,
 27,768 broader pairs, 20 focused tests, both complete native test profiles, selected ARM tests and
 8,640 C/C++ pairs. Focused tests demonstrate actual reuse on both scalar sides and compare complete
 results, parameter warnings and provider errors. Changing-label checks compare each expression at
@@ -12864,7 +12864,7 @@ comparisons keep their metadata; Boolean comparisons use the existing removal ru
 scalar-left vector values, parameter diagnostics and native fallbacks retain their original behavior.
 No cache, public interface or data format was added.
 
-[Qualification](comparison-map-label-borrow-qualification.json) includes 2,780 early before/after pairs,
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/comparison-map-label-borrow-qualification.json) includes 2,780 early before/after pairs,
 27,768 broader pairs, 22 focused tests, both complete native test profiles, selected ARM tests and
 8,640 C/C++ pairs. The 432 direct-root pairs check independently expected labels, values and membership,
 including raw empty labels, NaNs and stale samples, and require actual borrowing hits. Another 72 pairs
@@ -12892,7 +12892,7 @@ scalar arithmetic and scalar comparisons. This applies to a root map or a map im
 by an ordinary aggregate. Active call/selector/kind/range, one physical source and current label bytes
 must agree. Both the child and map determine metadata removal. Nested maps retain their existing path.
 
-[Qualification](mapped-rate-label-borrow-qualification.json) covers 3,396 early pairs, 27,768 broader
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/mapped-rate-label-borrow-qualification.json) covers 3,396 early pairs, 27,768 broader
 pairs, 25 focused tests, both complete native profiles, selected ARM tests and 8,640 C/C++ pairs.
 The focused tests include 96 independently expected result/label pairs, 72 diagnostic/fallback pairs
 and 24 nested-map pairs requiring zero borrowing and unchanged work/memory. Original disagreements
@@ -12922,7 +12922,7 @@ Float `delta()`, `irate()` and `idelta()` now share the existing mapped-label re
 an ordinary aggregate. The map reuses its complete label descriptor after checking current label bytes
 and the exact source and operation. The earlier nested-map exclusion remains. Arithmetic and diagnostic rules are unchanged.
 
-[Qualification](rate-family-label-borrow-qualification.json) covers 4,812 early pairs, 27,768 broader
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/rate-family-label-borrow-qualification.json) covers 4,812 early pairs, 27,768 broader
 pairs, 28 focused checks, both complete native profiles, selected ARM tests and 10,944 C/C++ pairs.
 There are 240 independently expected linear-result pairs, 108 irregular/reset/typed-history pairs
 and 60 nested-map pairs with zero borrowing and unchanged resources. Older histogram history followed
@@ -12948,7 +12948,7 @@ owner already used by `rate()` and `increase()`. This applies to global or singl
 `by` grouping after the function finishes. Native values retain full labels for diagnostics; wider,
 `without`, metadata, extended and derived cases retain their existing paths. No cache or retained state is added.
 
-[Qualification](direct-rate-family-labels-qualification.json) covers 7,740 early pairs, 27,768 broader
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/direct-rate-family-labels-qualification.json) covers 7,740 early pairs, 27,768 broader
 pairs, 29 focused checks, both full native profiles, selected ARM tests and 9,792 C/C++ pairs.
 Independent checks include 1,344 linear-result queries and 252 irregular/reset/typed/native/failure
 cases. Sparse group misses and cancellation after reads retain their original behavior.
@@ -12975,7 +12975,7 @@ consumers are a root map with ordinary early metadata removal, or an immediately
 aggregate. Delayed-name root output retains owned labels because final metadata removal needs a copy.
 No state or cache is added; native values keep their existing owner and mixed windows remain suppressed.
 
-[Qualification](mapped-fold-labels-qualification.json) covers 9,236 early pairs, 27,768 broader pairs,
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/mapped-fold-labels-qualification.json) covers 9,236 early pairs, 27,768 broader pairs,
 29 focused tests, both full native profiles, selected ARM tests and 10,944 C/C++ pairs. Independent
 checks cover sliding sums/means, filtered point membership, signed values, mixed histories, diagnostics,
 provider failures, changing labels and exact resources for excluded root and nested consumers.
@@ -13003,7 +13003,7 @@ A candidate kept owned labels for selected top-level `rate`, `increase`, `delta`
 maps, aiming to avoid comparing a borrowed descriptor immediately before final metadata removal copied it.
 The experiment was **rejected and its runtime/test edits fully reverted**.
 
-The [record](rate-root-labels-investigation.json) and [reproducible corpus](rate_root_label_cases.py) retain
+The [record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/rate-root-labels-investigation.json) and [reproducible corpus](rate_root_label_cases.py) retain
 5,734 cases per profile, 121 timing shapes (30 targets, 91 controls), 180 changing-filter comparisons and
 90 metadata-boundary comparisons. All complete outputs and physical observations matched. The 31 focused
 checks include independent linear/typed values, filtering and ownership controls; they are not a full suite.
@@ -13042,7 +13042,7 @@ Completed `min_over_time`, `max_over_time`, `count_over_time`, `present_over_tim
 by an immediately mapped consumer. This extends the existing Sum/Avg proof. Delayed-name roots and
 nested consumers retain their established fallback; no new cache or retained sample data is added.
 
-[Qualification](mapped-reducer-labels-qualification.json) includes **22,820 early comparisons**,
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/mapped-reducer-labels-qualification.json) includes **22,820 early comparisons**,
 **27,768 broader comparisons**, 31 focused tests, both full native profiles, selected ARM32/ARM64 tests
 and **10,944 C/C++ comparisons**. Independent expectations cover 576 numerical/membership pairs and
 216 typed-window pairs across pages 1/17/1024. Count/presence include histogram samples; extrema and
@@ -13121,7 +13121,7 @@ A sample-stopped thin-lookback continuation performs its required Seek before Ne
 seek. Reduction borrows `RawSelector.seed` directly and allocates no raw pending vector. Before fault drain, restore the
 unconsumed seed, then visit every remaining aligned tick without `ready`, output or new pending rows.
 
-[Historical qualification](streaming-raw-groups-qualification.json) binds signed source `fb2df384a0` and both optimized binary
+[Historical qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/streaming-raw-groups-qualification.json) binds signed source `fb2df384a0` and both optimized binary
 profiles. Evidence includes:
 
 - Both full optimized ledgers: **1,274 passed, zero failed, two ignored** per profile.
@@ -13195,3 +13195,40 @@ To regenerate, create an empty scratch directory and run
 `python3 netdata_nesting_policy.py GO_1_27_1 MODULE_CACHE SCRATCH --capture-with UNMODIFIED_ORACLE`.
 The driver verifies the unmodified executable and source hashes. It writes the reference
 binaries, raw responses and compressed capture beneath the scratch directory.
+
+## Retained qualification inputs
+
+Historical measurement receipts are available at [the last revision containing the complete set](https://github.com/ktsaou/netdata/tree/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance). The table lists every retained JSON reference in this directory. The Rust bucket-iterator test reads compact JSON directly so that its Cargo fixture build has no decompressor dependency. Large Python-only fixtures use gzip.
+
+| Input | Stored bytes | Consumer or purpose |
+| --- | ---: | --- |
+| [api-limit-original.json](api-limit-original.json) | 17,672 | Pinned HTTP limit responses, consumed by the integration runner |
+| [classic-original-inputs.json.gz](classic-original-inputs.json.gz) | 57,145 | `classic_capture.py`, `classic_reference.py` |
+| [contract.json](contract.json) | 24,554 | Versioned semantics and qualification policy |
+| [cursor-original-inputs.json](cursor-original-inputs.json) | 185,204 | `cursor_calls.py`, `cursor_policy_calls.py` |
+| [histogram-functions-original-inputs.json.gz](histogram-functions-original-inputs.json.gz) | 109,810 | `histogram_functions_capture.py`, `histogram_functions_reference.py` |
+| [histogram-original-inputs.json](histogram-original-inputs.json) | 2,111,370 | `histogram_capture.py`, `histogram_reference.py` and the Rust ABI histogram iterator test |
+| [histogram-statistics-original-inputs.json.gz](histogram-statistics-original-inputs.json.gz) | 24,514 | `histogram_statistics_capture.py`, `histogram_statistics_reference.py` |
+| [language-catalog.json](language-catalog.json) | 17,077 | `unvisited_matrix_cases.py` |
+| [literal-cases.json](literal-cases.json) | 7,191 | `literals.py` |
+| [literal_deriv_inputs.json.gz](literal_deriv_inputs.json.gz) | 41,241 | `literal_deriv_cases.py` |
+| [literal_predecessor_inputs.json.gz](literal_predecessor_inputs.json.gz) | 57,669 | `literal_predecessor_cases.py` |
+| [literal_variance_inputs.json](literal_variance_inputs.json) | 43,423 | `literal_variance_cases.py` |
+| [native-trim-source-results.json](native-trim-source-results.json) | 4,879 | `test_native_matrix_calls.py` |
+| [netdata-composition-capture.json.gz](netdata-composition-capture.json.gz) | 48,037 | Frozen and Go comparison plus the local and fleet datasets |
+| [netdata-composition-queries.json](netdata-composition-queries.json) | 101,826 | `netdata_composition.py` |
+| [netdata-nesting-capture.json.gz](netdata-nesting-capture.json.gz) | 166,145 | Original and first-insertion Go results by generated query ID |
+| [numerical-original-inputs.json.gz](numerical-original-inputs.json.gz) | 178,377 | `numerical_capture.py`, `numerical_reference.py` |
+| [parser-cases.json.gz](parser-cases.json.gz) | 52,560 | `parser_cases.py` |
+| [parser-requests.json](parser-requests.json) | 1,201 | `parser_cases.py` |
+| [precision-original.json](precision-original.json) | 15,268 | `precision.py` |
+| [protocol-original.json](protocol-original.json) | 342,205 | `protocol_primitives.py` |
+| [public-hour-originals.json](public-hour-originals.json) | 14,573 | `public_hour_calls.py` |
+| [regex-original-inputs.json.gz](regex-original-inputs.json.gz) | 28,651 | `regex_reference.py` |
+| [regex-requests.json](regex-requests.json) | 421,448 | `regex_capture.py`, `regex_reference.py` |
+| [selector-prefix-inputs.json](selector-prefix-inputs.json) | 3,038 | `selector_prefix_cases.py` |
+| [selector-suffix-inputs.json](selector-suffix-inputs.json) | 25,760 | `selector_suffix_cases.py` |
+| [trim-original-inputs.json.gz](trim-original-inputs.json.gz) | 22,048 | `trim_capture.py`, `trim_reference.py` |
+| [upstream-sources.json](upstream-sources.json) | 7,642 | `upstream_inventory.py` |
+
+Total for 28 inputs and policy files: **4,130,528 bytes**.

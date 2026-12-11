@@ -240,7 +240,7 @@ def capture(mod_cache, write_input_ledger=False):
                   "source_manifest_sha256": digest, "tables": tables,
                   "cases": [{key: case[key] for key in ("id", "mode", "request", "declared")} for case in data["cases"]]}
         counts = validate_cases(data, tables, ledger=ledger)
-        (HERE / "histogram-original-inputs.json").write_text(json.dumps(ledger, indent=2) + "\n")
+        (HERE / "histogram-original-inputs.json").write_text(json.dumps(ledger, separators=(",", ":"), ensure_ascii=False) + "\n")
     else:
         counts = validate_cases(data, tables)
     (task / "tables.json").write_text(json.dumps(tables, indent=2) + "\n")

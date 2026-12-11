@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Literal Deriv preparation, exact regression values and empty mixed warnings."""
+import reference_json
 from copy import deepcopy
 from pathlib import Path
 import json
@@ -13,7 +14,7 @@ from native_endpoint_cases import _records as native_records
 
 
 def _supplement():
-    packed = json.loads(Path(__file__).with_name('literal_deriv_inputs.json').read_text())
+    packed = reference_json.load(Path(__file__).with_name('literal_deriv_inputs.json.gz'))
     def expand(case):
         case = deepcopy(case)
         case['dataset'] = packed['datasets'][case.pop('dataset_index')]

@@ -85,7 +85,7 @@ histogram representation remain separate integration checks; controlled results 
 
 ## Recorded qualification
 
-[computed-intermediates-qualification.json](computed-intermediates-qualification.json) binds source, binaries,
+[computed-intermediates-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/computed-intermediates-qualification.json) binds source, binaries,
 inputs and retained reports. The broad run contains 128,652 builtin and 231,540 SRE comparisons with no result or
 paired-bit differences, plus 18,192 temporal/temporary/count-values comparisons. Another 31,572 comparisons retain
 their existing ordering and numerical classifications; they are not all strict original-output passes.
@@ -121,7 +121,7 @@ query cardinality. Provider backing also consumes storage and I/O outside those 
 
 ### Scalar-mapped aggregate windows
 
-[mapped-windows-qualification.json](mapped-windows-qualification.json) records the subsequent single-scalar-map
+[mapped-windows-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/mapped-windows-qualification.json) records the subsequent single-scalar-map
 extension before the subsequent native-admission correction. Both profiles pass 1,083 unit tests (two ignored), 128,652 builtin comparisons combined, 3,952 retained
 focused comparisons and 2,592 new mapped-window comparisons. All compared outcomes and numeric bits match the
 pinned originals. The predecessor also passes the same new 1,296 cases separately. A later test-only lint edit is
@@ -151,7 +151,7 @@ result was demonstrated by that finding. The receipt above remains bound to its 
 
 ### Adjacent raw Float windows and native admission
 
-[adjacent-windows-qualification.json](adjacent-windows-qualification.json) binds the combined native-admission
+[adjacent-windows-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/adjacent-windows-qualification.json) binds the combined native-admission
 correction and adjacent raw-window optimization. Both optimized profiles pass 1,087 unit tests each (two ignored).
 The combined comparisons include 128,652 builtin, 231,540 SRE, 3,952 focused, 2,592 mapped-window, 4,380 overlapping
 window and 18,192 temporal/temporary/count-values executions with exact outcomes and numeric bits. The separate
@@ -221,7 +221,7 @@ failures and cancellation. Include a full 32-word staging failure followed by a 
 staging failure before native fallback. Run pages 1, 17 and 1,024 and both name-removal modes. General Float reducers
 must not inherit Count's integer subtraction identity.
 
-[count-windows-qualification.json](count-windows-qualification.json) records 1,096 passing units per optimized
+[count-windows-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-windows-qualification.json) records 1,096 passing units per optimized
 profile (two ignored), strict Clippy, 1,932 new Count comparisons, 128,652 builtin and 231,540 SRE comparisons,
 and 18,192 retained temporal/temporary/count-values comparisons. Those comparisons match complete outcomes and
 numeric bits. The separate 31,572-execution remainder retains 924 ordering disagreements and six copies of the
@@ -277,7 +277,7 @@ cover zero-width, shorter-than-step and exactly-two-clock requests with Float, n
 measured single-clock Float case, stores fall from one to zero and workspace peak from 8,731 to 7,115 bytes.
 Two-clock reuse remains active.
 
-[count-single-clock-qualification.json](count-single-clock-qualification.json) separately binds the corrected
+[count-single-clock-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-single-clock-qualification.json) separately binds the corrected
 binaries, 1,097 unit passes per profile (two ignored), strict Clippy, 1,932 repeated Count comparisons and 432 new
 single-/two-clock comparisons. The rebuilt Netdata binary passes six DBengine phases. The broad original/SRE and
 foreign C captures above remain attributed to the preceding Count source; the correction receipt verifies that
@@ -293,7 +293,7 @@ at its last certified endpoint. The current result uses its saved prefix rather 
 Only adjacent requests consume the new cells. Skips retain ordinary evaluation, repeated clocks do not receive
 fresh-sample credit, and a new physical acquisition begins after consumption catches certified coverage.
 
-[count-page-prefixes-qualification.json](count-page-prefixes-qualification.json) records the comparison against
+[count-page-prefixes-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-page-prefixes-qualification.json) records the comparison against
 `947ef6c78f`, with exact complete results and all measured costs. Both profiles pass 1,103 unit tests (two ignored),
 strict Clippy, 1,932 Count comparisons and 144 additional dense/sparse/stale comparisons with 601 clocks.
 The latter exercises multiple 32-word transfers. Timing contributes another 448 exact comparisons including the

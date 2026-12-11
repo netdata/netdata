@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Capture original native statistic assertions and independent registered Go helper results."""
+import reference_json
 import argparse
 import hashlib
 import json
@@ -110,18 +111,18 @@ def capture(mod_cache, write_input_ledger=False):
     ledger = {"schema_version": 1, "commit": COMMIT, "module": MODULE, "source_manifest_sha256": digest(manifest),
               "definitions": sources["definitions"], "source_commands": sources["commands"], "commands": document["commands"],
               "cases": [{key: row[key] for key in ("id", "mode", "request", "declared", "source")} for row in document["cases"]]}
-    ledger_path = HERE / "histogram-statistics-original-inputs.json"
-    if not write_input_ledger and ledger != json.loads(ledger_path.read_bytes()):
+    ledger_path = HERE / "histogram-statistics-original-inputs.json.gz"
+    if not write_input_ledger and ledger != reference_json.load(ledger_path):
         raise ValueError("native statistic source/input bindings changed")
     from histogram_statistics_reference import validate_cases
     counts = validate_cases(document, ledger)
     if write_input_ledger:
         if ledger_path.exists():
-            previous = json.loads(ledger_path.read_bytes())
+            previous = reference_json.load(ledger_path)
             bindings = {row["id"]: row for row in ledger["cases"]}
             if any(bindings.get(row["id"]) != row for row in previous["cases"]):
                 raise ValueError("earlier native statistic bindings changed")
-        ledger_path.write_text(json.dumps(ledger, indent=2) + "\n")
+        reference_json.store(ledger_path, ledger)
     for name, value in (("sources.json", sources), ("source-manifest.json", manifest)):
         (task / name).write_text(json.dumps(value, indent=2) + "\n")
     metadata = {"schema_version": 1, "commit": COMMIT, "profile": profile, "counts": counts,

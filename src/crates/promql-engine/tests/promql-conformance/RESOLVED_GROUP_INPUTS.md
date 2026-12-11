@@ -69,7 +69,7 @@ the concurrent or long-history live timeouts are resolved.
 
 ## Qualification
 
-[The source-bound receipt](resolved-group-inputs-qualification.json) records:
+[The source-bound receipt](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/resolved-group-inputs-qualification.json) records:
 
 - 1,104 passing unit tests per optimized profile, two ignored tests per profile, and strict Clippy.
 - 4,320 comparisons with pinned original ordinary reductions, plus 23,448 comparisons with authenticated prior

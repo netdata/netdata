@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Capture original fraction/trim assertions in two unchanged pinned Go packages."""
+import reference_json
 import argparse
 import hashlib
 import json
@@ -168,13 +169,13 @@ def capture(mod_cache, write_input_ledger=False):
               "cases": [{key: row[key] for key in ("id", "mode", "request", "declared")}
                         for data in documents.values() for row in data["cases"]]}
     if not write_input_ledger:
-        previous = json.loads((HERE / "trim-original-inputs.json").read_bytes())
+        previous = reference_json.load(HERE / "trim-original-inputs.json.gz")
         if ledger != previous:
             raise ValueError("trim source input bindings changed")
         ledger = previous
     counts = validate_cases(documents, ledger)
     if write_input_ledger:
-        (HERE / "trim-original-inputs.json").write_text(json.dumps(ledger, indent=2) + "\n")
+        reference_json.store(HERE / "trim-original-inputs.json.gz", ledger)
     (task / "definitions.json").write_text(json.dumps(definitions, indent=2) + "\n")
     (task / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     metadata = {"schema_version": 1, "commit": COMMIT, "counts": counts,

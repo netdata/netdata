@@ -1,4 +1,5 @@
 """Validate independent regex capture coverage, attribution and complete byte schemas."""
+import reference_json
 import base64
 import hashlib
 import json
@@ -49,7 +50,7 @@ def byte_list(values):
 
 
 def bindings(requests):
-    baseline = json.loads((HERE / "regex-original-inputs.json").read_bytes())
+    baseline = reference_json.load(HERE / "regex-original-inputs.json.gz")
     if (baseline["schema_version"] != 1 or baseline["commits"] != {
             "grafana": GRAFANA_COMMIT, "prometheus": PROMETHEUS_COMMIT}
             or len(baseline["syntax"]) != 610 or len(baseline["regexp"]) != 226
@@ -246,7 +247,7 @@ def validate_cases(name, data, requests):
 
 
 def validate_sources(reference, metadata):
-    baseline = json.loads((HERE / "regex-original-inputs.json").read_bytes())["sources"]
+    baseline = reference_json.load(HERE / "regex-original-inputs.json.gz")["sources"]
     manifests = json.loads((reference / "source-manifests.json").read_bytes())
     keys(manifests, baseline)
     keys(metadata["source_file_counts"], baseline)

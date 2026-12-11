@@ -12,7 +12,7 @@ There is no new heap allocation, retained query state, ABI field, timer, limit o
 
 The deterministic unit panel covers absent, future, equal and expired deadlines with and without cancellation,
 counts clock invocations, and checks cancellation ordering. The C-interface unit panel exercises both owned and
-borrowed exports. [control-poll-qualification.json](control-poll-qualification.json) binds the source, both build
+borrowed exports. [control-poll-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/control-poll-qualification.json) binds the source, both build
 profiles, unit results, strict Clippy and native C measurements. Broad expression and foreign-platform captures
 remain attributed to their earlier sources; they were not repeated for this local snapshot change.
 

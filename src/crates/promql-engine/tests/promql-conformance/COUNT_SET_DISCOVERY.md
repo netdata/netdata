@@ -22,7 +22,7 @@ evaluated and validated before a Count result can supply that proof.
 
 ## Measured cost
 
-[Qualification](count-set-qualification.json) and [compressed observations](count-set-observations.jsonl.gz)
+[Qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-set-qualification.json) and [compressed observations](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-set-observations.jsonl.gz)
 bind the measured sources, executables, complete outcomes and counters. The fixture has 32 groups, two inputs
 per group, 31 evaluation times, a one-hour window and 1,024-entry provider pages. It includes disappeared,
 stale/resumed, continuously present and never-collected populations, including ordinary NaNs.
@@ -64,7 +64,7 @@ binary updated its dependencies but did not republish `target/<profile>/libnetda
 The source snapshots recorded beside those C executions therefore did not establish their actual library cohort.
 Those original executions qualify the older library, not this Count optimization.
 
-The replacement [C qualification](count-set-c-qualification-correction.json) explicitly builds `--lib` in each
+The replacement [C qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-set-c-qualification-correction.json) explicitly builds `--lib` in each
 profile before linking and running all eight consumers. It preserves the original observations and identifies
 their earlier library provenance. The Rust fixture/unit results and Netdata storage/HTTP qualification remain
 valid: their actual build logs bind the fresh Rust binaries or explicitly build and link the library.

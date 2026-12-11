@@ -1,4 +1,5 @@
 """Validate pinned classic source/input bindings, original assertions and mutable snapshots."""
+import reference_json
 import hashlib
 import json
 import math
@@ -30,7 +31,7 @@ def encoded(value):
 
 
 def input_ledger():
-    return json.loads((HERE / "classic-original-inputs.json").read_bytes())
+    return reference_json.load(HERE / "classic-original-inputs.json.gz")
 
 
 def buckets(value):

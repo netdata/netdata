@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Capture pinned public Go math behavior without changing installed sources."""
+import reference_json
 import argparse
 import hashlib
 import json
@@ -46,8 +47,8 @@ def capture(histogram_capture, write_input_ledger=False):
     if profile != {"GOVERSION": "go1.27.1", "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "GOEXPERIMENT": ""}:
         raise ValueError("unexpected Go numerical build profile")
     manifest = source_manifest(root)
-    old_path = HERE / "numerical-original-inputs.json"
-    if old_path.exists() and json.loads(old_path.read_bytes())["source_manifest_sha256"] != digest(manifest):
+    old_path = HERE / "numerical-original-inputs.json.gz"
+    if old_path.exists() and reference_json.load(old_path)["source_manifest_sha256"] != digest(manifest):
         raise ValueError("Go numerical source pin changed")
     command = ["go", "run", HERE / "capture/numerical_sources.go", root]
     print(f"{HERE / 'oracle'} > {shlex.join(map(str, command))}", flush=True)
@@ -85,13 +86,13 @@ def capture(histogram_capture, write_input_ledger=False):
     ledger = source | {"schema_version": 1, "go_version": "go1.27.1", "profile": profile,
                       "cases": [{key: row[key] for key in ("id", "mode", "request", "declared")} for row in data["cases"]]}
     if not write_input_ledger:
-        ledger = json.loads(old_path.read_bytes())
+        ledger = reference_json.load(old_path)
         if any(ledger[key] != value for key, value in source.items()):
             raise ValueError("numerical source bindings changed")
     counts = validate_cases(data, ledger)
     if write_input_ledger:
         if old_path.exists():
-            old = json.loads(old_path.read_bytes())
+            old = reference_json.load(old_path)
             if any(old[key] != ledger[key] for key in ("source_manifest_sha256", "histogram_source_manifest_sha256", "bounds")):
                 raise ValueError("earlier numerical source or bound bindings changed")
             if any(ledger["definitions"].get(name) != value for name, value in old["definitions"].items()):
@@ -99,7 +100,7 @@ def capture(histogram_capture, write_input_ledger=False):
             bindings = {row["id"]: row for row in ledger["cases"]}
             if any(bindings.get(row["id"]) != row for row in old["cases"]):
                 raise ValueError("earlier numerical input bindings changed")
-        old_path.write_text(json.dumps(ledger, indent=2) + "\n")
+        reference_json.store(old_path, ledger)
     (task / "sources.json").write_text(json.dumps(manifest, indent=2) + "\n")
     (task / "definitions.json").write_text(json.dumps(definitions, indent=2) + "\n")
     metadata = {"schema_version": 1, "go_version": "go1.27.1", "profile": profile, "counts": counts,

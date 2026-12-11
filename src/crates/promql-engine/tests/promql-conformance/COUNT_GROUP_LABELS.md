@@ -20,7 +20,7 @@ single-key source attribution.
 
 ## Original single-key qualification
 
-[count-group-labels-qualification.json](count-group-labels-qualification.json) binds both optimized binaries and:
+[count-group-labels-qualification.json](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/count-group-labels-qualification.json) binds both optimized binaries and:
 
 - 1,100 passing units per profile, two ignored, and strict Clippy.
 - 1,932 exact Count comparisons with the pinned original, including sparse, empty, stale and mixed histories.

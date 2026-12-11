@@ -1,4 +1,5 @@
 """Falsify lost regex cases/fields, changed profiles and corrupted source facades."""
+import reference_json
 import base64
 from copy import deepcopy
 import hashlib
@@ -115,7 +116,7 @@ class RegexReferenceTests(unittest.TestCase):
                 original.parent.mkdir(exist_ok=True, parents=True)
                 original.write_bytes(source_name.encode())
                 hooks[destination.name+":"+destination.parent.name] = hashlib.sha256(source_name.encode()).hexdigest()
-        (task / "regex-original-inputs.json").write_text(json.dumps({"sources": baseline}))
+        reference_json.store(task / "regex-original-inputs.json.gz", {"sources": baseline})
         (task / "source-manifests.json").write_text(json.dumps(manifests))
         metadata = {"source_file_counts": {name: 1 for name in manifests},
                     "source_digests": {name: row["digest"] for name, row in baseline.items()}, "hook_digests": hooks}

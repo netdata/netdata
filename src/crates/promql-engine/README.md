@@ -14,7 +14,7 @@ Run the commands below from `src/crates/promql-engine` in the Netdata checkout. 
 - C interface: [include/netdata-promql.h](include/netdata-promql.h), ABI 4.
 - Design: [approved decisions](tests/promql-conformance/DESIGN.md).
 - Qualification: [conformance guide](tests/promql-conformance/README.md) and
-  [source and binary cohorts](tests/promql-conformance/core-qualification.json).
+  [source and binary cohorts](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/core-qualification.json).
 
 The default feature profile follows the pinned stable Prometheus server. Optional parser and evaluator features
 are explicit caller configuration. Raw samples stay paged across metrics and time. General exact quantiles use

@@ -10,8 +10,8 @@ This introduces no allocation, cache, background timer, public control option or
 
 ## Qualification
 
-The source-bound [report](label-comparison-qualification.json) and
-[compressed observations](label-comparison-observations.jsonl.gz) retain paired whole-query timings, exact resource
+The source-bound [report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/label-comparison-qualification.json) and
+[compressed observations](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/label-comparison-observations.jsonl.gz) retain paired whole-query timings, exact resource
 counters, binary identities and both Rust build profiles. Each measured C query verifies every output label,
 timestamp and Float bit, plus annotations, provider releases and engine ownership after cleanup.
 

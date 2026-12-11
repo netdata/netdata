@@ -154,7 +154,7 @@ endpoint. The host/application filters, native units and real source gaps are pr
 - Separate Grafana endpoint checks at 15 minutes and 6 hours show exact CPU/RSS bar/trend label and value equality.
   Small selections use bounded bar text/height and a zero baseline for readable physical-value comparisons.
 
-The core's [qualification record](../../../src/crates/promql-engine/tests/promql-conformance/fixed-ranking-qualification.json)
+The core's [qualification record](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/fixed-ranking-qualification.json)
 binds both optimized profiles, 2,784 reference comparisons, read-failure checks and native C/C++ callers. Its synthetic
 read/time savings and query-memory measurements do not measure live per-query RAM. No storage format, collection,
 interpolation or configured query limit changed.

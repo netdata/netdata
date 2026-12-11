@@ -1,4 +1,5 @@
 """Validate exact source/input bindings and original fraction/trim assertion scope."""
+import reference_json
 import hashlib
 import json
 import math
@@ -49,7 +50,7 @@ def definitions(value):
 
 
 def input_ledger():
-    ledger = json.loads((HERE / "trim-original-inputs.json").read_bytes())
+    ledger = reference_json.load(HERE / "trim-original-inputs.json.gz")
     fields(ledger, ("schema_version", "commit", "module", "source_manifest_sha256", "definitions", "cases"))
     if (type(ledger["schema_version"]) is not int or ledger["schema_version"] != 1
             or ledger["commit"] != COMMIT or ledger["module"] != MODULE

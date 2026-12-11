@@ -637,7 +637,7 @@ earlier HTTP qualification. It excludes kernel file-cache memory and temporary-f
 not isolate Rust memory or establish IoT/large-parent sizing.
 
 The [recorded Release baseline](live-release-qualification.json) retains the earlier binary and results. The
-[direct set qualification](../../src/crates/promql-engine/tests/promql-conformance/instant-set-qualification.json)
+[direct set qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/instant-set-qualification.json)
 binds its Rust engine and containing Release build, with 82 HTTP/readiness checks and
 224 complete measured responses. Its histogram-replay measurements are retained below; the later C output
 measurements follow under [output record reading](#output-record-reading). Seven-sample median wire times were:
@@ -827,7 +827,7 @@ They verify native and legacy counter value 8,198 and reset/gap value 8,052 with
 checkpoint timeline. Both codecs read/fold 4,100 points, peak at 44,532 tracked provider bytes and release them all.
 These source-bound observations check counter reconstruction after a cold seek; fewer entries fetched by Rust
 do not imply fewer points folded by the C provider. The
-[single-clock selector qualification](../../src/crates/promql-engine/tests/promql-conformance/plain-lookup-qualification.json)
+[single-clock selector qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/plain-lookup-qualification.json)
 binds the rebuilt Agent and its complete isolated storage/integration cohort.
 The [checkpoint qualification](checkpoint-qualification.json) binds the source, executable, complete storage/live
 receipts and actual module execution on AMD64/ARM64/ARM32. Existing Rust expression qualification retains its
@@ -848,39 +848,39 @@ The retained quantile case has identical outputs and 410 page callbacks but diff
 forced four-sample pages for stable checkpoint read-count comparisons; retain natural-page counts as observations.
 
 The Rust adapter now accesses a validated borrowed C page without a second sample-descriptor array. Its
-[owned qualification](../../src/crates/promql-engine/tests/promql-conformance/borrowed-page-qualification.json)
+[owned qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/borrowed-page-qualification.json)
 records exact payload/lifetime/control checks, standalone target execution and matched fixture memory/time.
 New storage and live API cohorts qualify the complete containing Agent separately; standalone foreign targets
 remain engine/caller evidence. The Netdata metadata, page formats and checkpoint backing owners are unchanged.
 
-The [completed join qualification](../../src/crates/promql-engine/tests/promql-conformance/binary-replay-qualification.json)
+The [completed join qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/binary-replay-qualification.json)
 separately binds the evaluator change and a rebuilt Agent's storage/API checks. Actual C caller cases cover a
 later operand error before a second output error, selected-pair read failure after reuse, and complete resource
 release. Their controlled fixture callbacks supplement the live storage and HTTP checks.
 
-The [instant-fold qualification](../../src/crates/promql-engine/tests/promql-conformance/instant-fold-qualification.json)
+The [instant-fold qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/instant-fold-qualification.json)
 binds reuse of completed instant numeric range results to both optimized profiles and fresh storage/API cohorts.
 Actual C callers retain final initialization errors after the first output. Matched quantile fixtures roughly
 halve sample reads with unchanged tracked workspace peaks; these observations are separate from live disk throughput.
 
 ## Storage and native components
 
-The [range-head qualification](../../src/crates/promql-engine/tests/promql-conformance/range-head-qualification.json)
+The [range-head qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/range-head-qualification.json)
 binds the removal of redundant per-series preparation scans to fresh containing storage/API checks. Generated
 512-series numeric ranges use about 43% less recorded work and run about 1.4× faster, with unchanged outputs/reads
 and a 96-byte workspace reduction. These are synthetic query measurements; storage and provider contracts are unchanged.
 
-The [range uniqueness qualification](../../src/crates/promql-engine/tests/promql-conformance/range-uniqueness-qualification.json)
+The [range uniqueness qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/range-uniqueness-qualification.json)
 binds indexed preparation duplicate checks to fresh containing storage/API cohorts. Generated 512-series instant
 range reductions use about 25% less tracked work, run about 1.1× faster and reduce peak workspace by 2 KiB,
 with unchanged results and reads. The measurements cover synthetic queries; raw paging and provider contracts remain unchanged.
 
-The [projected-label qualification](../../src/crates/promql-engine/tests/promql-conformance/projected-label-qualification.json)
+The [projected-label qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/projected-label-qualification.json)
 binds compact join-label construction to fresh containing storage/API cohorts. Generated label-heavy joins use
 about 21% less tracked query workspace with unchanged outputs and reads. Contexts references, provider metadata,
 storage readers and raw paging retain their existing ownership; synthetic timings show no consistent speed gain.
 
-The [rate-join qualification](../../src/crates/promql-engine/tests/promql-conformance/rate-join-qualification.json)
+The [rate-join qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/rate-join-qualification.json)
 binds completed direct rate-operand discovery to the optimized engine and a freshly rebuilt Agent's storage/API
 checks. Generated joins reduce repeated metadata work with unchanged fetched samples and peak query workspace.
 Actual C callers preserve first-pass failure priority, cancellation, output failure and cleanup. Synthetic timing
@@ -984,13 +984,13 @@ LOADING, completion of the one original attempt, and abandonment of a queued loa
 The average cases query constant local/child gauges collected into real DBengine pages. They check three scoped
 instant averages and a fleet range average with exact HTTP results for both page codecs. The current average-engine
 cohort records 66 combined HTTP/readiness checks and 672 storage records in
-[the library qualification](../../src/crates/promql-engine/tests/promql-conformance/average-read-reuse-qualification.json).
+[the library qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/average-read-reuse-qualification.json).
 
 The histogram constructor cohort adds three scoped instant quantiles and a fleet range quantile. It uses
 `label_replace` to derive `le="1"` and `le="+Inf"` buckets from the same collected constant gauges. Each group's
 quantile is exactly 0.5 and their fleet sum is 1. Both codecs pass all 74 combined HTTP/readiness checks and
 672 storage records on the freshly rebuilt Agent, recorded in
-[histogram key qualification](../../src/crates/promql-engine/tests/promql-conformance/histogram-key-qualification.json).
+[histogram key qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/histogram-key-qualification.json).
 
 The runner requests the fixture Agent's native `/exit` endpoint and waits for that exact child to exit normally.
 It sends no signal to a running Agent or unrelated process; its PID, command, exit status and logs are retained.

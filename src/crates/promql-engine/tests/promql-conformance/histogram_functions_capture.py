@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Capture native histogram helper owners and original Go/DSL assertions offline."""
+import reference_json
 import argparse
 import hashlib
 import json
@@ -167,9 +168,9 @@ def capture(mod_cache, write_input_ledger=False):
               "definitions": definitions, "source_commands": source_commands, "commands": documents["promqltest"]["commands"],
               "cases": [{key: row[key] for key in ("id", "mode", "request", "declared", "source")}
                         for data in documents.values() for row in data["cases"]]}
-    ledger_path = HERE / "histogram-functions-original-inputs.json"
+    ledger_path = HERE / "histogram-functions-original-inputs.json.gz"
     if not write_input_ledger:
-        previous = json.loads(ledger_path.read_bytes())
+        previous = reference_json.load(ledger_path)
         if ledger != previous:
             raise ValueError("native helper input bindings changed")
         ledger = previous
@@ -177,11 +178,11 @@ def capture(mod_cache, write_input_ledger=False):
     counts = validate_cases(documents, ledger)
     if write_input_ledger:
         if ledger_path.exists():
-            previous = json.loads(ledger_path.read_bytes())
+            previous = reference_json.load(ledger_path)
             bindings = {row["id"]: row for row in ledger["cases"]}
             if any(bindings.get(row["id"]) != row for row in previous["cases"]):
                 raise ValueError("earlier native helper bindings changed")
-        ledger_path.write_text(json.dumps(ledger, indent=2) + "\n")
+        reference_json.store(ledger_path, ledger)
     (task / "definitions.json").write_text(json.dumps(definitions, indent=2) + "\n")
     (task / "source-commands.json").write_text(json.dumps(source_commands, indent=2) + "\n")
     (task / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")

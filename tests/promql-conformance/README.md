@@ -8,7 +8,7 @@ separate repository publication is postponed.
 See its [conformance guide](../../src/crates/promql-engine/tests/promql-conformance/README.md),
 [approved engine decisions](../../src/crates/promql-engine/tests/promql-conformance/DESIGN.md),
 [import bindings](../../src/crates/promql-engine/IMPORT.json) and
-[relocation qualification](../../src/crates/promql-engine/tests/promql-conformance/extraction-qualification.json).
+[relocation qualification](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/extraction-qualification.json).
 
 Historical private captures under this directory's ignored `.tmp/` remain in place with their original
 source and binary identities. The original experiment remains in `tests/promql-prototype/`. These

@@ -1,4 +1,5 @@
 """Validate immutable numerical source bindings and original assertion scope."""
+import reference_json
 import hashlib
 import json
 import math
@@ -18,7 +19,7 @@ DEFINITIONS = {"vf", "frexp", "vffrexpSC", "frexpSC", "vffrexpBC", "frexpBC", "l
 
 
 def input_ledger():
-    return json.loads((HERE / "numerical-original-inputs.json").read_bytes())
+    return reference_json.load(HERE / "numerical-original-inputs.json.gz")
 
 
 def result(value, mode):

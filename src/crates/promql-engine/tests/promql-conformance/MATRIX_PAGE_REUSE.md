@@ -43,8 +43,8 @@ These observations do not establish that live counter reconstruction across sepa
 
 ## Measured results
 
-The [qualification report](matrix-page-reuse-qualification.json) binds the source, explicit library builds,
-executables and [4,032 C query observations](matrix-page-reuse-observations.jsonl.gz). Both Rust profiles pass
+The [qualification report](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/matrix-page-reuse-qualification.json) binds the source, explicit library builds,
+executables and [4,032 C query observations](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/matrix-page-reuse-observations.jsonl.gz). Both Rust profiles pass
 1,114 tests with two ignored, and both C++ embedding suites pass. Three focused retained-original panels
 (`matrix-copy`, `unvisited-phases`, `clipped`) pass 4,470 complete comparisons across both profiles and pages
 1/17/1,024, including histogram fields, error phases and exact numerical checks under the existing comparison contract.
@@ -66,7 +66,7 @@ Dense nested replay at page capacity 17 has a smaller benefit: its release paire
 release-min is 1.000. This is not a universal speedup or a live timeout-removal claim.
 
 The mixed panel includes slower controls. Release-min's 257-point average and 1,025-point rate controls have
-paired ratios of 1.071 and 1.070. A separate [480-query recheck](matrix-page-reuse-controls.jsonl.gz), with two
+paired ratios of 1.071 and 1.070. A separate [480-query recheck](https://github.com/ktsaou/netdata/blob/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance/matrix-page-reuse-controls.jsonl.gz), with two
 warmup and ten measured blocks, does not reproduce those increases: paired block-median ratios are 1.003 and
 1.012. Both measurements remain in the report; sub-millisecond controls also vary on this shared host.
 

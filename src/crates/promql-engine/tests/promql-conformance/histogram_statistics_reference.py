@@ -1,4 +1,5 @@
 """Validate source-bound statistic inputs and original instant/range declarations."""
+import reference_json
 import hashlib
 import json
 import math
@@ -19,7 +20,7 @@ OPTIONS = {"EnableExperimentalFunctions": True, "ExperimentalDurationExpr": True
 
 
 def input_ledger():
-    return json.loads((HERE / "histogram-statistics-original-inputs.json").read_bytes())
+    return reference_json.load(HERE / "histogram-statistics-original-inputs.json.gz")
 
 
 def validate_outcome(mode, request, actual):
