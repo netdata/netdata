@@ -56,6 +56,158 @@ were denied. The native sampler regression also verified that a matching
 chart read is reused even when the file changes before the Function sample
 is published, and that each IP family uses its own read interval.
 
+## TCP accept queue overflows
+
+The December 2026 change `b410a5c330` on #25370 (`1837da98eb`) attributed
+ordinary inbound TCP overflows to the listening socket. Sampling queue depth
+and socket drops missed 295 of 204,029 events in an earlier concurrent drain.
+The new probes measure the change to the receiving CPU's namespace counter
+around TCP request and child creation. They account once for nested calls
+sharing that counter. A retry can overflow the queue again.
+
+### Attribution and ingress
+
+Both architectures used the same CO-RE object (SHA-256 prefix
+`d9cdf8247adfa759`). Each replay bracketed the final sample with stable
+`TcpExt.ListenOverflows` readings. The production reader and kernel agreed
+after drain with zero unattributed events and zero observation errors.
+
+| Debian receiver | Traffic | Observed / kernel events |
+| --- | --- | ---: |
+| amd64 6.12.111 | 21 loopback cases with an independent probe at the kernel decision | 41,991 / 41,991 |
+| arm64 6.12.117 | Guest-to-guest virtio Ethernet, two boots | 271,013 / 271,013 and 270,868 / 270,868 |
+| amd64 7.3.6 | Guest-to-guest virtio Ethernet | 205,442 / 205,442 |
+
+The independent reference on 6.12.111 verified each of 37 socket lifetimes.
+Nine concurrent `SO_REUSEPORT` cases accounted for 23,275 events. Two
+listeners with the same namespace, endpoint, backlog and cgroup split
+1,429 and 1,647. Native IPv6 split 43 and 43. IPv4 mapped into IPv6 split
+49 and 37, keeping the bound family. Deferred accepts also reconciled.
+The fixture first requested each socket cookie from userspace after traffic.
+
+Each Ethernet run covered 35 instrumented and 18 uninstrumented trials.
+The instrumented trials submitted 322,208 opens per run. Interface counters
+confirmed ingress with idle loopback. Forcing each sibling verified identity.
+For unrestricted concurrent traffic on these kernels, only the combined
+count had an independent reference. Separate loopback tests exercised
+listeners opened before attachment in all three address cases.
+
+### Installed Agent on Debian amd64 6.12.111
+
+With the recovery fix at `201be9dcc0` (plugin SHA-256 prefix
+`03436f8c35c1`), the one-second run counted 1,485 events across 18 listener
+rows. The parent namespace contributed 1,427 and two private namespaces
+contributed 58. All 18 socket cgroup IDs matched, including a transferred
+descriptor. The integrated chart total was 1,484.999964. The raw grouped
+count and Function row sum both equaled 1,485. There were no unattributed
+events or observation errors. The tests included a full but idle queue,
+sub-second bursts, retries, rebinds, concurrent drains and deferred accepts.
+The default ten-second interval captured all 17 events in a separate burst.
+A bound-device check showed the correct IPv4 interface index.
+
+A separate test forced ordinary kernel SYN cookies. Linux sent and received
+three cookies. The parent and a private namespace each recorded 29 overflows.
+The eBPF total was 58 and the existing proc chart integrated to 28.999995
+in the parent. A custom BPF program can invoke a separate SYN-cookie helper
+outside the observed receive hooks. Such increments can be absent without
+an observation error. Keep the proc chart and alert for the kernel's complete
+monitored-namespace statistic.
+
+With more than 1,024 affected listeners in a sample, the collector counted
+1,027 grouped events and 76 unattributed. Existing keys kept counting and a
+previously omitted listener entered on the next poll. Across the churn run,
+5,530 grouped plus 76 unattributed matched the 5,606 kernel events. The Agent
+integrated 5,530.000063 grouped and 75.999998 unattributed. Dropping whole
+intervals left 3,600 rows and exposed the shorter window. Idle rows
+expired. Stopping the job released the maps, links and view.
+
+The job exercised all 16 mode combinations, a 503 before the first
+sample and runtime configuration changes. All 15 denied requests returned
+403. Authorized calls used the trusted plugin transport. Signed-out requests
+used the Agent HTTP API. With only PID collection enabled, 17 real
+overflows produced no overflow charts or Function. Hiding
+kernel BTF prevented startup and left no attached probes. Restoring BTF and
+retrying in the same plugin process attached all six programs.
+
+### Cost of continuous observation
+
+On virtual Ethernet, the mean summed program runtime per submitted open
+for healthy, burst and shared-listener traffic was 454, 464 and 551 ns on
+the isolated arm64 repeat and 989, 1,027 and 1,152 ns on amd64 7.3.6.
+The first arm64 run measured 235, 240 and 271 ns. Relative throughput
+changes varied in sign across paired trials. Median and maximum map scan
+times were 14.67 and 28.85 ms on the arm64 repeat and 0.19 and 0.48 ms
+on amd64. These virtual machines do not establish physical NIC costs.
+
+The 6.12.111 cost runs used the installed Agent and the earlier plugin
+(SHA-256 prefix `fc04ab0a8fda`) with the same probe, before the IPv4
+interface display and exceptional map recovery fixes. Each comparison kept
+PID tracking enabled and alternated the order of six pairs. The loopback
+worker, Agent and plugin shared one guest CPU. BPF runtime accounting was off. In the 2.5-second
+trials, all 1,125,493 overflows across 1,456,116 instrumented opens
+reconciled. The table reports median rates, median per-trial totals with
+tracing enabled, and median paired changes in CPU time per offered open.
+The guest total includes the worker and plugin.
+
+| Workload | Opens/s off → on | Accepts | Overflows | Guest µs/open (range) | Worker µs/open | Plugin µs/open |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Healthy | 12,402 → 11,698 | 29,245.5 | 0 | +4.69 (−2.76 to +9.20) | +4.37 | +0.02 |
+| Bursts | 5,290 → 5,281 | 621 | 12,627 | −6.83 (−12.56 to +6.37) | +1.58 | −0.01 |
+| Sustained | 42,481 → 41,256 | 3 | 103,165 | +0.59 (−2.06 to +1.99) | +0.41 | +0.05 |
+| Shared port | 32,964 → 32,666 | 12,780 | 69,012 | +0.91 (−2.37 to +3.64) | +0.53 | <0.01 in magnitude |
+| Full map | 5,706 → 5,677 | 13,200 | 4,400 | +1.71 (−5.68 to +19.13) | −0.03 | +1.14 |
+
+One light guest briefly overlapped the short comparisons. Healthy throughput
+fell 5.68% in the median pair. An isolated repeat with six eight-second pairs
+confirmed a cost even with zero overflows. Every open succeeded, 600,188 off
+and 572,948 on. Median rates were 12,499 and 11,914 opens/s. The median
+**paired** change was −6.72% (−7.95% to +2.07%). Median p95 time for one
+connect, accept and close cycle rose from 116 to 125.5 µs. Paired CPU deltas
+were +5.60 µs/open for the guest, +5.11 for the worker and +0.106 for the
+plugin. These results describe a single-CPU loopback workload.
+
+- At idle the median increase was 4 ms/s of guest CPU including 2 ms/s
+  of plugin CPU. Maps added 423,184 bytes of locked memory. Median plugin
+  RSS across workloads ranged from 23.3–23.9 MiB off and 24.7–27.1 MiB on.
+- Two separate profiled pairs measured added BPF runtime of 808–904 ns/open
+  healthy, 482–542 in bursts, 518–679 sustained, 526–534 on shared ports
+  and 988–1,547 at capacity. This measures time in BPF programs and explains
+  only part of the end-to-end cost.
+- The highest per-trial p95 and maximum were both 33.50 ms for a scan
+  and 55.21 ms for an authorized Function call. The small samples of 3–4
+  scans and 6–8 requests per trial put p95 at the maximum. Separately,
+  polling the Agent's HTTP chart list ten times per second took 1.97–2.65 ms
+  at p95 and 5.35 ms at most. Agent CPU rose from 10 to 30 ms per 2.5 seconds
+  in those trials.
+
+### Recovery during map rotation
+
+In an arm64 test build, injected failures exercised the shared map handling
+with live TCP traffic. Failure before a switch kept both 17-event bursts
+for the next read. Failures during scanning, partial deletion or reservation
+of the unattributed slot each returned only the next 17 events on recovery.
+Cumulative counters kept all 136 events. Concurrent rotations reconciled
+19,997 overflows after drain. The retransmission reader passed the same
+four fault cases and matched `TCP_INFO` for IPv4, IPv6 and mapped connections.
+
+At `b410a5c330` an uncertain accept map switch stopped all socket modes.
+A managed job regression reproduced the outage. At `201be9dcc0` the
+accept reader waits for a verified switch and discards both ambiguous
+intervals. The arm64 test simulated a switch that took effect and one
+that did not, then repeated each with another rotation, partial deletion
+or reservation failure. All eight cases returned only the next 17 events
+and the cumulative count matched all 20,643 events in the run.
+
+An amd64 test build injected the failure into the installed Agent's plugin.
+The accept table returned 503 while the charts counted 29 overflows and
+both outbound Functions returned 200. The table recovered with a gap warning
+and showed the next 21 events once. A slow poll made the table stale, then
+the next 17 events brought its window to 38. The same process reported
+67 raw events and the Agent integrated 66.999991. At `7df9661409` a failed
+detail read hides the previous sample immediately, even while the independent
+counter read is pending. Repeating the fault test gave 67 raw events and
+66.999999 integrated.
+
 ## Outbound TCP retransmissions
 
 Use the [socket job's recent table](README.md#outbound-tcp-retransmissions)
