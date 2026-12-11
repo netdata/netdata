@@ -52,6 +52,7 @@ endif()
 foreach(input IN ITEMS
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/bpf_object.h"
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/percpu_array.h"
+        "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/tcp_banks.h"
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/latency/buckets.h"
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidmap/layout.h"
         "@CMAKE_SOURCE_DIR@/src/go/plugin/ebpf/internal/pidmap/maps.h"
