@@ -752,7 +752,8 @@ static RRDSET *perflib_chart_write(
 
         // A counter read again after a failed read: the dimension's last value is from before its gap, so restart its
         // rate, as rrdset_restart_rates() does for a chart, instead of putting the whole missed delta into one point.
-        // Its first value back is the new baseline.
+        // Its first value back is the new baseline. Not for hook charts: they are skipped whole when a counter is
+        // missing, and rrdset_done() spreads the delta over the real gap.
         RRDDIM *r = *rd[d];
         if (!hook && !*created && missed[d] &&
             (r->algorithm == RRD_ALGORITHM_INCREMENTAL || r->algorithm == RRD_ALGORITHM_PCENT_OVER_DIFF_TOTAL))
