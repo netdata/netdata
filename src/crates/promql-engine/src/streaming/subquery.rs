@@ -96,15 +96,49 @@ impl ComputedRange {
 pub(super) struct TypedRow {
     input: DirectValueReader,
     labels: OwnedLabels,
-    metric_index: Option<usize>,
+    metric_index: usize,
+    representative: usize,
     drop_name: bool,
     decoder: Option<crate::histogram_stats::StatisticsDecoder>,
 }
 
 impl TypedRow {
     fn metric(&self) -> &[u8] {
-        self.metric_index
-            .map_or(&[], |i| &self.labels.0[i].value[..])
+        self.labels
+            .0
+            .get(self.metric_index)
+            .map_or(&[], |label| &label.value[..])
+    }
+}
+
+// Only a change to an already published immediate projection needs a second label binding.
+// The two bindings read the same computed ring.
+struct WindowNames {
+    rows: AccountedVec<(usize, bool)>,
+    by_ring: AccountedVec<[usize; 2]>,
+}
+
+impl WindowNames {
+    fn new(rows: &[TypedRow], account: &QueryAccounting) -> Self {
+        let mut names = Self {
+            rows: AccountedVec::new(account, MemoryKind::Workspace),
+            by_ring: AccountedVec::new(account, MemoryKind::Workspace),
+        };
+        for (ring, row) in rows.iter().enumerate() {
+            names.bind(ring, row.drop_name);
+        }
+        names
+    }
+
+    fn bind(&mut self, ring: usize, drop_name: bool) {
+        if self.by_ring.len() <= ring {
+            self.by_ring.resize(ring + 1, [usize::MAX; 2]);
+        }
+        let binding = &mut self.by_ring[ring][usize::from(drop_name)];
+        if *binding == usize::MAX {
+            *binding = self.rows.len();
+            self.rows.push((ring, drop_name));
+        }
     }
 }
 
@@ -128,6 +162,7 @@ where
     bare: bool,
     delayed: bool,
     rows: AccountedVec<TypedRow>,
+    window_names: Option<AccountedBox<WindowNames>>,
     bindings: AccountedVec<usize>,
     identities: crate::position_index::PositionIndex,
     hashes: AccountedVec<u64>,
@@ -176,6 +211,7 @@ where
                 &AllocationContext::new(account, MemoryKind::Workspace),
             ),
             rows: AccountedVec::new(account, MemoryKind::Workspace),
+            window_names: None,
             bindings: AccountedVec::new(account, MemoryKind::Workspace),
             identities: crate::position_index::PositionIndex::new(account),
             hashes: AccountedVec::new(account, MemoryKind::Workspace),
@@ -208,6 +244,19 @@ where
         }
     }
 
+    pub(super) fn child_mark_may_change(&self) -> bool {
+        self.child.mark_may_change()
+    }
+
+    pub(super) fn final_drop_name(&self, ordinal: usize, fallback: bool) -> bool {
+        let source = if self.bare {
+            ordinal
+        } else {
+            self.rows[ordinal].representative
+        };
+        self.child.final_drop_name(source, fallback)
+    }
+
     fn bind(
         &mut self,
         ordinal: usize,
@@ -219,12 +268,17 @@ where
             self.bindings.push(usize::MAX);
         }
         if self.bindings[ordinal] != usize::MAX {
-            return Ok(self.bindings[ordinal]);
+            let ring = self.bindings[ordinal];
+            self.observe_name(ring, ordinal, drop_name, account);
+            return Ok(ring);
         }
         let source = self.child.labels(ordinal, control, account)?;
         let labels =
             OwnedLabels::copy_from_checked(&source, account, MemoryKind::Workspace, control)?;
-        let metric_index = source.iter().position(|label| label.name == b"__name__");
+        let metric_index = source
+            .iter()
+            .position(|label| label.name == b"__name__")
+            .unwrap_or(usize::MAX);
         drop(source);
         let hash = crate::label_hash::full(&labels, control, account)?;
         let row = if let Some(row) = self.identities.find(
@@ -249,6 +303,7 @@ where
                 )?,
                 labels,
                 metric_index,
+                representative: ordinal,
                 drop_name,
                 decoder: None,
             });
@@ -264,7 +319,51 @@ where
             row
         };
         self.bindings[ordinal] = row;
+        self.observe_name(row, ordinal, drop_name, account);
         Ok(row)
+    }
+
+    fn observe_name(
+        &mut self,
+        ring: usize,
+        ordinal: usize,
+        drop_name: bool,
+        account: &QueryAccounting,
+    ) {
+        if ordinal > self.rows[ring].representative {
+            return;
+        }
+        let changed = self.rows[ring].drop_name != drop_name;
+        if !self.delayed
+            && changed
+            && self.window_names.is_none()
+            && self.rows[ring]
+                .labels
+                .0
+                .iter()
+                .any(|label| crate::evaluator::metadata(&label.name))
+        {
+            self.window_names = Some(AccountedBox::new(
+                WindowNames::new(&self.rows, account),
+                &AllocationContext::new(account, MemoryKind::Workspace),
+            ));
+        }
+        let row = &mut self.rows[ring];
+        row.representative = ordinal;
+        row.drop_name = drop_name;
+        if let Some(names) = &mut self.window_names {
+            names.bind(ring, drop_name);
+        }
+    }
+
+    pub(super) fn window_len(&self, projection: LabelProjection) -> usize {
+        if projection == LabelProjection::All
+            && let Some(names) = &self.window_names
+        {
+            names.rows.len()
+        } else {
+            self.rows.len()
+        }
     }
 
     fn stage(
@@ -380,8 +479,17 @@ where
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
-        let row = &self.rows[ordinal];
-        let drop = row.drop_name || projection != LabelProjection::All;
+        let (ring, drop) = if projection == LabelProjection::All
+            && let Some(names) = &self.window_names
+        {
+            names.rows[ordinal]
+        } else {
+            (
+                ordinal,
+                self.rows[ordinal].drop_name || projection != LabelProjection::All,
+            )
+        };
+        let row = &self.rows[ring];
         labels::publication_views(
             row.labels.views_checked(account, control)?,
             drop && !self.delayed,
@@ -542,6 +650,13 @@ impl ComputedWindowState {
                     release_from.unwrap_or(released.saturating_add(1)),
                     row,
                 )?;
+            }
+        }
+        if plan.operator.labels() == LabelProjection::All
+            && let Some(names) = &source.window_names
+        {
+            for sample in &mut output.samples {
+                sample.ordinal = names.by_ring[sample.ordinal][usize::from(sample.drop_name)];
             }
         }
         output.set_computed_time(time);

@@ -113,14 +113,43 @@ pub(crate) fn annotation(value: crate::annotations::AnnotationRef<'_>) -> types:
     }
 }
 
+fn output_labels(
+    values: &[crate::storage::LabelRef<'_>],
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<AccountedVec<types::Label>, Interrupted> {
+    let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
+    for value in values {
+        control.check()?;
+        account.work(1);
+        labels.push_with_capacity_hint(
+            types::Label {
+                name: types::Bytes::of(value.name),
+                value: types::Bytes::of(value.value),
+            },
+            values.len(),
+        );
+    }
+    Ok(labels)
+}
+
 pub(crate) struct Sink {
     table: types::Output,
+    final_identity: Option<types::FinalIdentityCallback>,
     finished: bool,
     account: Option<QueryAccounting>,
 }
 impl Sink {
     pub(crate) unsafe fn new(table: *const types::Output) -> Result<Self, Invalid> {
-        let table = unsafe { checked::versioned(table) }?;
+        let pointer = table;
+        let table = unsafe { checked::versioned(pointer) }?;
+        let final_identity = if table.header.struct_size as usize
+            >= size_of::<types::OutputWithIdentity>()
+        {
+            unsafe { checked::read(pointer.cast::<types::OutputWithIdentity>()) }?.final_identity
+        } else {
+            None
+        };
         if table.begin.is_none()
             || table.chunk.is_none()
             || table.commit.is_none()
@@ -130,6 +159,7 @@ impl Sink {
         }
         Ok(Self {
             table,
+            final_identity,
             finished: false,
             account: None,
         })
@@ -144,18 +174,7 @@ impl Sink {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<bool, OutputError> {
-        let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
-        for value in values {
-            control.check()?;
-            account.work(1);
-            labels.push_with_capacity_hint(
-                types::Label {
-                    name: types::Bytes::of(value.name),
-                    value: types::Bytes::of(value.value),
-                },
-                values.len(),
-            );
-        }
+        let labels = output_labels(values, control, account)?;
         let row = types::Chunk {
             kind: types::CHUNK_SERIES,
             reserved: 0,
@@ -231,6 +250,43 @@ impl Drop for Sink {
     }
 }
 impl OutputSink for Sink {
+    fn supports_final_identity(&self) -> bool {
+        self.final_identity.is_some()
+    }
+    fn final_identity(
+        &mut self,
+        source: usize,
+        canonical: usize,
+        labels: &[crate::storage::LabelRef<'_>],
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), OutputError> {
+        let callback = self
+            .final_identity
+            .ok_or(OutputError::FinalIdentityUnavailable)?;
+        let labels = output_labels(labels, control, account)?;
+        control.check()?;
+        let mut error = types::Bytes::default();
+        let status = unsafe {
+            callback(
+                self.table.context,
+                source as u64,
+                canonical as u64,
+                types::Labels {
+                    data: labels.as_ptr(),
+                    len: labels.len() as u64,
+                },
+                checked::Callback::new(control, account).as_ptr(),
+                &mut error,
+            )
+        };
+        if status == types::EVALUATION_ERROR {
+            Err(OutputError::DuplicateSeries)
+        } else {
+            unsafe { self.status(status, error, account) }
+        }
+    }
+
     fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
         panic!("foreign output requires checked delivery")
     }
@@ -277,7 +333,7 @@ impl OutputSink for Sink {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), OutputError> {
-        let mut labels;
+        let labels;
         let mut points;
         let mut histograms;
         let mut integer_histograms;
@@ -328,18 +384,7 @@ impl OutputSink for Sink {
                 labels: source_labels,
                 points: source_points,
             } => {
-                labels = AccountedVec::new(account, MemoryKind::Workspace);
-                for value in source_labels {
-                    control.check()?;
-                    account.work(1);
-                    labels.push_with_capacity_hint(
-                        types::Label {
-                            name: types::Bytes::of(value.name),
-                            value: types::Bytes::of(value.value),
-                        },
-                        source_labels.len(),
-                    );
-                }
+                labels = output_labels(source_labels, control, account)?;
                 let point_view = if let [point] = source_points
                     && let SampleValueRef::Float(value) = point.value
                 {

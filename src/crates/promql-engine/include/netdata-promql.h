@@ -537,6 +537,15 @@ typedef uint32_t (*netdata_promql_sort_compare_callback_t)(void *, uint64_t left
 
 typedef void (*netdata_promql_abort_callback_t)(void *, const netdata_promql_accounting_context_t *);
 
+/* Provisional series can receive their final labels after the last input row. The first
+ * event for a final key uses the source's own ID as canonical_id. Later sources merge
+ * into it in timestamp order. Equal timestamps in the same value lane return
+ * NETDATA_PROMQL_EVALUATION_ERROR. All changes remain provisional until commit.
+ * A table ending at abort is valid for queries with identities known at publication. */
+typedef uint32_t (*netdata_promql_final_identity_callback_t)(void *, uint64_t source_id,
+    uint64_t canonical_id, netdata_promql_labels_t final_labels,
+    const netdata_promql_callback_control_t *, netdata_promql_bytes_t *);
+
 typedef struct netdata_promql_output_t {
     netdata_promql_header_t header;
     void * context;
@@ -544,6 +553,7 @@ typedef struct netdata_promql_output_t {
     netdata_promql_chunk_callback_t chunk;
     netdata_promql_commit_callback_t commit;
     netdata_promql_abort_callback_t abort;
+    netdata_promql_final_identity_callback_t final_identity;
 } netdata_promql_output_t;
 
 typedef struct netdata_promql_error_t {

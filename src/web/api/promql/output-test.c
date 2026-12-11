@@ -101,6 +101,133 @@ static int compare_body(PROMQL_BODY *body, EXPECTED_BODY *expected) {
     return !valid;
 }
 
+static int identity_case(const netdata_promql_callback_control_t *control,
+                         const netdata_promql_accounting_context_t *account, unsigned type,
+                         bool histogram, bool overlap, bool reverse, const char *expected) {
+    int error = 0;
+    PROMQL_OUTPUT *owner = promql_output_create(account, netdata_configured_cache_dir, 1, false, false, &error);
+    if(!owner) return 1;
+    netdata_promql_output_t output = promql_output_callbacks(owner);
+    netdata_promql_output_header_t header = {.value_type = type};
+    netdata_promql_bytes_t message = {0};
+    uint32_t status = output.begin(owner, &header, control, &message);
+    const int64_t times[][4] = {
+        {INT64_MIN, 0, INT64_C(9007199254740993), INT64_MAX},
+        {-1, 1, INT64_C(9007199254740992)},
+    };
+    const netdata_promql_float_histogram_t empty = {0};
+    netdata_promql_label_t final_label = {.name = promql_bytes("job"), .value = promql_bytes("api")};
+    netdata_promql_labels_t final_labels = {.data = &final_label, .len = 1};
+    const uint64_t ids[] = {41, 101};
+    if(overlap && status == NETDATA_PROMQL_OK) {
+        // This distinct first key fits the result limit. The later key must still reject overlap.
+        netdata_promql_sample_t first = {.time_ms = 0, .value.kind = NETDATA_PROMQL_VALUE_FLOAT};
+        netdata_promql_chunk_t extra = {.kind = NETDATA_PROMQL_CHUNK_SERIES,
+            .payload.series = {.series_id = 5, .points = {.data = &first, .len = 1}}};
+        status = output.chunk(owner, &extra, control, &message);
+    }
+    for(size_t source = 0; source < 2 && status == NETDATA_PROMQL_OK; source++) {
+        size_t count = histogram || overlap ? 1 : (source == 0 ? 4 : 3);
+        netdata_promql_sample_t points[4] = {0};
+        for(size_t i = 0; i < count; i++) {
+            points[i].time_ms = histogram || overlap ? 0 : times[source][i];
+            if(histogram && (overlap || source)) {
+                points[i].value.kind = NETDATA_PROMQL_VALUE_FLOAT_HISTOGRAM;
+                points[i].value.payload.float_histogram = &empty;
+            }
+            else {
+                points[i].value.kind = NETDATA_PROMQL_VALUE_FLOAT;
+                points[i].value.payload.float_bits = netdata_promql_double_bits(1);
+            }
+        }
+        netdata_promql_chunk_t chunk = {.kind = NETDATA_PROMQL_CHUNK_SERIES,
+            .payload.series = {.series_id = ids[source], .points = {.data = points, .len = count}}};
+        status = output.chunk(owner, &chunk, control, &message);
+    }
+    const uint64_t canonical = ids[reverse];
+    if(status == NETDATA_PROMQL_OK) status = output.final_identity(owner, canonical, canonical, final_labels, control, &message);
+    if(status == NETDATA_PROMQL_OK) status = output.final_identity(owner, ids[!reverse], canonical, final_labels, control, &message);
+    netdata_promql_query_observations_t observations = {0};
+    if(status == NETDATA_PROMQL_OK) status = output.commit(owner, &observations, control, &message);
+    int errors = status != (overlap ? NETDATA_PROMQL_EVALUATION_ERROR : NETDATA_PROMQL_OK);
+    if(status != NETDATA_PROMQL_OK) {
+        const char *duplicate = "vector cannot contain metrics with the same labelset";
+        errors += !overlap || message.len != strlen(duplicate) || memcmp(message.data, duplicate, message.len);
+        output.abort(owner, account);
+    }
+    PROMQL_BODY *body = promql_output_take_body(owner);
+    if(expected && body) {
+        EXPECTED_BODY want = {.literal = expected};
+        errors += compare_body(body, &want);
+    }
+    else errors += (body != NULL) != (expected != NULL);
+    promql_body_release(body);
+    promql_output_destroy(owner);
+    return errors;
+}
+
+static uint32_t begin_with_identity_cases(void *context, const netdata_promql_output_header_t *header,
+                                          const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    const netdata_promql_accounting_context_t *account = NULL;
+    if(netdata_promql_callback_accounting(control, &account) != NETDATA_PROMQL_OK) return NETDATA_PROMQL_OUTPUT_ERROR;
+    int errors = 0;
+    for(unsigned reverse = 0; reverse < 2; reverse++) {
+        // The existing timestamp formatter preserves milliseconds beyond double precision,
+        // including the pinned signed overflow spelling at INT64_MIN.
+        errors += identity_case(control, account, NETDATA_PROMQL_TYPE_MATRIX, false, false, reverse,
+            "{\"status\":\"success\",\"data\":{\"resultType\":\"matrix\",\"result\":[{\"metric\":{\"job\":\"api\"},\"values\":["
+            "[--9223372036854775.00-808,\"1\"],[-0.001,\"1\"],[0,\"1\"],[0.001,\"1\"],"
+            "[9007199254740.992,\"1\"],[9007199254740.993,\"1\"],[9223372036854775.807,\"1\"]]}]}}");
+        errors += identity_case(control, account, NETDATA_PROMQL_TYPE_MATRIX, false, true, reverse, NULL);
+        errors += identity_case(control, account, NETDATA_PROMQL_TYPE_MATRIX, true, true, reverse, NULL);
+        errors += identity_case(control, account, NETDATA_PROMQL_TYPE_MATRIX, true, false, reverse,
+            "{\"status\":\"success\",\"data\":{\"resultType\":\"matrix\",\"result\":[{\"metric\":{\"job\":\"api\"},"
+            "\"values\":[[0,\"1\"]],\"histograms\":[[0,{\"count\":\"0\",\"sum\":\"0\"}]]}]}}");
+        errors += identity_case(control, account, NETDATA_PROMQL_TYPE_VECTOR, true, false, reverse,
+            "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{\"job\":\"api\"},"
+            "\"histogram\":[0,{\"count\":\"0\",\"sum\":\"0\"}]}]}}");
+    }
+    if(errors) { *error = promql_bytes("final series identity fixture failed"); return NETDATA_PROMQL_OUTPUT_ERROR; }
+    return promql_output_callbacks(context).begin(context, header, control, error);
+}
+
+// Deliver the existing constant-one fixture through two sparse IDs, one per alternating tick.
+static uint32_t alternating_ids(void *context, const netdata_promql_chunk_t *chunk,
+                                const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    netdata_promql_output_t output = promql_output_callbacks(context);
+    if(chunk->kind != NETDATA_PROMQL_CHUNK_SERIES) return output.chunk(context, chunk, control, error);
+    netdata_promql_chunk_t one = *chunk;
+    for(uint64_t i = 0; i < chunk->payload.series.points.len; i++) {
+        const netdata_promql_sample_t *sample = &chunk->payload.series.points.data[i];
+        one.payload.series.series_id = (sample->time_ms / 1000 - OUTPUT_BASE) % 2;
+        one.payload.series.points = (netdata_promql_samples_t){.data = sample, .len = 1};
+        uint32_t status = output.chunk(context, &one, control, error);
+        if(status != NETDATA_PROMQL_OK) return status;
+    }
+    return NETDATA_PROMQL_OK;
+}
+
+static uint32_t commit_alternating_ids(void *context, const netdata_promql_query_observations_t *observations,
+                                        const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    netdata_promql_output_t output = promql_output_callbacks(context);
+    for(uint64_t id = 0; id < 2; id++) {
+        uint32_t status = output.final_identity(context, id, 0, (netdata_promql_labels_t){0}, control, error);
+        if(status != NETDATA_PROMQL_OK) return status;
+    }
+    return output.commit(context, observations, control, error);
+}
+
+static uint32_t identity_without_backing(void *context, const netdata_promql_query_observations_t *observations,
+                                         const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    // The existing one-point response fits inline. Only the final label needs backing.
+    uint8_t bytes[2 * PROMQL_BODY_WINDOW];
+    memset(bytes, 'x', sizeof(bytes));
+    netdata_promql_label_t label = {.name = promql_bytes("id"), .value = {.data = bytes, .len = sizeof(bytes)}};
+    netdata_promql_output_t output = promql_output_callbacks(context);
+    uint32_t status = output.final_identity(context, 0, 0, (netdata_promql_labels_t){.data = &label, .len = 1}, control, error);
+    return status == NETDATA_PROMQL_OK ? output.commit(context, observations, control, error) : status;
+}
+
 static int native_delivery(PROMQL_BODY *body, uint64_t points) {
     int pair[2] = {-1, -1}, errors = 0, size = 1024;
     size_t native_memory = 0;
@@ -194,6 +321,12 @@ static int output_case(netdata_promql_engine_t *engine, const char *name, const 
         .interval_ns = INT64_C(1000000000), .lookback_ns = INT64_C(300000000000)};
     if(!errors) {
         netdata_promql_output_t output = promql_output_callbacks(preparation.output);
+        if(strcmp(name, "final-series-identity") == 0) output.begin = begin_with_identity_cases;
+        if(strcmp(name, "identity-no-backing") == 0) output.commit = identity_without_backing;
+        if(strncmp(name, "alternating-ids-", sizeof("alternating-ids-") - 1) == 0) {
+            output.chunk = alternating_ids;
+            output.commit = commit_alternating_ids;
+        }
         status = netdata_promql_execute_precise(query, &provider, &request, NULL, &output, &report);
     }
     errors += status != wanted || !report;
@@ -238,7 +371,17 @@ int promql_output_fixture(netdata_promql_engine_t *engine) {
         "{\"status\":\"success\",\"data\":{\"resultType\":\"string\",\"result\":[1700002800,\"\\b\\f\\u003c\\u0026\\ufffd\"]}}", NULL, NULL);
     errors += output_case(engine, "vector-no-backing", "vector(1)", 0, false, false, NETDATA_PROMQL_OK,
         "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[1700002800,\"1\"]}]}}", NULL, NULL);
+    errors += output_case(engine, "final-series-identity", "vector(1)", 0, false, false, NETDATA_PROMQL_OK,
+        "{\"status\":\"success\",\"data\":{\"resultType\":\"vector\",\"result\":[{\"metric\":{},\"value\":[1700002800,\"1\"]}]}}", NULL, NULL);
+    errors += output_case(engine, "identity-no-backing", "vector(1)", 0, false, false, NETDATA_PROMQL_OUTPUT_ERROR,
+                          NULL, NULL, NULL);
     errors += output_case(engine, "large-no-backing", "vector(1)", 2049, false, false, NETDATA_PROMQL_OUTPUT_ERROR, NULL, NULL, NULL);
+    uint64_t small_workspace = 0, large_workspace = 0, small_result = 0, large_result = 0;
+    errors += output_case(engine, "alternating-ids-2049", "vector(1)", 2049, false, true, NETDATA_PROMQL_OK,
+                          NULL, &small_result, &small_workspace);
+    errors += output_case(engine, "alternating-ids-100000", "vector(1)", 100000, false, true, NETDATA_PROMQL_OK,
+                          NULL, &large_result, &large_workspace);
+    errors += small_workspace != large_workspace || small_result != large_result;
     for(unsigned gzip = 0; gzip < 2; gzip++) {
         uint64_t small_result = 0, large_result = 0, small_workspace = 0, large_workspace = 0;
         errors += output_case(engine, gzip ? "gzip-2049" : "plain-2049", "vector(1)", 2049, gzip, true,

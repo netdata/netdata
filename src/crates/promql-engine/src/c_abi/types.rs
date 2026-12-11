@@ -652,6 +652,16 @@ pub struct Output {
     pub commit: Option<CommitCallback>,
     pub abort: Option<AbortCallback>,
 }
+pub type FinalIdentityCallback =
+    unsafe extern "C" fn(*mut c_void, u64, u64, Labels, *const CallbackControl, *mut Bytes) -> u32;
+
+/// The mandatory prefix remains readable on callers built with the previous header.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+pub struct OutputWithIdentity {
+    pub prefix: Output,
+    pub final_identity: Option<FinalIdentityCallback>,
+}
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
 pub struct Error {

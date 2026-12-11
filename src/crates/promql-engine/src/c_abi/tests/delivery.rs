@@ -117,6 +117,110 @@ unsafe extern "C" fn abort(context: *mut c_void, _: *const types::AccountingCont
 }
 
 #[test]
+fn final_identity_requires_the_complete_optional_output_field() {
+    use crate::result::{OutputError, OutputSink};
+    use crate::storage::LabelRef;
+
+    unsafe extern "C" fn identity(
+        context: *mut c_void,
+        source: u64,
+        canonical: u64,
+        labels: types::Labels,
+        control: *const types::CallbackControl,
+        error: *mut types::Bytes,
+    ) -> u32 {
+        let delivery = unsafe { delivery(context) };
+        let mut state = types::ControlState::default();
+        delivery
+            .borrowed_status
+            .set(unsafe { netdata_promql_callback_control_state(control, &mut state) });
+        let Some(label) = (unsafe { labels.data.as_ref() }) else {
+            return types::INVALID_ARGUMENT;
+        };
+        if (source, canonical, labels.len) != (101, 41, 1)
+            || unsafe { checked::bytes(label.name) }.ok() != Some(&b"job"[..])
+            || unsafe { checked::bytes(label.value) }.ok() != Some(&b"api"[..])
+        {
+            return types::INVALID_ARGUMENT;
+        }
+        unsafe { error.write(types::Bytes::of(b"disk full")) };
+        delivery.failed as u32
+    }
+
+    let engine = crate::accounting::EngineAccounting::default();
+    let account = engine.query();
+    let control = CoreControl::default();
+    let mut delivery = Delivery::default();
+    let legacy = delivery.table();
+    let short_size = size_of::<types::Output>();
+    let full_size = size_of::<types::OutputWithIdentity>();
+    // This first pointer addresses only the mandatory prefix, as in an existing binary.
+    assert!(
+        !unsafe { output::Sink::new(&legacy) }
+            .unwrap()
+            .supports_final_identity()
+    );
+    for (size, callback) in [
+        (short_size, true),
+        (full_size - 1, true),
+        (full_size, false),
+        (full_size, true),
+    ] {
+        let mut table = types::OutputWithIdentity {
+            prefix: delivery.table(),
+            final_identity: callback.then_some(identity),
+        };
+        table.prefix.header.struct_size = size as u32;
+        let mut sink = unsafe { output::Sink::new(&table.prefix) }.unwrap();
+        sink.bind(&account);
+        let supported = size == full_size && callback;
+        assert_eq!(sink.supports_final_identity(), supported);
+        for status in [
+            types::OK,
+            types::EVALUATION_ERROR,
+            types::CANCELLED,
+            types::DEADLINE,
+            types::OUTPUT_ERROR,
+        ] {
+            delivery.failed = status as usize;
+            let result = sink.final_identity(
+                101,
+                41,
+                &[LabelRef {
+                    name: b"job",
+                    value: b"api",
+                }],
+                &control,
+                &account,
+            );
+            if !supported {
+                assert!(matches!(result, Err(OutputError::FinalIdentityUnavailable)));
+            } else {
+                assert_eq!(delivery.borrowed_status.get(), types::OK);
+                match (status, result) {
+                    (types::OK, Ok(()))
+                    | (types::EVALUATION_ERROR, Err(OutputError::DuplicateSeries))
+                    | (types::CANCELLED, Err(OutputError::Interrupted(Interrupted::Cancelled)))
+                    | (types::DEADLINE, Err(OutputError::Interrupted(Interrupted::Deadline))) => (),
+                    (types::OUTPUT_ERROR, Err(OutputError::Failure(message))) => {
+                        assert_eq!(&*message, b"disk full")
+                    }
+                    (status, result) => {
+                        panic!("unexpected callback result for {status}: {result:?}")
+                    }
+                }
+            }
+        }
+        let aborts = delivery.calls[3].get();
+        sink.abort();
+        drop(sink);
+        assert_eq!(delivery.calls[3].get(), aborts + 1);
+    }
+    drop(account);
+    engine.snapshot().assert_memory_released();
+}
+
+#[test]
 fn foreign_output_preserves_errors_and_the_successful_commit_boundary() {
     for expression in [b"-0.0".as_slice(), b"m"] {
         for failure in 0..=3 {

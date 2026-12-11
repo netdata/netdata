@@ -168,11 +168,135 @@ impl TickVector {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NamePolicy {
+    Keep,
+    Drop,
+    PerSeries,
+    LastProductive,
+}
+
+impl NamePolicy {
+    fn choice(self, other: Self) -> Self {
+        if self == other {
+            self
+        } else if self == Self::LastProductive || other == Self::LastProductive {
+            Self::LastProductive
+        } else {
+            Self::PerSeries
+        }
+    }
+
+    fn grouped(self) -> Self {
+        match self {
+            Self::PerSeries => Self::LastProductive,
+            value => value,
+        }
+    }
+}
+
+// A grouped matrix takes its mark from its last emitted tick. A parent can filter
+// that tick out. Retain only the mark, and, for a changing child, its contributors.
+struct GroupMarks {
+    flags: AccountedVec<u8>,
+    members: AccountedVec<u8>,
+}
+
+impl GroupMarks {
+    const DROP: u8 = 1;
+    const EMITTED: u8 = 2;
+    const SEEN: u8 = 4;
+
+    fn new(account: &QueryAccounting) -> Self {
+        Self {
+            flags: AccountedVec::new(account, MemoryKind::Workspace),
+            members: AccountedVec::new(account, MemoryKind::Workspace),
+        }
+    }
+
+    fn observe<'a>(
+        &mut self,
+        output: &TickVector,
+        input: impl Iterator<Item = &'a TickSample>,
+        reactive: bool,
+        floats_first: bool,
+        group_of: impl Fn(usize) -> usize,
+        control: &Control,
+    ) -> Result<(), Interrupted> {
+        for flags in &mut self.flags {
+            control.check()?;
+            *flags &= Self::DROP;
+        }
+        for row in &output.samples {
+            control.check()?;
+            if self.flags.len() <= row.ordinal {
+                self.flags.resize(row.ordinal + 1, 0);
+            }
+            self.flags[row.ordinal] = Self::EMITTED | u8::from(row.drop_name);
+        }
+        if !reactive || output.samples.is_empty() {
+            return Ok(());
+        }
+        for (ordinal, member) in self.members.iter_mut().enumerate() {
+            control.check()?;
+            if *member != 0 && self.flags[group_of(ordinal)] & Self::EMITTED != 0 {
+                *member = 0;
+            }
+        }
+        for row in input {
+            control.check()?;
+            let Some(flags) = self.flags.get_mut(group_of(row.ordinal)) else {
+                continue;
+            };
+            if *flags & Self::EMITTED == 0 {
+                continue;
+            }
+            if floats_first
+                && *flags & Self::SEEN == 0
+                && !matches!(row.value.as_ref(), SampleValueRef::Float(_))
+            {
+                continue;
+            }
+            *flags |= Self::SEEN;
+            if self.members.len() <= row.ordinal {
+                self.members.resize(row.ordinal + 1, 0);
+            }
+            self.members[row.ordinal] = 1 + u8::from(row.drop_name);
+        }
+        Ok(())
+    }
+
+    fn finish(
+        &mut self,
+        group_of: impl Fn(usize) -> usize,
+        child: impl Fn(usize, bool) -> bool,
+        control: &Control,
+    ) -> Result<(), Interrupted> {
+        if !self.members.is_empty() {
+            self.flags.fill(0);
+            for (ordinal, member) in self.members.iter().copied().enumerate() {
+                control.check()?;
+                if member != 0 && child(ordinal, member == 2) {
+                    self.flags[group_of(ordinal)] = Self::DROP;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn dropped(&self, ordinal: usize) -> bool {
+        self.flags.get(ordinal).is_some_and(|f| f & Self::DROP != 0)
+    }
+}
+
+type GroupMarkSlot = Option<AccountedBox<GroupMarks>>;
+
 struct Node<'q> {
     ast: NodeId,
     children: AccountedVec<usize>,
     metadata: Option<usize>,
     operation: Operation,
+    name_policy: NamePolicy,
     projection: LabelProjection,
     fixed: bool,
     label_operation: Option<AccountedBox<crate::label_functions::LabelOperation<'q>>>,
@@ -707,6 +831,7 @@ where
     Histogram(HistogramState),
 }
 
+#[derive(Clone, Copy)]
 pub(super) enum Produced {
     Vector(usize),
     Scalar(f64),
@@ -716,6 +841,15 @@ impl<Q> RuntimeState<'_, '_, '_, Q>
 where
     Q: QueryProvider,
 {
+    fn group_of(&self, ordinal: usize) -> usize {
+        match self {
+            Self::Aggregate(state) => state.group_of(ordinal),
+            Self::ComputedAggregate(state) => state.group_of(ordinal),
+            Self::Rule(state) => state.quantile_group(ordinal),
+            _ => unreachable!("aggregate group binding"),
+        }
+    }
+
     fn cleanup_collisions(&mut self) -> Option<&mut CollisionState> {
         match self {
             Self::Map(state) if state.deferred_duplicates => state.collisions(),
@@ -1109,6 +1243,24 @@ enum MapLabels {
     },
 }
 
+impl MapLabels {
+    fn collision_classes(&self) -> Option<&CollisionState> {
+        match self {
+            Self::Owned { collisions, .. } => Some(collisions),
+            Self::Selection { collisions, .. } => collisions.as_ref(),
+            Self::Forward => None,
+        }
+    }
+
+    fn collisions(&mut self) -> Option<&mut CollisionState> {
+        match self {
+            Self::Owned { collisions, .. } => Some(collisions),
+            Self::Selection { collisions, .. } => collisions.as_mut(),
+            Self::Forward => None,
+        }
+    }
+}
+
 struct MapState {
     fixed: bool,
     fixed_complete: bool,
@@ -1116,12 +1268,26 @@ struct MapState {
     labels: Option<MapLabels>,
     scalar_values: AccountedVec<(NodeId, f64)>,
     input_names: AccountedVec<AccountedVec<u8>>,
-    name_writes: Option<AccountedBox<AccountedVec<u64>>>,
+    names: Option<AccountedBox<MapNames>>,
+    track_representative: bool,
     output: Option<TickVector>,
 }
 
+// The label-call representative follows input matrix order, independently of
+// which source produced the first point. Only colliding or growing maps need it.
+struct MapNames {
+    writes: AccountedVec<u64>,
+    productive: AccountedVec<u8>,
+    representatives: AccountedVec<usize>,
+}
+
 impl MapState {
-    fn new(fixed: bool, deferred_duplicates: bool, account: &QueryAccounting) -> Self {
+    fn new(
+        fixed: bool,
+        deferred_duplicates: bool,
+        track_representative: bool,
+        account: &QueryAccounting,
+    ) -> Self {
         Self {
             fixed,
             fixed_complete: false,
@@ -1129,18 +1295,34 @@ impl MapState {
             labels: None,
             scalar_values: AccountedVec::new(account, MemoryKind::Workspace),
             input_names: AccountedVec::new(account, MemoryKind::Workspace),
-            name_writes: None,
+            names: None,
+            track_representative,
             output: None,
         }
     }
 
-    fn record_name_write(&mut self, ordinal: usize, account: &QueryAccounting) {
-        let bits = self.name_writes.get_or_insert_with(|| {
+    fn names(&mut self, account: &QueryAccounting) -> &mut MapNames {
+        self.names.get_or_insert_with(|| {
             AccountedBox::new(
-                AccountedVec::new(account, MemoryKind::Workspace),
+                MapNames {
+                    writes: AccountedVec::new(account, MemoryKind::Workspace),
+                    productive: AccountedVec::new(account, MemoryKind::Workspace),
+                    representatives: AccountedVec::new(account, MemoryKind::Workspace),
+                },
                 &AllocationContext::new(account, MemoryKind::Workspace),
             )
-        });
+        })
+    }
+
+    fn wrote_name(&self, ordinal: usize) -> bool {
+        self.names
+            .as_ref()
+            .and_then(|names| names.writes.get(ordinal / 64))
+            .is_some_and(|bits| bits & (1 << (ordinal % 64)) != 0)
+    }
+
+    fn record_name_write(&mut self, ordinal: usize, account: &QueryAccounting) {
+        let bits = &mut self.names(account).writes;
         if bits.len() <= ordinal / 64 {
             bits.resize(ordinal / 64 + 1, 0);
         }
@@ -1148,11 +1330,79 @@ impl MapState {
     }
 
     fn collisions(&mut self) -> Option<&mut CollisionState> {
-        match self.labels.as_mut()? {
-            MapLabels::Owned { collisions, .. } => Some(collisions),
-            MapLabels::Selection { collisions, .. } => collisions.as_mut(),
-            MapLabels::Forward => None,
+        self.labels.as_mut()?.collisions()
+    }
+
+    fn may_choose_representative(&self) -> bool {
+        self.track_representative
+            && self.labels.as_ref().is_none_or(|labels| {
+                labels
+                    .collision_classes()
+                    .is_some_and(|c| c.has_collisions() || c.growth.is_some())
+            })
+    }
+
+    fn remember_productive(
+        &mut self,
+        input: &TickVector,
+        account: &QueryAccounting,
+        control: &Control,
+    ) -> Result<(), Interrupted> {
+        if !input.samples.is_empty() && self.may_choose_representative() {
+            let productive = &mut self.names(account).productive;
+            for sample in &input.samples {
+                control.check()?;
+                if productive.len() <= sample.ordinal {
+                    productive.resize(sample.ordinal + 1, 0);
+                }
+                productive[sample.ordinal] = 1 + u8::from(sample.drop_name);
+            }
         }
+        Ok(())
+    }
+
+    fn finish_names(&mut self, control: &Control) -> Result<(), Interrupted> {
+        let Some(names) = self.names.as_deref_mut() else {
+            return Ok(());
+        };
+        if names.productive.is_empty() {
+            return Ok(());
+        }
+        if let Some(c) = self.labels.as_mut().and_then(MapLabels::collisions) {
+            names.representatives.resize(c.stamps.len(), usize::MAX);
+            for (id, kind) in names.productive.iter().enumerate() {
+                control.check()?;
+                if *kind != 0
+                    && let Some(&class) = c.by_ordinal.get(id)
+                    && class != usize::MAX
+                    && names.representatives[class] == usize::MAX
+                {
+                    names.representatives[class] = id;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn name_source(&self, ordinal: usize, fallback: bool) -> (usize, bool) {
+        let Some(names) = &self.names else {
+            return (ordinal, fallback);
+        };
+        let collisions = self.labels.as_ref().and_then(MapLabels::collision_classes);
+        let source = collisions
+            .and_then(|c| c.by_ordinal.get(ordinal))
+            .and_then(|&class| names.representatives.get(class))
+            .copied()
+            .filter(|&source| source != usize::MAX)
+            .unwrap_or(ordinal);
+        (
+            source,
+            names
+                .productive
+                .get(source)
+                .filter(|&&kind| kind != 0)
+                .map_or(fallback, |&kind| kind == 2),
+        )
     }
 
     fn evaluate(
@@ -1259,12 +1509,7 @@ impl MapState {
                     sample.source_start_time_ms = 0;
                     if let MapOperator::Value(map) = operator {
                         if matches!(map, Map::Labels(_)) {
-                            if self
-                                .name_writes
-                                .as_ref()
-                                .and_then(|bits| bits.get(ordinal / 64))
-                                .is_some_and(|bits| bits & (1 << (ordinal % 64)) != 0)
-                            {
+                            if self.wrote_name(ordinal) {
                                 sample.drop_name = false;
                             }
                         } else {
@@ -1288,6 +1533,7 @@ impl MapState {
         }
         input.samples.truncate(retained);
         input.set_computed_time(time);
+        self.remember_productive(input, account, control)?;
         if !self.deferred_duplicates
             && let Some(collisions) = self.collisions()
         {
@@ -1608,6 +1854,128 @@ pub(super) fn scope_end(run: &FoldRun<'_>) -> i64 {
 }
 
 impl<'q> Graph<'q> {
+    // A series' labels are available before its final DropName bit. Binding a parent
+    // uses the current labels; the final public projection consumes the bit.
+    fn bind_name_policies(&mut self, query: &CompiledQuery, nested: bool) {
+        use NamePolicy::*;
+        let delayed = query.options.delayed_name_removal;
+        if !delayed {
+            return;
+        }
+        let binary = self.binary.as_mut().map(|binary| {
+            binary.left.bind_name_policies(query, true);
+            binary.right.bind_name_policies(query, true);
+            let left = binary.left.nodes[binary.left.root].name_policy;
+            let right = binary.right.nodes[binary.right.root].name_policy;
+            if binary.operator == TokenKind::LOR {
+                left.choice(right)
+            } else if binary.operator.is_set() {
+                left
+            } else if binary.return_bool {
+                Drop
+            } else {
+                Keep
+            }
+        });
+        let subquery = self.subquery.as_mut().map(|subquery| {
+            subquery.child.bind_name_policies(query, true);
+            subquery.child.nodes[subquery.child.root].name_policy
+        });
+        if let Some(arguments) = &mut self.arguments {
+            for argument in arguments.iter_mut() {
+                argument.graph.bind_name_policies(query, true);
+            }
+        }
+        for index in 0..self.nodes.len() {
+            let child = self.nodes[index]
+                .children
+                .first()
+                .map_or(Keep, |child| self.nodes[*child].name_policy);
+            let node = &mut self.nodes[index];
+            let public = !nested && index == self.root;
+            let source_policy = |plan: &Plan| {
+                if plan.operator.labels() == LabelProjection::All {
+                    Keep
+                } else {
+                    Drop
+                }
+            };
+            node.name_policy = match &mut node.operation {
+                Operation::Window(spec) => {
+                    let policy = if spec.smooth.is_some() {
+                        Keep
+                    } else {
+                        source_policy(&spec.plan)
+                    };
+                    if !public {
+                        spec.plan.projection = LabelProjection::All;
+                    }
+                    if spec.computed && policy == Keep {
+                        child
+                    } else {
+                        policy
+                    }
+                }
+                Operation::Stored(spec) => {
+                    let policy = source_policy(&spec.plan);
+                    if !public {
+                        spec.plan.projection = LabelProjection::All;
+                    }
+                    policy
+                }
+                Operation::Binary => binary.expect("binary operands"),
+                Operation::Subquery => subquery.expect("subquery input"),
+                Operation::Aggregate => child.grouped(),
+                Operation::Rule => match query.expression.arena[node.ast].expression {
+                    Expr::Aggregate {
+                        operator: TokenKind::COUNT_VALUES,
+                        ..
+                    } => Keep,
+                    Expr::Aggregate {
+                        operator: TokenKind::QUANTILE,
+                        ..
+                    } => child.grouped(),
+                    _ => child,
+                },
+                Operation::Map(MapOperator::Value(Map::Labels(call))) => {
+                    // Ordered window maps prepare their literal arguments at expansion.
+                    // Reading the destination here must not validate it before activation.
+                    let Expr::Call {
+                        function: Some(function),
+                        arguments,
+                    } = &query.expression.arena[*call].expression
+                    else {
+                        unreachable!("bound label call")
+                    };
+                    let policy = match &query.expression.arena[arguments[1]].expression {
+                        Expr::String(name) if &name[..] != b"__name__" => child,
+                        Expr::String(_) if function.name == "label_join" => Keep,
+                        _ => child.choice(Keep),
+                    };
+                    policy.grouped()
+                }
+                Operation::Map(MapOperator::Value(map))
+                    if map.projects(LabelProjection::All) != LabelProjection::All =>
+                {
+                    Drop
+                }
+                Operation::Map(MapOperator::HistogramCall(_)) => Drop,
+                Operation::Map(_) | Operation::Info => child,
+                Operation::Selector(_)
+                | Operation::Absence(_)
+                | Operation::Scalar(_)
+                | Operation::ToScalar
+                | Operation::ToVector => Keep,
+            };
+        }
+        if let Some(labels) = &mut self.selection_labels
+            && (nested || self.nodes[self.root].name_policy == LastProductive)
+        {
+            // A label call merges full keys before the root applies the chosen mark.
+            labels.root_cleanup = false;
+        }
+    }
+
     fn append_map(
         ast: NodeId,
         map: MapOperator,
@@ -1670,6 +2038,7 @@ impl<'q> Graph<'q> {
                 .into());
             };
             nodes.push(Node {
+                name_policy: NamePolicy::Keep,
                 ast: parameter,
                 children: child_nodes(&[], account),
                 metadata: None,
@@ -1698,6 +2067,7 @@ impl<'q> Graph<'q> {
                     .into());
                 };
                 nodes.push(Node {
+                    name_policy: NamePolicy::Keep,
                     ast: *parameter,
                     children: child_nodes(&[], account),
                     metadata: None,
@@ -1757,6 +2127,7 @@ impl<'q> Graph<'q> {
                             )
                 ));
         nodes.push(Node {
+            name_policy: NamePolicy::Keep,
             ast,
             children,
             metadata: None,
@@ -2366,6 +2737,7 @@ impl<'q> Graph<'q> {
         };
         let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
         nodes.push(Node {
+            name_policy: NamePolicy::Keep,
             ast: selector,
             children: child_nodes(&[], account),
             metadata: None,
@@ -2385,6 +2757,7 @@ impl<'q> Graph<'q> {
             let operands = plan.range_operands(query, prepared, control, account)?;
             let fixed_node = fixed && prepared.flags().invariants[ast.0];
             nodes.push(Node {
+                name_policy: NamePolicy::Keep,
                 ast,
                 children: child_nodes(&[0], account),
                 metadata: None,
@@ -2432,6 +2805,7 @@ impl<'q> Graph<'q> {
             {
                 let ast = spec.parameter;
                 nodes.push(Node {
+                    name_policy: NamePolicy::Keep,
                     ast,
                     children: child_nodes(&[], account),
                     metadata: None,
@@ -2452,6 +2826,7 @@ impl<'q> Graph<'q> {
                 Operation::Aggregate
             };
             nodes.push(Node {
+                name_policy: NamePolicy::Keep,
                 ast: aggregate,
                 children,
                 metadata: None,
@@ -2477,6 +2852,7 @@ impl<'q> Graph<'q> {
         }
         if let Some(argument) = absence {
             nodes.push(Node {
+                name_policy: NamePolicy::Keep,
                 ast: root_ast,
                 children: child_nodes(&[parent], account),
                 metadata: None,
@@ -2676,6 +3052,7 @@ impl<'q> Graph<'q> {
         root_plan.fixed = if fixed { left.root_plan.fixed } else { None };
         let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
         nodes.push(Node {
+            name_policy: NamePolicy::Keep,
             ast: root_ast,
             children: child_nodes(&[], account),
             metadata: None,
@@ -2772,6 +3149,7 @@ impl<'q> Graph<'q> {
         memberships: &[Option<group::Memberships<'_>>],
         effects: &mut [Option<MapEffects<'_>>],
         bound: &mut [usize],
+        group_marks: &mut [GroupMarkSlot],
         mut arguments: Option<&mut graph_run::Arguments<'_, '_, Q>>,
         catalog: &Catalog<'_, Q>,
         index: usize,
@@ -2811,6 +3189,7 @@ impl<'q> Graph<'q> {
                 memberships,
                 effects,
                 bound,
+                group_marks,
                 arguments.as_deref_mut(),
                 catalog,
                 child,
@@ -2858,7 +3237,7 @@ impl<'q> Graph<'q> {
                 run,
             )?;
         }
-        match (&nodes[index].operation, current) {
+        let produced: Result<_, ExecutionError> = match (&nodes[index].operation, &mut *current) {
             (Operation::Selector(plan), RuntimeState::Selector(state)) => {
                 let membership = memberships[nodes[index].metadata.expect("selector membership")]
                     .as_ref()
@@ -3112,7 +3491,63 @@ impl<'q> Graph<'q> {
                 Ok(Produced::Scalar(value))
             }
             _ => unreachable!("graph operation and runtime node differ"),
+        };
+        let produced = produced?;
+        if nodes[index].name_policy == NamePolicy::LastProductive
+            && (matches!(
+                current,
+                RuntimeState::Aggregate(_) | RuntimeState::ComputedAggregate(_)
+            ) || matches!(
+                run.compiled.expression.arena[nodes[index].ast].expression,
+                Expr::Aggregate {
+                    operator: TokenKind::QUANTILE,
+                    ..
+                }
+            ))
+        {
+            let Expr::Aggregate { operator, .. } =
+                run.compiled.expression.arena[nodes[index].ast].expression
+            else {
+                unreachable!()
+            };
+            let Some(Produced::Vector(owner)) = input else {
+                return Err(ExecutionError::Internal);
+            };
+            let marks = group_marks[index].get_or_insert_with(|| {
+                AccountedBox::new(
+                    GroupMarks::new(run.account),
+                    &AllocationContext::new(run.account, MemoryKind::Workspace),
+                )
+            });
+            let reactive =
+                nodes[nodes[index].children[0]].name_policy == NamePolicy::LastProductive;
+            let source = inputs[owner].output();
+            let output = current.output();
+            if let RuntimeState::Rule(rule) = &*current {
+                marks.observe(
+                    output,
+                    rule.ordered_input(source),
+                    reactive,
+                    true,
+                    |id| rule.quantile_group(id),
+                    run.control,
+                )?;
+            } else {
+                let floats_first = matches!(
+                    operator,
+                    TokenKind::MIN | TokenKind::MAX | TokenKind::STDDEV | TokenKind::STDVAR
+                );
+                marks.observe(
+                    output,
+                    source.samples.iter(),
+                    reactive,
+                    floats_first,
+                    |id| current.group_of(id),
+                    run.control,
+                )?;
+            }
         }
+        Ok(produced)
     }
 
     fn cardinality<Q>(
@@ -3137,7 +3572,13 @@ impl<'q> Graph<'q> {
             RuntimeState::Binary(state) => state.cardinality(),
             RuntimeState::Subquery(state) => subquery::SubqueryState::<'_, '_, Q>::len(state),
             RuntimeState::ComputedWindow(_) => {
-                Self::cardinality(nodes, states, nodes[index].children[0])
+                let RuntimeState::Subquery(source) = &states[nodes[index].children[0]] else {
+                    unreachable!("computed window requires subquery input")
+                };
+                let Operation::Window(spec) = &nodes[index].operation else {
+                    unreachable!("window plan")
+                };
+                source.window_len(spec.plan.operator.labels())
             }
             RuntimeState::Info(labels) => labels.len(),
             RuntimeState::Absence(_) => 1,
@@ -3393,9 +3834,7 @@ impl<'q> Graph<'q> {
                 _ => (OwnedLabels::new(account, MemoryKind::Workspace), 0),
             };
             let map = selection.maps[depth];
-            if selection.delayed
-                && matches!(map, Map::Labels(_))
-                && selection.calls_from(depth)[0].targets_metric_name()
+            if matches!(map, Map::Labels(_)) && selection.calls_from(depth)[0].targets_metric_name()
             {
                 for ordinal in previous..len {
                     if selection
@@ -3442,8 +3881,9 @@ impl<'q> Graph<'q> {
             return Ok(());
         }
         // A label call above a computed matrix can still read or replace a marked metric name.
-        let defer_cleanup =
-            compiled.options.delayed_name_removal && Self::maps_computed_window(nodes, index);
+        let defer_cleanup = compiled.options.delayed_name_removal
+            && (nodes[index].name_policy == NamePolicy::LastProductive
+                || Self::maps_computed_window(nodes, index));
         if matches!(nodes[index].operation, Operation::Map(MapOperator::Sort(_)))
             || (label_operation.is_none()
                 && (defer_cleanup || nodes[index].projection == nodes[input].projection))
@@ -3469,7 +3909,7 @@ impl<'q> Graph<'q> {
                 OwnedLabels::copy_from_checked(&child, account, MemoryKind::Workspace, control)?;
             if let Some(operation) = &label_operation {
                 let rewrote_name = operation.apply(&mut output, account, control)?;
-                if rewrote_name && compiled.options.delayed_name_removal {
+                if rewrote_name {
                     state.record_name_write(ordinal, account);
                 }
                 match nodes[index].projection {
@@ -3524,7 +3964,8 @@ impl<'q> Graph<'q> {
         Ok(())
     }
 
-    fn initialize_labels<Q>(
+    fn initialize_map_labels<Q>(
+        index: usize,
         nodes: &[Node<'_>],
         states: &mut [RuntimeState<'_, '_, '_, Q>],
         roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
@@ -3536,37 +3977,32 @@ impl<'q> Graph<'q> {
     where
         Q: QueryProvider,
     {
-        for index in 0..nodes.len() {
-            if !matches!(nodes[index].operation, Operation::Map(_)) {
-                continue;
-            }
-            if matches!(
-                nodes[index].operation,
-                Operation::Map(MapOperator::HistogramCall(_))
-            ) {
-                let input = nodes[index].children[0];
-                let (inputs, current) = states.split_at_mut(index);
-                let RuntimeState::Histogram(state) = &mut current[0] else {
-                    unreachable!("histogram runtime")
-                };
-                let rows = Self::current_descriptors(
-                    &nodes, inputs, roster, selection, input, 0, false, control, account,
-                )?;
-                state.rebind(rows, control, account)?;
-            } else {
-                let (inputs, current) = states.split_at_mut(index);
-                Self::rebind_map(
-                    &nodes,
-                    inputs,
-                    &mut current[0],
-                    roster,
-                    selection,
-                    index,
-                    compiled,
-                    control,
-                    account,
-                )?;
-            }
+        if matches!(
+            nodes[index].operation,
+            Operation::Map(MapOperator::HistogramCall(_))
+        ) {
+            let input = nodes[index].children[0];
+            let (inputs, current) = states.split_at_mut(index);
+            let RuntimeState::Histogram(state) = &mut current[0] else {
+                unreachable!("histogram runtime")
+            };
+            let rows = Self::current_descriptors(
+                &nodes, inputs, roster, selection, input, 0, false, control, account,
+            )?;
+            state.rebind(rows, control, account)?;
+        } else {
+            let (inputs, current) = states.split_at_mut(index);
+            Self::rebind_map(
+                &nodes,
+                inputs,
+                &mut current[0],
+                roster,
+                selection,
+                index,
+                compiled,
+                control,
+                account,
+            )?;
         }
         Ok(())
     }
@@ -3836,6 +4272,7 @@ impl<'q> Graph<'q> {
         annotations: &mut Annotations,
     ) -> Result<(), ExecutionError> {
         let mut resources = AccountedVec::new(account, MemoryKind::Workspace);
+        self.bind_name_policies(compiled, false);
         let mut result = Self::prepare_resources(
             self,
             compiled,

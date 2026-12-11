@@ -110,6 +110,13 @@ impl ExecutionError {
     pub(crate) fn output(error: OutputError, account: &QueryAccounting) -> Self {
         match error {
             OutputError::Failure(bytes) => Self::sink(bytes, account),
+            OutputError::DuplicateSeries => {
+                EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into()
+            }
+            OutputError::FinalIdentityUnavailable => {
+                EvaluationError::Unsupported("output sink lacks final series identity support")
+                    .into()
+            }
             OutputError::Interrupted(error) => error.into(),
         }
     }

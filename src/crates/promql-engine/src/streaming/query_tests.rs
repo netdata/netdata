@@ -7227,6 +7227,387 @@ fn graph_roots_preserve_empty_selection_results_and_notes() {
     engine.accounting.snapshot().assert_memory_released();
 }
 
+#[test]
+fn a_delayed_sum_uses_the_contributors_to_its_last_emitted_tick() {
+    fn raw_for_delayed_sum(index: usize) -> Sample {
+        let mut sample = crate::test_storage::counter(index);
+        sample.value = SampleValue::Float(if index == 2 {
+            f64::from_bits(STALE_NAN_BITS)
+        } else {
+            10.0
+        });
+        sample
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    for rate_first in [false, true] {
+        let raw = r#"counter_total{instance="0"}"#;
+        let rate = r#"rate(counter_total{instance="1"}[2s])"#;
+        let (left, right) = if rate_first { (rate, raw) } else { (raw, rate) };
+        let expression = format!("sum by (__name__) ({left} or {right})");
+        let query = engine
+            .compile(
+                expression.as_bytes(),
+                EngineOptions {
+                    delayed_name_removal: true,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 2);
+        provider.filter_selectors = true;
+        provider.series[0].source.sample = raw_for_delayed_sum;
+        provider.series[1].source.sample = |index| Sample {
+            value: SampleValue::Float(3.0 * (index + 1) as f64),
+            ..crate::test_storage::counter(index)
+        };
+        for (request, expected, drops_name) in [
+            (QueryRequest::Instant { time_ms: 1000 }, vec![10.0], false),
+            (range(1000, 2000, 1000), vec![10.0, 13.0], true),
+            (range(1000, 3000, 1000), vec![10.0, 13.0, 3.0], true),
+        ] {
+            // At 1 s only the raw ten exists. At 2 s the two rate samples rise by three per
+            // second. At 3 s the raw lane goes stale. Go assigns the final group's mark
+            // from its last emitted tick (engine.go aggregation), including on earlier points.
+            let (answer, _) = collect(&query, &provider, request, true);
+            assert_eq!(answer.series.len(), 1, "{expression}");
+            assert_eq!(
+                answer.series[0].labels.0.is_empty(),
+                drops_name,
+                "{expression}"
+            );
+            let values: Vec<_> = floats(&answer.series[0])
+                .into_iter()
+                .map(|(_, v)| f64::from_bits(v))
+                .collect();
+            assert_eq!(values, expected);
+        }
+    }
+}
+
+#[test]
+fn a_sink_without_final_identity_receives_no_provisional_points_for_a_changing_name() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut provider = FixtureProvider::new(4, 1, 2);
+    provider.filter_selectors = true;
+    for (expression, needs_identity) in [
+        ("counter_total", false),
+        // The two instance labels remain distinct. The match sets the name for
+        // ordinal 0 on every tick; no future row can choose its representative.
+        (
+            r#"label_replace(abs(counter_total), "__name__", "new", "instance", "0")"#,
+            false,
+        ),
+        (
+            r#"sum by (__name__) (counter_total{instance="0"} or rate(counter_total{instance="1"}[2s]))"#,
+            true,
+        ),
+    ] {
+        let query = engine
+            .compile(
+                expression.as_bytes(),
+                EngineOptions {
+                    delayed_name_removal: true,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            range(1000, 3000, 1000),
+            &control,
+            &mut sink,
+        );
+        if needs_identity {
+            assert!(matches!(
+                report.result,
+                Err(ExecutionError::Evaluation(EvaluationError::Unsupported(
+                    "output sink lacks final series identity support"
+                )))
+            ));
+            assert_eq!((sink.points, sink.commits, sink.aborts), (0, 0, 1));
+        } else {
+            assert!(report.result.is_ok());
+            assert_eq!((sink.points, sink.commits, sink.aborts), (6, 1, 0));
+        }
+    }
+}
+
+#[test]
+fn filters_and_sets_inherit_the_completed_aggregate_name() {
+    fn raw(i: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float(10.0),
+            ..crate::test_storage::counter(i)
+        }
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut provider = FixtureProvider::new(2, 1, 2);
+    provider.filter_selectors = true;
+    provider.series[0].source.sample = raw;
+    let group = r#"sum by (__name__) (counter_total{instance="0"} or rate(counter_total{instance="1"}[2s]))"#;
+    let first = format!("(({group}) == 10)");
+    for expr in [
+        first.clone(),
+        format!("sum by (__name__) ({first})"),
+        format!("topk(1, {first})"),
+        format!("({group}) and on() (vector(time()) < 2)"),
+    ] {
+        let q = engine
+            .compile(
+                expr.as_bytes(),
+                EngineOptions {
+                    delayed_name_removal: true,
+                    ..EngineOptions::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let (answer, _) = collect(&q, &provider, range(1000, 2000, 1000), true);
+        // Only the raw 10 survives the parent at 1s. The inner group gains a
+        // marked rate at 2s, so Go drops its name for both points of that group.
+        assert_eq!(answer.series.len(), 1, "{expr}");
+        assert!(answer.series[0].labels.0.is_empty(), "{expr}");
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(1000, 10.0f64.to_bits())],
+            "{expr}"
+        );
+    }
+}
+
+#[test]
+fn a_label_merge_applies_its_new_representative_to_the_current_subquery_tick() {
+    fn future(i: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float(if i == 7 {
+                17.0
+            } else {
+                f64::from_bits(STALE_NAN_BITS)
+            }),
+            ..crate::test_storage::counter(i)
+        }
+    }
+    fn stale(i: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
+            ..crate::test_storage::counter(i)
+        }
+    }
+    fn preceding(i: usize) -> Sample {
+        let value = [3., 8., 2., 7., 5., 11., 13., f64::from_bits(STALE_NAN_BITS)][i];
+        Sample {
+            value: SampleValue::Float(value),
+            ..crate::test_storage::counter(i)
+        }
+    }
+    let control = Control::default();
+    let matched = r#"(last_over_time((label_join(label_replace(label_replace(sum_over_time(m[1s]), "__name__", "", "env", "A"), "__type__", "gauge", "", ".*"), "env", "", "missing"))[1s:1s])) and on(__type__) label_replace(vector(1), "__type__", "gauge", "", ".*")"#;
+    let engine = Engine::default();
+    let options = EngineOptions {
+        lookback_ms: 1000,
+        ..EngineOptions::default()
+    };
+    let q = engine
+        .compile(
+            format!("sum(({matched}) or on() vector(-1))").as_bytes(),
+            options,
+            &control,
+        )
+        .unwrap();
+    let delayed = engine
+        .compile(
+            matched.as_bytes(),
+            EngineOptions {
+                delayed_name_removal: true,
+                start_timestamps: true,
+                ..options
+            },
+            &control,
+        )
+        .unwrap();
+    for live in [false, true] {
+        let mut provider = FixtureProvider::new(8, 1, 2);
+        for (row, env) in provider.series.iter_mut().zip([b"A", b"B"]) {
+            row.labels = vec![
+                (b"__name__".to_vec(), b"m".to_vec()),
+                (b"env".to_vec(), env.to_vec()),
+                (b"job".to_vec(), b"x".to_vec()),
+            ];
+        }
+        provider.series[0].source.sample = if live { future } else { stale };
+        provider.series[1].source.sample = preceding;
+        let (answer, _) = collect(&q, &provider, range(1000, 8000, 1000), true);
+        assert_eq!(answer.series.len(), 1);
+        assert!(answer.series[0].labels.0.is_empty());
+        // At 8s the first ordinal is known. Its successful empty-name write cleared
+        // DropName, so last_over_time keeps __type__ and the parent match takes 17.
+        let expected: f64 = if live { 17.0 } else { -1.0 };
+        assert_eq!(
+            floats(&answer.series[0]).last(),
+            Some(&(8000, expected.to_bits()))
+        );
+        // With delayed removal, B still has its working metric name inside the
+        // subquery. AND must keep both distinct left-hand keys until root cleanup.
+        let (answer, _) = collect(&delayed, &provider, range(1000, 8000, 1000), true);
+        assert_eq!(answer.series.len(), if live { 2 } else { 1 });
+        for row in &answer.series {
+            if row.labels.0.iter().any(|label| &*label.name == b"__type__") {
+                assert!(live);
+                assert_eq!(floats(row), [(8000, 17.0f64.to_bits())]);
+            } else {
+                assert_eq!(
+                    floats(row),
+                    (1..=7)
+                        .zip([3.0f64, 8.0, 2.0, 7.0, 5.0, 11.0, 13.0])
+                        .map(|(s, v)| (1000 * s, v.to_bits()))
+                        .collect::<Vec<_>>()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn label_merge_checks_float_and_histogram_overlap_in_their_own_lanes() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for delayed in [false, true] {
+        let options = EngineOptions {
+            delayed_name_removal: delayed,
+            ..EngineOptions::default()
+        };
+        let query = engine
+            .compile(
+                br#"label_join({job="worker"}, "__name__", "", "job")"#,
+                options,
+                &control,
+            )
+            .unwrap();
+        let mut provider = binary_provider(2, 1, &[b"a", b"b"]);
+        for series in &mut provider.series {
+            series.labels.retain(|(name, _)| name != b"instance");
+        }
+        provider.series[1].source.sample = zero_histogram;
+        for (request, tick_count, expected_floats) in [
+            (QueryRequest::Instant { time_ms: 1000 }, 1, 0),
+            (range(1000, 2000, 1000), 2, 2),
+        ] {
+            // Prometheus merges each lane separately (engine.go:4375–4398).
+            // A matrix keeps both. Converting the one-step matrix to a vector picks the histogram.
+            let (answer, _) = collect(&query, &provider, request, true);
+            let [series] = &*answer.series else {
+                panic!("both inputs rewrite to the same key")
+            };
+            assert_eq!(
+                series
+                    .points
+                    .iter()
+                    .filter(|p| matches!(p.value, OwnedValue::Histogram(_)))
+                    .count(),
+                tick_count
+            );
+            assert_eq!(
+                series
+                    .points
+                    .iter()
+                    .filter(|p| matches!(p.value, OwnedValue::Float(_)))
+                    .count(),
+                expected_floats
+            );
+        }
+    }
+}
+
+#[test]
+fn label_merge_keeps_the_first_productive_inputs_name_mark() {
+    fn first(i: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float(if i == 1 {
+                2.0
+            } else {
+                f64::from_bits(STALE_NAN_BITS)
+            }),
+            ..crate::test_storage::counter(i)
+        }
+    }
+    fn second(i: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float(if i == 0 {
+                1.0
+            } else {
+                f64::from_bits(STALE_NAN_BITS)
+            }),
+            ..crate::test_storage::counter(i)
+        }
+    }
+    fn stale(i: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)),
+            ..crate::test_storage::counter(i)
+        }
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    let expression = br#"label_join(label_replace(sum_over_time(counter_total[1s]), "__name__", "counter_total", "instance", "0"), "instance", "", "missing")"#;
+    let query = engine
+        .compile(
+            expression,
+            EngineOptions {
+                delayed_name_removal: true,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
+    let filtered = engine
+        .compile(
+            format!("({}) == 1", std::str::from_utf8(expression).unwrap()).as_bytes(),
+            EngineOptions {
+                delayed_name_removal: true,
+                ..EngineOptions::default()
+            },
+            &control,
+        )
+        .unwrap();
+    for live in [false, true] {
+        let mut provider = FixtureProvider::new(2, 1, 2);
+        provider.series[0].source.sample = if live { first } else { stale };
+        provider.series[1].source.sample = second;
+        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000), true);
+        // Go merges the full equal label sets at label_join, before root cleanup.
+        // When ordinal 0 participates at 2s its successful name write keeps the
+        // merged name, including on ordinal 1's earlier point (engine.go:4375).
+        let [row] = &answer.series[..] else {
+            panic!("both productive sources have one full key");
+        };
+        assert_eq!(
+            row.labels.0.iter().any(|label| &*label.name == b"__name__"),
+            live
+        );
+        let mut expected = vec![(1000, 1.0f64.to_bits())];
+        if live {
+            expected.push((2000, 2.0f64.to_bits()));
+        }
+        assert_eq!(floats(row), expected);
+        // The parent filter drops 2, after the child has chosen its representative.
+        let (filtered, _) = collect(&filtered, &provider, range(1000, 2000, 1000), true);
+        let [row] = &*filtered.series else {
+            panic!("only the 1 at the first tick survives")
+        };
+        assert_eq!(
+            row.labels.0.iter().any(|label| &*label.name == b"__name__"),
+            live
+        );
+        assert_eq!(floats(row), [(1000, 1.0f64.to_bits())]);
+    }
+}
+
 fn check_fixed_group_window(request: QueryRequest, times: &[i64]) {
     let control = Control::default();
     let engine = Engine::default();

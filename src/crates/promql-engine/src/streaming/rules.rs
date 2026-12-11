@@ -113,6 +113,22 @@ pub(super) struct State {
 }
 
 impl State {
+    pub(super) fn quantile_group(&self, ordinal: usize) -> usize {
+        let Kind::Quantile { plan, .. } = &self.kind else {
+            unreachable!("quantile group")
+        };
+        plan.input_group(ordinal)
+    }
+
+    pub(super) fn ordered_input<'a>(
+        &'a self,
+        input: &'a TickVector,
+    ) -> impl Iterator<Item = &'a TickSample> {
+        self.positions
+            .iter()
+            .filter_map(|&position| input.samples.get(position))
+    }
+
     pub(super) fn new(
         spec: Spec,
         rows: AccountedVec<crate::evaluator_roster::Descriptor>,

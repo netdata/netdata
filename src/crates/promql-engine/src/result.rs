@@ -927,6 +927,19 @@ pub trait OutputSink {
     fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>>;
     fn commit(&mut self, observations: &QueryObservations) -> Result<(), AccountedVec<u8>>;
     fn abort(&mut self);
+    fn supports_final_identity(&self) -> bool {
+        false
+    }
+    fn final_identity(
+        &mut self,
+        _source: usize,
+        _canonical: usize,
+        _labels: LabelsRef<'_>,
+        _control: &Control,
+        _account: &QueryAccounting,
+    ) -> Result<(), OutputError> {
+        Err(OutputError::FinalIdentityUnavailable)
+    }
     fn begin_checked(
         &mut self,
         header: OutputHeader,
@@ -958,6 +971,8 @@ pub trait OutputSink {
 
 #[derive(Debug)]
 pub enum OutputError {
+    DuplicateSeries,
+    FinalIdentityUnavailable,
     Failure(AccountedVec<u8>),
     Interrupted(Interrupted),
 }
@@ -993,6 +1008,7 @@ pub struct Collector {
     result: Option<CollectedResult>,
     committed: bool,
     positional_ids: bool,
+    merged: bool,
 }
 impl Collector {
     pub fn new(account: &QueryAccounting) -> Self {
@@ -1001,6 +1017,7 @@ impl Collector {
             result: None,
             committed: false,
             positional_ids: true,
+            merged: false,
         }
     }
     pub fn take(&mut self) -> Option<CollectedResult> {
@@ -1013,6 +1030,7 @@ impl Collector {
     fn begin_output(&mut self, header: OutputHeader) {
         self.committed = false;
         self.positional_ids = true;
+        self.merged = false;
         self.result = Some(CollectedResult {
             header,
             scalar: None,
@@ -1108,6 +1126,33 @@ impl Collector {
         control: Option<&Control>,
         account: &QueryAccounting,
     ) -> Result<(), Interrupted> {
+        if self.merged
+            && let Some(result) = self.result.as_mut()
+        {
+            let mut retained = 0;
+            for position in 0..result.series.len() {
+                if let Some(control) = control {
+                    control.check()?;
+                }
+                let row = &mut result.series[position];
+                if row.points.is_empty() {
+                    continue;
+                }
+                if result.header.value_type == ValueType::Vector && row.points.len() == 2 {
+                    // Same-kind overlaps were rejected. A mixed instant exposes the histogram.
+                    row.points.remove(0);
+                    result
+                        .float_samples
+                        .resize(result.float_samples.units() - 1);
+                }
+                if retained != position {
+                    result.series.swap(retained, position);
+                }
+                retained += 1;
+            }
+            result.series.truncate(retained);
+            self.positional_ids = false;
+        }
         if let Some(result) = self.result.as_mut()
             && result.header.value_type == ValueType::Matrix
         {
@@ -1136,7 +1181,90 @@ impl Collector {
         Ok(())
     }
 }
+// Merge backwards into the destination's final capacity. Source points keep their
+// existing histogram ownership and their signed millisecond timestamps.
+fn merge_result_points(
+    target: &mut AccountedVec<OutputPoint>,
+    source: &mut AccountedVec<OutputPoint>,
+    control: &Control,
+) -> Result<(), OutputError> {
+    let mut left = target.len();
+    let mut end = left + source.len();
+    target.reserve(source.len());
+    for _ in 0..source.len() {
+        control.check()?;
+        target.push(OutputPoint {
+            time_ms: 0,
+            value: OwnedValue::Float(0.0),
+        });
+    }
+    while let Some(right) = source.last() {
+        control.check()?;
+        end -= 1;
+        if left > 0 {
+            let key = |p: &OutputPoint| (p.time_ms, p.value.as_ref().kind_bit());
+            match key(&target[left - 1]).cmp(&key(right)) {
+                std::cmp::Ordering::Equal => return Err(OutputError::DuplicateSeries),
+                std::cmp::Ordering::Greater => {
+                    left -= 1;
+                    target.swap(end, left);
+                    continue;
+                }
+                std::cmp::Ordering::Less => {}
+            }
+        }
+        target[end] = source.pop().expect("remaining source point");
+    }
+    Ok(())
+}
+
 impl OutputSink for Collector {
+    fn supports_final_identity(&self) -> bool {
+        true
+    }
+    fn final_identity(
+        &mut self,
+        source: usize,
+        canonical: usize,
+        labels: LabelsRef<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), OutputError> {
+        control.check()?;
+        let result = self.result.as_mut().expect("finalize before commit");
+        let find = |id| -> Result<usize, OutputError> {
+            if self.positional_ids && id < result.series.len() {
+                return Ok(id);
+            }
+            for (index, row) in result.series.iter().enumerate() {
+                control.check()?;
+                if row.series_id == id {
+                    return Ok(index);
+                }
+            }
+            Err(OutputError::FinalIdentityUnavailable)
+        };
+        let src = find(source)?;
+        if source == canonical {
+            result.series[src].labels = OwnedLabels::copy_labels_with(
+                labels.iter().copied(),
+                account,
+                MemoryKind::Result,
+                HistogramWork::new(control, account),
+            )?;
+        } else {
+            let dst = find(canonical)?;
+            let mut points = std::mem::replace(
+                &mut result.series[src].points,
+                AccountedVec::new(account, MemoryKind::Result),
+            );
+            let target = &mut result.series[dst].points;
+            merge_result_points(target, &mut points, control)?;
+            self.merged = true;
+        }
+        Ok(())
+    }
+
     fn begin(&mut self, header: OutputHeader) -> Result<(), AccountedVec<u8>> {
         self.begin_output(header);
         Ok(())
@@ -1252,6 +1380,107 @@ mod tests {
                 panic!("expected an independently owned float")
             };
             value.to_bits()
+        }
+
+        #[test]
+        fn final_identity_interruption_or_overlap_leaves_no_committed_result() {
+            for cancel in [false, true] {
+                let engine = EngineAccounting::default();
+                let account = engine.query();
+                let control = Control::default();
+                let mut collector = Collector::new(&account);
+                collector.begin(header(ValueType::Matrix)).unwrap();
+                for id in [5, 9] {
+                    put(
+                        &mut collector,
+                        true,
+                        (&account, &control),
+                        id,
+                        b"before",
+                        (1000, 7.0),
+                    )
+                    .unwrap();
+                }
+                collector
+                    .final_identity(5, 5, &[], &control, &account)
+                    .unwrap();
+                if cancel {
+                    control.cancellation.cancel();
+                }
+                let result = collector.final_identity(9, 5, &[], &control, &account);
+                if cancel {
+                    assert!(matches!(
+                        result,
+                        Err(OutputError::Interrupted(Interrupted::Cancelled))
+                    ));
+                } else {
+                    assert!(matches!(result, Err(OutputError::DuplicateSeries)));
+                }
+                collector.abort();
+                assert!(collector.take().is_none());
+                drop((collector, account));
+                engine.snapshot().assert_memory_released();
+            }
+        }
+
+        #[test]
+        fn final_identity_uses_the_collected_timestamps_without_per_point_workspace() {
+            let mut workspace_peak = None;
+            for count in [2049usize, 100000] {
+                let engine = EngineAccounting::default();
+                let account = engine.query();
+                let control = Control::default();
+                let mut collector = Collector::new(&account);
+                collector.begin(header(ValueType::Matrix)).unwrap();
+                for tick in 0..count {
+                    put(
+                        &mut collector,
+                        true,
+                        (&account, &control),
+                        tick % 2,
+                        b"temporary",
+                        (tick as i64, tick as f64),
+                    )
+                    .unwrap();
+                }
+                let before = account.snapshot();
+                for source in [0, 1] {
+                    collector
+                        .final_identity(source, 0, &[], &control, &account)
+                        .unwrap();
+                }
+                finish(&mut collector, true, &account, &control).unwrap();
+                let answer = collector.take().unwrap();
+                let [series] = &*answer.series else {
+                    panic!("both inputs have one final key")
+                };
+                assert!(series.labels.0.is_empty());
+                assert_eq!(series.points.len(), count);
+                for (tick, point) in series.points.iter().enumerate() {
+                    assert_eq!(
+                        (point.time_ms, float_bits(point)),
+                        (tick as i64, (tick as f64).to_bits())
+                    );
+                }
+                let after = account.snapshot();
+                let workspace = after.memory[MemoryKind::Workspace as usize].peak;
+                let result = MemoryKind::Result as usize;
+                println!(
+                    "{count} merged points: workspace peak {workspace}, result current {} -> {}, result peak {}",
+                    before.memory[result].current,
+                    after.memory[result].current,
+                    after.memory[result].peak
+                );
+                if let Some(peak) = workspace_peak {
+                    assert_eq!(
+                        workspace, peak,
+                        "only the two provisional series need workspace"
+                    );
+                }
+                workspace_peak = Some(workspace);
+                drop((collector, answer, account));
+                engine.snapshot().assert_memory_released();
+            }
         }
 
         #[test]

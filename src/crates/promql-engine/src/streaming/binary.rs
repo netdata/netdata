@@ -3,6 +3,38 @@
 use super::*;
 use crate::position_index::PositionIndex;
 
+// A set emits an operand without changing its mark. If its child can finalize
+// the mark later, retain the first contributing operand of each output series.
+enum OutputNames {
+    Marks(AccountedVec<bool>),
+    Operands(AccountedVec<usize>),
+}
+
+impl OutputNames {
+    fn get(&self, ordinal: usize) -> bool {
+        match self {
+            Self::Marks(marks) => marks[ordinal],
+            Self::Operands(operands) => operands[ordinal] & 1 != 0,
+        }
+    }
+
+    fn set_drop(&mut self, ordinal: usize) {
+        match self {
+            Self::Marks(marks) => marks[ordinal] = true,
+            Self::Operands(entries) => entries[ordinal] |= 1,
+        }
+    }
+
+    fn push(&mut self, drop_name: bool, side: usize, source: usize) {
+        match self {
+            Self::Marks(marks) => marks.push(drop_name),
+            Self::Operands(entries) => {
+                entries.push((source << 2) | (side << 1) | usize::from(drop_name))
+            }
+        }
+    }
+}
+
 pub(crate) struct BinaryState<'r, 'q, Q>
 where
     Q: QueryProvider + 'q,
@@ -19,7 +51,7 @@ where
     output: Option<TickVector>,
     empty_labels: OwnedLabels,
     output_labels: AccountedVec<OwnedLabels>,
-    output_drop_names: AccountedVec<bool>,
+    output_names: OutputNames,
     output_hashes: AccountedVec<u64>,
     output_index: PositionIndex,
     positions: [AccountedVec<usize>; 2],
@@ -59,6 +91,8 @@ where
         let right = GraphRun::new(
             right, compiled, catalog, scope, control, account, resources, tables, true,
         )?;
+        let inherit = operator.is_set()
+            && (left.mark_may_change() || (*operator == TokenKind::LOR && right.mark_may_change()));
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
         let mut left = AccountedBox::new(left, &workspace);
         let mut right = AccountedBox::new(right, &workspace);
@@ -78,7 +112,11 @@ where
             output: None,
             empty_labels: OwnedLabels::new(account, MemoryKind::Workspace),
             output_labels: AccountedVec::new(account, MemoryKind::Workspace),
-            output_drop_names: AccountedVec::new(account, MemoryKind::Workspace),
+            output_names: if inherit {
+                OutputNames::Operands(AccountedVec::new(account, MemoryKind::Workspace))
+            } else {
+                OutputNames::Marks(AccountedVec::new(account, MemoryKind::Workspace))
+            },
             output_hashes: AccountedVec::new(account, MemoryKind::Workspace),
             output_index: PositionIndex::new(account),
             positions: [
@@ -103,8 +141,12 @@ where
             .map_err(Into::into)
     }
 
+    pub(crate) fn inherits_late_mark(&self) -> bool {
+        matches!(self.output_names, OutputNames::Operands(_))
+    }
+
     pub(crate) fn drop_name(&self, ordinal: usize) -> bool {
-        self.output_drop_names[ordinal]
+        self.output_names.get(ordinal)
     }
 
     pub(crate) fn cardinality(&self) -> usize {
@@ -170,6 +212,18 @@ where
                 .progress
                 .publish_total(self.logical_units(parent.plan.last));
             return Err(error.into_inner().into());
+        }
+        if let OutputNames::Operands(entries) = &mut self.output_names {
+            for entry in &mut **entries {
+                parent.control.check()?;
+                let child = if *entry & 2 == 0 {
+                    &self.left
+                } else {
+                    &self.right
+                };
+                let dropped = child.final_drop_name(*entry >> 2, *entry & 1 != 0);
+                *entry = (*entry & !1) | usize::from(dropped);
+            }
         }
         Ok(())
     }
@@ -330,7 +384,7 @@ where
             TickVector::with_capacity(time, self.output_labels.len(), run.account)
         });
         output.samples.clear();
-        let mut selected_drop_name = false;
+        let mut selected = (0, 0, false);
         loop {
             let action = match step.advance(
                 node,
@@ -364,8 +418,13 @@ where
                     if let Some(ordinal) = ordinal {
                         let position = self.positions[side][ordinal];
                         if position != usize::MAX {
-                            selected_drop_name = input.samples[position].drop_name
-                                || self.plan.sides[side].rows[ordinal].drop_name;
+                            selected = (
+                                side,
+                                ordinal,
+                                input.samples[position].drop_name
+                                    || (!options.delayed_name_removal
+                                        && self.plan.sides[side].rows[ordinal].drop_name),
+                            );
                             Self::feed(
                                 &self.plan,
                                 &mut step,
@@ -399,7 +458,7 @@ where
                     let hash = crate::label_hash::full(&labels, run.control, run.account)?;
                     // A set chooses the current operand unchanged, including its name-removal mark.
                     let drop_name = if self.operator.is_set() {
-                        selected_drop_name
+                        selected.2
                     } else {
                         sample.drop_name
                     };
@@ -411,13 +470,15 @@ where
                     )? {
                         // rangeEval fixes a set series' mark when its first point creates the series.
                         if !self.operator.is_set() {
-                            self.output_drop_names[ordinal] |= drop_name;
+                            if drop_name {
+                                self.output_names.set_drop(ordinal);
+                            }
                         }
                         ordinal
                     } else {
                         let ordinal = self.output_labels.len();
                         self.output_labels.push(labels);
-                        self.output_drop_names.push(drop_name);
+                        self.output_names.push(drop_name, selected.0, selected.1);
                         self.output_hashes.push(hash);
                         self.output_index.insert_new(
                             hash,
@@ -431,7 +492,7 @@ where
                     let mut sample = TickSample::computed(sample);
                     sample.ordinal = ordinal;
                     if self.operator.is_set() {
-                        sample.drop_name = self.output_drop_names[ordinal];
+                        sample.drop_name = self.output_names.get(ordinal);
                     }
                     output.samples.push(sample);
                 }

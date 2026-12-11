@@ -19,7 +19,7 @@ typedef struct {
 struct promql_output {
     char *directory;
     uint64_t limit;
-    bool stats, gzip, begun, committed;
+    bool stats, gzip, begun, committed, merged;
     int gzip_level, gzip_strategy;
     netdata_promql_output_header_t header;
     PROMQL_BODY *records, *body;
@@ -211,30 +211,41 @@ overflow:
     return false;
 }
 
-static OUTPUT_SERIES *intern_series(PROMQL_OUTPUT *output, const netdata_promql_series_chunk_t *chunk,
-                                     PROMQL_READ_FRAME *frame) {
-    size_t slot;
-    if(output->slot_count) {
-        slot = id_hash(chunk->series_id) & (output->slot_count - 1);
-        while(output->slots[slot]) {
-            OUTPUT_SERIES *series = &output->series[output->slots[slot] - 1];
-            if(series->id == chunk->series_id) return series;
-            slot = (slot + 1) & (output->slot_count - 1);
-        }
+static OUTPUT_SERIES *find_series(PROMQL_OUTPUT *output, uint64_t id) {
+    if(!output->slot_count) return NULL;
+    size_t slot = id_hash(id) & (output->slot_count - 1);
+    while(output->slots[slot]) {
+        OUTPUT_SERIES *series = &output->series[output->slots[slot] - 1];
+        if(series->id == id) return series;
+        slot = (slot + 1) & (output->slot_count - 1);
     }
+    return NULL;
+}
+
+static bool series_labels(PROMQL_OUTPUT *output, OUTPUT_SERIES *series,
+                          netdata_promql_labels_t labels, PROMQL_READ_FRAME *frame) {
+    series->key = promql_body_length(output->records);
+    for(uint64_t i = 0; i < labels.len; i++)
+        if(!key_field(output, labels.data[i].name, frame) || !key_field(output, labels.data[i].value, frame))
+            return false;
+    series->key_length = promql_body_length(output->records) - series->key;
+    series->metric = promql_body_length(output->records);
+    if(!promql_json_labels(output->records, labels, PROMQL_JSON_METRIC, frame, &output->failure)) return false;
+    series->metric_length = promql_body_length(output->records) - series->metric;
+    return true;
+}
+
+static OUTPUT_SERIES *intern_series(PROMQL_OUTPUT *output, const netdata_promql_series_chunk_t *chunk,
+                                    PROMQL_READ_FRAME *frame) {
+    OUTPUT_SERIES *found = find_series(output, chunk->series_id);
+    if(found) return found;
     if(!series_capacity(output, frame)) return NULL;
-    slot = id_hash(chunk->series_id) & (output->slot_count - 1);
+    size_t slot = id_hash(chunk->series_id) & (output->slot_count - 1);
     while(output->slots[slot]) slot = (slot + 1) & (output->slot_count - 1);
     OUTPUT_SERIES *series = &output->series[output->count];
     *series = (OUTPUT_SERIES){.id = chunk->series_id, .key = promql_body_length(output->records),
         .floats = {NO_RECORD, NO_RECORD, 0}, .histograms = {NO_RECORD, NO_RECORD, 0}};
-    for(uint64_t i = 0; i < chunk->labels.len; i++)
-        if(!key_field(output, chunk->labels.data[i].name, frame) || !key_field(output, chunk->labels.data[i].value, frame))
-            return NULL;
-    series->key_length = promql_body_length(output->records) - series->key;
-    series->metric = promql_body_length(output->records);
-    if(!promql_json_labels(output->records, chunk->labels, PROMQL_JSON_METRIC, frame, &output->failure)) return NULL;
-    series->metric_length = promql_body_length(output->records) - series->metric;
+    if(!series_labels(output, series, chunk->labels, frame)) return NULL;
     output->slots[slot] = ++output->count;
     return series;
 }
@@ -435,6 +446,101 @@ static const uint8_t *chain_bytes(PROMQL_OUTPUT *output, POINT_WINDOW *window, u
     return output->window + (size_t)(offset - window->offset);
 }
 
+// The series timestamp writer emits signed seconds with an optional millisecond
+// fraction. Reading its existing prefix preserves comparisons beyond double precision.
+static bool record_head(PROMQL_OUTPUT *output, uint64_t offset, PROMQL_READ_FRAME *frame,
+                        uint64_t *next, int64_t *time) {
+    POINT_RECORD record;
+    if(!promql_body_read(output->records, offset, &record, sizeof(record), frame, &output->failure)) return false;
+    uint8_t bytes[32];
+    size_t size = (size_t)MIN(record.length, (uint64_t)sizeof(bytes));
+    if(!promql_body_read(output->records, offset + sizeof(record), bytes, size, frame, &output->failure)) return false;
+    *next = record.next;
+    if(size < 3 || bytes[0] != '[') goto invalid;
+    size_t pos = 1;
+    bool negative = bytes[pos] == '-';
+    if(negative) pos++;
+    // Only the minimum i64 wraps on negation in the pinned timestamp writer.
+    if(negative && pos < size && bytes[pos] == '-') {
+        static const char minimum[] = "[--9223372036854775.00-808,";
+        if(size < sizeof(minimum) - 1 || memcmp(bytes, minimum, sizeof(minimum) - 1)) goto invalid;
+        *time = INT64_MIN;
+        return true;
+    }
+    uint64_t magnitude = 0;
+    size_t start = pos;
+    while(pos < size && bytes[pos] >= '0' && bytes[pos] <= '9') {
+        unsigned digit = bytes[pos++] - '0';
+        if(magnitude > (UINT64_MAX - digit) / 10) goto invalid;
+        magnitude = magnitude * 10 + digit;
+    }
+    if(pos == start || magnitude > INT64_MAX / 1000) goto invalid;
+    magnitude *= 1000;
+    if(pos < size && bytes[pos] == '.') {
+        pos++;
+        for(unsigned scale = 100; scale; scale /= 10) {
+            if(pos >= size || bytes[pos] < '0' || bytes[pos] > '9') goto invalid;
+            magnitude += (bytes[pos++] - '0') * scale;
+        }
+    }
+    if(pos >= size || bytes[pos] != ',' || magnitude > INT64_MAX) goto invalid;
+    *time = negative ? -(int64_t)magnitude : (int64_t)magnitude;
+    return true;
+invalid:
+    output->failure = EINVAL;
+    return false;
+}
+
+static uint32_t merge_lane(PROMQL_OUTPUT *output, POINT_CHAIN *target, POINT_CHAIN source,
+                           PROMQL_READ_FRAME *frame, netdata_promql_bytes_t *error) {
+    if(!source.count) return NETDATA_PROMQL_OK;
+    if(!target->count) { *target = source; return NETDATA_PROMQL_OK; }
+    uint64_t at[2] = {target->first, source.first}, next[2], tail = NO_RECORD;
+    int64_t time[2];
+    for(size_t side = 0; side < 2; side++)
+        if(!record_head(output, at[side], frame, &next[side], &time[side]))
+            return output_failure(output, frame, error);
+    while(at[0] != NO_RECORD && at[1] != NO_RECORD) {
+        if(time[0] == time[1]) {
+            *error = promql_bytes("vector cannot contain metrics with the same labelset");
+            return NETDATA_PROMQL_EVALUATION_ERROR;
+        }
+        size_t side = time[1] < time[0];
+        if(tail == NO_RECORD) target->first = at[side];
+        else if(!promql_body_write(output->records, tail, &at[side], sizeof(at[side]), frame, &output->failure))
+            return output_failure(output, frame, error);
+        tail = at[side];
+        at[side] = next[side];
+        if(at[side] != NO_RECORD && !record_head(output, at[side], frame, &next[side], &time[side]))
+            return output_failure(output, frame, error);
+    }
+    size_t remaining = at[0] == NO_RECORD;
+    if(!promql_body_write(output->records, tail, &at[remaining], sizeof(at[remaining]), frame, &output->failure))
+        return output_failure(output, frame, error);
+    if(remaining) target->last = source.last;
+    target->count += source.count;
+    return NETDATA_PROMQL_OK;
+}
+
+static uint32_t final_identity(void *context, uint64_t id, uint64_t canonical,
+                               netdata_promql_labels_t labels,
+                               const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    PROMQL_OUTPUT *output = context;
+    PROMQL_READ_FRAME frame;
+    promql_read_operation(&frame, control);
+    OUTPUT_SERIES *source = find_series(output, id), *target = find_series(output, canonical);
+    if(!source || !target) { output->failure = EINVAL; return output_failure(output, &frame, error); }
+    if(source == target)
+        return series_labels(output, target, labels, &frame) ? NETDATA_PROMQL_OK : output_failure(output, &frame, error);
+    uint32_t status = merge_lane(output, &target->floats, source->floats, &frame, error);
+    if(status != NETDATA_PROMQL_OK) return status;
+    status = merge_lane(output, &target->histograms, source->histograms, &frame, error);
+    if(status != NETDATA_PROMQL_OK) return status;
+    source->metric = NO_RECORD;
+    output->merged = true;
+    return NETDATA_PROMQL_OK;
+}
+
 static bool write_chain(PROMQL_OUTPUT *output, POINT_CHAIN chain, bool matrix, PROMQL_READ_FRAME *frame) {
     // Other output phases reuse the same scratch bytes, so reader state belongs to this chain only.
     POINT_WINDOW window = {0};
@@ -507,6 +613,20 @@ static uint32_t commit(void *context, const netdata_promql_query_observations_t 
     if(type < NETDATA_PROMQL_TYPE_SCALAR || type > NETDATA_PROMQL_TYPE_STRING) {
         *error = promql_bytes("invalid output type"); return NETDATA_PROMQL_OUTPUT_ERROR;
     }
+    // Final identity callbacks use the original ID table until every merge is complete.
+    if(output->merged) {
+        size_t kept = 0;
+        for(size_t i = 0; i < output->count; i++) {
+            if(!promql_read_poll(&frame)) { output->failure = ECANCELED; return output_failure(output, &frame, error); }
+            if(output->series[i].metric != NO_RECORD) {
+                if(type == NETDATA_PROMQL_TYPE_VECTOR && output->series[i].histograms.count)
+                    output->series[i].floats = (POINT_CHAIN){NO_RECORD, NO_RECORD, 0};
+                if(kept != i) output->series[kept] = output->series[i];
+                kept++;
+            }
+        }
+        output->count = kept;
+    }
     uint64_t *order = NULL;
     if(type == NETDATA_PROMQL_TYPE_MATRIX && output->count) {
         if(output->count > SIZE_MAX / sizeof(*order)) { output->failure = EOVERFLOW; return output_failure(output, &frame, error); }
@@ -574,5 +694,6 @@ static void abort_output(void *context, const netdata_promql_accounting_context_
 
 netdata_promql_output_t promql_output_callbacks(PROMQL_OUTPUT *output) {
     return (netdata_promql_output_t){.header = {NETDATA_PROMQL_ABI_VERSION, sizeof(netdata_promql_output_t)},
-        .context = output, .begin = begin, .chunk = chunk, .commit = commit, .abort = abort_output};
+        .context = output, .begin = begin, .chunk = chunk, .commit = commit, .abort = abort_output,
+        .final_identity = final_identity};
 }

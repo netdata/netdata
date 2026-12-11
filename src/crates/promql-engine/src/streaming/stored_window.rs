@@ -257,13 +257,10 @@ where
             else {
                 continue;
             };
-            output
-                .samples
-                .push(super::graph::TickSample::computed_value(
-                    ordinal,
-                    value,
-                    window.value_time_ms,
-                ));
+            let mut sample =
+                super::graph::TickSample::computed_value(ordinal, value, window.value_time_ms);
+            sample.drop_name = spec.plan.operator.labels() != LabelProjection::All;
+            output.samples.push(sample);
         }
         if window.invariant {
             row.samples_read(run.progress.units());
@@ -314,13 +311,9 @@ where
             else {
                 continue;
             };
-            output
-                .samples
-                .push(super::graph::TickSample::computed_value(
-                    member.ordinal,
-                    value,
-                    time,
-                ));
+            let mut sample = super::graph::TickSample::computed_value(member.ordinal, value, time);
+            sample.drop_name = spec.plan.operator.labels() != LabelProjection::All;
+            output.samples.push(sample);
         }
         self.first = false;
         output.set_computed_time(time);

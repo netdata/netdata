@@ -37,6 +37,11 @@ impl Plan {
         }
     }
     #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn input_group(&self, ordinal: usize) -> usize {
+        self.bindings[ordinal]
+    }
+
+    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn input_labels(&self, ordinal: usize) -> Option<&crate::result::OwnedLabels> {
         self.inputs.get(ordinal).map(|row| &row.labels)
     }
@@ -214,6 +219,7 @@ pub(crate) struct Step<'a> {
     waiting: bool,
     expected: Option<usize>,
     pending: Pending,
+    pending_drop_name: bool,
     pending_samples: Option<crate::statistics::OwnedSamples>,
     parameter_samples: Option<crate::statistics::OwnedSamples>,
     program: Option<Program>,
@@ -262,6 +268,7 @@ impl<'a> Step<'a> {
             waiting: false,
             expected: None,
             pending: Pending::Empty,
+            pending_drop_name: false,
             pending_samples: None,
             parameter_samples: (!matches!(stage, Stage::Parameter | Stage::Done))
                 .then(|| crate::statistics::OwnedSamples::new(account, 1)),
@@ -318,6 +325,7 @@ impl<'a> Step<'a> {
             }
         }
         if matches!(self.pending, Pending::Empty) {
+            self.pending_drop_name = sample.drop_name;
             self.pending = match sample.value {
                 OwnedValue::Float(value) => Pending::Float(value),
                 OwnedValue::Histogram(_) => Pending::Histogram,
@@ -431,7 +439,11 @@ impl<'a> Step<'a> {
                 match std::mem::replace(&mut self.pending, Pending::Empty) {
                     Pending::Empty => (),
                     value => {
-                        let flag = self.plan.inputs[self.input].drop_name;
+                        let flag = if self.retain_snapshot {
+                            self.plan.inputs[self.input].drop_name
+                        } else {
+                            self.pending_drop_name
+                        };
                         if group.indices.is_empty() {
                             group.drop_name = flag;
                         } else {

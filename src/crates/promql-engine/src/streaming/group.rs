@@ -1915,13 +1915,10 @@ where
         for (ordinal, member) in self.members.iter_mut().enumerate() {
             let source = Self::source_ordinal(ordinals, ordinal);
             if let Some(value) = member.state.pending.take(request_time) {
-                output
-                    .samples
-                    .push(super::graph::TickSample::computed_value(
-                        source,
-                        value,
-                        request_time,
-                    ));
+                let mut sample =
+                    super::graph::TickSample::computed_value(source, value, request_time);
+                sample.drop_name = plan.operator.labels() != LabelProjection::All;
+                output.samples.push(sample);
             }
         }
         output.set_computed_time(request_time);
@@ -1949,6 +1946,10 @@ pub(super) struct AggregateState<'d, 'r> {
 }
 
 impl<'d, 'r> AggregateState<'d, 'r> {
+    pub(super) fn group_of(&self, ordinal: usize) -> usize {
+        self.membership.at(ordinal).group
+    }
+
     pub(super) fn new(
         root: NodeId,
         fixed: bool,
@@ -1995,6 +1996,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         &mut self,
         ordinal: usize,
         value: &OwnedValue,
+        drop_name: bool,
         run: &mut FoldRun<'_>,
         row: &Row,
     ) -> Result<(), ExecutionError> {
@@ -2002,7 +2004,7 @@ impl<'d, 'r> AggregateState<'d, 'r> {
         let annotation = self.groups[member.group].add_with(
             self.operator,
             value,
-            run.plan.projection != LabelProjection::All,
+            drop_name,
             crate::histogram_work::HistogramWork::streaming(row),
         )?;
         if let Some(kind) = annotation {
@@ -2020,7 +2022,13 @@ impl<'d, 'r> AggregateState<'d, 'r> {
     ) -> Result<&mut super::graph::TickVector, ExecutionError> {
         self.evaluate_with(time, run, |aggregate, run| {
             for sample in &input.samples {
-                aggregate.add(sample.ordinal, sample.value.owned(), run, row)?;
+                aggregate.add(
+                    sample.ordinal,
+                    sample.value.owned(),
+                    sample.drop_name,
+                    run,
+                    row,
+                )?;
             }
             Ok(())
         })
@@ -2097,6 +2105,10 @@ pub(super) struct ComputedAggregateState {
 }
 
 impl ComputedAggregateState {
+    pub(super) fn group_of(&self, ordinal: usize) -> usize {
+        self.membership.at(ordinal).group
+    }
+
     pub(super) fn new(root: NodeId, fixed: bool, account: &QueryAccounting) -> Self {
         Self {
             descriptors: AccountedVec::new(account, MemoryKind::Workspace),
@@ -2195,10 +2207,11 @@ fn group_error_bypasses_arbiter(error: &ExecutionError) -> bool {
 
 impl Plan {
     pub(super) fn delays_window_group_labels(&self, delayed: bool) -> bool {
+        // The labels kept for a parent can still carry the range function's removal mark.
         delayed
             && self.aggregate.is_some()
             && matches!(self.operator, Operator::Window(_))
-            && self.projection != LabelProjection::All
+            && self.operator.labels() != LabelProjection::All
     }
 
     fn advance_raw_member<T: RawSelection, S: SeriesSource>(

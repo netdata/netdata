@@ -138,6 +138,7 @@ where
     fixed: bool,
     states: AccountedVec<RuntimeState<'r, 'r, 'q, Q>>,
     effects: AccountedVec<Option<MapEffects<'r>>>,
+    group_marks: Option<AccountedBox<AccountedVec<GroupMarkSlot>>>,
     bound: AccountedVec<usize>,
     skip: bool,
     complete: Option<i64>,
@@ -560,6 +561,11 @@ where
                                     .as_ref()
                                     .is_none_or(|labels| labels.selector_clock.is_some())
                                     || index == *root),
+                            node.name_policy == NamePolicy::LastProductive
+                                && matches!(
+                                    node.operation,
+                                    Operation::Map(MapOperator::Value(Map::Labels(_)))
+                                ),
                             account,
                         )),
                         Operation::Subquery => {
@@ -596,16 +602,20 @@ where
                         }
                     };
                     states.push(state);
+                    if matches!(node.operation, Operation::Map(_)) {
+                        // A parent rule may request the child's descriptors during construction.
+                        Graph::initialize_map_labels(
+                            index,
+                            nodes,
+                            &mut states,
+                            &roster,
+                            selection_labels.as_ref(),
+                            compiled,
+                            control,
+                            account,
+                        )?;
+                    }
                 }
-                Graph::initialize_labels(
-                    nodes,
-                    &mut states,
-                    &roster,
-                    selection_labels.as_ref(),
-                    compiled,
-                    control,
-                    account,
-                )?;
                 for node in nodes.iter() {
                     let effect = match &node.operation {
                         Operation::Map(MapOperator::Value(map)) => {
@@ -726,6 +736,29 @@ where
         {
             args.open_empty(false)?;
         }
+        let group_marks = nodes
+            .iter()
+            .any(|node| {
+                node.name_policy == NamePolicy::LastProductive
+                    && (matches!(node.operation, Operation::Aggregate)
+                        || matches!(
+                            compiled.expression.arena[node.ast].expression,
+                            Expr::Aggregate {
+                                operator: TokenKind::QUANTILE,
+                                ..
+                            }
+                        ))
+            })
+            .then(|| {
+                let mut marks = AccountedVec::new(account, MemoryKind::Workspace);
+                for _ in 0..nodes.len() {
+                    marks.push(None);
+                }
+                AccountedBox::new(
+                    marks,
+                    &AllocationContext::new(account, MemoryKind::Workspace),
+                )
+            });
         Ok(Self {
             run,
             catalog,
@@ -738,6 +771,7 @@ where
             states,
             membership_nodes: &*membership_nodes,
             effects,
+            group_marks,
             bound,
             skip,
             complete: None,
@@ -758,7 +792,8 @@ where
             self.selection,
             self.root,
             0,
-            self.nodes[self.root].projection != LabelProjection::All,
+            self.nodes[self.root].name_policy == NamePolicy::Drop
+                || self.nodes[self.root].projection != LabelProjection::All,
             control,
             account,
         )
@@ -907,6 +942,9 @@ where
             self.membership_nodes,
             &mut self.effects,
             &mut self.bound,
+            self.group_marks
+                .as_deref_mut()
+                .map_or(&mut [][..], |marks| &mut marks[..]),
             self.arguments.as_deref_mut(),
             self.catalog,
             self.root,
@@ -927,6 +965,38 @@ where
         Ok(produced)
     }
 
+    fn name_at(&self, index: usize, ordinal: usize, fallback: bool) -> bool {
+        let node = &self.nodes[index];
+        match node.name_policy {
+            NamePolicy::Keep => return false,
+            NamePolicy::Drop => return true,
+            _ => {}
+        }
+        if let Some(marks) = self
+            .group_marks
+            .as_ref()
+            .and_then(|nodes| nodes[index].as_ref())
+        {
+            return marks.dropped(ordinal);
+        }
+        match &self.states[index] {
+            RuntimeState::Binary(state) => state.drop_name(ordinal),
+            RuntimeState::Subquery(state) => state.final_drop_name(ordinal, fallback),
+            RuntimeState::Map(state) => {
+                let (source, mark) = state.name_source(ordinal, fallback);
+                !state.wrote_name(source) && self.name_at(node.children[0], source, mark)
+            }
+            _ => node
+                .children
+                .first()
+                .map_or(fallback, |&child| self.name_at(child, ordinal, fallback)),
+        }
+    }
+
+    pub(in crate::execution) fn final_drop_name(&self, ordinal: usize, fallback: bool) -> bool {
+        self.name_at(self.root, ordinal, fallback)
+    }
+
     fn finish_operators(&mut self) -> Result<(), ExecutionError> {
         if let Some(arguments) = &mut self.arguments {
             arguments.finish(&mut self.run)?;
@@ -936,6 +1006,7 @@ where
                 RuntimeState::Rule(state) => state.finish(&mut self.run)?,
                 RuntimeState::Binary(state) => state.finish(&mut self.run)?,
                 RuntimeState::Subquery(state) => state.finish(&mut self.run)?,
+                RuntimeState::Map(state) => state.finish_names(self.run.control)?,
                 RuntimeState::Histogram(state) if state.duplicate => {
                     return Err(EvaluationError::Invalid(
                         crate::histogram_call::DUPLICATE_LABELSET,
@@ -943,6 +1014,21 @@ where
                     .into());
                 }
                 _ => {}
+            }
+        }
+        if self.group_marks.is_some() {
+            for index in 0..self.states.len() {
+                let Some(mut marks) = self.group_marks.as_mut().expect("group marks")[index].take()
+                else {
+                    continue;
+                };
+                let child = self.nodes[index].children[0];
+                marks.finish(
+                    |id| self.states[index].group_of(id),
+                    |id, old| self.name_at(child, id, old),
+                    self.run.control,
+                )?;
+                self.group_marks.as_mut().expect("group marks")[index] = Some(marks);
             }
         }
         for effect in &mut *self.effects {
@@ -1024,12 +1110,45 @@ where
         )
     }
 
+    fn final_key(
+        &mut self,
+        publication: &mut Publication,
+        ordinal: usize,
+        drop_reserved: bool,
+    ) -> Result<usize, ExecutionError> {
+        let (control, account) = (self.run.control, self.run.account);
+        let hash = crate::label_hash::full_views(
+            self.publication_views(ordinal, drop_reserved)?
+                .iter()
+                .copied(),
+            control,
+            account,
+        )?;
+        publication.intern(
+            ordinal,
+            drop_reserved,
+            hash,
+            |key| {
+                // Label-rewrite views borrow one scratch row. Copy only to compare equal hashes.
+                let row = OwnedLabels::copy_from_checked(
+                    &self.publication_views(ordinal, drop_reserved)?,
+                    account,
+                    MemoryKind::Workspace,
+                    control,
+                )?;
+                let prior = self.publication_views(key.ordinal, key.drop_reserved)?;
+                Ok(row.views_checked(account, control)?[..] == prior[..])
+            },
+            control,
+            account,
+        )
+    }
+
     fn publication_binding<'a>(
         &'a mut self,
         publication: &mut Publication,
         sample: &TickSample,
     ) -> Result<(usize, AccountedVec<LabelRef<'a>>), ExecutionError> {
-        let (control, account) = (self.run.control, self.run.account);
         let ordinal = sample.ordinal;
         let id = if let Some(&id) = publication.ids.get(ordinal)
             && id != usize::MAX
@@ -1037,38 +1156,95 @@ where
             id
         } else {
             let drop_reserved = match &self.states[self.root] {
+                RuntimeState::Map(_)
+                    if !self.run.compiled.options.delayed_name_removal
+                        && matches!(
+                            self.nodes[self.root].operation,
+                            Operation::Map(MapOperator::Value(Map::Labels(_)))
+                        ) =>
+                {
+                    false
+                }
                 RuntimeState::Histogram(_) => self.run.compiled.options.delayed_name_removal,
                 RuntimeState::Binary(state) => state.drop_name(ordinal),
                 _ => sample.drop_name,
             };
-            let hash = crate::label_hash::full_views(
-                self.publication_views(ordinal, drop_reserved)?
-                    .iter()
-                    .copied(),
-                control,
-                account,
-            )?;
-            publication.intern(
-                ordinal,
-                drop_reserved,
-                hash,
-                |key| {
-                    // Label-rewrite views borrow one scratch row. Copy only to compare equal hashes.
-                    let row = OwnedLabels::copy_from_checked(
-                        &self.publication_views(ordinal, drop_reserved)?,
-                        account,
-                        MemoryKind::Workspace,
-                        control,
-                    )?;
-                    let prior = self.publication_views(key.ordinal, key.drop_reserved)?;
-                    Ok(row.views_checked(account, control)?[..] == prior[..])
-                },
-                control,
-                account,
-            )?
+            self.final_key(publication, ordinal, drop_reserved)?
         };
         let key = &publication.keys[id];
         Ok((id, self.publication_views(key.ordinal, key.drop_reserved)?))
+    }
+
+    pub(in crate::execution) fn mark_may_change(&self) -> bool {
+        self.mark_at_may_change(self.root)
+    }
+
+    fn mark_at_may_change(&self, index: usize) -> bool {
+        let node = &self.nodes[index];
+        if self.skip || node.name_policy != NamePolicy::LastProductive {
+            return false;
+        }
+        // A label call can adopt another input's mark only if their full keys can merge.
+        // On a distinct roster its per-input writes are already determined.
+        match &self.states[index] {
+            RuntimeState::Map(state) => {
+                state.may_choose_representative() || self.mark_at_may_change(node.children[0])
+            }
+            RuntimeState::Binary(state) => state.inherits_late_mark(),
+            RuntimeState::Subquery(state) => state.child_mark_may_change(),
+            RuntimeState::ComputedWindow(_) => self.mark_at_may_change(node.children[0]),
+            RuntimeState::Rule(_)
+                if !matches!(
+                    self.run.compiled.expression.arena[node.ast].expression,
+                    Expr::Aggregate {
+                        operator: TokenKind::QUANTILE,
+                        ..
+                    }
+                ) =>
+            {
+                self.mark_at_may_change(node.children[0])
+            }
+            _ => true,
+        }
+    }
+
+    fn can_publish_reserved(&self, index: usize) -> Result<bool, ExecutionError> {
+        let node = &self.nodes[index];
+        Ok(
+            match (
+                &node.operation,
+                &self.run.compiled.expression.arena[node.ast].expression,
+            ) {
+                (
+                    Operation::Aggregate | Operation::Rule,
+                    Expr::Aggregate {
+                        operator,
+                        grouping,
+                        without,
+                        ..
+                    },
+                ) if !matches!(
+                    operator,
+                    TokenKind::TOPK
+                        | TokenKind::BOTTOMK
+                        | TokenKind::LIMITK
+                        | TokenKind::LIMIT_RATIO
+                ) =>
+                {
+                    !CompiledQuery::grouping_drops_metadata(
+                        grouping.as_deref(),
+                        *without,
+                        self.run.control,
+                        self.run.account,
+                    )?
+                }
+                (Operation::Map(MapOperator::Value(Map::Labels(_))), _) => true,
+                (Operation::Map(_) | Operation::Rule, _) => {
+                    self.can_publish_reserved(node.children[0])?
+                }
+                _ => true,
+            },
+        )
     }
 
     pub(in crate::execution) fn drive<S: OutputSink>(
@@ -1109,10 +1285,15 @@ where
         } else {
             false
         };
-        let merge_output = self
-            .selection
-            .and_then(|s| s.selector_clock.as_ref())
-            .is_some_and(|clock| clock.merge_output);
+        let label_output = matches!(
+            self.nodes[self.root].operation,
+            Operation::Map(MapOperator::Value(Map::Labels(_)))
+        );
+        let merge_output = label_output
+            || self
+                .selection
+                .and_then(|s| s.selector_clock.as_ref())
+                .is_some_and(|clock| clock.merge_output);
         let invariant_merge = merge_output
             && self.run.scope.prepared.flags().boundaries[self.nodes[self.root].ast.0]
             && (!delayed
@@ -1122,7 +1303,8 @@ where
                 ));
         let mut invariant_mixed = false;
         let delayed_publication = delayed
-            && (Graph::maps_computed_window(self.nodes, self.root)
+            && (self.nodes[self.root].name_policy == NamePolicy::LastProductive
+                || Graph::maps_computed_window(self.nodes, self.root)
                 || matches!(
                     self.nodes[self.root].operation,
                     Operation::Binary
@@ -1135,10 +1317,24 @@ where
             || computed_window
             || group_cleanup
             || delayed_publication)
-        .then(|| Publication::new(self.run.account));
+            .then(|| Publication::new(self.run.account));
+        let late = delayed
+            && self.mark_may_change()
+            && self.run.plan.first < self.run.plan.last
+            && !self.nodes[self.root].fixed
+            && self.can_publish_reserved(self.root)?;
+        let mut provisional = late
+            .then(|| AccountedVec::<Option<bool>>::new(self.run.account, MemoryKind::Workspace));
+        if late && !sink.supports_final_identity() {
+            return Err(ExecutionError::output(
+                crate::result::OutputError::FinalIdentityUnavailable,
+                self.run.account,
+            ));
+        }
         let mut cleanup_duplicate = false;
         let ordinal_major = self.fixed
             && self.nodes[self.root].fixed
+            && provisional.is_none()
             && publication.is_none()
             && !self.states[self.root]
                 .cleanup_collisions()
@@ -1224,7 +1420,14 @@ where
                             cleanup_duplicate = true;
                             continue;
                         }
-                        let (series_id, labels) = if let Some(publication) = &mut publication {
+                        let (series_id, labels) = if let Some(marks) = &mut provisional {
+                            let ordinal = sample.ordinal;
+                            if marks.len() <= ordinal {
+                                marks.resize(ordinal + 1, None);
+                            }
+                            marks[ordinal] = Some(sample.drop_name);
+                            (ordinal, self.publication_views(ordinal, false)?)
+                        } else if let Some(publication) = &mut publication {
                             let (id, labels) = self.publication_binding(publication, sample)?;
                             let duplicate = if mixed_instant {
                                 if sample.value.as_ref().kind_bit() == 1
@@ -1366,6 +1569,26 @@ where
         }
         if invariant_mixed {
             return Err(EvaluationError::Invalid("unexpected number of samples").into());
+        }
+        if let Some(marks) = provisional {
+            let (control, account) = (self.run.control, self.run.account);
+            let mut final_keys = Publication::new(account);
+            for (ordinal, mark) in marks.into_iter().enumerate() {
+                let Some(mark) = mark else {
+                    continue;
+                };
+                control.check()?;
+                let mark = self.final_drop_name(ordinal, mark);
+                let id = self.final_key(&mut final_keys, ordinal, mark)?;
+                sink.final_identity(
+                    ordinal,
+                    final_keys.keys[id].ordinal,
+                    &self.publication_views(ordinal, mark)?,
+                    control,
+                    account,
+                )
+                .map_err(|error| ExecutionError::output(error, account))?;
+            }
         }
         Ok(())
     }
