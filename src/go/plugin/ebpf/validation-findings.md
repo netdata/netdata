@@ -4,6 +4,24 @@ Use this record when evaluating changes to `ebpf-dev.plugin`. The December 2026 
 
 The [kernel coverage matrix and runnable workloads](tests/kernelcoverage/README.md) cover supported kernels and expected attachment failures. Add new measurements here with the tested revision, kernel and architecture, workload, independent reference, result and limits. When a fix lands, keep the failing baseline and identify the revision that changed the result.
 
+## Operator investigations
+
+Before adding a probe, chart or longer history, check which decision it would change. These December 2026
+experiments used controlled workloads. They establish what the signals could distinguish in those tests.
+They do not establish how often these incidents happen in production.
+
+| Proposal set aside | Deciding evidence | Revisit when |
+| --- | --- | --- |
+| Another OOM probe or continuous ancestor collection | [A shared limit and a node-wide OOM](#shared-limits-and-node-wide-ooms) looked the same at the victim. The kernel journal distinguished them. | A missing parent changes which budget an operator adjusts, or a probe can recover a missing constraint reliably. |
+| Longer TCP retry and overflow history | [Live identities expired](#tcp-diagnosis-after-sockets-close). [Original polls](#which-tcp-evidence-survives-a-delay) sometimes distinguished competing listeners. Request logs already named the retry candidates in these tests. | A shared endpoint has independently managed listeners and the available logs and queue metrics leave the operator investigating the wrong workload. |
+| Merge TCP observations into wider time buckets | [Combining polls](#tcp-history-experiment) saved memory for recurring identities and mixed nearby incidents. | A design preserves the original poll boundaries within a [tested memory budget](#cost-of-retaining-tcp-identities) under churn. |
+| Node-wide TCP establishment latency for slow requests | [An unrelated open](#timing-successful-opens) produced the same distribution as a slow foreground handshake. | The aggregate alone changes the next check, or timing can isolate the affected caller, destination and handshake. |
+| Per-workload CPU runnable-delay histogram | [Long waits](#cpu-runnable-delay) showed up in a trace. The same count of long waits led to different results after moving a workload. | The distribution changes a placement decision beyond pressure, throttling, affinity and task totals, and the change improves request latency. |
+
+When setting a direction aside, add the deciding comparison to the relevant section and link it here.
+Record what operators could already see, the counterexample, the limits of the test and what would reopen the question.
+Keep the measurements when a later test changes the recommendation.
+
 ## Host TCP and UDP protocol counters
 
 On Debian 13 amd64 (Linux 6.12), the development `network-protocols` Function
@@ -55,6 +73,133 @@ Anonymous HTTP and streaming calls and a signed-in caller outside the Space
 were denied. The native sampler regression also verified that a matching
 chart read is reused even when the file changes before the Function sample
 is published, and that each IP family uses its own read interval.
+
+## TCP diagnosis after sockets close
+
+On Debian 13 amd64 (Linux 6.12.111), revision `d1272732b755` ran the three
+optional TCP modes at one-second intervals. The tests used isolated
+loopback traffic, Agent chart queries, plugin Function responses and detailed
+Network Viewer snapshots. The listener and sender controls exposed two
+ambiguities when investigating an earlier spike.
+
+- **One workload, two destinations.** One cgroup held established connections
+  to two different ports. In each of two bursts, sender `TCP_INFO` recorded
+  two retries on one connection and none on the other. The affected port
+  switched between bursts. The retransmission table distinguished the ports.
+  The workload and segment count alone were identical.
+- **One address, port and workload, two listeners.** With `SO_REUSEPORT`, the
+  listener queues held 3 and 15 connections against backlogs of 2 and 96.
+  Only the smaller listener could overflow with 32 offered clients. Its
+  cookie accounted for all 42 kernel `ListenOverflows` increments. The
+  follow-up 74 seconds after the first post-closure snapshot found both
+  the overflow and retransmission tables empty. The failure table still
+  showed 14 `closed_pending` opens to that endpoint. They identified the
+  initiating workload, while the affected listener cookie was gone.
+
+In a separate run, three repetitions each of four incidents were sampled
+during the event and again 601 seconds after each fixture ended. The Agent
+still charted six outbound retransmissions, 111 accept queue overflows and
+27 refused opens across the original run. One live poll identified the
+listener with 28 of the eventual 42 overflows already visible. The two
+one-minute tables had lost all six retry and overflow incidents by the
+follow-up. The longer failure window still identified each refused destination,
+but each row now counted 12 opens
+because three more followed the original nine. Each paused reader had
+32 KiB queued in the live Viewer and no sender retries. The queue evidence
+disappeared when the sockets closed.
+
+Replaying the latest contributions recorded at each poll recovered the
+initiating workload and peer or the listener for all six bursts. The
+collector has no ten-minute selector for these events. This offline
+comparison measured available evidence, without testing operator speed or
+the cost of longer retention.
+
+### TCP history experiment
+
+The current retry and overflow Functions show recent observations. A local
+Go experiment on `d1272732b755` compared saving each sealed interval with
+merging up to ten seconds of intervals. It kept the existing tables intact.
+The plugin does not offer either experimental history or a time selector for these events.
+
+Replaying the twelve loopback incidents above preserved each original poll's contributions.
+The replay flagged counts in a sample crossing the selected boundary separately. With ten-second
+grouping, one selection crossed two adjacent intervals. One held 26 overflows from another listener
+and the other held 42 on the target listener. Shifting the grouping start across ten alignments exposed
+unrelated activity from either signal in six to nine of the twelve windows. A competing endpoint for
+the same signal appeared in at most one window per alignment. These results depend on incident spacing.
+
+### Cost of retaining TCP identities
+
+A separate Go benchmark exercised both current window publishers on one
+Debian 13 amd64 VM CPU. In each mode the test added the same synthetic population
+per signal per poll. With history enabled it retained up to 900 seconds
+and 32,768 entries per signal, dropping whole intervals when full. One
+entry here is an identity and its count in a single interval. A recurring
+identity therefore consumes multiple entries. The current recent tables
+instead limit the number of distinct keys. These spans are snapshots
+after 1,800 simulated seconds. They vary as whole intervals expire.
+
+| Active groups per signal every second | Original polls retained | Ten-second groups retained |
+| --- | ---: | ---: |
+| 32 recurring | 900 s | 900 s |
+| 128 recurring | 256 s | 900 s |
+| 128 new each poll | 256 s | 250 s |
+| 1,024 new each poll | 32 s | 30 s |
+
+With 32 recurring groups per signal, median time per combined update over
+six alternating runs was 37.6 µs for today's windows, 47.0 µs with original
+polls retained and 40.3 µs with ten-second grouping. The two histories
+together added about 4.8 MiB and 0.49 MiB of live Go heap respectively
+using shared workload names. Both native readers copy workload names
+into Go strings. A separate test allocated fresh strings with identical
+contents per observation. Retaining original polls used 5.63 MiB for
+12-byte names and 8.27 MiB for 63-byte names. These measurements exclude
+kernel capture, response encoding and transport. The timings describe
+this VM only.
+
+### Which TCP evidence survives a delay?
+
+On Debian 13 amd64 (Linux 6.12.111), two isolated KVM guests tested
+`d1272732b755`. One ran the Agent with all three optional TCP modes
+enabled at the default ten-second cadence. Established senders used
+loopback. A second guest opened connections over virtio Ethernet to pairs
+of listeners sharing an endpoint with `SO_REUSEPORT`. The client and
+the monitored server had separate kernels. A pending open on the client
+gave the server no outbound failure row.
+
+The main run recorded five retry cases, five overflow cases and four
+controls. More than ten minutes later the sockets and recent retry and
+overflow rows had gone. One refused open still appeared in the failure
+table. The stored charts still accounted for 22 retransmitted segments
+and 288 overflow events, including background activity. The references
+were sender `TCP_INFO` deltas and the server's `ListenOverflows` counter.
+One process created the listeners in synthetic cgroups. Queue depths,
+socket cookies and cgroups identified the affected listening sockets.
+These observations cannot identify the process accepting connections.
+An overflow count does not measure failed requests.
+
+An offline replay compared each identity's last positive sample with
+the original poll contributions. Neither historical view is available
+in the plugin. We filtered by the caller or listening endpoint from
+synthetic service records.
+
+| Situation | What the evidence supported |
+| --- | --- |
+| Ten main cases | Listing all last hits, even later hits, gave the same candidate sets as the original polls. Restricting last hits to the selected minute recovered the full set in only three cases. |
+| Two peers or two listener workloads active again later | In four additional cases checked 136–147 seconds later, both alternatives appeared in the last-hit list. The original polls distinguished the earlier peer or listener workload in all four when the log only identified the caller or endpoint. |
+| Slow request and an unrelated retry in the same poll | The caller used two peers. Only the unrelated peer retried. Both views pointed to it when filtered by caller alone. The request's logged destination excluded it. |
+
+The selected minute ended at the next ten-second wall-clock mark after
+the service record. In both runs the relevant poll crossed the end of
+that minute in every positive case. A thirty-second range centered on
+the record fully contained the relevant polls. Assigning the whole
+count to a shorter incident would overstate the available precision.
+
+The workloads were timed relative to polling. A request log listing
+destinations already supplied the peer candidates in all seven retry
+cases. A listener cookie added no new service owner when both sockets
+belonged to one workload. These examples test attribution under known
+conditions. They do not measure incident frequency or operator decisions.
 
 ## TCP accept queue overflows
 
@@ -453,6 +598,49 @@ The four-mode check also passed at `fe7a32365f`.
   attempts/s in the missed bucket. All 46 refusals reached the kernel
   counter. Read failures and loss of individual connection outcomes are
   independent.
+
+### Timing successful opens
+
+On Debian 13 amd64 (Linux 6.12.111), an experimental copy of the outcome
+observer at `d1272732b755` timed local TCP connect entry to the
+`ESTABLISHED` transition. It recorded one of seven duration buckets
+on each successful completion. The unchanged Agent ran alongside it
+with the three optional TCP modes enabled at ten-second polling.
+Per-PID collection was off.
+The plugin does not publish this distribution.
+
+Across 15 loopback trials the stored charts accounted for 231 starts,
+230 establishments and one refusal. The private observer timed all 230
+successes. In a separate test with only two pending slots, five clients
+connected successfully but the observer timed two and reported three
+unknown outcomes. The normal limit is 4,096 pending attempts.
+
+Delaying the SYN-ACK by 140 ms and delaying a service reply by 140 ms
+produced similar request durations. With no competing slow connection,
+only the first case added a slow establishment. In three pairs of mixed
+trials, we moved the handshake delay to a neighboring workload while
+delaying the foreground reply. All six intervals had the same distribution,
+with 33 opens under 1 ms and one between 100 and 250 ms. The two
+workloads ran sequentially within each interval. A pooled request also
+shared an interval with a slow open from another workload.
+
+The same-target Portcheck collector measured 140 ms on both dials during
+a sustained delay and 1 ms or less when the brief delay fell between
+checks. With the foreground sockets deliberately held open, Network
+Viewer showed a smoothed RTT around 123 ms for the delayed handshakes
+and under 1 ms for the delayed replies in the mixed trials. Those rows
+disappeared after closure.
+
+The timer also includes time before the first packet. With a warm TCP
+Fast Open cookie, `connect()` returned in 0.05 ms and the application
+waited 140 ms to write. The observer measured 140.30 ms. Loopback packet
+timestamps put the SYN and SYN-ACK less than 0.01 ms apart. Conversely,
+a nonblocking client that checked readiness late observed about 140 ms
+even though TCP established in under 1 ms.
+
+This comparison tests which delays the measurements can distinguish.
+It does not measure production frequency, operator performance or
+the incremental cost of shipping a timing chart.
 
 ### Cost of the internal chart path
 
@@ -1192,6 +1380,106 @@ The table gives the range across fresh guests. Worker CPU comes from the workloa
 | Scoped | 2 | 16.9–17.6 | 15.9–16.3 | 116.2–164.2 | 220.9–243.4 |
 
 Swap CPU is divided by traced reads plus writes. In tracing-enabled runs, the CPU figure per OOM mark includes roughly three seconds of recurring collection by both jobs. At this pace the scoped plugin averaged 7.1–7.9% of one CPU during the OOM phase. Scoped collection used more plugin CPU in both workloads. Worker CPU varied across repeats, including with tracing off.
+
+## Shared limits and node-wide OOMs
+
+Two Debian 13 amd64 guests on Linux 6.12.111 ran the Agent from `d1272732b755`
+with cgroup v2, no swap, the standard cgroup selection rules and the naming
+helper. The Go plugin ran only `oomkill` with `collect_pids` enabled at the
+default ten-second interval. The test used predefined app groups and gave
+the intended victim a high OOM score. A separate observer compared local
+cgroup counters and limits with kernel journal summaries, tracepoint records
+and worker exit statuses.
+
+In the first guest, a 32 MiB parent limit covered two sibling scopes.
+When one worker allocated memory, the resident in the other scope died.
+The parent recorded two local `oom` increments and zero local kills.
+The victim scope recorded one local `oom_kill` and zero local `oom` events.
+The parent slice had no chart under the default selection rules. In the
+second guest, a node-wide OOM produced the same victim-local counts.
+The kernel summaries distinguished the parent limit from `global_oom`.
+
+Across eight cgroup pressure cases in the first guest, integrating the
+Agent's rates over their sample intervals gave ten kernel kill counts,
+nine host marks, eight app marks and seven cgroup or service marks.
+Nine distinct OOM victims exited. During a group kill the kernel logged
+the same PID twice and counted three kills for two exits. App and cgroup
+attributions overlap. A service outside the monitored paths and a short-lived
+scope were missing from the scoped counts.
+
+The observer sampled local counters along selected paths. It saw pressure at six of the eight limits.
+Its selection omitted a filtered branch and its polls missed a short-lived scope. In a control with a
+15 MiB `memory.high` threshold and a 64 MiB cap, the observer saw 85 `high` events and no OOM. A SIGKILL control also
+left the host OOM count unchanged.
+
+The journal identified the primary victim and limiting path in each of the
+eight cases, including two concurrent limits. The group kill produced only
+one primary summary. These observations depend on kernel message format
+and journal availability. [Investigating victim marks](README.md#find-the-limit-behind-a-victim-mark)
+
+## CPU runnable delay
+
+**Check quota and CPU placement before attributing a slow request to the scheduler.** A runnable task can wait
+on a busy CPU while the node has spare capacity. A quota can also produce long waits. A workload can contain
+both the task serving a request and unrelated work.
+
+Two isolated Debian 13.8 amd64 guests (Linux 6.12.111, four vCPUs, cgroup v2) ran the Agent at
+`d1272732b755`. Each trial sent 60 commands per worker at ten per second over pipes. Each CPU command used
+about 5 ms of thread CPU. Latency runs from dispatch to worker completion. The table shows nearest-rank p95
+and interval totals. We summed one-second Agent samples including the adjacent idle samples to capture the
+edges of each trial. The two chart columns use `cgroup.cpu_some_pressure_stall_time` (CPU pressure stall
+information, or PSI) and `cgroup.throttled_duration`. The task column is the change in the second field of
+`/proc/PID/schedstat`. We also read `cpu.pressure`, `cpu.stat`, task affinity and TASKSTATS CPU delay directly.
+
+| Single worker | Command p95 | Task wait | Cgroup CPU PSI | Cgroup throttling |
+| --- | ---: | ---: | ---: | ---: |
+| Alone | 5.3 ms | 0 ms | 3 ms | 0 ms |
+| Share one CPU with a busy neighbor | 13.1 ms | 307 ms | 308 ms | 0 ms |
+| Move the worker to a spare CPU, keep the neighbor busy | 5.2 ms | 0 ms | 2 ms | 0 ms |
+| Limit the worker to 4 ms per 50 ms, no neighbor | 24.5 ms | 1,154 ms | 1,157 ms | 1,152 ms |
+| Sleep for 30 ms instead of using CPU | 30.5 ms | 0 ms | 0 ms | 0 ms |
+
+With the busy neighbor, the node averaged about 25% utilization and the worker's cgroup about 5%.
+The opt-in per-core utilization chart showed the shared CPU near saturation. The worker's affinity allowed
+only that CPU. Moving it left the neighbor on the original CPU. A later return to contention produced
+108 ms of task wait and 11.0 ms p95. The size of the penalty varied. In the quota trial the kernel recorded
+60 throttled periods. Adding throttling time to task wait would double count much of that delay here.
+
+The host CPU PSI chart (`system.cpu_some_pressure_stall_time`) sampled every two seconds. Its two complete
+intervals inside each trial showed about 89–101 ms/s with the busy neighbor, under 2 ms/s after the move
+and 181–182 ms/s under quota. Host pressure alone could not distinguish the source of the wait.
+
+An initial contention trial with both `sched_schedstats` and `task_delayacct` off still reported 307 ms of
+wait in both task totals on this kernel. For the per-wait comparison we enabled both settings, started fresh
+workers and filtered `sched_stat_wait` events by worker PID. The traces and task totals are lab references.
+No eBPF scheduler probe ran.
+
+### When totals hide long waits
+
+We gave the worker's cgroup idle scheduling priority (`cpu.idle=1`). On the same CPU a normal-priority neighbor
+started a 30 ms CPU burst just before one command each second, or a 3 ms burst just before every command.
+We repeated the pair in reverse order. Across the four trials, the worker accumulated 178–182 ms of wait and the Agent showed
+179–182 ms of cgroup CPU pressure. Each long-burst trial had six individual waits over 10 ms and a command
+p95 of 35 ms. Neither short-burst trial had a wait over 10 ms. Both had a p95 near 8 ms. Moving the worker
+to a spare CPU during the long-burst pattern reduced p95 to 5.3 ms.
+
+### Which worker benefited from moving?
+
+In the second guest, two workers shared one app name, priority and cgroup. Once per second one worker
+competed with the 30 ms burst and the other slept for 35 ms. We swapped their roles and repeated each
+case with both workers moved to a spare CPU. The neighbor stayed in place.
+
+| Worker competing for CPU | Cgroup CPU PSI before move | Waits over 10 ms before move, both workers | Foreground p95 before move | Foreground p95 after move |
+| --- | ---: | ---: | ---: | ---: |
+| Foreground | 182 ms | 6 | 35.0 ms | 5.3 ms |
+| Background | 183 ms | 6 | 35.3 ms | 35.3 ms |
+
+In both cases the move eliminated all waits over 10 ms. Knowing which worker served the request
+let us distinguish the two cases using its own wait total before the move (about 180 ms versus 0.2 ms).
+A histogram can reveal a tail that totals hide. The number of long waits in the workload alone could
+not tell us whether moving it would help the request. This comparison used known, long-lived workers
+and deliberately timed interference. It did not measure scheduler probe overhead, short-lived tasks
+or the ability to identify a request's worker in a production service.
 
 ## Hardware and software interrupt time under disk and UDP load
 

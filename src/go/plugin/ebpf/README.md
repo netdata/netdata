@@ -17,6 +17,9 @@ eBPF probes require readable kernel BTF at `/sys/kernel/btf/vmlinux` and report 
 startup error if it is unavailable. The shipped `ebpf-go.plugin` and `ebpf.plugin`
 have their own kernel requirements.
 
+See [operator investigations](validation-findings.md#operator-investigations) for the evidence behind
+proposals we set aside and the conditions for revisiting them.
+
 | Context | Dimensions | Unit |
 | --- | --- | --- |
 | `mem.oom_victims`, `app.ebpf_oom_victims`, `cgroup.oom_victims`, `systemd.service.oom_victims` | `victims` | `victims/s` |
@@ -214,6 +217,29 @@ Host collection requires the `oom:mark_victim` tracepoint. Workload collection
 also requires its victim task argument, which upstream Linux added in 6.9.
 The job checks the running kernel's BTF. On kernels with a PID-only tracepoint,
 use the default host-only job.
+
+### Find the limit behind a victim mark
+
+Start with the host's `mem.oom_kill` chart and check the victim charts for
+affected workloads. One mark does not establish which workload drove pressure.
+A child with no local cap can still run out of memory under a shared parent limit.
+
+1. If you have access to the [system journal](../../../collectors/systemd-journal.plugin/README.md),
+   look for a kernel `oom-kill:` summary from the incident. On kernels that report
+   both paths, `oom_memcg` identifies the constrained cgroup and `task_memcg`
+   identifies the primary victim's cgroup. Read them from the same message.
+   A `global_oom` record calls for investigating node memory pressure.
+2. On cgroup v2, inspect `memory.high`, `memory.max` and changes in
+   `memory.events.local` along the victim's ancestor chain when available.
+   An increase in `high` can indicate throttling without a kill. The victim's
+   `oom_kill` can increase while an ancestor records the local `oom` events.
+   Hierarchical `memory.events` totals can include descendants.
+3. If the cgroup disappeared or was recreated, its current limits and counters
+   cannot establish what happened earlier. Without a matching kernel record,
+   keep the cause of an individual kill open. Concurrent events can share a
+   chart interval.
+
+[Observed limits and victim counts](validation-findings.md#shared-limits-and-node-wide-ooms)
 
 ## VFS operations
 
@@ -560,6 +586,18 @@ start when it can be verified. Use the ID to distinguish duplicate names or
 identify an unresolved workload. Moving or exiting after connect does not
 reattribute the row. A proxy or address rewrite may change which destination
 TCP observes. The IP alone cannot identify the requested hostname or backend.
+
+**If the sockets have closed**, check the time range of each table before
+following a lead. A `closed_pending` row can still identify the initiating
+workload and destination after the [overflow table](#tcp-accept-queue-overflows)
+has expired. Several listeners can share the endpoint. The client row cannot
+tell you which listener overflowed or why the socket closed. See the
+[Debian replay](validation-findings.md#tcp-diagnosis-after-sockets-close).
+
+Do not join the three tables on `netns`. Connection failures use the network
+namespace inode number. [Retransmissions](#outbound-tcp-retransmissions)
+and accept overflows use the network namespace cookie. The listener cookie
+identifies an individual listening socket.
 
 The table shows when the job last scanned the kernel maps. While connections
 finish, a row's count and completion times can be out of sync for one poll.
