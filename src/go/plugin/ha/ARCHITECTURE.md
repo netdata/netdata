@@ -28,7 +28,7 @@ relative to `src/go/`.
 | `internal/status` | The status registry: what each running group publishes, and its control hook |
 | `statusfunc` | The `ha-status` process Function |
 | `controlfunc` | The operator Functions `ha-takeover`, `ha-standby` and `ha-resume` |
-| `config/` | Stock `config/ha.conf` (module toggles) and `config/ha/group.conf` (no group by default) |
+| `config/` | Stock `config/ha.conf` (module toggles), `config/ha/group.conf` (no group by default) and the stock alerts `config/health.d/ha.conf` |
 
 `ha.New` creates three registries and the ownership service once per process and hands them to every group job:
 
@@ -354,6 +354,38 @@ The framework's `update_every` and `autodetection_retry` apply as for any module
 | `ha.units` | `owned_here`, `owned_elsewhere`, `no_owner` | units | Units this member or a visible peer has, by owner; on a held member its own units are included, with no owner unless a member that is not held owns them |
 | `ha.unit_issues` | `single_candidate`, `shared_node` | units | Units only one visible member has (no failover for them), and units that report into a node another unit also reports into (the units of held peers are not counted) |
 
+Stock alerts, in `config/health.d/ha.conf`, installed with the plugin (the `plugin-ha` component) into the stock
+health directory. Each template applies per group, evaluates every 10 s, is sent to `sysadmin` and keeps a non-finite
+lookup `UNDEFINED`:
+
+| Alert | Severity | Chart | Raised when | Timing at the defaults |
+|---|---|---|---|---|
+| `ha_peer_unreachable` | warning | `ha.members` | `failed` above 0 for every sample of 30 s | For a peer in this member's `peers`: about 30 to 40 s after it is declared failed; a peer restart under about 30 s is quiet. A lasting graceful departure shows `left` first and raises once the configured peer counts as `failed`, about 60 to 90 s later. A `peers` entry that matches no member raises it for as long as it stays. A member known only through another member is forgotten 30 to 45 s after it fails, so it raises the alert briefly or not at all: list every member in every member's `peers`. |
+| `ha_multiple_active_members` | critical | `ha.active_members` | `active` above 1 for every sample of 10 s | Two active members last until both see each other, one exchange of advertisements after a handover (about one second), so it raises only on advertisements that do not converge, such as members of different builds. |
+| `ha_units_without_owner` | critical | `ha.units` | `no_owner` above 0 for every sample of 40 s | An election leaves units without an owner for at most twice the hold-down plus an exchange, about 20 s; the 40 s window covers `hold_down` up to 15 s. A held member raises it 40 to 50 s after the hold for its units that no member outside forced standby has: all of them when it sees no active member or every member is held, otherwise those only it has. |
+| `ha_forced_standby` | warning | `ha.role` | `forced_standby` set in any sample of 10 s | At the first evaluation after `ha-standby`, within 10 s; cleared 10 to 20 s after `ha-resume` or `ha-takeover`. |
+
+The alerts cannot read a group's timers. With `hold_down` above 15 s, a normal failover or cold start can keep units
+without an owner past 40 s; override `ha_units_without_owner` with a window of at least twice the hold-down plus 10 s
+(a template of the same name in the user's `health.d` replaces the stock one, `src/health/overriding-stock-alerts.md`).
+For `hold_down: 30s`, the whole stock template with only the lookup changed:
+
+```text
+# sudo ./edit-config health.d/ha-overrides.conf
+ template: ha_units_without_owner
+       on: ha.units
+    class: Availability
+     type: Netdata
+component: High availability
+   lookup: min -70s unaligned of no_owner
+    units: units
+    every: 10s
+     crit: ($this == nan or $this == inf) ? (nan) : ($this > 0)
+  summary: HA group ${label:_collect_job} units without an owner
+     info: Some units of high availability group ${label:_collect_job} have had no owner for longer than a normal election, so nobody collects them. Causes: no active member is visible, or the members that have them are held in forced standby (ha-status view:units, ha-resume). With hold_down above 15 s, override this alert with a window of at least twice the hold-down plus 10 s.
+       to: sysadmin
+```
+
 `ha-status` returns one row per member of every running group as the local member sees it: itself, every peer
 memberlist knows, and every configured peer that matches no known member (never reached, forgotten after it
 departed, or named by an address the member does not advertise). memberlist keeps a member that failed or left for 30 s; at the first rejoin round after that (at most three
@@ -397,11 +429,11 @@ Three operator Functions change this Agent's member of a running group, `group:<
 ### Partition and operator intervention
 
 - In a partition each side without an active member elects its own, and both collect the units both have
-  (availability first). `ha.active_members` shows 2 or more on a member that sees both, and `ha-status` shows two
-  `active` rows.
+  (availability first). Each side raises `ha_peer_unreachable` for the members it no longer reaches; after the heal,
+  `ha.active_members` shows 2 until the advertisements converge, and `ha-status` shows two `active` rows meanwhile.
 - To stop one side collecting, run `ha-standby` on its members: they stand by and stay held through the heal and
-  through restarts, until `ha-resume` or `ha-takeover`. Holding one standby member does not delay a takeover by the
-  others: a held member is never waited for.
+  through restarts, until `ha-resume` or `ha-takeover`; each of them raises `ha_forced_standby` while held. Holding
+  one standby member does not delay a takeover by the others: a held member is never waited for.
 - A planned handover runs `ha-takeover` on the target member first. Holding the active member instead leaves the group
   without a collector for the hold-down, until a peer takes over.
 - The Functions need admin access through the Agent's Cloud sign-in; a member reachable only over SSH cannot be held,
@@ -456,3 +488,6 @@ one member each, in a group of five with the default timings (probe interval abo
   never reaching the wire; role changes logged as written with the key as a reference or literal, and the key in
   neither the log nor the wire; the refusals and results of `ha-takeover`, `ha-standby` and `ha-resume`; the
   Functions, and both `ha-status` views, checked against `src/plugins.d/FUNCTION_UI_SCHEMA.json`; the time replayed groups take to run (the start window).
+- `config/health.d/ha.conf`: no integration owns the alerts yet, so `integrations/tests/test_health_alerts.py` does not
+  read this directory. Check a change by parsing it with `load_stock_rules` and `check_classification` from
+  `integrations/health_alerts.py`, and each lookup against recorded chart samples of the scenario it is meant for.
