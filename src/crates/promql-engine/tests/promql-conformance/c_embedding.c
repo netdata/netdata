@@ -49,6 +49,7 @@ typedef struct {
     fixture *owner;
     netdata_promql_bounds_t bounds;
     uint64_t index, replay;
+    uintptr_t series;
     int64_t from_ms, to_ms;
     netdata_promql_sample_t point;
 } cursor;
@@ -330,6 +331,7 @@ static uint32_t cursor_open(void *context, void *series, netdata_promql_bounds_t
     cursor *c = (cursor *)calloc(1, sizeof(*c));
     if (!c) return NETDATA_PROMQL_PROVIDER_ERROR;
     c->owner = f;
+    c->series = (uintptr_t)series;
     c->bounds = bounds;
     c->from_ms = bounds.start_ms;
     c->to_ms = bounds.start_ms - 1;
@@ -1095,10 +1097,7 @@ static void print_json_string(const char *value) {
 typedef struct {
     fixture source;
     netdata_promql_label_t labels[4][3];
-    uint64_t fail_on_cursor, failed_cursor;
-    uint64_t last_nonmember_cursor;
-    void *latest_cursor;
-    uint32_t latest_series;
+    uintptr_t fail_series, failed_series;
     unsigned aggregate_members;
 } join_fixture;
 
@@ -1127,22 +1126,16 @@ static uint32_t join_cursor_open(void *context, void *series, netdata_promql_bou
                                  netdata_promql_cursor_open_t *out, netdata_promql_bytes_t *error) {
     join_fixture *f = (join_fixture *)context;
     assert((uintptr_t)series >= 1 && (uintptr_t)series <= 4);
-    uint32_t status = cursor_open(&f->source, series, bounds, control, out, error);
-    if (status == NETDATA_PROMQL_OK) {
-        f->latest_cursor = out->handle;
-        f->latest_series = (uint32_t)((uintptr_t)series - 1);
-        if (f->latest_series == 3) f->last_nonmember_cursor = f->source.opened[3];
-    }
-    return status;
+    return cursor_open(&f->source, series, bounds, control, out, error);
 }
 
 static uint32_t join_cursor_next(void *context, void *handle, int64_t until_ms,
                                  const netdata_promql_callback_control_t *control,
                                  netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
     join_fixture *f = (join_fixture *)context;
-    if (f->fail_on_cursor && f->source.opened[3] == f->fail_on_cursor) {
-        assert(handle == f->latest_cursor && f->latest_series == 3);
-        f->failed_cursor = f->source.opened[3];
+    cursor *c = (cursor *)handle;
+    if (f->fail_series && c->series == f->fail_series) {
+        f->failed_series = c->series;
         f->source.failure = 6;
     }
     return cursor_next(&f->source, handle, until_ms, control, out, error);
@@ -1162,8 +1155,6 @@ typedef struct {
     uint8_t query_kind;
     uint8_t expect_sort_warning;
     uint32_t annotation_chunks;
-    uint64_t first_output_cursors;
-    uint64_t first_nonmember_cursor;
 } join_delivery;
 
 static uint32_t join_begin(void *context, const netdata_promql_output_header_t *header,
@@ -1183,10 +1174,6 @@ static uint32_t join_chunk(void *context, const netdata_promql_chunk_t *chunk,
                             netdata_promql_bytes_t *error) {
     join_delivery *d = (join_delivery *)context;
     uint32_t position = d->output.calls[1];
-    if (position == 0) {
-        d->first_output_cursors = d->input->source.opened[3];
-        d->first_nonmember_cursor = d->input->last_nonmember_cursor;
-    }
     if (chunk->kind == NETDATA_PROMQL_CHUNK_ANNOTATIONS) {
         static const char warning[] = "PromQL warning: sort is ineffective for range queries since results are always ordered by labels";
         assert(d->expect_sort_warning && !d->arm_after && position == 8 && d->annotation_chunks == 0);
@@ -1212,13 +1199,9 @@ static uint32_t join_chunk(void *context, const netdata_promql_chunk_t *chunk,
                       d->query_kind == FOUR_SERIES_NUMERIC ? 1.5 : 1;
     assert(series->points.data[0].value.payload.float_bits == netdata_promql_double_bits(expected));
     uint32_t status = output_status(&d->output, 2, control, error);
-    if (d->query_kind != FOUR_SERIES_RATE && d->arm_after && d->output.calls[1] == d->arm_after)
+    // Range inputs must advance to 2s after the entire first tick has been published.
+    if (d->query_kind != FOUR_SERIES_RATE && d->arm_after == 2 && position + 1 == rows)
         d->input->source.failure = 6;
-    // Required reads must report their error before a later output error.
-    if (d->query_kind != FOUR_SERIES_RATE && d->arm_after == 1 && d->output.calls[1] == 2) {
-        *error = text("second join output failure");
-        return NETDATA_PROMQL_OUTPUT_ERROR;
-    }
     return status;
 }
 
@@ -1241,8 +1224,6 @@ static void four_series_float_query_members(netdata_promql_engine_t *engine, uin
     assert(!aggregate_members || query_kind == FOUR_SERIES_RATE);
     const uint64_t page_sizes[] = {1, 17, 1024};
     for (unsigned page = 0; page < 3; page++) {
-        uint64_t first_output_cursors = 0;
-        uint64_t first_failure_cursor = 0;
         unsigned variants = query_kind == FOUR_SERIES_NUMERIC ? 2u : query_kind == FOUR_SERIES_RATE ? 4u : 3u;
         for (unsigned arm = 0; arm < variants; arm++) {
             join_fixture source;
@@ -1267,11 +1248,8 @@ static void four_series_float_query_members(netdata_promql_engine_t *engine, uin
             input.selection_next = join_selection_next;
             input.cursor_open = join_cursor_open;
             input.cursor_next = join_cursor_next;
-            if (query_kind == FOUR_SERIES_RATE && arm == 1) {
-                assert(first_output_cursors > 4);
-                // Parameter initialization may open another series after the last nonmember read.
-                source.fail_on_cursor = first_failure_cursor;
-            }
+            // The fourth member is read before the first completed tick can be published.
+            if (arm == 1) source.fail_series = 4;
             const char *expression = query_kind == FOUR_SERIES_NUMERIC ? "quantile_over_time(.5,m[2s])" :
                                      query_kind == FOUR_SERIES_RATE ? "rate(m_total[3s]) / on(zone) rate(m_total[3s])" : "m / on(zone) m";
             if (expression_override) expression = expression_override;
@@ -1289,8 +1267,9 @@ static void four_series_float_query_members(netdata_promql_engine_t *engine, uin
             output.query_kind = query_kind;
             output.expect_sort_warning = expression_override &&
                 (strstr(expression_override, "sort(") || strstr(expression_override, "sort_desc("));
+            if (arm == 1) output.output.failure = 2;
             if (query_kind == FOUR_SERIES_RATE) {
-                output.output.failure = arm == 1 || arm == 3 ? 2 : 0;
+                if (arm == 3) output.output.failure = 2;
                 if (arm == 2) {
                     output.output.cancel_at = 2;
                     assert(netdata_promql_control_create(engine, NULL, &output.output.control) == NETDATA_PROMQL_OK);
@@ -1306,20 +1285,10 @@ static void four_series_float_query_members(netdata_promql_engine_t *engine, uin
             uint32_t expected = !arm ? NETDATA_PROMQL_OK : query_kind != FOUR_SERIES_RATE || arm == 1 ?
                 NETDATA_PROMQL_PROVIDER_ERROR : arm == 2 ? NETDATA_PROMQL_CANCELLED : NETDATA_PROMQL_OUTPUT_ERROR;
             assert(status == expected);
-            if (query_kind == FOUR_SERIES_RATE) {
-                if (!arm) {
-                    first_output_cursors = output.first_output_cursors;
-                    first_failure_cursor = output.first_nonmember_cursor;
-                    assert(first_failure_cursor > 0 && first_failure_cursor <= first_output_cursors);
-                }
-                if (arm == 1) {
-                    assert(source.failed_cursor == first_failure_cursor && source.latest_series == 3);
-                    assert(output.first_output_cursors == 0);
-                }
-            }
+            if (arm == 1) assert(source.failed_series == 4);
             assert(report && output.output.calls[0] == 1);
             unsigned chunks = !arm ? (query_kind == FOUR_SERIES_NUMERIC || aggregate_members ? 4u : grouped_query(query_kind) ? 6u : 8u) :
-                              query_kind != FOUR_SERIES_RATE ? arm : arm == 1 ? 0u : 1u;
+                              arm == 1 ? 0u : query_kind == FOUR_SERIES_RATE ? 1u : grouped_query(query_kind) ? 3u : 4u;
             chunks += output.annotation_chunks;
             assert(output.annotation_chunks == (!arm && output.expect_sort_warning ? 1u : 0u));
             assert(output.output.calls[1] == chunks);
@@ -1485,21 +1454,8 @@ static void completed_single_group_values(netdata_promql_engine_t *engine) {
 typedef struct {
     delivery output;
     join_fixture *input;
-    uint64_t first_output_cursor;
-    uint32_t first_output_series, request_kind, arm;
+    uint32_t request_kind, arm;
 } instant_set_delivery;
-
-static uint32_t instant_set_cursor_next(void *context, void *handle, int64_t until_ms,
-                                        const netdata_promql_callback_control_t *control,
-                                        netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
-    join_fixture *f = (join_fixture *)context;
-    if (f->fail_on_cursor && f->source.opened[3] == f->fail_on_cursor) {
-        assert(handle == f->latest_cursor);
-        f->failed_cursor = f->source.opened[3];
-        f->source.failure = 6;
-    }
-    return cursor_next(&f->source, handle, until_ms, control, out, error);
-}
 
 static uint32_t instant_set_begin(void *context, const netdata_promql_output_header_t *header,
                                    const netdata_promql_callback_control_t *control,
@@ -1524,20 +1480,14 @@ static uint32_t instant_set_chunk(void *context, const netdata_promql_chunk_t *c
     assert(series->labels.data[0].value.len == 1 && series->labels.data[0].value.data[0] == '0' + position);
     assert(series->points.data[0].time_ms == 1000 && series->points.data[0].value.kind == NETDATA_PROMQL_VALUE_FLOAT);
     assert(series->points.data[0].value.payload.float_bits == netdata_promql_double_bits(.5));
-    if (!position) {
-        d->first_output_cursor = d->input->source.opened[3];
-        d->first_output_series = d->input->latest_series;
-    }
-    uint32_t status = output_status(&d->output, 2, control, error);
-    if (d->arm == 5 && !position) d->input->source.failure = 6;
-    return status;
+    return output_status(&d->output, 2, control, error);
 }
 
 static uint32_t instant_set_commit(void *context, const netdata_promql_query_observations_t *observations,
                                     const netdata_promql_callback_control_t *control,
                                     netdata_promql_bytes_t *error) {
     instant_set_delivery *d = (instant_set_delivery *)context;
-    assert(!d->arm && d->output.calls[1] == 4 && observations->output_samples == 4);
+    assert((!d->arm || d->arm == 5) && d->output.calls[1] == 4 && observations->output_samples == 4);
     assert(observations->memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
     statistics_valid(&observations->statistics);
     assert(observations->statistics.samples.total_queryable_samples == 8);
@@ -1550,8 +1500,6 @@ static void instant_set_queries(netdata_promql_engine_t *engine, unsigned delaye
     const char *expression = "histogram_quantile(.5,label_replace(m,\"le\",\"1\",\"zone\",\".*\") or label_replace(m,\"le\",\"+Inf\",\"zone\",\".*\"))";
     for (unsigned page = 0; page < 3; page++) {
         for (unsigned kind = 0; kind < 3; kind++) {
-            uint64_t first_output = 0;
-            uint32_t first_series = 0;
             for (unsigned arm = 0; arm < 6; arm++) {
                 join_fixture source;
                 memset(&source, 0, sizeof(source));
@@ -1566,12 +1514,9 @@ static void instant_set_queries(netdata_promql_engine_t *engine, unsigned delaye
                 input.context = &source;
                 input.selection_next = join_selection_next;
                 input.cursor_open = join_cursor_open;
-                input.cursor_next = instant_set_cursor_next;
-                if (arm == 1) source.fail_on_cursor = 1;
-                if (arm == 2) {
-                    assert(first_output > 4);
-                    source.fail_on_cursor = first_output;
-                }
+                input.cursor_next = join_cursor_next;
+                if (arm == 1) source.fail_series = 1;
+                if (arm == 2) source.fail_series = 4;
                 netdata_promql_query_t *query = compile(engine, expression);
                 netdata_promql_request_t request = instant(1000);
                 if (kind) {
@@ -1589,6 +1534,7 @@ static void instant_set_queries(netdata_promql_engine_t *engine, unsigned delaye
                     assert(netdata_promql_control_create(engine, NULL, &output.output.control) == NETDATA_PROMQL_OK);
                 }
                 if (arm == 4) output.output.failure = 2;
+                if (arm == 5) output.output.failure = 3;
                 netdata_promql_output_t table = delivery_table(&output.output);
                 table.context = &output;
                 table.begin = instant_set_begin;
@@ -1597,16 +1543,12 @@ static void instant_set_queries(netdata_promql_engine_t *engine, unsigned delaye
                 netdata_promql_report_t *report = NULL;
                 uint32_t status = netdata_promql_execute(query, &input, &request, output.output.control, &table, &report);
                 uint32_t expected = !arm ? NETDATA_PROMQL_OK : arm == 3 ? NETDATA_PROMQL_CANCELLED :
-                                    arm == 4 ? NETDATA_PROMQL_OUTPUT_ERROR : NETDATA_PROMQL_PROVIDER_ERROR;
+                                    arm >= 4 ? NETDATA_PROMQL_OUTPUT_ERROR : NETDATA_PROMQL_PROVIDER_ERROR;
                 assert(status == expected && report);
                 assert(output.output.calls[0] == 1);
-                assert(output.output.calls[1] == (!arm ? 4u : arm < 3 ? 0u : 1u));
-                assert(output.output.calls[2] == (!arm ? 1u : 0u) && output.output.calls[3] == (arm ? 1u : 0u));
-                if (!arm) {
-                    first_output = output.first_output_cursor;
-                    first_series = output.first_output_series;
-                }
-                if (arm == 2) assert(source.failed_cursor == first_output && source.latest_series == first_series);
+                assert(output.output.calls[1] == (!arm || arm == 5 ? 4u : arm < 3 ? 0u : 1u));
+                assert(output.output.calls[2] == (!arm || arm == 5 ? 1u : 0u) && output.output.calls[3] == (arm ? 1u : 0u));
+                assert(source.failed_series == source.fail_series);
                 released(&source.source);
                 netdata_promql_query_observations_t observations;
                 assert(netdata_promql_report_observations(report, &observations) == NETDATA_PROMQL_OK);
@@ -1622,9 +1564,9 @@ static void instant_set_queries(netdata_promql_engine_t *engine, unsigned delaye
                     assert(error.kind == (expected == NETDATA_PROMQL_PROVIDER_ERROR ? NETDATA_PROMQL_ERROR_PROVIDER : NETDATA_PROMQL_ERROR_OUTPUT));
                     assert(error.message.len >= length && memcmp(error.message.data + error.message.len - length, message, length) == 0);
                 }
-                printf("{\"instant_set_case\":\"pass\",\"page\":%" PRIu64 ",\"request_kind\":%u,\"delayed\":%u,\"arm\":%u,\"status\":%u,\"chunks\":%u,\"first_output_cursor\":%" PRIu64 ",\"failed_cursor\":%" PRIu64 ",\"fetched\":%" PRIu64 ",\"work\":%" PRIu64 "}\n",
-                       pages[page], kind, delayed, arm, status, output.output.calls[1], first_output,
-                       source.failed_cursor, observations.samples_fetched, observations.work);
+                printf("{\"instant_set_case\":\"pass\",\"page\":%" PRIu64 ",\"request_kind\":%u,\"delayed\":%u,\"arm\":%u,\"status\":%u,\"chunks\":%u,\"commit_attempts\":%u,\"failed_series\":%" PRIuPTR ",\"fetched\":%" PRIu64 ",\"work\":%" PRIu64 "}\n",
+                       pages[page], kind, delayed, arm, status, output.output.calls[1], output.output.calls[2],
+                       source.failed_series, observations.samples_fetched, observations.work);
                 assert(netdata_promql_query_release(query) == NETDATA_PROMQL_OK);
                 if (output.output.control) assert(netdata_promql_control_release(output.output.control) == NETDATA_PROMQL_OK);
                 assert(netdata_promql_report_release(report) == NETDATA_PROMQL_OK);
@@ -1637,30 +1579,10 @@ static void instant_set_queries(netdata_promql_engine_t *engine, unsigned delaye
 typedef struct {
     fixture source;
     netdata_promql_float_histogram_t stale;
-    uint64_t fail_on_cursor, failed_cursor;
-    unsigned stale_histogram;
-    void *latest_cursor;
+    unsigned fail_replay, replay_failed, stale_histogram;
 } average_fixture;
 
-static uint32_t average_cursor_open(void *context, void *series, netdata_promql_bounds_t bounds,
-                                    const netdata_promql_callback_control_t *control,
-                                    netdata_promql_cursor_open_t *out, netdata_promql_bytes_t *error) {
-    average_fixture *f = (average_fixture *)context;
-    uint32_t status = cursor_open(&f->source, series, bounds, control, out, error);
-    if (status == NETDATA_PROMQL_OK) f->latest_cursor = out->handle;
-    return status;
-}
-
-static uint32_t average_cursor_next(void *context, void *handle, int64_t until_ms,
-                                    const netdata_promql_callback_control_t *control,
-                                    netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
-    average_fixture *f = (average_fixture *)context;
-    assert(handle == f->latest_cursor);
-    if (f->fail_on_cursor && f->source.opened[3] == f->fail_on_cursor) {
-        f->failed_cursor = f->source.opened[3];
-        f->source.failure = 6;
-    }
-    uint32_t status = cursor_next(&f->source, handle, until_ms, control, out, error);
+static uint32_t average_point(average_fixture *f, uint32_t status, netdata_promql_point_t *out) {
     if (status == NETDATA_PROMQL_OK && f->stale_histogram && out->sample.time_ms == 2000) {
         out->sample.value.kind = NETDATA_PROMQL_VALUE_FLOAT_HISTOGRAM;
         out->sample.value.payload.float_histogram = &f->stale;
@@ -1668,11 +1590,29 @@ static uint32_t average_cursor_next(void *context, void *handle, int64_t until_m
     return status;
 }
 
+static uint32_t average_cursor_next(void *context, void *handle, int64_t until_ms,
+                                    const netdata_promql_callback_control_t *control,
+                                    netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
+    average_fixture *f = (average_fixture *)context;
+    return average_point(f, cursor_next(&f->source, handle, until_ms, control, out, error), out);
+}
+
+static uint32_t average_window_next(void *context, void *handle, int64_t until_ms,
+                                    const netdata_promql_callback_control_t *control,
+                                    netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
+    average_fixture *f = (average_fixture *)context;
+    if (f->fail_replay) {
+        f->replay_failed = 1;
+        f->source.failure = 6;
+        return returned(&f->source, 6, error);
+    }
+    return average_point(f, cursor_window_next(&f->source, handle, until_ms, control, out, error), out);
+}
+
 typedef struct {
     delivery output;
     average_fixture *input;
     unsigned arm_after;
-    uint64_t first_output_cursors;
 } average_delivery;
 
 static uint32_t average_begin(void *context, const netdata_promql_output_header_t *header,
@@ -1689,7 +1629,6 @@ static uint32_t average_chunk(void *context, const netdata_promql_chunk_t *chunk
                               netdata_promql_bytes_t *error) {
     average_delivery *d = (average_delivery *)context;
     uint32_t position = d->output.calls[1];
-    if (position == 0) d->first_output_cursors = d->input->source.opened[3];
     assert(chunk->kind == NETDATA_PROMQL_CHUNK_SERIES && chunk->reserved == 0);
     const netdata_promql_series_chunk_t *series = &chunk->payload.series;
     assert(series->series_id == 0 && series->labels.len == 1 && series->points.len == 1);
@@ -1716,7 +1655,8 @@ static uint32_t average_commit(void *context, const netdata_promql_query_observa
     assert(!d->arm_after && d->output.calls[1] == 8 && observations->output_samples == 8);
     statistics_valid(&observations->statistics);
     assert(observations->statistics.samples.total_queryable_samples == (d->input->stale_histogram ? 8u : 16u));
-    assert(observations->statistics.samples.samples_read == (d->input->stale_histogram ? 16u : 32u));
+    // One forward read of each live sample. All eight window evaluations use retained points.
+    assert(observations->statistics.samples.samples_read == (d->input->stale_histogram ? 1u : 2u));
     assert(observations->samples_fetched == d->input->source.samples_returned);
     assert(observations->memory[NETDATA_PROMQL_MEMORY_BORROWED_VIEW].current == 0);
     released(&d->input->source);
@@ -1725,23 +1665,19 @@ static uint32_t average_commit(void *context, const netdata_promql_query_observa
 
 static void average_read_reuse(netdata_promql_engine_t *engine) {
     const uint64_t page_sizes[] = {1, 17, 1024};
-    uint64_t delivered[5] = {0};
+
     for (unsigned page = 0; page < 3; page++) {
-        uint64_t first_output_cursors[2] = {0, 0};
         for (unsigned arm = 0; arm < 5; arm++) {
             average_fixture source;
             memset(&source, 0, sizeof(source));
-            init_fixture(&source.source, 2, page_sizes[page]);
+            init_fixture(&source.source, arm == 2 ? 3 : 2, page_sizes[page]);
             source.source.labels[0].value = text("counter_total");
             source.stale_histogram = arm >= 3;
             source.stale.sum_bits = UINT64_C(0x7ff0000000000002);
-            if (arm == 1 || arm == 4) {
-                source.fail_on_cursor = first_output_cursors[source.stale_histogram];
-                assert(source.fail_on_cursor > 8);
-            }
+            source.fail_replay = arm == 1 || arm == 4;
             netdata_promql_provider_t input = provider(&source.source);
             input.context = &source;
-            input.cursor_open = average_cursor_open;
+            input.cursor_window_next = average_window_next;
             input.cursor_next = average_cursor_next;
             netdata_promql_query_t *query = compile(engine, "avg_over_time(counter_total[5m])");
             netdata_promql_request_t request = instant(2000);
@@ -1763,13 +1699,10 @@ static void average_read_reuse(netdata_promql_engine_t *engine) {
             assert(output.output.calls[1] == (normal ? 8u : arm == 2 ? 1u : 0u));
             assert(output.output.calls[2] == (normal ? 1u : 0u) && output.output.calls[3] == (normal ? 0u : 1u));
             if (normal) {
-                first_output_cursors[source.stale_histogram] = output.first_output_cursors;
-                assert(source.source.opened[3] == (source.stale_histogram ? 32u : 16u));
-                // Native history keeps replay; delivered points are identical at every page size.
-                if (page == 0) delivered[arm] = source.source.samples_returned;
-                assert(source.source.samples_returned == delivered[arm]);
+                // One cursor acquires two points and replays both at each of eight ticks.
+                assert(source.source.opened[3] == 1 && source.source.samples_returned == 2 + 2 * 8);
             } else {
-                if (arm != 2) assert(source.failed_cursor == source.fail_on_cursor && output.first_output_cursors == 0);
+                if (arm != 2) assert(source.replay_failed);
                 static const uint8_t message[] = {'p','r','o','v','i','d','e','r',0,255,'f','a','i','l','u','r','e'};
                 netdata_promql_error_t error;
                 assert(netdata_promql_report_error(report, 0, &error) == NETDATA_PROMQL_OK);

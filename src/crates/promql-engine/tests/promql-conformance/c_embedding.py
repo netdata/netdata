@@ -222,28 +222,22 @@ def records(output):
 def instant_set_records(name, values):
     summary = {"instant_set_replay": "pass", "cases": 54, "page_sizes": 3, "request_kinds": 3}
     fields = {"instant_set_case", "page", "request_kind", "delayed", "arm", "status", "chunks",
-              "first_output_cursor", "failed_cursor", "fetched", "work"}
+              "commit_attempts", "failed_series", "fetched", "work"}
     expected = [(page, kind, arm) for page in (1, 17, 1024) for kind in range(3) for arm in range(6)]
     if len(values) != 55 or values[-1] != summary:
         raise ValueError(name + ": incomplete instant-set witnesses")
-    first = 0
     for value, (page, kind, arm) in zip(values[:-1], expected, strict=True):
         if (
             set(value) != fields
             or value["instant_set_case"] != "pass"
             or any(type(value[key]) is not int or value[key] < 0 for key in fields - {"instant_set_case"})
             or (value["page"], value["request_kind"], value["arm"], value["delayed"]) != (page, kind, arm, 0)
-            or value["status"] != (0, 5, 5, 3, 6, 5)[arm]
-            or value["chunks"] != (4, 0, 0, 1, 1, 1)[arm]
+            or value["status"] != (0, 5, 5, 3, 6, 6)[arm]
+            or value["chunks"] != (4, 0, 0, 1, 1, 4)[arm]
         ):
             raise ValueError(name + ": invalid instant-set witness")
-        if arm == 0:
-            first = value["first_output_cursor"]
-        if (
-            first <= 4
-            or value["first_output_cursor"] != first
-            or value["failed_cursor"] != (1 if arm == 1 else first if arm == 2 else 0)
-        ):
+        if (value["commit_attempts"] != int(arm in (0, 5))
+                or value["failed_series"] != (1 if arm == 1 else 4 if arm == 2 else 0)):
             raise ValueError(name + ": invalid instant-set failure phase")
     return values
 
@@ -615,7 +609,7 @@ def qualify(profiles, sanitizers, abort_check, cross_target=None):
             if previous != [{
                 "old_header_rejected": "pass",
                 "caller_abi": 3,
-                "library_abi": 4,
+                "library_abi": 5,
                 "engine_options": "rejected",
             }]:
                 raise ValueError(previous_name + ": incomplete previous-header rejection")

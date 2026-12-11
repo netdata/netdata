@@ -16,6 +16,6 @@ int main(void) {
     netdata_promql_engine_t *engine = NULL;
     assert(netdata_promql_engine_create(&options, &engine) == NETDATA_PROMQL_INVALID_ARGUMENT);
     assert(engine == NULL);
-    puts("{\"old_header_rejected\":\"pass\",\"caller_abi\":3,\"library_abi\":4,\"engine_options\":\"rejected\"}");
+    puts("{\"old_header_rejected\":\"pass\",\"caller_abi\":3,\"library_abi\":5,\"engine_options\":\"rejected\"}");
     return 0;
 }
