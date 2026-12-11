@@ -45,13 +45,17 @@ MENU: **[WHO WE ARE](#who-we-are)** | **[KEY FEATURES](#key-features)** | **[GET
 > People **get addicted to Netdata.**
 > Once you use it on your systems, *there's no going back.*
 
+> [!IMPORTANT]
+> **Netdata finds the root cause for you.**
+> Machine learning scores every metric as it is collected, so when something breaks the evidence is already ranked. One click on an alert, an anomaly or any time range returns the cause, the impact and the timeline in about two minutes, with the evidence behind every conclusion. The AI SRE does the same on its own, day and night. [See how it works](https://www.netdata.cloud/features/aiml/root-cause-analysis/?utm_source=github&utm_medium=readme&utm_campaign=rca).
+
 [![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20macOS%20%7C%20FreeBSD%20%7C%20Windows-blue)]()
 
 ---
 
 ## WHO WE ARE
 
-Netdata is a full-stack observability platform: infrastructure, application performance monitoring (OpenTelemetry traces, service maps, RED), digital experience (real user monitoring, synthetic monitoring), network performance monitoring (SNMP, topology, NetFlow/IPFIX/sFlow, traps, BGP), databases, logs (monitoring and management) and cloud, with AI troubleshooting over all of it.
+Netdata is a full-stack observability platform with automated, evidence-first root cause analysis: infrastructure, application performance monitoring (OpenTelemetry traces, service maps, RED), digital experience (real user monitoring, synthetic monitoring), network performance monitoring (SNMP, topology, NetFlow/IPFIX/sFlow, traps, BGP), databases, logs (monitoring and management) and cloud, with an AI SRE that investigates across all of it.
 
 Netdata is distributed and real-time. Netdata Agents collect, store and analyze data where it is generated, per second, with machine learning anomaly detection on every metric. Netdata Parents and Netdata Cloud combine them into one view, without centralizing the data. Netdata scales to 100,000+ nodes, and its Agent is open source.
 
@@ -62,7 +66,7 @@ Netdata is distributed and real-time. Netdata Agents collect, store and analyze 
 * **Independent hubs, not a central database** – Data stays close to where it is created, in independent hubs you place where they make sense. Netdata Cloud unifies and correlates them, and Netdata scales to 100,000+ nodes.
 * **Meaning at collection time** – Every piece of data gets its meaning when it is collected, so dashboards build themselves and every chart is correct.
 * **Machine learning that models your entire stack** – Every metric is scored for anomalies every second. Clusters of anomalies reveal hidden dependencies, show how problems cascade across systems, networks and applications, can identify issues before they become outages, steer root cause analysis with data, and surface the actual impact of failures.
-* **AI at the core** – Machine learning, a scoring engine and AI work together to deliver automated root-cause and impact analysis. MCP servers give any AI assistant the same evidence.
+* **AI at the core** – Machine learning, a scoring engine and AI work together to deliver automated root-cause and impact analysis: ask for it on any alert or time range, or let the AI SRE run it for you. MCP servers give any AI assistant the same evidence.
 * **Expertise built in** – No query language and nothing to administer: the expertise is built into the product, so the whole team can investigate.
 * **Configured your way** – Automatic first, then as code, from the dashboard, or both.
 * **Open, and yours** – The engine is open source, speaks open standards and runs on your infrastructure.
@@ -88,6 +92,7 @@ According to the [University of Amsterdam study](https://www.ivanomalavolta.com/
 
 | Area                                    | What you get                                                                                                     |
 |-----------------------------------------|------------------------------------------------------------------------------------------------------------------|
+| **Root cause analysis and AI SRE**      | Anomaly detection on every metric, Findings that show where to look, AI investigations that return cause, impact and timeline, an autonomous AI SRE, MCP servers for any AI assistant |
 | **Infrastructure monitoring**           | Systems, containers, Kubernetes, virtualization and hardware through 2,000+ integrations, per second             |
 | **Application performance monitoring**  | Find any trace by ID, filter traces by any attribute, and see latency percentiles and errors for any slice of traffic, with service maps and browser sessions linked to backend traces. Traces stay on your infrastructure. |
 | **Digital experience monitoring**       | Real user monitoring with Core Web Vitals and JavaScript errors, Playwright journeys, Lighthouse audits, uptime   |
@@ -98,7 +103,6 @@ According to the [University of Amsterdam study](https://www.ivanomalavolta.com/
 | **Cloud monitoring**                    | 31 AWS services through CloudWatch, 38 Azure services through Azure Monitor, and Google Cloud                     |
 | **Endpoint and edge monitoring**        | Windows, macOS, IoT and embedded devices with the same Agent                                                     |
 | **Alerting**                            | 1,100+ stock alerts, your own alerts as code, from the UI or generated by AI, 30+ notification integrations      |
-| **Machine learning and AI**             | Anomaly detection on every metric, Netdata AI investigations, MCP servers for any AI assistant                   |
 | **Long-term retention**                 | About 0.6 bytes per sample, with tiered storage that keeps per-second, per-minute and per-hour history            |
 | **Scalability**                         | Independent hubs (Parents for metrics; Agents for devices, logs, traces and flows) unified by Netdata Cloud, 100,000+ nodes |
 
@@ -111,7 +115,7 @@ This three-part architecture scales from a single node to fleets of 100,000+ nod
 | Component         | Description                                                                                                                                                                                         | License                                         |
 |-------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------------------------------------------------|
 | **Netdata Agent** | • Core engine: collection, storage, machine learning, alerting, streaming, export<br>• Also a hub: Parents for metrics; Agents for SNMP, flows, traps, logs and traces<br>• Runs on servers, cloud, Kubernetes, Windows, macOS and edge devices<br>• MCP server built in | [GPL v3+](https://www.gnu.org/licenses/gpl-3.0) |
-| **Netdata Cloud** | • Unifies and correlates all hubs in one view<br>• Netdata AI, traces explorer, Network Monitor, digital experience and uptime views<br>• RBAC, SSO, SCIM<br>• SaaS or Enterprise On-Prem<br>• Free community tier<br>• Data stays on your infrastructure |                                                 |
+| **Netdata Cloud** | • Unifies and correlates all hubs in one view<br>• Automated root cause analysis (Netdata AI) and the AI SRE<br>• Traces explorer, Network Monitor, digital experience and uptime views<br>• RBAC, SSO, SCIM<br>• SaaS or Enterprise On-Prem<br>• Free community tier<br>• Data stays on your infrastructure |                                                 |
 | **Netdata UI**    | • Dashboards and visualizations<br>• Free to use<br>• Included in standard packages<br>• Latest version via CDN                                                                                     | [NCUL1](https://app.netdata.cloud/LICENSE.txt)  |
 
 ## What You Can Monitor
@@ -190,6 +194,7 @@ You can centralize dashboards, alerts, and storage with Netdata Parents:
 
 [Sign in to Netdata Cloud](https://app.netdata.cloud/sign-in) and connect your nodes for:
 
+* Root cause analysis of any alert, anomaly or time range, with Netdata AI
 * Access from anywhere
 * Horizontal scalability and multi-node dashboards
 * UI configuration for alerts and data collection
@@ -416,7 +421,7 @@ No. Netdata minimizes disk usage:
 Yes. Netdata is one product for infrastructure, applications, digital experience, networks, databases, logs and cloud.
 
 * No manual setup or dashboards needed
-* Built-in machine learning, alerts, dashboards, correlations and AI
+* Built-in machine learning, alerts, dashboards, correlations and automated root cause analysis
 * Takes in Prometheus, OpenTelemetry, Nagios and StatsD data, so existing exporters and instrumentation keep working
 
 </details>
@@ -429,6 +434,7 @@ With Netdata you can store all metrics on your infrastructure—no sampling, no 
 
 * High-resolution metrics by default
 * ML per metric, not shared models
+* Root cause analysis that starts from evidence ranked by machine learning, not from a blank prompt
 * Scales to 100,000+ nodes without skyrocketing cost
 
 </details>
@@ -441,6 +447,7 @@ You can start small:
 
 * Use the dashboard's table of contents and search
 * Explore anomaly scoring ("AR" toggle)
+* Open the Anomalies tab: it lists the periods worth looking at
 * Create custom dashboards in Netdata Cloud
 
 > [Docs and guides](https://learn.netdata.cloud/guides)
