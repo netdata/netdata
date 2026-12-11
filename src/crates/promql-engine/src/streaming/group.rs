@@ -620,16 +620,10 @@ where
 }
 
 impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q> {
-    pub(super) fn map_output(
-        &mut self,
-    ) -> (
-        &mut super::graph::TickVector,
-        &mut [Member<'r, RawSelector>],
+    pub(super) fn resume_mapped(
+        &mut self, ordinal: usize, point: crate::instant_select::ResumePoint<ValueParts>,
     ) {
-        (
-            self.output.as_mut().expect("selector output"),
-            &mut self.members,
-        )
+        self.members[ordinal].restore_mapped(point);
     }
 
     fn restore_output(
@@ -830,17 +824,50 @@ impl<'r, 'q: 'r, Q: QueryProvider + 'q> SelectorState<'r, 'q, Q, FoldSeed> {
     }
 }
 
-trait SelectionValue {
-    fn sample(&self) -> SampleValueRef<'_>;
+trait SelectionValue: Sized {
+    fn tick(
+        seed: &mut ProjectedSeed<Self>,
+        ordinal: usize,
+        terminal: bool,
+        run: &FoldRun<'_>,
+    ) -> Result<Option<super::graph::TickSample>, ExecutionError>;
 }
+
 impl SelectionValue for ValueParts {
-    fn sample(&self) -> SampleValueRef<'_> {
-        self.as_ref()
+    fn tick(
+        seed: &mut ProjectedSeed<Self>,
+        ordinal: usize,
+        terminal: bool,
+        _: &FoldRun<'_>,
+    ) -> Result<Option<super::graph::TickSample>, ExecutionError> {
+        Ok(seed.take_selected().map(|point| {
+            if terminal {
+                let (time, _, _) = point.parts();
+                super::graph::TickSample::computed_value(ordinal, point.into_value(), time)
+            } else {
+                super::graph::TickSample::selected(ordinal, point)
+            }
+        }))
     }
 }
+
 impl SelectionValue for crate::instant_statistics::OwnedProjection {
-    fn sample(&self) -> SampleValueRef<'_> {
-        self.as_ref()
+    fn tick(
+        seed: &mut ProjectedSeed<Self>,
+        ordinal: usize,
+        _: bool,
+        run: &FoldRun<'_>,
+    ) -> Result<Option<super::graph::TickSample>, ExecutionError> {
+        let Some(point) = seed.selected() else {
+            return Ok(None);
+        };
+        let (time, _, value) = point.parts();
+        let owned = OwnedValue::from_sample_checked(
+            value.as_ref(), run.control, run.account, MemoryKind::Workspace,
+        )?;
+        Ok(Some(super::graph::TickSample::computed_value(
+            ordinal, ValueParts::new(owned, run.account), time,
+        )))
     }
 }
 
@@ -982,29 +1009,15 @@ where
                 },
                 false,
             );
-            let state =
+            let mut state =
                 crate::streaming::visit_once_row(reader, window, row, &mut member.projector, seed)?;
             if let Some(point) = state.selected() {
-                let (source_time_ms, source_start_time_ms, value) = point.parts();
-                let sample = value.sample();
-                let owned = OwnedValue::from_sample_checked(
-                    sample,
-                    run.control,
-                    run.account,
-                    MemoryKind::Workspace,
-                )?;
-                let float_samples = crate::statistics::hold_float(run.account, sample);
-                output.samples.push(super::graph::TickSample {
-                    ordinal: member.ordinal,
-                    value: super::graph::TickValue::Computed(ValueParts {
-                        value: owned,
-                        float_samples,
-                    }),
-                    source_time_ms,
-                    source_start_time_ms,
-                    drop_name: false,
-                });
                 run.progress.add(point.units());
+            }
+            if let Some(sample) = P::Value::tick(
+                &mut state, member.ordinal, self.fixed || lookup == self.schedule.end_ms, run,
+            )? {
+                output.samples.push(sample);
             }
             member.seed = Some(state);
             member.through = Some(lookup);
@@ -1030,6 +1043,38 @@ where
                 reader.sync_resources();
             }
         }
+    }
+}
+
+impl<'r, 'q: 'r, Q: QueryProvider + 'q>
+    ProjectedState<'r, 'q, Q, crate::streaming::selector::FullValue>
+{
+    fn resume_member(
+        members: &mut [ProjectedMember<'r, 'q, Q, crate::streaming::selector::FullValue>],
+        ordinal: usize,
+        point: crate::instant_select::ResumePoint<ValueParts>,
+    ) -> Result<(), ExecutionError> {
+        // Clipped spans can leave holes in the otherwise positional roster.
+        let position = if members.get(ordinal).is_some_and(|m| m.ordinal == ordinal) {
+            ordinal
+        } else {
+            members.binary_search_by_key(&ordinal, |member| member.ordinal)
+                .map_err(|_| ExecutionError::Internal)?
+        };
+        members[position].seed.as_mut().ok_or(ExecutionError::Internal)?
+            .restore_selected(point);
+        Ok(())
+    }
+
+    fn resume_output(&mut self) -> Result<(), ExecutionError> {
+        for sample in &mut self.output.as_mut().expect("direct selector output").samples {
+            if let super::graph::TickValue::Selected(point) = &mut sample.value
+                && let Some(point) = point.take()
+            {
+                Self::resume_member(&mut self.members, sample.ordinal, point)?;
+            }
+        }
+        Ok(())
     }
 }
 
@@ -1092,9 +1137,25 @@ where
         row: &mut Row,
     ) -> Result<(), ExecutionError> {
         match self {
-            Self::Full(state) => state.evaluate(time, run, row),
+            Self::Full(state) => {
+                if !state.fixed_complete {
+                    state.resume_output()?;
+                }
+                state.evaluate(time, run, row)
+            }
             Self::Statistics(state) => state.evaluate(time, run, row),
         }
+    }
+
+    pub(super) fn resume_mapped(
+        &mut self,
+        ordinal: usize,
+        point: crate::instant_select::ResumePoint<ValueParts>,
+    ) -> Result<(), ExecutionError> {
+        let Self::Full(state) = self else {
+            return Err(ExecutionError::Internal);
+        };
+        ProjectedState::resume_member(&mut state.members, ordinal, point)
     }
 
     pub(super) fn output(&self) -> &super::graph::TickVector {

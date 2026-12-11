@@ -3007,34 +3007,27 @@ impl<'q> Graph<'q> {
                     state.output = Some(output);
                     return Ok(Produced::Vector(index));
                 }
-                let mut direct_members = None;
-                let input = match &mut inputs[owner] {
-                    RuntimeState::Selector(selector) => {
-                        let (output, members) = selector.map_output();
-                        direct_members = Some(members);
-                        output
-                    }
-                    other => other.output_mut(),
-                };
-                let mut resume = |ordinal: usize,
-                                  point: ResumePoint<ValueParts>|
-                 -> Result<(), ExecutionError> {
-                    direct_members
-                        .as_deref_mut()
-                        .ok_or(ExecutionError::Internal)?[ordinal]
-                        .restore_mapped(point);
-                    Ok(())
-                };
-                state.evaluate(
+                let source = &mut inputs[owner];
+                let mut output = source.take_output();
+                let result = state.evaluate(
                     operator,
-                    input,
+                    &mut output,
                     time,
                     nodes[index].evaluation_time_ms,
                     effects[index].as_mut().expect("prepared map effects"),
                     run.control,
                     run.account,
-                    &mut resume,
-                )?;
+                    &mut |ordinal, point| match source {
+                        RuntimeState::Selector(selector) => {
+                            selector.resume_mapped(ordinal, point);
+                            Ok(())
+                        }
+                        RuntimeState::Direct(selector) => selector.resume_mapped(ordinal, point),
+                        _ => Err(ExecutionError::Internal),
+                    },
+                );
+                source.restore_output(output);
+                result?;
                 Ok(Produced::Vector(owner))
             }
             (Operation::Info, RuntimeState::Info(labels)) => {

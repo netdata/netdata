@@ -10734,7 +10734,7 @@ mod selection_tests {
                 ..counter(i)
             }
         }
-        struct HistogramSink(i64);
+        struct HistogramSink { first: i64, points: i64 }
         impl OutputSink for HistogramSink {
             fn begin(&mut self, _: OutputHeader) -> Result<(), AccountedVec<u8>> {
                 Ok(())
@@ -10743,12 +10743,12 @@ mod selection_tests {
                 if let OutputChunk::Series { labels, points, .. } = chunk {
                     assert!(labels.iter().any(|label| label.name == b"__name__"));
                     for point in points {
-                        assert_eq!(point.time_ms, 9000 + self.0 * 1000);
+                        assert_eq!(point.time_ms, self.first + self.points * 1000);
                         let SampleValueRef::FloatHistogram(h) = point.value else {
                             panic!("expected histogram")
                         };
                         assert_eq!(h.positive_buckets, Some(&[1.0, 2.0, 3.0][..]));
-                        self.0 += 1;
+                        self.points += 1;
                     }
                 }
                 Ok(())
@@ -10769,7 +10769,7 @@ mod selection_tests {
             provider.series[0].source.sample = histogram;
             // The chosen sample is exact. A fault on the following page must remain unreachable.
             provider.series[0].source.fail_page = Some(1);
-            let mut sink = HistogramSink(0);
+            let mut sink = HistogramSink { first: 9000, points: 0 };
             let request = QueryRequest::Range {
                 start_ms: 9000,
                 end_ms: 9000 + (ticks - 1) * 1000,
@@ -10777,8 +10777,10 @@ mod selection_tests {
             };
             let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
             report.result.unwrap();
-            assert_eq!(sink.0, ticks);
+            assert_eq!(sink.points, ticks);
             let samples = report.observations.statistics.samples;
+            // One three-bucket histogram weighs 13 units. The sink borrows it and retains no points.
+            assert_eq!(samples.peak_samples, 13);
             assert_eq!(samples.samples_read, 13);
             assert_eq!(samples.total_queryable_samples, 13 * ticks as u64);
             assert_eq!(report.observations.samples_fetched, 1);
@@ -10790,6 +10792,21 @@ mod selection_tests {
             )
         });
         assert_eq!(peaks[0], peaks[1]);
+
+        // The same disk point is exact at 1s, within lookback at 2s and expired at 3s.
+        let moving = Engine::default().compile(
+            b"counter_total", EngineOptions { lookback_ms: 1500, ..EngineOptions::default() }, &control
+        ).unwrap();
+        let mut provider = FixtureProvider::new(1, 1, 1);
+        provider.series[0].source.sample = histogram;
+        let mut sink = HistogramSink { first: 1000, points: 0 };
+        let report = moving.execute_streaming_reported(&provider, range(1000, 3000, 1000), &control, &mut sink);
+        report.result.unwrap();
+        assert_eq!(sink.points, 2);
+        let samples = report.observations.statistics.samples;
+        assert_eq!((samples.samples_read, samples.total_queryable_samples, samples.peak_samples), (13, 26, 13));
+        provider.assert_closed();
+        report.observations.assert_memory_released();
     }
 
     #[test]
