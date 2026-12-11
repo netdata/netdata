@@ -36,14 +36,19 @@ import (
 func TestCase048CardinalityFoldRangeNonzero(t *testing.T) {
 	const (
 		contractRange    = "CASE-048/fold-view-range"
+		contractEmpty    = "CASE-048/fold-empty-range-null"
 		contractNonzero  = "CASE-048/fold-remaining-nonzero"
 		contractNotEmpty = "CASE-048/fold-nonzero-never-empty"
 	)
-	rangeScopes := []string{"v1-sum", "v2-sum", "v3-sum", "v1-percentage", "v3-shrinking", "v3-hidden-zero", "v1-empty-window", "v3-empty-window"}
+	rangeScopes := []string{"v1-sum", "v2-sum", "v3-sum", "v1-percentage", "v3-shrinking", "v3-hidden-zero"}
+	emptyScopes := []string{"v1-empty-window", "v3-empty-window"}
 	nonzeroScopes := []string{"zero-tail", "signed-cancel", "signed-cancel-raw"}
 	notEmptyScopes := []string{"limit-1-cancel", "tie-cancel"}
 	for _, c := range rangeScopes {
 		registerContractComponent(t, contractRange, c)
+	}
+	for _, c := range emptyScopes {
+		registerContractComponent(t, contractEmpty, c)
 	}
 	for _, c := range nonzeroScopes {
 		registerContractComponent(t, contractNonzero, c)
@@ -226,20 +231,22 @@ func TestCase048CardinalityFoldRangeNonzero(t *testing.T) {
 	gapHost, gapContext := pushWithGaps(t, "gap", 13406, series{
 		"d1": constant(1), "d2": constant(2), "d3": constant(3),
 	}, func(i int) bool { return i >= 6 && i <= 15 })
+	// d1..d3 tie at contribution 0: the id tie-break keeps d1
 	assertNoRange := func(t *testing.T, min, max any, ids []string) {
 		t.Helper()
+		assertIDs(t, result{ids: ids}, "d1", "remaining 2 dimensions")
 		if min != nil || max != nil {
 			t.Errorf("range [%v, %v], want [null, null]: no value is returned (columns %q)", min, max, ids)
 		}
 	}
 	t.Run("v1-empty-window", func(t *testing.T) {
-		trackContractComponent(t, contractRange, "v1-empty-window")
+		trackContractComponent(t, contractEmpty, "v1-empty-window")
 		doc := queryV1Doc(t, gapHost, gapContext, fixture.T0+7, fixture.T0+14, 8, 2, "")
 		ids := case048Strings(t, doc["dimension_ids"], "dimension_ids")
 		assertNoRange(t, doc["min"], doc["max"], ids)
 	})
 	t.Run("v3-empty-window", func(t *testing.T) {
-		trackContractComponent(t, contractRange, "v3-empty-window")
+		trackContractComponent(t, contractEmpty, "v3-empty-window")
 		params := daemon.DataParams(gapContext, fixture.T0+7, fixture.T0+14, 8)
 		params.Set("cardinality_limit", "2")
 		doc, err := td.HostJSON(gapHost, "api/v3/data", params)

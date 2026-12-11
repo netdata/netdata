@@ -398,8 +398,8 @@ the template is:
     overwrite the update frequency set by the server.
     If `update_every` is empty, missing, or parses as `0`, the plugin's update frequency is used. A value with no
     leading number, such as `foo`, parses as `0`; a leading decimal integer is used even when other characters follow
-    it, so `5foo` is `5`. After this, a value outside 1 to 2147483647 makes a new chart use the `[db]` section's
-    `update every` instead, and is ignored for an existing chart. A database tier whose update frequency would exceed
+    it, so `5foo` is `5`. Any other value outside 1 to 2147483647 (negative, or too large) makes a new chart use the
+    `[db]` section's `update every` instead, and is ignored for an existing chart. A database tier whose update frequency would exceed
     2147483647 seconds does not store new samples of the chart; a tier's update frequency is `update_every` times the
     product of the `dbengine tier N update every iterations` of every tier up to it.
 
