@@ -96,6 +96,28 @@ func TestHandleRaw(t *testing.T) {
 			wantStatus: 200,
 			wantRows:   [][]any{{"other", "standby", uint64(3), ""}, {"pollers", "standby", uint64(3), ""}},
 		},
+		"a misspelled argument is refused": {
+			req:        request(methodStandby, admin, "grp:pollers"),
+			wantStatus: 400,
+		},
+		"the Cloud table's request fields carry no input": {
+			req: funcapi.RawMethodRequest{
+				Method:      methodStandby,
+				Permissions: admin,
+				Payload: []byte(`{"selections":{"group":"pollers"},"query":"","timeout":10,"last":200,` +
+					`"_auxiliary":{"source":"table"}}`),
+			},
+			wantStatus:  200,
+			wantApplied: []status.Action{status.ActionStandby},
+			wantRows: [][]any{
+				{"other", "standby", uint64(3), ""},
+				{"pollers", "forced_standby", uint64(3), "forced standby"},
+			},
+		},
+		"a search term is refused": {
+			req:        request(methodStandby, admin, "group:pollers", "query:pollers"),
+			wantStatus: 400,
+		},
 		"member access is refused": {
 			req:        request(methodStandby, "0x3", "group:pollers"),
 			wantStatus: 403,

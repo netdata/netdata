@@ -83,7 +83,8 @@ func (c *Core) Hold() {
 
 // Release ends a forced standby. From the next evaluation the member follows the ordinary rules: standby when it sees
 // an active member, otherwise pending with the hold-down counted from that evaluation. It claims nothing, so no unit
-// moves back to it. It has no effect on a member that is not held.
+// another member owns moves back to it; a unit no other candidate has is its own again by the ordinary unit rules. It
+// has no effect on a member that is not held.
 func (c *Core) Release() {
 	c.held = false
 }

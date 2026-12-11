@@ -152,6 +152,9 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 	if err != nil {
 		return funcapi.ErrorResponse(400, "invalid payload: %v", err)
 	}
+	if name, ok := unsupportedParam(params); ok {
+		return funcapi.ErrorResponse(400, "unsupported argument %q", name)
+	}
 	if !slices.Contains(params.Names(), paramGroup) {
 		return h.table(m, "", status.ControlResult{})
 	}
@@ -179,6 +182,24 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 	default:
 		return funcapi.ErrorResponse(500, "group %q: %v", group, err)
 	}
+}
+
+// transportFields are the Cloud UI table's request fields that carry no input.
+var transportFields = []string{"selections", "timeout", "last", "_auxiliary"}
+
+// unsupportedParam returns the first input that is neither the group nor a field of the Cloud UI table's request, so a
+// misspelled argument is refused instead of changing nothing.
+func unsupportedParam(params funcapi.RawParams) (string, bool) {
+	for _, name := range params.Names() {
+		if name == paramGroup || slices.Contains(transportFields, name) {
+			continue
+		}
+		if value, err := params.Text(name); name == funcapi.ParamQuery && err == nil && strings.TrimSpace(value) == "" {
+			continue
+		}
+		return name, true
+	}
+	return "", false
 }
 
 func permitted(permissions string) bool {

@@ -72,8 +72,9 @@ The Functions are process Function providers, so the plugin runs, and answers th
   advertised, reported or answered. Operator requests are served one at a time between evaluations.
 - A listener that cannot be opened (for example the port is taken by another process) does not end `Run`: the
   member decides alone, its status shows the error, and it retries once per failure timeout. `Run` returns early only
-  when the state cannot be trusted or a takeover cannot be written; the framework reports the job as failed and retries per
-  `autodetection_retry`.
+  on a setup failure (the listen port is used by another group of the plugin, or listen or peer settings that do not
+  validate), when the state cannot be trusted or when a takeover cannot be written; the framework reports the job as failed and
+  retries per `autodetection_retry`.
 - On stop (stop, disable, update, restart, removal, plugin shutdown), `Run` first withdraws its registration from the
   ownership service, so the group's local consumers keep their state, then leaves the core's state in the hand-off
   registry, sends the group a leaving notice and leaves it (bounded to one second), closes the listener and releases
@@ -171,8 +172,8 @@ jobs, but two other paths keep running on every member:
 - A member in forced standby answers `STANDBY` for every local unit, a new one and one only it has included, so its
   consumers stop at their next renewal. Its peers do not see its units; a unit only it has has no owner.
 - A hold takes effect only while the group's runtime runs: a coordinator that is down leaves its consumers on their
-  last answer, and a group that is disabled or removed is answered `NO_GROUP` after the service's start window and
-  its consumers collect. Nothing fences a member.
+  last answer, and a group that is disabled or removed is answered `PENDING` for 30 s after it stops, then `NO_GROUP`,
+  so its consumers collect. Nothing fences a member.
 - Start-up rule: a member that starts tells its consumers to keep their state for units nobody owns yet, instead of
   telling them to stop, and starts nothing new until it sees an active member or takes over. From then its units are
   decided as on any member: a unit only it has, which the active member lacks, is its own. A quick restart of the active
@@ -350,7 +351,7 @@ The framework's `update_every` and `autodetection_retry` apply as for any module
 | `ha.takeover_epoch` | `epoch` | epoch | The epoch of the local member's latest takeover |
 | `ha.members` | `alive`, `failed`, `left` | members | Members as this member sees them, itself included; configured peers that match no known member count as `failed` |
 | `ha.active_members` | `active` | members | Active members this member sees, itself included: 0 none, 1 normal, 2 or more a split |
-| `ha.units` | `owned_here`, `owned_elsewhere`, `no_owner` | units | Units this member or a visible peer has, by owner; on a held member, its own units too, those no member that is not held has without an owner |
+| `ha.units` | `owned_here`, `owned_elsewhere`, `no_owner` | units | Units this member or a visible peer has, by owner; on a held member its own units are included, with no owner unless a member that is not held owns them |
 | `ha.unit_issues` | `single_candidate`, `shared_node` | units | Units only one visible member has (no failover for them), and units that report into a node another unit also reports into |
 
 `ha-status` returns one row per member of every running group as the local member sees it: itself, every peer
@@ -385,7 +386,8 @@ Three operator Functions change this Agent's member of a running group, `group:<
   within 5 s by default.
 - Access and refusals: the admin access mask (`0x7b`, permission to edit the Agent's configuration) is required. An
   info request or a call without `group` changes nothing and lists the running groups; a non-admin call (403), an
-  empty group (400) or a group that does not run here (404) changes nothing. A save of `ha-standby` or
+  argument other than `group` (400, the Cloud table's request fields aside), an empty group (400) or a group that does
+  not run here (404) changes nothing. A save of `ha-standby` or
   `ha-resume` that fails before the file is replaced answers 500 and changes nothing; one whose directory sync fails
   after it applies and answers that it is not confirmed durable (state file, above). A failed takeover write answers
   500 and ends the group's runtime, the reply saying that a forced standby may have ended. A group that stops first

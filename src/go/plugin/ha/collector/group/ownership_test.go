@@ -472,9 +472,13 @@ func TestOwnershipForcedStandby(t *testing.T) {
 		rows := tc.unitRows(other)
 		return len(rows) == 1 && rows[0].ID == "manual:x" && rows[0].Owner == tc.member(other)
 	})
+	// The held member counts the shared unit as owned once it has the peer's advertisement.
+	tc.wait(ownershipWait, "nobody collects the unit only the held member has", func() bool {
+		got, err := collectSeries(tc, active)
+		return err == nil && got["units_no_owner"] == 1
+	})
 	got, err := collectSeries(tc, active)
 	require.NoError(t, err)
-	assert.Equal(t, 1.0, float64(got["units_no_owner"]), "nobody collects the unit only the held member has")
 	assert.Equal(t, 1.0, float64(got[`role_state{role_state="forced_standby"}`]))
 
 	tc.wait(testSlack, "the held member sees the active member", func() bool {

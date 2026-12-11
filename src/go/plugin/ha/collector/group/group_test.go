@@ -399,7 +399,7 @@ func TestGroupPartitionHoldOneSide(t *testing.T) {
 
 	tc.isolate(old)
 	replacement := tc.waitOneActive(testFailureTimeout+testHoldDown+testSlack, rest...)
-	assert.Equal(t, []string{old, replacement}, sorted(tc.activeMembers(ids...)), "each side has an active member")
+	assert.Equal(t, sorted([]string{old, replacement}), sorted(tc.activeMembers(ids...)), "each side has an active member")
 
 	tc.control(old, status.ActionStandby)
 	assert.Equal(t, []string{replacement}, tc.activeMembers(ids...))

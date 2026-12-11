@@ -51,8 +51,9 @@ type unitCounts struct {
 // consumers hold leases on in the ownership service; every decision is published there as the answers to the
 // consumers. A takeover epoch is durable before it is advertised, reported or answered; a saved forced standby is
 // applied before the first decision, and the first decision is made before the group is reported ready. Operator
-// requests are served between decisions. Run returns early only when the group's state cannot be trusted or a
-// takeover cannot be written; a network failure never ends it.
+// requests are served between decisions. Run returns early only on a setup failure (the listen port used by another
+// group, listen or peer settings that do not validate), when the group's state cannot be trusted or when a takeover
+// cannot be written; a network failure never ends it.
 func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
