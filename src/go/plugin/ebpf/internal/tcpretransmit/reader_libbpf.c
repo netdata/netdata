@@ -8,7 +8,7 @@
 #include "reader_libbpf.h"
 
 static const char *const programs[] = {
-    "rt_state", "rt_disconnect", "rt_destroy", "rt_retransmit", "rt_send_error", "rt_loss_probe", "rt_start4", "rt_start6",
+    "rt_state", "rt_disconnect", "rt_destroy", "rt_retransmit", "rt_send_done", "rt_loss_probe", "rt_start4", "rt_start6",
 };
 
 struct nd_rt_reader {

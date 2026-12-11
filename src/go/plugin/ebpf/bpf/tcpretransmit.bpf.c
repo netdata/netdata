@@ -19,6 +19,7 @@ struct sock_common {
     struct { struct net *net; } skc_net;
     struct { __s64 counter; } skc_cookie;
     __u16 skc_family, skc_dport;
+    unsigned char skc_state;
     __u32 skc_daddr;
     struct { unsigned char bytes[16]; } skc_v6_daddr;
     int skc_bound_dev_if;
@@ -219,8 +220,16 @@ static __always_inline int observe(struct sock *sk)
     if (!cookie)
         return 0;
     struct origin *origin = bpf_map_lookup_elem(&rt_sockets, &cookie);
-    if (!origin || !origin->established)
+    if (!origin)
         return 0;
+    if (!origin->established) {
+        // A nested state tracepoint can miss the handshake boundary. Never
+        // infer the SYN baseline from a later data retry. SYN_RECV alone
+        // can also lead to teardown without reaching ESTABLISHED.
+        if (BPF_CORE_READ(sk, __sk_common.skc_state) == TCP_ESTABLISHED)
+            lose(cookie);
+        return 0;
+    }
 
     __u32 total;
     if (BPF_CORE_READ_INTO(&total, (struct tcp_sock *)sk, total_retrans)) {
@@ -258,16 +267,16 @@ int rt_retransmit(__u64 *ctx)
     return observe((void *)ctx[0]);
 }
 
-// Older kernels only fire the tracepoint on successful sends. Linux can
-// increment total_retrans before a local failure. The ordinary wrapper
-// returns the error, while Tail Loss Probe calls the inner helper directly
-// and returns void. A previously observed increment produces a zero delta.
+// A nested tracepoint can be skipped. Older kernels can also increment
+// total_retrans without firing the tracepoint on a local send error.
+// Check both return paths. A delta seen at the tracepoint is now zero.
 SEC("fexit/tcp_retransmit_skb")
-int rt_send_error(__u64 *ctx)
+int rt_send_done(__u64 *ctx)
 {
-    return (int)ctx[3] ? observe((void *)ctx[0]) : 0;
+    return observe((void *)ctx[0]);
 }
 
+// Tail Loss Probe calls the inner helper directly.
 SEC("fexit/tcp_send_loss_probe")
 int rt_loss_probe(__u64 *ctx)
 {
