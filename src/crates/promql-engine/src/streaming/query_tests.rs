@@ -6090,6 +6090,7 @@ fn graph_roots_preserve_empty_selection_results_and_notes() {
         }
         // Absence produces one, and scalar(empty) produces Prometheus's quiet NaN.
         for (expression, value, scalar) in [
+            ("absent(missing)", 1.0, false),
             ("absent(sum(missing))", 1.0, false),
             ("absent_over_time(missing[2s])", 1.0, false),
             (
@@ -6865,6 +6866,72 @@ fn computed_window_ring_releases_only_produced_inner_ticks() {
         [(10_000, 4.0_f64.to_bits()), (70_000, 20.0_f64.to_bits())]
     );
     assert_eq!(work.statistics.samples.total_queryable_samples, 13);
+    drop((answer, query));
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn disjoint_subquery_ring_rejects_a_sixth_unreleased_point() {
+    let grid = Grid {
+        start_ms: 0,
+        end_ms: 120_000,
+        interval_ms: 60_000,
+    };
+    let (schedule, _) = window_schedule(grid, 5_000_000_000, 0).unwrap();
+    let capacity = computed_ring_capacity(schedule.width, 1_000).unwrap();
+    let account = EngineAccounting::default().query();
+    let control = Control::default();
+    let mut row = crate::streaming::Row::new(&control, &account);
+    let bounds = TimeBounds {
+        start_ms: 0,
+        end_ms: 6_000,
+    };
+    let mut input = crate::streaming::direct_values(bounds, capacity, &account).unwrap();
+    let point = || {
+        Some(crate::statistics::ValueParts::new(
+            OwnedValue::Float(1.0),
+            &account,
+        ))
+    };
+    // Exactly five integer-second points can coexist in (T-5s,T].
+    for second in 1..=5 {
+        input.produce(second * 1_000, 0, point(), &mut row).unwrap();
+    }
+    assert!(matches!(
+        input.produce(6_000, 0, point(), &mut row),
+        Err(ExecutionError::Internal)
+    ));
+    drop(input);
+    account.snapshot().assert_memory_released();
+}
+
+#[test]
+fn subquery_ring_covers_a_fractional_window_across_the_epoch() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"sum_over_time(counter_total[2500ms:1s])",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(8, 1, 1);
+    provider.series[0].source.sample = |index| Sample {
+        time_ms: (index as i64 - 6) * 1_000,
+        start_time_ms: 0,
+        value: SampleValue::Float(1.0),
+    };
+    let (answer, work) = collect(&query, &provider, range(-3_000, 1_000, 500), true);
+    // The open 2.5-second window holds three whole seconds at integer ends and two at half seconds.
+    assert_eq!(answer.series.len(), 1);
+    assert!(floats(&answer.series[0]).into_iter().eq(
+        [3.0_f64, 2.0, 3.0, 2.0, 3.0, 2.0, 3.0, 2.0, 3.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, v)| (-3_000 + i as i64 * 500, v.to_bits()))
+    ));
+    assert_eq!(work.statistics.samples.total_queryable_samples, 23);
     drop((answer, query));
     engine.accounting.snapshot().assert_memory_released();
 }
