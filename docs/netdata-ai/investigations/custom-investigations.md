@@ -1,87 +1,114 @@
 # Custom Investigations
 
-Create deeply researched, context‑aware analyses by asking Netdata open‑ended questions about your systems and applications. Custom Investigations correlate metrics, anomalies, and events to answer the questions dashboards can’t—typically in about two minutes.
+An Investigation answers a question you write about your infrastructure and returns a report. This page covers the
+form, how to write the description, what Netdata checks before it starts, and worked examples; for what an
+Investigation is and when to use one, see [Investigations](/docs/netdata-ai/investigations/index.md).
 
-![Custom Investigation creation](https://raw.githubusercontent.com/netdata/docs-images/refs/heads/master/netdata-cloud/netdata-ai/custom-investigation.png)
+## Open the form
 
-## When to use Custom Investigations
+1. Open the **Troubleshoot** menu, then **AI Insights**.
+2. Click **New Investigation**, or the **Automated Troubleshooting & RCA** card.
+3. The form opens under the heading **Start a New Investigation**.
 
-- Troubleshoot complex incidents by delegating parallel investigations
-- Analyze deployment or configuration change impact (before/after)
-- Optimize performance and cost (identify underutilization and hotspots)
-- Explore longer‑term behavioral changes and trends
+The investigation covers the whole room you start it in.
 
-## Start an investigation
+<!-- SCREENSHOT: Start a New Investigation form with the text box, the example templates, MCP Connections and the
+Schedule control -->
 
-Two ways to launch:
+Admins, managers, members and troubleshooters can start investigations. Observers can read the reports.
 
-- From anywhere: Click `Troubleshoot with AI` (top‑right). The current view’s scope (chart, dashboard, room, service) is captured automatically; add your question and context.
-- From Insights: Go to `Insights` → `New Investigation` for a blank canvas and full control.
+## The form
 
-Reports are saved in Insights and you’ll receive an email when ready.
+The form has one input, the description, and the controls around it:
 
-## Provide good context (get great results)
+- **Description box.** Type your question and its context in your own words. The placeholder reads "Describe your
+  investigation. Include context like when it started, what changed, impact, and what you've already tried...". The
+  description holds up to 10,000 characters. Press Shift+Enter for a new line.
+- **Example templates.** The form offers three groups of starting points: **Troubleshoot a problem** (for example
+  "Find root cause of increased 5xx errors in API gateway"), **Analyze a change** (for example "How did the Redis
+  upgrade affect cache performance?") and **Optimize performance** (for example "Identify underutilized nodes for cost
+  optimization"). Click one to copy it into the box, then edit it with your own services, nodes and period.
+- **Connected tools.** Under "Connected tools:" below the box, pick the MCP Connections this investigation uses, up to
+  five. The investigation reads them, read-only, to see what changed. Setup is on
+  [MCP Connections](/docs/netdata-ai/mcp/mcp-connections.md).
+- **Schedule.** The **Schedule** control inside the box sets the investigation to run on a schedule. See
+  [Scheduled Investigations](/docs/netdata-ai/investigations/scheduled-investigations.md).
+- **Send.** Press Enter or click the send button. With an empty box, the send button's tooltip reads "Please type
+  something".
 
-Think of this as briefing a teammate. Include time ranges, environments, related services, symptoms, and recent changes.
+You can start several investigations at once, one per question.
 
-### Example 1: Troubleshooting a problem
-Request: Why are my checkout‑service pods crashing repeatedly?
+## Write a good description
 
-Context:
+Netdata expands your description into the working instructions for the investigation, so the context you give
+decides where it looks. Write it the way you would brief a teammate who is about to look into the problem. Include:
+
+- **The period.** "Since yesterday 14:00" or "over the last 7 days". You set the time window in the description; when
+  you leave it out, Netdata sets one of at least one hour.
+- **The nodes or services.** Name the hosts, containers, services or databases involved. The investigation covers the
+  whole room; the names tell it which part matters.
+- **The symptom and its impact.** Error rates, latency, restarts, failed jobs, who is affected.
+- **What changed.** Deployments, upgrades, configuration or traffic changes, with their times.
+- **What you already tried.** Restarts, rollbacks, scaling, theories you ruled out.
+- **The answer you want.** A root cause, a before-and-after comparison, a list of nodes, a recommendation.
+
+Paste error messages, ticket text or deployment notes as they are; the description holds up to 10,000 characters.
+[Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md) describes how the investigation uses the evidence.
+
+## What Netdata checks before it starts
+
+When you send the description, Netdata reviews it before the investigation runs:
+
+- **Accepted.** Netdata accepts descriptions by default; a short description is enough to start.
+- **Clarifying questions.** When Netdata needs more detail, it asks one to four questions before it starts. The form
+  switches to answer mode with the placeholder "Type your answer", and the example templates hide. Each answer holds up
+  to 1,000 characters.
+- **Requests to run a change.** Investigations recommend changes; you apply them. Ask what to change, not to change it:
+  "What should I change to stop the OOM kills?" runs, "Restart the pods" comes back with a reason. Requests unrelated
+  to monitoring, personal or account requests, and requests for tutorials also come back with a reason.
+- **Report name.** Netdata names the report from your description, in up to 35 characters.
+- **Period.** When the description names no period, Netdata sets one, never shorter than one hour.
+
+## Examples
+
+Troubleshooting:
+
+```text
+Checkout latency on payments-api went from about 200 ms to over 2 s since yesterday around 14:00.
+We deployed payments-api v2.14 yesterday at 13:40.
+It runs on the k8s-prod nodes and calls postgres-main and redis-cache.
+Customers see timeouts at payment; about 3% of orders fail.
+We restarted the payments-api pods at 16:00; latency dropped for ten minutes, then came back.
+Find the root cause and what to change.
 ```
-- Started after: deployment at 14:00 UTC of version 2.3.1
-- Impact: Customer checkout failures, lost revenue ~$X/hour
-- Recent changes: payment gateway integration update; workers 10→20
-- Logs: "connection refused to payment-service:8080", "Java heap space"
-- Environment: production / eks-prod-us-east-1
-- Related: payment-service, inventory-service, redis-session-store
+
+Change analysis:
+
+```text
+We upgraded redis-cache from 7.0 to 7.2 two days ago at 10:00 and moved it to the cache-02 node.
+Compare the 3 days before the upgrade with the time since.
+Look at cache hit rate, memory, evictions, latency of the services that call it, and any new errors in their logs.
+Did the upgrade or the move change anything, and should we roll back?
 ```
 
-### Example 2: Analyze a change
-Request: Compare system metrics before and after the user‑authentication‑service deployment.
+Optimization:
 
-Context:
-```
-- Service: user-authentication-service v2.2.0
-- Deployed: 2025‑01‑24 09:00 UTC
-- Changes: JWT→Redis sessions; Argon2 hashing
-- Concern: intermittent logouts; rising redis_connected_clients
-- Windows: 24h before vs 24h after
+```text
+Over the last 30 days, which nodes in this room ran below 20% CPU and 30% memory most of the time?
+Which containers have memory limits far above what they use, and which hit their limits?
+List the nodes we can consolidate and the limits to change, with the evidence for each.
 ```
 
-### Example 3: Cost optimization
-Request: Identify underutilized nodes for cost optimization.
+## After you send it
 
-Context:
-```
-- Monthly compute: ~$12K
-- Mixed workloads (prod + staging)
-- Dev envs run 24/7; batch nodes idle 20h/day
-- Goal: save $2–3K/month without reliability impact
-```
+The report appears in **AI Insights** in about two minutes, under the name Netdata gave it, and Netdata emails you when
+it is ready. From the report, **Download** saves it as a PDF, **Share** emails it to members of the room, and **Add to
+conversation** opens it in a conversation so you can ask about it. See [AI Insights](/docs/ml-ai/ai-insights.md).
 
-## Best practices
+## Related pages
 
-1. Be specific: timeframe, environment, services
-2. Add helpful context from tickets/Slack/deploy logs
-3. Set clear goals (reduce costs, find root cause, etc.)
-4. Run multiple investigations in parallel during incidents
-
-![Custom Investigation report example](https://raw.githubusercontent.com/netdata/docs-images/refs/heads/master/netdata-cloud/netdata-ai/custom-investigation-report.png)
-
-## Scheduling
-
-Automate recurring investigations (weekly health, monthly optimization, SLO conformance) from the `Insights` tab. See `Scheduled Investigations` for examples and setup.
-
-## Availability and cost
-
-- Generally available in Netdata Cloud (Business and Free Trial)
-- AI Investigations are bought per investigation or as an annual bundle. See the [pricing page](https://www.netdata.cloud/pricing/)
-- Track usage in `Settings → Usage & Billing`
-
-## Related
-
-- `Investigations` overview
-- `Scheduled Investigations`
-- `Alert Troubleshooting`
-
+- [Investigations](/docs/netdata-ai/investigations/index.md)
+- [Scheduled Investigations](/docs/netdata-ai/investigations/scheduled-investigations.md)
+- [MCP Connections](/docs/netdata-ai/mcp/mcp-connections.md)
+- [AI Insights](/docs/ml-ai/ai-insights.md)
+- [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md)
