@@ -480,6 +480,15 @@ func TestOwnershipForcedStandby(t *testing.T) {
 	got, err := collectSeries(tc, active)
 	require.NoError(t, err)
 	assert.Equal(t, 1.0, float64(got[`role_state{role_state="forced_standby"}`]))
+	noOwnerOverdue := func() float64 {
+		got, err := collectSeries(tc, active)
+		if err != nil {
+			return -1
+		}
+		return float64(got["units_no_owner_overdue"])
+	}
+	tc.wait(2*testHoldDown+testFailureTimeout+testSlack, "the unit counts as without an owner past an election",
+		func() bool { return noOwnerOverdue() == 1 })
 
 	tc.wait(testSlack, "the held member sees the active member", func() bool {
 		return tc.roleSeenBy(active, other) == status.RoleActive
@@ -488,6 +497,7 @@ func TestOwnershipForcedStandby(t *testing.T) {
 	tc.wait(ownershipWait, "the resumed member collects the unit only it has", func() bool {
 		return mine.decision("only") == ownedAnswer
 	})
+	assert.Equal(t, 0.0, noOwnerOverdue(), "the unit has an owner again")
 	for deadline := time.Now().Add(ownershipWait); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
 		require.Equal(t, standbyAnswer, mine.decision("shared"), "the shared unit stays with the peer")
 	}

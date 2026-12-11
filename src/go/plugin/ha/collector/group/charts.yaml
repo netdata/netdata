@@ -37,7 +37,7 @@ groups:
           - selector: active_members
             name: active
   - family: Units
-    metrics: [units_owned_here, units_owned_elsewhere, units_no_owner, units_single_candidate, units_shared_node]
+    metrics: [units_owned_here, units_owned_elsewhere, units_no_owner, units_no_owner_overdue, units_single_candidate, units_shared_node]
     charts:
       - context: units
         title: High availability group units by owner
@@ -58,3 +58,5 @@ groups:
             name: single_candidate
           - selector: units_shared_node
             name: shared_node
+          - selector: units_no_owner_overdue
+            name: no_owner_overdue
