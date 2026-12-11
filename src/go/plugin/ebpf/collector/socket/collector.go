@@ -244,7 +244,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 		return nil
 	}
 	// The runner may still be waiting for an in-flight PID read to finish.
-	// Keep collection fenced after an uncertain detail bank switch.
+	// Keep collection fenced after an uncertain retransmission bank switch.
 	if c.chartRun != nil {
 		if cause := context.Cause(c.chartRun); cause != nil {
 			return cause
@@ -269,7 +269,7 @@ func (c *Collector) Collect(ctx context.Context) error {
 			continue
 		}
 		mode.err = mode.collect(ctx)
-		if unrecoverableChartRead(mode.err) {
+		if errors.Is(mode.err, tcpretransmit.ErrUnrecoverable) {
 			c.stopCharts(mode.err)
 			c.clearViews()
 			return mode.err
@@ -297,10 +297,6 @@ func (c *Collector) Collect(ctx context.Context) error {
 		}
 	}
 	return nil
-}
-
-func unrecoverableChartRead(err error) bool {
-	return errors.Is(err, tcpretransmit.ErrUnrecoverable) || errors.Is(err, tcpaccept.ErrUnrecoverable)
 }
 
 func (c *Collector) clearViews() {

@@ -66,6 +66,19 @@ func (r *reader) Snapshot() (Counters, error) {
 	}, nil
 }
 
+func (r *reader) rotate() error {
+	var uncertain C.int
+	if rc := C.nd_accept_rotate(r.handle, &uncertain); rc != 0 {
+		err := fmt.Errorf("rotate TCP accept overflow maps: %w", syscall.Errno(-rc))
+		if uncertain != 0 {
+			r.from = time.Time{}
+			return errors.Join(ErrUncertain, err)
+		}
+		return errors.Join(ErrBeforeSwitch, err)
+	}
+	return nil
+}
+
 func (r *reader) Recent(ctx context.Context) (Interval, error) {
 	if r.handle == nil {
 		return Interval{}, errClosed
@@ -74,20 +87,33 @@ func (r *reader) Recent(ctx context.Context) (Interval, error) {
 		return Interval{}, err
 	}
 
-	start := time.Now()
-	var uncertain C.int
-	if rc := C.nd_accept_rotate(r.handle, &uncertain); rc != 0 {
-		err := fmt.Errorf("rotate TCP accept overflow maps: %w", syscall.Errno(-rc))
-		if uncertain != 0 {
-			return Interval{}, errors.Join(ErrUnrecoverable, err)
+	if r.from.IsZero() {
+		// The failed switch left two possible writer maps. Retry the same
+		// update before touching either. Success waits for prior writers,
+		// even if this was already the active map. The regular rotation
+		// below discards the other map before giving it to new writers.
+		if err := r.rotate(); err != nil {
+			return Interval{}, err
 		}
-		return Interval{}, errors.Join(ErrBeforeSwitch, err)
+		if err := ctx.Err(); err != nil {
+			return Interval{}, err
+		}
+	}
+
+	start := time.Now()
+	if err := r.rotate(); err != nil {
+		return Interval{}, err
 	}
 
 	// Rotation succeeded. Even if we cannot publish, the next generation
 	// starts here. No subsequent poll consumes an earlier partial batch.
 	sample := Interval{From: r.from, Through: start, ScanStart: start}
 	r.from = start
+	if sample.From.IsZero() {
+		// Neither map had reliable bounds. Leave the sealed one dirty so
+		// the next rotation discards it. Only the new interval is usable.
+		return Interval{}, errors.New("resumed TCP accept overflow tracking after an uncertain interval")
+	}
 	if err := ctx.Err(); err != nil {
 		return Interval{}, err
 	}

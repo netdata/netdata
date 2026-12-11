@@ -613,9 +613,11 @@ jobs:
 ```
 
 Tracing is off by default. It adds work to incoming TCP connections even when
-every connection succeeds and nobody opens the table. The default interval
-is 10 seconds. Set `update_every: 1` for faster updates to **all** enabled
-socket modes. Regular collection is required, so omit `function_only: true`.
+every connection succeeds and nobody opens the table. In a single-CPU
+Debian loopback test, healthy connection throughput fell by a median 6.7%.
+The default interval is 10 seconds. Set `update_every: 1` for faster updates
+to **all** enabled socket modes. Regular collection is required, so omit
+`function_only: true`.
 
 ### Interpret the counts
 
@@ -634,7 +636,9 @@ The eBPF job observes ordinary inbound IPv4 and IPv6 TCP across local network
 namespaces, including loopback. It traces new requests and child socket
 creation. It does not trace the separate SYN-cookie generation helper used
 by custom BPF programs. That path can increment Linux `ListenOverflows` without
-appearing in these charts or raising an observation error. Use the existing
+appearing in these charts or raising an observation error. If the helper runs
+inside a traced call, its increment can be attributed to the enclosing listener.
+Use the existing
 `ip.tcp_accept_queue` chart and alert for the kernel statistic in the monitored
 namespace. Socket drops and SYN queue pressure are separate signals.
 
@@ -663,8 +667,11 @@ A chart and a table sampled during traffic can differ at the interval boundary.
 
 A failed detail read leaves valid chart counters available. Missing or stale
 detail returns 503. A lost interval clears the window and the next sample
-reports the gap. If the job cannot verify which aggregation map is active,
-it stops and requires a restart. Missing kernel BTF, IPv4 or IPv6 hooks,
+reports the gap. If the reader loses track of the active aggregation map,
+the table stays unavailable until the reader establishes a clean interval.
+Other socket modes and valid chart counters continue.
+
+Missing kernel BTF, IPv4 or IPv6 hooks,
 per-CPU counter access, socket cookies or map switching support can prevent
 the entire socket job from starting. Disable this option to restore the other
 modes on an unsupported kernel. See [the Debian checks](validation-findings.md#tcp-accept-queue-overflows).

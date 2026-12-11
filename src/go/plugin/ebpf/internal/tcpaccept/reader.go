@@ -18,8 +18,8 @@ type Counters struct {
 // ErrBeforeSwitch leaves the active interval intact for the next successful poll.
 var ErrBeforeSwitch = errors.New("TCP accept overflow interval still open")
 
-// ErrUnrecoverable means rotation could no longer establish a safe writer boundary.
-var ErrUnrecoverable = errors.New("TCP accept overflow observer requires restart")
+// ErrUncertain means the reader must restore a known writer boundary before publishing detail.
+var ErrUncertain = errors.New("TCP accept overflow map ownership is unknown")
 
 // Reader is owned by one socket job. Recent seals the interval before Snapshot
 // reads the independent cumulative counters. All operations are serialized.
