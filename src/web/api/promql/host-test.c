@@ -167,6 +167,8 @@ static int host_case(unsigned number, const char *table, const char *fragment, b
         "linux", "UTC", "UTC", 0, "fixture", "fixture", 1, default_rrd_history_entries, RRD_DB_MODE_DBENGINE,
         false, false, NULL, NULL, NULL, false, 0, 0, NULL, false);
     if(host) {
+        // The lifetime assertions below measure only pins acquired by the query.
+        rrdhost_pin_release(host);
         unsigned statements = check.statements;
         DICTIONARY *contexts = host->rrdctx.contexts;
         RRD_CONTEXT_LOAD_STATE expected = owner ? RRD_CONTEXT_LOAD_COMPLETE : RRD_CONTEXT_LOAD_UNAVAILABLE;
@@ -377,6 +379,7 @@ static int pending_metadata_case(bool reset_only) {
         rrdhost_acquired_release(item);
     }
     else errors++;
+    rrdhost_pin_release(host);
     bool writable = rw_spinlock_trywrite_lock(&host->metadata_lifetime_lock);
     if(writable) rrdhost_free___consume_metadata_lifetime_writelock(host);
     else errors++;

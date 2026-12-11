@@ -10,6 +10,7 @@ typedef struct {
     bool post, fragment, fleet;
     usec_t caller_timeout;
     bool caller_expired, cancel_on_register;
+    bool malformed_url;
 } API_CASE;
 
 typedef struct { bool cancel; unsigned begins, ends; } OPERATION_HOOK;
@@ -20,8 +21,10 @@ static void operation_hook(void *data, uint64_t id) {
     else hook->ends++;
 }
 
-static int route_request(struct web_client *client, const char *target) {
-    if(!web_client_decode_path_and_query_string(client, (char *)target)) return HTTP_RESP_BAD_REQUEST;
+static int route_request(struct web_client *client, const char *target, HTTP_VALIDATION *validation) {
+    *validation = web_client_decode_path_and_query_string(client, target);
+    if(*validation == HTTP_VALIDATION_URI_TOO_LONG) return HTTP_RESP_URI_TOO_LONG;
+    if(*validation != HTTP_VALIDATION_OK) return HTTP_RESP_BAD_REQUEST;
     char *path = strdupz(buffer_tostring(client->url_path_decoded));
     int code = web_client_api_request_with_node_selection(localhost, client, path);
     freez(path);
@@ -49,21 +52,29 @@ static int handler_case(const API_CASE *test, bool routed) {
     if(client->promql_scoped) memcpy(client->promql_host_guid, localhost->machine_guid, sizeof(client->promql_host_guid));
     const int (*handlers[])(RRDHOST *, struct web_client *, char *) = {
         api_v1_promql_query, api_v1_promql_query_range, api_v1_promql_labels, api_v1_promql_label_values, api_v1_promql_series, api_v1_promql_metadata};
-    int code = routed ? route_request(client, test->target) : handlers[test->kind](localhost, client, NULL);
+    HTTP_VALIDATION validation = HTTP_VALIDATION_OK;
+    int code = routed ? route_request(client, test->target, &validation) : handlers[test->kind](localhost, client, NULL);
     char bytes[PROMQL_BODY_WINDOW + 1];
     PROMQL_BODY *body = client->response.promql_body;
     uint64_t length = body ? promql_body_length(body) : buffer_strlen(client->response.data);
-    int errors = code != test->code || client->response.code != test->code || !body || !promql_body_is_sealed(body) ||
-        promql_body_is_gzip(body) || length >= sizeof(bytes) || client->promql_operation_id || promql_operations_active();
-    errors += hook.begins != 1 || hook.ends != 1;
-    int read_error = 0;
-    if(length < sizeof(bytes)) {
-        if(body) errors += !promql_body_read(body, 0, bytes, (size_t)length, NULL, &read_error);
-        else memcpy(bytes, buffer_tostring(client->response.data), (size_t)length);
-        bytes[length] = 0;
-        errors += test->fragment ? !strstr(bytes, test->expected) : strcmp(bytes, test->expected) != 0;
-        if(code >= 400) errors += strstr(bytes, "\"warnings\":") != NULL || strstr(bytes, "\"infos\":") != NULL;
-        if(errors) fprintf(stderr, "API handler fixture %s: code%d expected%d body %s\n", test->name, code, test->code, bytes);
+    int errors = code != test->code || client->promql_operation_id || promql_operations_active();
+    if(routed && test->malformed_url) {
+        // HTTP validates the encoded target before it opens a PromQL operation.
+        errors += validation != HTTP_VALIDATION_MALFORMED_URL || body || hook.begins || hook.ends;
+    }
+    else {
+        errors += validation != HTTP_VALIDATION_OK || client->response.code != test->code ||
+            !body || !promql_body_is_sealed(body) || promql_body_is_gzip(body) || length >= sizeof(bytes);
+        errors += hook.begins != 1 || hook.ends != 1;
+        int read_error = 0;
+        if(length < sizeof(bytes)) {
+            if(body) errors += !promql_body_read(body, 0, bytes, (size_t)length, NULL, &read_error);
+            else memcpy(bytes, buffer_tostring(client->response.data), (size_t)length);
+            bytes[length] = 0;
+            errors += test->fragment ? !strstr(bytes, test->expected) : strcmp(bytes, test->expected) != 0;
+            if(code >= 400) errors += strstr(bytes, "\"warnings\":") != NULL || strstr(bytes, "\"infos\":") != NULL;
+            if(errors) fprintf(stderr, "API handler fixture %s: code%d expected%d body %s\n", test->name, code, test->code, bytes);
+        }
     }
     web_client_free(client);
     errors += native_memory != 0;
@@ -112,7 +123,7 @@ int promql_api_fixture(void) {
         {"metadata-underflow", "/api/v1/metadata?metric=fixture_provider&limit=-9223372036854775809", NULL, NULL, "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"limit must be a number\"}", PROMQL_API_METADATA, 400},
         {"metadata-invalid", "/api/v1/metadata?metric=fixture_provider&limit=1x", NULL, NULL, "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"limit must be a number\"}", PROMQL_API_METADATA, 400},
         {"metadata-space", "/api/v1/metadata?metric=fixture_provider&limit=+1", NULL, NULL, "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"limit must be a number\"}", PROMQL_API_METADATA, 400},
-        {"metadata-nul", "/api/v1/metadata?metric=fixture_provider&limit=1%00", NULL, NULL, "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"limit must be a number\"}", PROMQL_API_METADATA, 400},
+        {"metadata-nul", "/api/v1/metadata?metric=fixture_provider&limit=1%00", NULL, NULL, "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"limit must be a number\"}", PROMQL_API_METADATA, 400, .malformed_url = true},
         {"metadata-per-invalid", "/api/v1/metadata?metric=fixture_provider&limit_per_metric=no", NULL, NULL, "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"limit_per_metric must be a number\"}", PROMQL_API_METADATA, 400},
         {"metadata-get-only", "/api/v1/metadata", NULL, NULL, "method not allowed", PROMQL_API_METADATA, 405, true, true},
         {"metadata-cancel", "/api/v1/metadata", NULL, NULL, "\"errorType\":\"canceled\"", PROMQL_API_METADATA, 499, false, true, false, 0, false, true},
@@ -125,7 +136,7 @@ int promql_api_fixture(void) {
         {"tier-negative", "/api/v1/query?query=1&tier=-1", NULL, NULL,
          "invalid parameter \\\"tier\\\"", PROMQL_API_QUERY, 400, false, true},
         {"tier-trailing-byte", "/api/v1/query?query=1&tier=1%00", NULL, NULL,
-         "invalid parameter \\\"tier\\\"", PROMQL_API_QUERY, 400, false, true},
+         "invalid parameter \\\"tier\\\"", PROMQL_API_QUERY, 400, false, true, .malformed_url = true},
         {"tier-out-of-range", "/api/v1/query_range?query=vector(1)&start=1&end=2&step=1&tier=99", NULL, NULL,
          "invalid parameter \\\"tier\\\"", PROMQL_API_RANGE, 400, false, true},
         {"live-gauge", "/api/v1/query?query=scalar(fixture_provider{netdata_dimension_id=\"gauge\"})&time=1700002804", NULL, NULL,
@@ -215,7 +226,7 @@ int promql_api_fixture(void) {
         {"series-limit-before-match", "/api/v1/series?match[]=fixture_provider&limit=-1", NULL, NULL,
          "{\"status\":\"error\",\"errorType\":\"bad_data\",\"error\":\"invalid parameter \\\"limit\\\": limit must be non-negative\"}", PROMQL_API_SERIES, 400},
         {"series-form-error-first", "/api/v1/series?match[]=fixture_provider&limit=-1&unused=%QQ", NULL, NULL,
-         "error parsing form values: invalid URL escape \\\"%QQ\\\"", PROMQL_API_SERIES, 400, false, true},
+         "error parsing form values: invalid URL escape \\\"%QQ\\\"", PROMQL_API_SERIES, 400, false, true, .malformed_url = true},
         {"series-empty-guard", "/api/v1/series?match[]={x=\"\"}", NULL, NULL,
          "invalid parameter \\\"match[]\\\": match[] must contain at least one non-empty matcher", PROMQL_API_SERIES, 400, false, true},
         {"labels-empty-guard", "/api/v1/labels?match[]={x=\"\"}", NULL, NULL,

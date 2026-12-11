@@ -888,7 +888,7 @@ static uint32_t pgd_payload_size(PGD *pg)
 
         case RRDENG_PAGE_TYPE_ARRAY_32BIT:
         case RRDENG_PAGE_TYPE_ARRAY_TIER1:
-            return pg->used * page_type_size[rrdeng_page_type_base(pg->type)];
+            return pg->used * page_type_size[pg->type];
 
         default:
             return 0;

@@ -184,6 +184,9 @@ int promql_dbengine_collection_fixture(void) {
 #ifdef ENABLE_PROMQL
     errors += promql_live_provider_fixture();
 #endif
+    // Teardown removes name-view references before the ID index destroys the fixture charts.
+    dictionary_garbage_collect(localhost->rrdset_root_index_name);
+    dictionary_garbage_collect(localhost->rrdset_root_index);
     memcpy(localhost->db, saved_db, sizeof(saved_db));
     localhost->rrd_memory_mode = saved_mode;
     return errors;

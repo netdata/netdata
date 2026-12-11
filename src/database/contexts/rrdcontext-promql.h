@@ -33,19 +33,16 @@ RRDCONTEXT_PROMQL_ITEM rrdcontext_promql_next(RRDCONTEXT_PROMQL_CURSOR *cursor, 
 void rrdcontext_promql_close(RRDCONTEXT_PROMQL_CURSOR *cursor);
 
 typedef struct {
-    uint64_t generation;
-    RRDSET_ACQUIRED *chart;
     nd_uuid_t uuid;
     STRING *context_id, *chart_id, *chart_name, *units, *dimension_id, *dimension_name;
     RRDLABELS *chart_labels;
     bool incremental, needs_labels;
 } RRDCONTEXT_PROMQL_METRIC_VIEW;
 
-// The view owns its chart and mutable strings until released. The iterator pins the metric and instance.
-bool rrdcontext_promql_metric_acquire(RRDCONTEXT_PROMQL_CURSOR *cursor, RRDCONTEXT_PROMQL_METRIC_VIEW *view);
-bool rrdcontext_promql_metric_current(RRDCONTEXT_PROMQL_CURSOR *cursor, const RRDCONTEXT_PROMQL_METRIC_VIEW *view);
-void rrdcontext_promql_metric_release(RRDCONTEXT_PROMQL_METRIC_VIEW *view);
-// Release the view before loading, then acquire the updated metric.
+// Successful lock binds the UUID and all mutable fields to one instance. Retain strings before unlock.
+bool rrdcontext_promql_metric_lock(RRDCONTEXT_PROMQL_CURSOR *cursor, RRDCONTEXT_PROMQL_METRIC_VIEW *view);
+void rrdcontext_promql_metric_unlock(RRDCONTEXT_PROMQL_CURSOR *cursor);
+// Call unlocked, then lock and check the metric again.
 bool rrdcontext_promql_load_labels(RRDCONTEXT_PROMQL_CURSOR *cursor, bool (*poll)(void *), void *data);
 
 typedef struct {

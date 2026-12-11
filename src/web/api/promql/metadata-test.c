@@ -506,7 +506,27 @@ int promql_metadata_reference_fixture(netdata_promql_engine_t *engine, RRDSET *c
         sqlite3_bind_blob(statement, 1, cached->chart_uuid, sizeof(cached->chart_uuid), SQLITE_STATIC) == SQLITE_OK &&
         sqlite3_bind_int(statement, 2, RRDLABEL_SRC_AUTO) == SQLITE_OK && sqlite3_step(statement) == SQLITE_DONE;
     if(statement) sqlite3_finalize(statement);
+    // Keep teardown pending after the chart is removed from the ID index.
+    RRDSET_ACQUIRED *retiring = rrdset_acquire(localhost, rrdset_id(cached));
+    rrdlabels_add(cached->rrdlabels, "cache_probe", "retiring", RRDLABEL_SRC_AUTO);
+    REFERENCE_RESULT transition = {.instance = instance};
+    rrdlabels_walkthrough_read_string(cached->rrdlabels, retain_reference_label, &transition);
     rrdset_free(cached);
+    RRDSET_ACQUIRED *indexed = rrdset_acquire(localhost, "promql_fixture.cached");
+    errors += !retiring || indexed != NULL;
+    rrdset_acquired_release(indexed);
+    selector = reference_selector(engine, "fixture_cached");
+    if(selector) {
+        errors += reference_discover(engine, selector, &transition, "retiring-chart-stored-row", 1, 0);
+        netdata_promql_selector_release(selector);
+    }
+    else errors++;
+    string_freez(transition.label_name);
+    string_freez(transition.label_value);
+    rrdset_acquired_release(retiring);
+    dictionary_garbage_collect(localhost->rrdset_root_index_name);
+    dictionary_garbage_collect(localhost->rrdset_root_index);
+    errors += rrdinstance_rrdset_atomic_load(instance) != NULL;
     rrdinstance_metadata_lock(instance);
     rrdlabels_flush(instance->rrdlabels);
     rrd_flag_set(instance, RRD_FLAG_DEMAND_LABELS | RRD_FLAG_OWN_LABELS);
@@ -514,6 +534,11 @@ int promql_metadata_reference_fixture(netdata_promql_engine_t *engine, RRDSET *c
     rrdinstance_metadata_unlock(instance);
     result = (REFERENCE_RESULT){.instance = instance};
     selector = reference_selector(engine, "fixture_cached");
+    if(selector) {
+        int64_t after = (REFERENCE_BASE + 4098) * 1000;
+        REFERENCE_RESULT expired = {.instance = instance, .names_only = true, .bounded = true, .bounds = {after, after}};
+        errors += reference_discover(engine, selector, &expired, "destroyed-chart-outside-retention", 0, 0);
+    }
     if(seeded && selector && sqlite3_trace_v2(db_context_meta, SQLITE_TRACE_STMT, label_trace, &result) == SQLITE_OK) {
         errors += description_probe(engine, instance, "archived-description-unloaded", 1, DESCRIPTION_NORMAL);
         errors += result.sql_reads != 0 || !rrd_flag_check(instance, RRD_FLAG_DEMAND_LABELS);
