@@ -23,8 +23,8 @@ SOWs and specs are local-only working memory, never committed:
   | `current/` | in flight; a paused SOW stays here | `planning`, `ready`, `in-progress`, `paused` |
   | `done/` | finished | `completed` |
 
-- Legacy `active/`: retired. Fold any `.agents/sow/q/active/` files into `current/` (or `done/` if completed);
-  nothing reads `active/` any more, and `worktree-link.sh` does this fold whenever it runs.
+- The legacy `active/` queue is retired. `worktree-link.sh` moves its files into `current/` without checking status.
+  After migration, move any files with `Status: completed` from `current/` to `done/` without overwriting existing files.
 - Deletion guard: assistants MUST NOT remove a SOW working file from the local checkout (`rm`, patch delete hunks,
   editor deletes, or any equivalent) unless the user explicitly asks to discard it. A completed SOW MAY stay in
   `done/` as local history or be deleted at the user's request. Never delete one without the user asking.

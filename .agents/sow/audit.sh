@@ -440,7 +440,7 @@ if [ -d .agents/skills ]; then
       fail "skill $name: frontmatter name '$fm_name' differs from the directory name"
       skills_bad=1
     fi
-    if ! printf '%s\n' "$index_block" | grep -Fq "\`$name\`"; then
+    if [[ $index_block != *"\`$name\`"* ]]; then
       fail "skill $name is not in .agents/skills/INDEX.md"
       skills_bad=1
     fi
