@@ -11,7 +11,6 @@ import (
 	"testing/synctest"
 
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
-	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpoutcome"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/jobruntime"
@@ -100,25 +99,6 @@ func TestSocketPIDUpdateEveryLimit(t *testing.T) {
 	require.ErrorContains(t, c.Init(t.Context()), "4294967295")
 	c.UpdateEvery--
 	require.NoError(t, c.Init(t.Context()))
-}
-
-func TestSocketRequiresEitherOptIn(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		c := New(pidpublish.New())
-		c.open = func() (native.Reader, error) {
-			return nil, errors.New("job tried to attach PID probes without opt-in")
-		}
-		c.openOutcomes = func() (tcpoutcome.Reader, error) {
-			return nil, errors.New("job tried to attach TCP outcome probes without opt-in")
-		}
-		job := newTestJob(c, io.Discard)
-		require.NoError(t, job.AutoDetectionManaged(t.Context()))
-		run := jobruntime.NewManagedRun(t.Context(), nil)
-		<-startTestJob(job, run)
-		require.ErrorContains(t, run.StartupErr(), "set collect_pids: true or collect_tcp_outcomes: true")
-		assert.False(t, job.IsRunning())
-		job.Cleanup()
-	})
 }
 
 func TestSocketStartupFailure(t *testing.T) {

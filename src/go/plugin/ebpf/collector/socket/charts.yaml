@@ -1,5 +1,6 @@
 version: v1
 context_namespace: ebpf
+# A healthy mode can publish while the other has a read gap. Keep these fixed charts.
 groups:
   - family: outbound TCP connections
     metrics:
@@ -15,12 +16,16 @@ groups:
       - tcp_connect_omitted_details
     charts:
       - title: Outbound TCP connection attempts
+        lifecycle:
+          expire_after_cycles: 0
         context: tcp_connect_attempts
         units: attempts/s
         dimensions:
           - selector: tcp_connect_started
             name: started
       - title: Outbound TCP connection outcomes
+        lifecycle:
+          expire_after_cycles: 0
         context: tcp_connect_outcomes
         units: attempts/s
         type: stacked
@@ -40,6 +45,8 @@ groups:
           - selector: tcp_connect_other_error
             name: other_error
       - title: Outbound TCP connection observation loss
+        lifecycle:
+          expire_after_cycles: 0
         context: tcp_connect_observation_loss
         units: attempts/s
         dimensions:
@@ -47,3 +54,28 @@ groups:
             name: unknown_outcomes
           - selector: tcp_connect_omitted_details
             name: omitted_details
+  - family: outbound TCP retransmissions
+    metrics:
+      - tcp_retransmissions_grouped
+      - tcp_retransmissions_unattributed
+      - tcp_retransmission_untracked
+    charts:
+      - title: Outbound TCP retransmissions
+        lifecycle:
+          expire_after_cycles: 0
+        context: tcp_retransmissions
+        units: segments/s
+        type: stacked
+        dimensions:
+          - selector: tcp_retransmissions_grouped
+            name: grouped
+          - selector: tcp_retransmissions_unattributed
+            name: unattributed
+      - title: Outbound TCP retransmission tracking loss
+        lifecycle:
+          expire_after_cycles: 0
+        context: tcp_retransmission_tracking_loss
+        units: attempts/s
+        dimensions:
+          - selector: tcp_retransmission_untracked
+            name: untracked

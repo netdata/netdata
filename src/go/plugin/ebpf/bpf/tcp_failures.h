@@ -6,19 +6,7 @@
 #include <bpf/bpf_endian.h>
 #include "../internal/tcpoutcome/details.h"
 
-struct kernfs_node {
-    __u64 id;
-    const char *name;
-} __attribute__((preserve_access_index));
-struct cgroup {
-    struct kernfs_node *kn;
-} __attribute__((preserve_access_index));
-struct css_set {
-    struct cgroup *dfl_cgrp;
-} __attribute__((preserve_access_index));
-struct task_struct {
-    struct css_set *cgroups;
-} __attribute__((preserve_access_index));
+#include "tcp_origin.h"
 
 struct failure_bank {
     __uint(type, BPF_MAP_TYPE_HASH);
@@ -68,19 +56,6 @@ static __always_inline void note_loss(__u64 epoch, enum nd_tcp_counter kind)
     __sync_fetch_and_add(slot, 1);
 }
 
-// An initiating task can move or exit before transport completion. Copy a
-// verified leaf name at entry. A truncated name is not a reliable identity.
-static __always_inline void origin_name(struct attempt *origin)
-{
-    const struct task_struct *task = bpf_get_current_task_btf();
-    const struct kernfs_node *kn = task->cgroups->dfl_cgrp->kn;
-    if (!kn || kn->id != origin->dest.cgroup)
-        return;
-    long n = bpf_probe_read_kernel_str(origin->workload, sizeof(origin->workload), kn->name);
-    if (n <= 0 || n == sizeof(origin->workload))
-        origin->workload[0] = 0;
-}
-
 static __always_inline void identify(struct attempt *origin, const struct sock *sk, const unsigned char *sa, int len)
 {
     struct nd_tcp_key *key = &origin->dest;
@@ -102,7 +77,7 @@ static __always_inline void identify(struct attempt *origin, const struct sock *
         return;
     key->family = family;
     key->port = bpf_ntohs(port);
-    origin_name(origin);
+    tcp_origin_name(key->cgroup, &origin->workload);
 }
 
 // Race only on a new time extreme. If contention prevents recording the

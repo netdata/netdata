@@ -2,11 +2,12 @@
   "jsonSchema": {
     "$schema": "http://json-schema.org/draft-07/schema#",
     "title": "Socket collector configuration.",
+    "description": "All modes are off by default. To start the socket job, enable collect_pids, collect_tcp_outcomes or collect_tcp_retransmissions. Each mode can run alone or in combination.",
     "type": "object",
     "properties": {
       "update_every": {
         "title": "Update every",
-        "description": "Time in seconds between samples of the enabled socket collection modes. The default is 10 seconds.",
+        "description": "Data collection interval, in seconds. This interval applies to every enabled socket collection mode.",
         "type": "integer",
         "minimum": 1,
         "maximum": 4294967295,
@@ -14,13 +15,19 @@
       },
       "collect_pids": {
         "title": "Collect per-process activity",
-        "description": "Publish per-process TCP and UDP activity for cgroup and service charts and the network-connections Function using kernel hooks that report completed TCP transfers. Enable this option, outbound TCP outcomes or both to start the job.",
+        "description": "Publish per-process TCP and UDP activity for cgroup and service charts and the network-connections Function using kernel hooks that report completed TCP transfers.",
         "type": "boolean",
         "default": false
       },
       "collect_tcp_outcomes": {
         "title": "Collect outbound TCP outcomes",
-        "description": "Publish node-wide outbound TCP connection outcomes and retain recent failure details for callers with sensitive-data access. This mode is off by default and can run independently of per-process activity.",
+        "description": "Publish node-wide outbound TCP connection outcomes and retain recent failure details for callers with sensitive-data access.",
+        "type": "boolean",
+        "default": false
+      },
+      "collect_tcp_retransmissions": {
+        "title": "Collect outbound TCP retransmissions",
+        "description": "Chart retransmitted segments for established outbound TCP connections. Keep recent connecting workload and peer details in memory for the network-tcp-retransmissions Function, which requires sensitive-data access. Adds kernel tracing and a bounded map scan per sample.",
         "type": "boolean",
         "default": false
       }
