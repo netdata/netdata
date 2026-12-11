@@ -106,6 +106,14 @@ func (snapshot *readSnapshot) seriesIndex() *snapshotSeriesIndex {
 	}
 	state := snapshot.collector
 	return state.index.get(func() *snapshotSeriesIndex {
+		if state.exactOrder != nil {
+			index := &snapshotSeriesIndex{hasDefaultScope: true}
+			index.hostScopes = index.singleHostScope[:]
+			index.freshVisibleHostScopes = index.hostScopes
+			indexOrderedScalars(index, state.exactOrder)
+			state.exactOrder = nil
+			return index
+		}
 		index := buildSnapshotSeriesIndex(snapshot.series, snapshot.collectMeta, state.scalarOrderHint)
 		// The index has its own order now; dropping the hint releases the previous snapshot's series.
 		state.scalarOrderHint = nil
@@ -250,6 +258,10 @@ func indexScalarSeries(
 			return strings.Compare(a.labelsKey, b.labelsKey)
 		})
 	}
+	indexOrderedScalars(index, scalars)
+}
+
+func indexOrderedScalars(index *snapshotSeriesIndex, scalars []*committedSeries) {
 	index.scalars = scalars
 	for start := 0; start < len(scalars); {
 		scopeKey := scalars[start].hostScopeKey
