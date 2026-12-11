@@ -1203,10 +1203,6 @@ sidebar:
               label: Alerts
               edit_url: https://github.com/netdata/netdata/edit/master/docs/dashboards-and-charts/alerts-tab.md
           - meta:
-              label: Anomalies
-              edit_url: https://github.com/netdata/netdata/edit/master/docs/dashboards-and-charts/anomaly-advisor-tab.md
-              description: Quickly find anomalous metrics anywhere in your infrastructure.
-          - meta:
               label: Dashboards
               edit_url: https://github.com/netdata/netdata/edit/master/docs/dashboards-and-charts/dashboards-tab.md
               description: Design new dashboards that target your infrastructure's unique needs and share them with your team fortargeted visual anomaly detection or incident response.

@@ -2,7 +2,7 @@
 
 Anomaly Advisor finds the moments when your infrastructure behaved abnormally, shows which nodes and which areas of each system were affected, and ranks the metrics that explain what happened. You do not need to know when the problem started or where to look.
 
-In Netdata Cloud, Anomaly Advisor is the **Anomalies** tab. Anomaly Advisor is the name of the feature and Anomalies is the name of its tab. The tab exists for a Room and for a single node.
+In Netdata Cloud, Anomaly Advisor is the **Anomalies** tab, under **Troubleshoot** in the menu. Anomaly Advisor is the name of the feature and Anomalies is the name of its tab. The tab exists for a Room and for a single node.
 
 This page describes the screen. For the method behind it, see [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md).
 
@@ -154,7 +154,7 @@ Compares the selected timeframe with the baseline period just before it, and ran
 Choose the method with the **KS2 | Volume** switch next to the button:
 
 - **KS2** (the default) compares how each metric moves from point to point in the timeframe against the baseline. It catches spikes and erratic behavior even when the average stays the same.
-- **Volume** compares the average of each metric in the timeframe against the baseline, weighted by how long it stayed above or below it. It catches metrics that went up or down.
+- **Volume** compares the average of each metric in the timeframe against the baseline, weighted by the share of samples that stayed above or below it. It catches metrics that went up or down.
 
 The length of the baseline depends on the length of the selected timeframe:
 
@@ -167,6 +167,8 @@ The length of the baseline depends on the length of the selected timeframe:
 ### Ask AI
 
 Collects the evidence for the selected timeframe and nodes and hands it to Netdata AI. See [What Ask AI does](#what-ask-ai-does) below.
+
+Ask AI is available in Spaces on a paid plan. In other Spaces the button is disabled and shows "AI analysis is not available in this space".
 
 ### Rules that apply to the analysis
 

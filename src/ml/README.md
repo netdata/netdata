@@ -205,5 +205,5 @@ With Netdata ML, you get reliable, real-time anomaly detection with minimal fals
 
 For more information:
 
-- [Anomaly Advisor](/docs/dashboards-and-charts/anomaly-advisor-tab.md)
+- [Anomaly Advisor](/docs/ml-ai/anomaly-advisor.md)
 - [ML Configuration Guide](/src/ml/ml-configuration.md)
