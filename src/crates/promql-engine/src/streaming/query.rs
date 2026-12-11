@@ -552,15 +552,17 @@ impl Plan {
         if matches!(series_root, SeriesRoot::AbsentOverTime(_)) && aggregate.is_some() {
             return Err(unsupported().into());
         }
-        let graph_leaf =
-            if outer.is_some() || force_graph || aggregate.is_some() || !graph_maps.is_empty() {
-                raw_leaf_node(query, node, prepared, control, account)?
-            } else {
-                None
-            };
+        let graph_leaf = if vector_vector_binary(query, node) {
+            Some(node)
+        } else if outer.is_some() || force_graph || aggregate.is_some() || !graph_maps.is_empty() {
+            raw_leaf_node(query, node, prepared, control, account)?
+        } else {
+            None
+        };
         if let Some(node) = graph_leaf {
             if vector_vector_binary(query, node) {
-                if !matches!(series_root, SeriesRoot::Values) {
+                if outer.is_some() && series_root.absence().is_some() {
+                    // This absence belongs above the computed window.
                     return Err(unsupported().into());
                 }
                 let Expr::Binary {
@@ -585,6 +587,7 @@ impl Plan {
                     matching.clone().expect("typed vector matching"),
                     *return_bool,
                     node,
+                    series_root,
                     aggregate,
                     graph_maps,
                     map_grid,

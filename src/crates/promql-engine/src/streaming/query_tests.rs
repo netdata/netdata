@@ -6091,6 +6091,8 @@ fn graph_roots_preserve_empty_selection_results_and_notes() {
         // Absence produces one, and scalar(empty) produces Prometheus's quiet NaN.
         for (expression, value, scalar) in [
             ("absent(missing)", 1.0, false),
+            ("absent(missing + other_missing)", 1.0, false),
+            ("absent(missing and other_missing)", 1.0, false),
             ("absent(sum(missing))", 1.0, false),
             ("absent_over_time(missing[2s])", 1.0, false),
             (
@@ -6320,6 +6322,36 @@ fn grouped_rate_cleans_distinct_groups_only_after_aggregation() {
         assert!(answer.annotations.is_empty());
         drop((answer, query));
         cost.assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn absence_consumes_the_binary_result_at_each_tick() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for expression in ["absent(a + on(job) b)", "absent(a and on(job) b)"] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = binary_provider(3, 1, &[b"a", b"b"]);
+        provider.series[1].source.sample = |index| {
+            let mut sample = crate::test_storage::counter(index);
+            if index == 1 {
+                sample.value = SampleValue::Float(f64::from_bits(STALE_NAN_BITS));
+            }
+            sample
+        };
+        let (answer, cost, account) =
+            collect_with_account(&query, &provider, range(1_000, 3_000, 1_000));
+        // Only the middle tick lacks a b. Both operands still contribute every live lookup.
+        assert_eq!(answer.series.len(), 1);
+        assert!(answer.series[0].labels.0.is_empty());
+        assert_eq!(floats(&answer.series[0]), [(2_000, 1.0_f64.to_bits())]);
+        assert!(answer.annotations.is_empty());
+        assert_eq!(cost.statistics.samples.total_queryable_samples, 5);
+        drop((answer, query));
+        account.snapshot().assert_memory_released();
     }
     engine.accounting.snapshot().assert_memory_released();
 }

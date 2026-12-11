@@ -2463,6 +2463,7 @@ impl<'q> Graph<'q> {
         matching: VectorMatching,
         return_bool: bool,
         binary_ast: NodeId,
+        series_root: SeriesRoot,
         aggregate: Option<NodeId>,
         maps: AccountedVec<(NodeId, MapOperator)>,
         map_grid: Grid,
@@ -2475,7 +2476,7 @@ impl<'q> Graph<'q> {
         let fixed = left.fixed && right.fixed;
         let mut plan = left.root_plan.clone();
         plan.argument = binary_ast;
-        plan.root = SeriesRoot::Values;
+        plan.root = series_root;
         plan.fold = aggregate.unwrap_or(binary_ast);
         plan.operator = Operator::Raw;
         plan.statistics_only = false;
