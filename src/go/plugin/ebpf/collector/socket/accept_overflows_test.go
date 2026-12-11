@@ -151,12 +151,16 @@ func TestSocketAcceptOverflowReadFailures(t *testing.T) {
 		unavailable := errors.New("counters unavailable")
 		outcomesErr, retransmissions.countersErr = unavailable, unavailable
 		reader.detailErr = tcpaccept.ErrBeforeSwitch
+		reader.beforeSnapshot = func() {
+			assert.Nil(t, c.acceptOverflowView.Load(), "a failed interval must invalidate the table before the counter read")
+		}
 		reader.counts.Grouped++
 		wire = poll()
 		assert.Contains(t, wire, "SET 'grouped' = 18")
 		assert.Contains(t, wire, "SET 'success' = 1")
 		assert.Nil(t, c.acceptOverflowView.Load())
 
+		reader.beforeSnapshot = nil
 		reader.detailErr = nil
 		reader.groups = []tcpaccept.Group{testAcceptOverflowGroup(2)}
 		reader.unattributed = 0
@@ -390,6 +394,7 @@ type acceptOverflowTestReader struct {
 	reads                  []string
 	closes                 int
 	beforeRecent           func(context.Context)
+	beforeSnapshot         func()
 }
 
 func (r *acceptOverflowTestReader) Recent(ctx context.Context) (tcpaccept.Interval, error) {
@@ -416,6 +421,9 @@ func (r *acceptOverflowTestReader) Recent(ctx context.Context) (tcpaccept.Interv
 }
 
 func (r *acceptOverflowTestReader) Snapshot() (tcpaccept.Counters, error) {
+	if r.beforeSnapshot != nil {
+		r.beforeSnapshot()
+	}
 	r.reads = append(r.reads, "counters")
 	return r.counts, r.countersErr
 }

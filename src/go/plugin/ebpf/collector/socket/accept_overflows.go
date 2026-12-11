@@ -21,6 +21,14 @@ func (c *Collector) collectAcceptOverflows(ctx context.Context) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if detailErr != nil {
+		// Keep a concurrent Function from returning the old view while counters are read.
+		c.acceptOverflowView.clear()
+		// A failed rotation before the switch leaves the current interval intact.
+		if !errors.Is(detailErr, tcpaccept.ErrBeforeSwitch) {
+			c.acceptOverflowWindow.Reset()
+		}
+	}
 	counts, err := c.acceptOverflows.Snapshot()
 	if err != nil {
 		c.invalidateAcceptOverflows()
@@ -31,11 +39,6 @@ func (c *Collector) collectAcceptOverflows(ctx context.Context) error {
 	}
 	c.acceptOverflowMetrics.observe(counts)
 	if detailErr != nil {
-		c.acceptOverflowView.clear()
-		// A failed rotation before the switch leaves the current interval intact.
-		if !errors.Is(detailErr, tcpaccept.ErrBeforeSwitch) {
-			c.acceptOverflowWindow.Reset()
-		}
 		c.Limit("socket-tcp-accept-overflow-detail", 1, time.Minute).Warningf("collect recent TCP accept overflows: %v", detailErr)
 		return nil
 	}
