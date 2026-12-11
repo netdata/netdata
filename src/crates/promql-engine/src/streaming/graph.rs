@@ -2567,7 +2567,17 @@ impl<'q> Graph<'q> {
             return Ok(None);
         }
         let header = prepared.evaluator_header();
-        let grid = scope.unwrap_or_else(|| Grid::from(header));
+        let mut grid = scope.unwrap_or_else(|| Grid::from(header));
+        if grid.interval_ms < 0 && grid.start_ms == grid.end_ms
+            && matches!(&query.expression.arena[node].expression, Expr::Call {
+                function: Some(f), arguments,
+            } if matches!(f.name, "timestamp" | "start_timestamp")
+                && arguments.len() == 1
+                && query.timestamp_selectors[arguments[0].0])
+        {
+            // Go's direct clock uses rangeEval's single-timestamp return.
+            grid.interval_ms = 1;
+        }
         let header = grid.header(header);
         if !grid.forward_without_wrap()
             || grid

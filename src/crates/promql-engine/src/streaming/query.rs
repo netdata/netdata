@@ -242,6 +242,8 @@ pub(super) struct FixedRaw {
 enum MatrixCall {
     Window,
     RejectedModifier,
+    ExhaustedScalar,
+    AbsenceCapacity,
     Generic(RangeFunction),
 }
 
@@ -515,13 +517,21 @@ impl Plan {
     ) -> Result<Fragment<'q>, ExecutionError> {
         let unsupported =
             || EvaluationError::Unsupported("streaming evaluator does not cover this expression");
-        let grid = grid_override.unwrap_or_else(|| Grid::from(prepared.evaluator_header()));
+        let requested_grid = grid_override.unwrap_or_else(|| Grid::from(prepared.evaluator_header()));
         let instant = grid_override.is_none() && prepared.header.step_ms == 0;
+        let reversed = requested_grid.interval_ms < 0;
+        // A signed millisecond embedding interval can wrap during conversion to nanoseconds.
+        // Only a proved finite first row is executable on a forward clock.
+        let grid = if reversed {
+            Grid { end_ms: requested_grid.start_ms, interval_ms: 1, ..requested_grid }
+        } else {
+            requested_grid
+        };
         if !grid.forward_without_wrap()
             || (grid_override.is_none()
                 && !instant
                 && (prepared.header.value_type != ValueType::Matrix
-                    || grid.interval_ms != prepared.header.step_ms))
+                    || requested_grid.interval_ms != prepared.header.step_ms))
         {
             return Err(unsupported().into());
         }
@@ -576,6 +586,9 @@ impl Plan {
             (node, None)
         };
         if let Some(node) = graph_leaf {
+            if reversed {
+                return Err(unsupported().into());
+            }
             if number_leaf(query, node) {
                 let number = match streaming_scalar::OperandPlan::prepare(
                     query, prepared, node, control, account,
@@ -821,6 +834,9 @@ impl Plan {
         )?.expect("range function matrix argument");
         let generic = matches!(arena[prepared_argument].expression, Expr::Paren(_));
         if let Expr::Subquery { expression, .. } = arena[argument].expression {
+            if reversed {
+                return Err(unsupported().into());
+            }
             let mut window = subquery::ComputedRange::prepare(
                 query,
                 prepared,
@@ -856,7 +872,20 @@ impl Plan {
         let Expr::Selector(s) = &arena[selector].expression else {
             return Err(unsupported().into());
         };
-        let matrix_call = if generic {
+        let matrix_call = if reversed {
+            if requested_grid.start_ms == requested_grid.end_ms
+                && function == RangeFunction::Numeric(NumericRangeFunction::PredictLinear)
+                && !generic && !s.anchored && !s.smoothed
+            {
+                MatrixCall::ExhaustedScalar
+            } else if matches!(series_root, SeriesRoot::AbsentOverTime(_))
+                && requested_grid.steps().is_ok_and(|steps| steps < 0)
+            {
+                MatrixCall::AbsenceCapacity
+            } else {
+                return Err(unsupported().into());
+            }
+        } else if generic {
             MatrixCall::Generic(function)
         } else if (s.anchored || s.smoothed) && crate::evaluator::matrix_modifier_error(
             &query.expression, prepared, node, control, account,

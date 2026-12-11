@@ -376,7 +376,15 @@ where
                 None
             }
         };
-        if generic_raw {
+        if plan.matrix_call == MatrixCall::AbsenceCapacity {
+            if !catalog.roster_view(plan.selector).is_empty() {
+                return Err(EvaluationError::Unsupported("signed absence grid with a source").into());
+            }
+            // engine.go:2473-2496 allocates missing points after evaluating the input.
+            let grid = Grid::from(scope.prepared.evaluator_header());
+            scope.prepared.slice_capacity(grid.steps().expect("nonzero interval"), control, account)?;
+        }
+        if generic_raw || plan.matrix_call == MatrixCall::ExhaustedScalar {
             let arena = &compiled.expression.arena;
             let Expr::Matrix { range, .. } = arena[plan.argument].expression else {
                 unreachable!("stored matrix argument")
@@ -396,6 +404,13 @@ where
                     &member.value, scope.data_bounds, interval, plan.statistics_only, &mut row,
                 )?;
                 progress.add(units);
+                if plan.matrix_call == MatrixCall::ExhaustedScalar {
+                    // engine.go:2316-2378 indexes the scalar anew for each series.
+                    // The single-tick scalar is exhausted before the second window.
+                    let grid = Grid::from(scope.prepared.evaluator_header());
+                    let length = grid.steps().expect("nonzero interval");
+                    scope.prepared.index_error(1, length, control, account)?;
+                }
             }
             row.end();
             plan.matrix_call.finish_generic(scope.prepared, control, account)?;

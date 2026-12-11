@@ -4202,6 +4202,7 @@ mod tests {
 
     #[test]
     fn range_parameter_exhaustion_uses_completed_scalar_length() {
+        // Pinned engine.go:2239-2245 evaluates the scalar once; 2351-2359 indexes its second tick.
         fn singleton(_: usize) -> crate::value::Sample {
             crate::value::Sample {
                 time_ms: 0,
@@ -10706,6 +10707,8 @@ mod tests {
 
     #[test]
     fn empty_raw_matrices_and_passthroughs_do_not_replay_a_missing_clock() {
+        // Pinned engine.go:2316,2515 skips every range body on an empty roster. At equal endpoints
+        // rangeEval returns the first callback result (1578-1593), including timestamp (2728).
         let raw = "predict_linear(m[1ms],time())";
         for page in [1, 17, 1024] {
             for delayed in [false, true] {
@@ -11779,6 +11782,8 @@ mod tests {
 
     #[test]
     fn initial_raw_read_errors_follow_scalar_indexing_and_empty_range_acquisition() {
+        // Pinned engine.go:2330-2331 resets before step 0. Lines 2365-2378 skip matrix reads
+        // for a zero-width range; the second scalar index at 2359 still fails.
         fn sample(_: usize) -> crate::value::Sample {
             crate::value::Sample {
                 time_ms: 0,
@@ -11852,6 +11857,7 @@ mod tests {
 
     #[test]
     fn raw_initialization_is_series_major_even_when_eof_precedes_scalar_errors() {
+        // Pinned engine.go:2316,2330-2331,2351-2359 completes the first series before opening the second.
         use std::sync::atomic::Ordering;
         for page in [1, 17, 1024] {
             for delayed in [false, true] {
@@ -12023,6 +12029,8 @@ mod tests {
 
     #[test]
     fn empty_absence_reaches_its_late_negative_output_capacity() {
+        // Pinned engine.go:2262 expands first. At 2473-2496 steps = 1 + (2 - 0) / -1 = -1
+        // and the empty result reserves steps minus zero points.
         let provider = FixtureProvider::new(0, 1, 0);
         let engine = Engine::default();
         let control = Control::default();
