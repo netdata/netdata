@@ -50,10 +50,13 @@ void pdc_init(void);
 struct page_details_control *pdc_create(struct metric *metric, time_t start, time_t end, STORAGE_PRIORITY priority,
                 const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
 struct page_details;
+struct metric *pdc_query_metric_acquire(struct metric *metric);
+void pdc_query_metric_release(struct metric *metric);
+struct page_details_control *pdc_create_demand(struct metric *metric, time_t start, time_t end, struct page_details *page,
+                                             const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error);
 void pdc_release_page_details(struct page_details *pd);
-void pdc_demand_release_page(struct page_details_control *pdc);
 bool pdc_demand_drained(struct page_details_control *pdc);
-bool pdc_demand_page(struct page_details_control *pdc, const RRDENG_READ_OPERATION *operation, bool reserve_worker);
+struct page_details *pdc_demand_page(const RRDENG_READ_OPERATION *operation, bool reserve_worker);
 void page_details_init(void);
 void epdl_init(void);
 void deol_init(void);

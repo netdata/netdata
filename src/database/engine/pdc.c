@@ -449,13 +449,6 @@ void pdc_release_page_details(struct page_details *pd) {
     page_details_release(pd);
 }
 
-void pdc_demand_release_page(PDC *pdc) {
-    if(pdc->demand_page) {
-        pdc_release_page_details(pdc->demand_page);
-        pdc->demand_page = NULL;
-    }
-}
-
 bool pdc_demand_drained(PDC *pdc) {
     spinlock_lock(&pdc->refcount_spinlock);
     bool drained = pdc->refcount == 1;
@@ -463,13 +456,35 @@ bool pdc_demand_drained(PDC *pdc) {
     return drained;
 }
 
-static ALWAYS_INLINE void pdc_destroy(PDC *pdc) {
-    if(pdc->metric)
-        mrg_metric_release(main_mrg, pdc->metric);
+static void query_finished(struct rrdengine_instance *ctx) {
+    __atomic_sub_fetch(&rrdeng_cache_efficiency_stats.currently_running_queries, 1, __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&ctx->atomic.inflight_queries, 1, __ATOMIC_RELAXED);
+}
 
+METRIC *pdc_query_metric_acquire(METRIC *metric) {
+    struct rrdengine_instance *ctx = (struct rrdengine_instance *)mrg_metric_section(main_mrg, metric);
+    // Shutdown waits for the logical query, including when every page is cached.
+    __atomic_add_fetch(&ctx->atomic.inflight_queries, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.currently_running_queries, 1, __ATOMIC_RELAXED);
+    METRIC *acquired = mrg_metric_dup(main_mrg, metric);
+    if(!acquired) query_finished(ctx);
+    return acquired;
+}
+
+void pdc_query_metric_release(METRIC *metric) {
+    struct rrdengine_instance *ctx = (struct rrdengine_instance *)mrg_metric_section(main_mrg, metric);
+    mrg_metric_release(main_mrg, metric);
+    query_finished(ctx);
+}
+
+static ALWAYS_INLINE void pdc_destroy(PDC *pdc) {
     completion_destroy(&pdc->prep_completion);
     completion_destroy(&pdc->page_completion);
-    pdc_demand_release_page(pdc);
+    if(pdc->demand_page) {
+        // The reader owns the metric and page across this disk request.
+        pdc_release(pdc);
+        return;
+    }
 
     Pvoid_t *PValue;
     struct page_details *pd;
@@ -506,8 +521,7 @@ static ALWAYS_INLINE void pdc_destroy(PDC *pdc) {
 
     PDCJudyLFreeArray(&pdc->page_list_JudyL, PJE0);
 
-    __atomic_sub_fetch(&rrdeng_cache_efficiency_stats.currently_running_queries, 1, __ATOMIC_RELAXED);
-    __atomic_sub_fetch(&pdc->ctx->atomic.inflight_queries, 1, __ATOMIC_RELAXED);
+    if(pdc->metric) pdc_query_metric_release(pdc->metric);
     pdc_release(pdc);
 
     if(unroutable)
@@ -517,8 +531,9 @@ static ALWAYS_INLINE void pdc_destroy(PDC *pdc) {
         __atomic_add_fetch(&rrdeng_cache_efficiency_stats.pages_load_fail_cancelled, cancelled, __ATOMIC_RELAXED);
 }
 
-PDC *pdc_create(METRIC *metric, time_t start, time_t end, STORAGE_PRIORITY priority,
-                const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+static PDC *create_control(METRIC *metric, time_t start, time_t end, STORAGE_PRIORITY priority,
+                           struct page_details *demand_page, const RRDENG_READ_OPERATION *operation,
+                           RRDENG_READ_ERROR *error) {
     RRDENG_READ_LEASE allocation;
     if(!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE,
                                  aral_actual_element_size(pdc_globals.pdc.ar), &allocation)) {
@@ -536,9 +551,8 @@ PDC *pdc_create(METRIC *metric, time_t start, time_t end, STORAGE_PRIORITY prior
     pdc->end_time_s = end;
     pdc->optimal_end_time_s = end;
     pdc->priority = priority;
-    __atomic_add_fetch(&pdc->ctx->atomic.inflight_queries, 1, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&rrdeng_cache_efficiency_stats.currently_running_queries, 1, __ATOMIC_RELAXED);
-    pdc->metric = mrg_metric_dup(main_mrg, metric);
+    pdc->demand_page = demand_page;
+    pdc->metric = demand_page ? metric : pdc_query_metric_acquire(metric);
     if(!pdc->metric) {
         if(error) error->code = RRDENG_READ_EXPIRED;
         pdc_destroy(pdc);
@@ -547,11 +561,21 @@ PDC *pdc_create(METRIC *metric, time_t start, time_t end, STORAGE_PRIORITY prior
     return pdc;
 }
 
-bool pdc_demand_page(PDC *pdc, const RRDENG_READ_OPERATION *operation, bool reserve_worker) {
+PDC *pdc_create(METRIC *metric, time_t start, time_t end, STORAGE_PRIORITY priority,
+                const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+    return create_control(metric, start, end, priority, NULL, operation, error);
+}
+
+PDC *pdc_create_demand(METRIC *metric, time_t start, time_t end, struct page_details *page,
+                       const RRDENG_READ_OPERATION *operation, RRDENG_READ_ERROR *error) {
+    return create_control(metric, start, end, STORAGE_PRIORITY_NORMAL, page, operation, error);
+}
+
+struct page_details *pdc_demand_page(const RRDENG_READ_OPERATION *operation, bool reserve_worker) {
     RRDENG_READ_LEASE allocation;
     if(!rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE,
                                  aral_actual_element_size(pdc_globals.pd.ar), &allocation))
-        return false;
+        return NULL;
     struct page_details *pd = page_details_get();
     pd->allocation = allocation;
     pd->demand = true;
@@ -563,11 +587,9 @@ bool pdc_demand_page(PDC *pdc, const RRDENG_READ_OPERATION *operation, bool rese
         !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->router_allocation) ||
         !rrdeng_read_lease_acquire(operation, RRDENG_READ_MEMORY_WORKSPACE, 0, &pd->extent_allocation))) {
         page_details_release(pd);
-        return false;
+        return NULL;
     }
-    pdc->demand_page = pd;
-    completion_reset(&pdc->page_completion);
-    return true;
+    return pd;
 }
 
 ALWAYS_INLINE void pdc_acquire(PDC *pdc) {

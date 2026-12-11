@@ -44,6 +44,7 @@ typedef struct {
     netdata_mutex_t lock;
     netdata_cond_t drained;
     uint64_t current[3], peak[3], case_peak[3], handles, acquisitions;
+    uint64_t disk_control_bytes, disk_controls, live_disk_controls;
     READ_TEST_MODE mode;
     RRDENG_READ_MEMORY_KIND fault_kind;
     uint64_t fault_hits;
@@ -54,6 +55,7 @@ typedef struct {
     READ_TEST_ACCOUNT *account;
     uint64_t bytes;
     RRDENG_READ_MEMORY_KIND kind;
+    bool disk_control;
 } READ_TEST_LEASE;
 
 static bool read_test_resize(void *allocation, uint64_t bytes) {
@@ -82,9 +84,11 @@ static bool read_test_resize(void *allocation, uint64_t bytes) {
 static void read_test_release(void *allocation) {
     READ_TEST_LEASE *lease = allocation;
     READ_TEST_ACCOUNT *account = lease->account;
+    bool disk_control = lease->disk_control;
     read_test_resize(allocation, 0);
     freez(lease);
     netdata_mutex_lock(&account->lock);
+    account->live_disk_controls -= disk_control;
     account->handles--;
     if(!account->handles)
         netdata_cond_broadcast(&account->drained);
@@ -108,6 +112,9 @@ static bool read_test_acquire(void *context, RRDENG_READ_MEMORY_KIND kind, uint6
     lease->kind = kind;
     lease->bytes = bytes;
     netdata_mutex_lock(&account->lock);
+    lease->disk_control = kind == RRDENG_READ_MEMORY_WORKSPACE && bytes && bytes == account->disk_control_bytes;
+    account->disk_controls += lease->disk_control;
+    account->live_disk_controls += lease->disk_control;
     account->handles++;
     account->acquisitions++;
     account->current[kind] += bytes;
@@ -489,10 +496,12 @@ static int fixture_metric_group(struct rrdengine_instance *ctx, bool write, READ
         errors += fixture_group_fault(ranges, &op, account, RRDENG_READ_MEMORY_BORROWED);
         time_t next[GROUP_FIXTURE_METRICS];
         for(unsigned i = 0; i < GROUP_FIXTURE_METRICS; i++) next[i] = ranges[i].first;
+        size_t initial_queries = __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED);
         if(!rrdeng_read_group_open(ranges, GROUP_FIXTURE_METRICS, &op, &group, &err)) errors++;
         while(!errors) {
             RRDENG_GROUP_PAGE item;
             RRDENG_DEMAND_STATUS status = rrdeng_read_group_next(group, &op, &item, &err);
+            errors += __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED) != initial_queries + GROUP_FIXTURE_METRICS;
             if(status == RRDENG_DEMAND_END) break;
             if(status != RRDENG_DEMAND_READY || item.member >= GROUP_FIXTURE_METRICS ||
                item.first != next[item.member] || item.last > ranges[item.member].last ||
@@ -522,6 +531,7 @@ static int fixture_metric_group(struct rrdengine_instance *ctx, bool write, READ
             rrdeng_read_group_close(group, &op);
         }
         read_test_drain(account);
+        errors += __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED) != initial_queries;
 
         // The other hot pages stay evictable while the caller owns the first.
         if(rrdeng_read_group_open(ranges, GROUP_FIXTURE_METRICS, &op, &group, &err)) {
@@ -733,6 +743,7 @@ static int fixture_failure_case(struct rrdengine_instance *ctx, METRIC *metric,
     account->mode = test->mode;
     account->fault_kind = test->kind;
     account->fault_hits = 0;
+    account->disk_controls = 0;
     account->armed = test->before_open;
     account->positive_acquisition = test->positive_acquisition;
     account->case_peak[0] = account->case_peak[1] = account->case_peak[2] = 0;
@@ -743,13 +754,26 @@ static int fixture_failure_case(struct rrdengine_instance *ctx, METRIC *metric,
     RRDENG_READER *reader = NULL;
     RRDENG_READ_ERROR error = {0};
     RRDENG_DEMAND_PAGE page;
+    uint64_t at_open = 0, after_read = 0;
+    usec_t read_us = 0;
+    size_t initial_queries = __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED);
     if(!errors && rrdeng_reader_open(metric, NULL, geometry.first, geometry.last, &operation, &reader, &error)) {
         netdata_mutex_lock(&account->lock);
+        at_open = account->live_disk_controls;
         account->armed = !test->first_replay;
         netdata_mutex_unlock(&account->lock);
+        errors += at_open != 0 || __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED) != initial_queries + 1;
+        usec_t start = now_monotonic_usec();
         RRDENG_DEMAND_STATUS status = test->first_replay ?
             rrdeng_reader_window_next(reader, geometry.first, &operation, &page, &error) :
             rrdeng_reader_acquire(reader, geometry.first, &operation, &page, &error);
+        read_us = now_monotonic_usec() - start;
+        netdata_mutex_lock(&account->lock);
+        after_read = account->live_disk_controls;
+        if(test->expected == RRDENG_READ_OK) errors += account->disk_controls != (uint64_t)test->cold;
+        netdata_mutex_unlock(&account->lock);
+        if(status == RRDENG_DEMAND_READY) errors += after_read != 0;
+        errors += __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED) != initial_queries + 1;
         if(status == RRDENG_DEMAND_READY && test->first_replay) {
             netdata_mutex_lock(&account->lock);
             account->armed = true;
@@ -780,6 +804,7 @@ static int fixture_failure_case(struct rrdengine_instance *ctx, METRIC *metric,
     errors += error.code != test->expected;
     rrdeng_reader_close(reader, &operation);
     read_test_drain(account);
+    errors += __atomic_load_n(&ctx->atomic.inflight_queries, __ATOMIC_RELAXED) != initial_queries;
     if(collision) {
         bool clean = pgc_is_page_clean(collision);
         if(clean) errors += !pgc_page_to_clean_evict_or_release(main_cache, collision);
@@ -790,9 +815,11 @@ static int fixture_failure_case(struct rrdengine_instance *ctx, METRIC *metric,
     errors += test->collision && test->expected == RRDENG_READ_OK && !account->case_peak[RRDENG_READ_MEMORY_PAGE];
     fixture_json("{\"storage_fault\":\"%s\",\"errors\":%d,\"code\":%u,\"file\":%u,\"block\":%u,\"slot\":%u,"
            "\"fault_hits\":%" PRIu64 ",\"workspace_peak\":%" PRIu64 ",\"private_peak\":%" PRIu64
-           ",\"borrowed_peak\":%" PRIu64 ",\"remaining_handles\":%" PRIu64 "}\n",
+           ",\"borrowed_peak\":%" PRIu64 ",\"remaining_handles\":%" PRIu64 ",\"disk_controls\":%" PRIu64
+           ",\"controls_at_open\":%" PRIu64 ",\"controls_after_read\":%" PRIu64 ",\"read_us\":%" PRIu64 "}\n",
            test->name, errors, error.code, error.file, error.block, error.slot, account->fault_hits,
-           account->case_peak[0], account->case_peak[1], account->case_peak[2], account->handles);
+           account->case_peak[0], account->case_peak[1], account->case_peak[2], account->handles,
+           account->disk_controls, at_open, after_read, read_us);
     account->mode = READ_TEST_ACCEPT;
     account->armed = false;
     __atomic_store_n(&account->cancelled, false, __ATOMIC_RELEASE);
@@ -1137,8 +1164,20 @@ static int fixture_reader_failures(struct rrdengine_instance *ctx, READ_TEST_ACC
         {.name = "refuse-first-replay", .first_replay = true, .mode = READ_TEST_REFUSE_GROWTH,
          .kind = RRDENG_READ_MEMORY_WORKSPACE, .expected = RRDENG_READ_ACCOUNTING},
     };
-    for(size_t i = 0; !errors && i < sizeof(cases) / sizeof(cases[0]); i++)
-        errors += fixture_failure_case(ctx, metric, geometry, extent, &cases[i], account);
+    // Measure the allocator's real worker-control size in this build.
+    if(!errors) {
+        PDC *control = pdc_create(metric, geometry.first, geometry.last, STORAGE_PRIORITY_NORMAL, &operation, &error);
+        if(control) {
+            account->disk_control_bytes = account->current[RRDENG_READ_MEMORY_WORKSPACE];
+            pdc_release_and_destroy_if_unreferenced(control, false, false);
+            read_test_drain(account);
+        }
+        errors += !account->disk_control_bytes;
+    }
+    if(!errors)
+        for(size_t i = 0; i < _countof(cases); i++)
+            errors += fixture_failure_case(ctx, metric, geometry, extent, &cases[i], account);
+    account->disk_control_bytes = 0;
     mrg_metric_release(main_mrg, metric);
     return errors;
 }

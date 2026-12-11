@@ -867,9 +867,9 @@ finished:
                point.sample.time_ms != base + i * 1000) { test->errors++; break; }
         }
         test->front = cursor_cost(test, &baseline);
-        // The span shares the cursor lease. A warm front needs only the reader, demand control, descriptor and PGC pin.
+        // The span shares the cursor lease. A warm front adds the reader, descriptor and PGC pin.
         test->errors += !test->lease_bytes || test->open.accounting != test->lease_bytes ||
-                        test->front.accounting > 5 * test->lease_bytes || !test->front.pinned;
+                        test->front.accounting > 4 * test->lease_bytes || !test->front.pinned;
         // Slots 6 and 7 have already been visited. Releasing to 7 must not fold slots 1–6 again.
         uint64_t before = stats.replay_points;
         test->errors += provider.cursor_release(provider.context, cursor.handle, base + 7000, control, error) != NETDATA_PROMQL_OK;
