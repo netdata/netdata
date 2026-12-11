@@ -225,6 +225,10 @@ func (c *storeCore) resolveObservedDescriptors() descriptorResolution {
 	}
 	record := func(name string, desc *instrumentDescriptor) {
 		na := authorities[name]
+		// This exact immutable descriptor has already been reconciled.
+		if na.first == desc && desc != nil {
+			return
+		}
 		// committedObserved marks a name whose live committed authority is actively observed this
 		// cycle. It drives the multi-authority fail-vs-drop decision below and is computed over
 		// EVERY observed authority. Because each distinct same-key authority is recorded as a
