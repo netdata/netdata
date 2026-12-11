@@ -137,7 +137,7 @@ runtime's state instead of `pending`.
 2. The candidates of a unit are the visible members that have it and are not in forced standby, this member included.
    A unit only held members have has no candidate and no owner. A held member advertises no units, so its peers do
    not list a unit only it has; its own decision lists its units. A held peer's last unit list may still arrive after
-   its new state, claims included, so the rule applies to every held member, not only to this one.
+   its new state, claims included; it is ignored, so it adds no unit and no candidate.
 3. A member claims a unit when it advertises it as collected. Its advertisement follows its own latest decision, so a
    member claims exactly the units it owns. A member that starts claims nothing.
 4. The owner of a unit is, in order:
