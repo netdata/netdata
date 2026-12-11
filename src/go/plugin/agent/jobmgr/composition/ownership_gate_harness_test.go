@@ -322,20 +322,7 @@ type gateDeclaringCollector struct {
 	guid   string
 }
 
-// rejectedSharedOption is the option_str of a job that the declaring collector
-// refuses to share.
-const rejectedSharedOption = "not-shareable"
-
-func (c *gateDeclaringCollector) TargetIdentity(decode func(any) error) (ownershipunit.TargetIdentity, error) {
-	var config struct {
-		OptionStr string `yaml:"option_str"`
-	}
-	if err := decode(&config); err != nil {
-		return ownershipunit.TargetIdentity{}, err
-	}
-	if config.OptionStr == rejectedSharedOption {
-		return ownershipunit.TargetIdentity{}, ownershipunit.RejectConfig("option_str cannot be shared")
-	}
+func (c *gateDeclaringCollector) TargetIdentity(func(any) error) (ownershipunit.TargetIdentity, error) {
 	return ownershipunit.TargetIdentity{
 		NodeGUID: c.guid,
 	}, nil

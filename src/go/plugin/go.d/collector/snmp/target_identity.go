@@ -43,37 +43,12 @@ func (c *targetIdentityConfig) UnmarshalYAML(unmarshal func(any) error) error {
 // otherwise, and for a job that does not create a vnode, the device address
 // and port. Credentials, profiles and protocol options are not part
 // of the identity.
-//
-// A job whose device vnode would have no stale period is rejected: shared,
-// it would stay online on a member that stopped collecting it.
 func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.TargetIdentity, error) {
-	cfg := targetIdentityConfig{
-		Hostname:    c.Hostname,
-		CreateVnode: c.CreateVnode,
-		Vnode:       c.Vnode,
-	}
+	cfg := targetIdentityConfig{Hostname: c.Hostname, CreateVnode: c.CreateVnode, Vnode: c.Vnode}
 	cfg.LocalVnode.GUID = c.LocalVnode.GUID
 	cfg.Options.Port = strconv.Itoa(c.Options.Port)
 	if err := decode(&cfg); err != nil {
 		return ownershipunit.TargetIdentity{}, err
-	}
-
-	createVnode, _ := cfg.CreateVnode.(bool)
-	createsVnode := createsDeviceVnode(createVnode, cfg.Vnode)
-	// The threshold decodes into an int as the collector's own option does, so
-	// 0.5 is 0. A value that does not, such as a reference, is known only once
-	// resolved and is not checked here.
-	threshold := struct {
-		Value int `yaml:"vnode_device_down_threshold"`
-	}{
-		Value: c.VnodeDeviceDownThreshold,
-	}
-	thresholdKnown := decode(&threshold) == nil
-	if createsVnode && thresholdKnown && !marksDeviceDown(threshold.Value) {
-		return ownershipunit.TargetIdentity{}, ownershipunit.RejectConfig(
-			"vnode_device_down_threshold must be at least 1 when ha is enabled: " +
-				"the device vnode needs a stale period to go offline on a member that stops collecting it",
-		)
 	}
 
 	address := strings.TrimSpace(cfg.Hostname)
@@ -81,7 +56,7 @@ func (c *Collector) TargetIdentity(decode func(into any) error) (ownershipunit.T
 		err := errors.New("SNMP hostname is required")
 		return ownershipunit.TargetIdentity{}, dyncfg.NewPublicError(err.Error(), err)
 	}
-	if createsVnode {
+	if createsVnode, _ := cfg.CreateVnode.(bool); createsVnode && cfg.Vnode == "" {
 		guid := cfg.LocalVnode.GUID
 		// A hostname that is not an address or a host name as written, such
 		// as a secret reference, names the node only once resolved, after

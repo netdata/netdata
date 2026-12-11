@@ -3,7 +3,6 @@
 package snmp
 
 import (
-	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -121,78 +120,6 @@ func TestCollector_TargetIdentity(t *testing.T) {
 			}
 			require.NoError(t, err)
 			assert.Equal(t, test.want, got)
-		})
-	}
-}
-
-// A shared job whose created device vnode would have no stale period is
-// refused; the rule leaves every other job alone.
-func TestCollector_TargetIdentityRejectsDeviceVnodeWithoutStalePeriod(t *testing.T) {
-	const device = "hostname: 192.0.2.10\nupdate_every: 10\n"
-	const deviceJSON = `{"hostname":"192.0.2.10","update_every":10,`
-	tests := map[string]struct {
-		config       string
-		json         bool
-		wantRejected bool
-	}{
-		"default threshold":  {config: device},
-		"threshold 1":        {config: device + "vnode_device_down_threshold: 1\n"},
-		"threshold 0":        {config: device + "vnode_device_down_threshold: 0\n", wantRejected: true},
-		"negative threshold": {config: device + "vnode_device_down_threshold: -1\n", wantRejected: true},
-		"threshold 0, legacy vnode": {
-			config:       device + "vnode_device_down_threshold: 0\nvnode:\n  hostname: router\n",
-			wantRejected: true,
-		},
-		"threshold 0, no hostname": {
-			config:       "update_every: 10\nvnode_device_down_threshold: 0\n",
-			wantRejected: true,
-		},
-		"threshold 0, no update_every": {
-			config:       "hostname: 192.0.2.10\nvnode_device_down_threshold: 0\n",
-			wantRejected: true,
-		},
-		"threshold 0, update_every as a reference": {
-			config:       "hostname: 192.0.2.10\nupdate_every: ${env:EVERY}\nvnode_device_down_threshold: 0\n",
-			wantRejected: true,
-		},
-		// The option decodes into an int: 0.0 and 0.5 are 0, 1.5 is 1.
-		"threshold 0.0":          {config: device + "vnode_device_down_threshold: 0.0\n", wantRejected: true},
-		"threshold 0.5":          {config: device + "vnode_device_down_threshold: 0.5\n", wantRejected: true},
-		"threshold 1.5":          {config: device + "vnode_device_down_threshold: 1.5\n"},
-		"threshold 0 as JSON":    {config: deviceJSON + `"vnode_device_down_threshold":0}`, json: true, wantRejected: true},
-		"threshold 0.0 as JSON":  {config: deviceJSON + `"vnode_device_down_threshold":0.0}`, json: true, wantRejected: true},
-		"threshold 0.5 as JSON":  {config: deviceJSON + `"vnode_device_down_threshold":0.5}`, json: true, wantRejected: true},
-		"default threshold JSON": {config: deviceJSON + `"create_vnode":true}`, json: true},
-		// A quoted number fails the collector's own decoding when the job
-		// starts; it is not a number as written.
-		"threshold quoted":         {config: device + "vnode_device_down_threshold: '0'\n"},
-		"threshold 0, named vnode": {config: device + "vnode_device_down_threshold: 0\nvnode: router\n"},
-		"threshold 0, no vnode":    {config: device + "vnode_device_down_threshold: 0\ncreate_vnode: no\n"},
-		"threshold as a reference": {config: device + "vnode_device_down_threshold: ${env:THRESHOLD}\n"},
-		"create_vnode as a reference": {
-			config: device + "vnode_device_down_threshold: 0\ncreate_vnode: ${env:CREATE}\n",
-		},
-	}
-	for name, test := range tests {
-		t.Run(name, func(t *testing.T) {
-			declare := New(ddsnmp.NewDeviceStore()).TargetIdentity
-			var err error
-			if test.json {
-				_, err = ownershipunittest.FromJSON(t, declare, test.config)
-			} else {
-				_, err = ownershipunittest.FromYAML(t, declare, test.config)
-			}
-
-			if !test.wantRejected {
-				require.NoError(t, err)
-				return
-			}
-			rejection, ok := errors.AsType[*ownershipunit.ConfigRejection](err)
-			require.True(t, ok, "not a configuration rejection: %v", err)
-			assert.Equal(t,
-				"vnode_device_down_threshold must be at least 1 when ha is enabled: "+
-					"the device vnode needs a stale period to go offline on a member that stops collecting it",
-				rejection.Error())
 		})
 	}
 }

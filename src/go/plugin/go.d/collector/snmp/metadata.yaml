@@ -467,7 +467,7 @@ modules:
               required: false
             - name: vnode_device_down_threshold
               group: Virtual node
-              description: Number of consecutive failed data collections before marking a collector-generated vnode as down. Named vnodes use their own stale_after setting. A job shared for high availability (ha) needs at least 1.
+              description: Number of consecutive failed data collections before marking a collector-generated vnode as down. Named vnodes use their own stale_after setting. A value below 1 uses the default.
               default_value: 3
               required: false
             - name: vnode

@@ -123,11 +123,6 @@ func callTargetIdentity(
 		if errors.Is(err, ownershipunit.ErrConfigDecode) {
 			return ownershipunit.TargetIdentity{}, ownershipunit.ErrConfigDecode
 		}
-		// A rejection's message is public by contract; keep it a rejection
-		// so that Resolve fails a job with a manual name too.
-		if rejection, ok := errors.AsType[*ownershipunit.ConfigRejection](err); ok {
-			return ownershipunit.TargetIdentity{}, rejection
-		}
 		// Collector messages may quote configured values; keep only a public one.
 		if public, ok := dyncfg.PublicMessage(err); ok {
 			return ownershipunit.TargetIdentity{}, errors.New(public)

@@ -73,8 +73,7 @@ requests follow the exceptions above. Remote mutation or durable local state sel
    engine. If housekeeping would stop measurement, either state the real dependency or separate the two state
    dimensions; do not shorten a safety interval to hide the stall. For a target several Agents may poll, decide what
    identifies it from configuration alone (`src/go/plugin/framework/ownershipunit/README.md#target-identity`); a
-   collector that creates a node declares that node's GUID, and refuses with `ownershipunit.RejectConfig` a
-   configuration that gives the node no stale period. The job manager parks a shared job that another Agent
+   collector that creates a node declares that node's GUID. The job manager parks a shared job that another Agent
    collects in `standby` (`src/go/plugin/agent/jobmgr/ARCHITECTURE.md#the-ownership-gate`) and requires jobs of one
    plugin that write one node known from configuration to share it alike: one unit and one sharing; an unshared job
    without a vnode is not checked (`src/go/plugin/agent/jobmgr/ARCHITECTURE.md#the-node-rule`). The collector adds no

@@ -94,35 +94,28 @@ func sameSystemMetadata(a, b *snmputils.SysInfo) bool {
 	return a.Name == b.Name && a.Descr == b.Descr && a.Contact == b.Contact && a.Location == b.Location
 }
 
-// createsDeviceVnode reports whether the job creates a vnode for the device:
-// create_vnode is on and no named vnode is referenced.
-func createsDeviceVnode(createVnode bool, vnode string) bool {
-	return createVnode && vnode == ""
+// createsDeviceVnode reports whether the job builds the device's vnode itself.
+func (c *Collector) createsDeviceVnode() bool {
+	return c.CreateVnode && c.Vnode == ""
 }
 
-// marksDeviceDown reports whether the down threshold gives the device vnode a
-// stale period. Every job has an update_every of at least 1 (the job manager
-// applies its defaults), so the threshold alone decides it.
-func marksDeviceDown(downThreshold int) bool {
-	return downThreshold >= 1
-}
-
-// deviceVnodeStaleAfter returns the stale period, in seconds, of the vnode the
-// job creates for the device, or 0 when it has none and never goes offline.
-func deviceVnodeStaleAfter(updateEvery, downThreshold int) int {
-	if updateEvery < 1 || !marksDeviceDown(downThreshold) {
-		return 0
+// deviceDownThreshold is the number of failed polls after which the device
+// vnode goes stale. A configured value below 1 would give the node no stale
+// period, so the default is used instead; Config keeps the written value.
+func (c *Collector) deviceDownThreshold() int {
+	if c.VnodeDeviceDownThreshold < 1 {
+		return defaultConfig().VnodeDeviceDownThreshold
 	}
-	return downThreshold*updateEvery + 2
+	return c.VnodeDeviceDownThreshold
 }
 
 func (c *Collector) applyDeviceMetadata(si *snmputils.SysInfo, metadata map[string]ddsnmp.MetaTag) error {
 	var vnode *vnodes.VirtualNode
-	if createsDeviceVnode(c.CreateVnode, c.Vnode) {
+	if c.createsDeviceVnode() {
 		var baseLabels map[string]string
-		if staleAfter := deviceVnodeStaleAfter(c.UpdateEvery, c.VnodeDeviceDownThreshold); staleAfter > 0 {
+		if c.UpdateEvery >= 1 {
 			baseLabels = map[string]string{
-				"_node_stale_after_seconds": strconv.Itoa(staleAfter),
+				"_node_stale_after_seconds": strconv.Itoa(c.deviceDownThreshold()*c.UpdateEvery + 2),
 			}
 		}
 		identity, err := ddsnmp.ComposeDeviceIdentity(si, metadata, ddsnmp.DeviceIdentityOptions{

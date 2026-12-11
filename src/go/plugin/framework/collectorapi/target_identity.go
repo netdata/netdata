@@ -13,19 +13,14 @@ import "github.com/netdata/netdata/go/plugins/plugin/framework/ownershipunit"
 // The job manager calls it on a fresh instance from the module's creator: no
 // configuration is applied and Init has not run, so the receiver holds only
 // the collector's defaults. The collector passes decode a pointer to a struct
-// that names only its identifying fields, and the fields a configuration
-// rejection reads, pre-filled with those defaults;
+// that names only its identifying fields, pre-filled with those defaults;
 // decode fills it from the job's configuration as written
 // (ownershipunit.ConfigDecoder).
 // Secret references are not resolved: a reference is hashed as written. A
 // typed identifying value, such as a port, SHOULD decode into a string so that
 // a reference is accepted too. It is called for every shared job that does not
 // report into a configured vnode. When the job's ha option sets a name, the
-// result only names the node, and an error is ignored unless it is a
-// configuration rejection.
-//
-// Return ownershipunit.RejectConfig for a configuration that is valid unshared
-// but MUST NOT be shared: it fails the job whatever its unit.
+// result only names the node, and an error is ignored.
 //
 // Implementations MUST NOT do I/O, read files or resolve anything, and MUST
 // NOT include credentials in the input. Return the zero value when the
