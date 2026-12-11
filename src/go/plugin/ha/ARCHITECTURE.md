@@ -399,8 +399,26 @@ With `view:units` it returns one row per unit this member or a visible peer has,
 
 Three operator Functions change this Agent's member of a running group. The group is a required single-select
 parameter, `group`: the dashboard draws it as a dropdown of `None`, the default, followed by the running groups, and
-sends the choice as `selections.group`; an API caller passes `group:<name>`. Every response offers the groups running
-then, so the list follows groups that start and stop.
+sends the choice as `selections.group`; an API caller names the group directly with `group:<name>` (or a top-level
+`group` field). Every response offers the groups running then, so the list follows groups that start and stop.
+
+The dashboard re-sends a table Function's request on every refresh while its time window is live, so a choice is made
+to apply once:
+
+- A group's choice ID is the group name, `:` and a token: a MAC, under a key drawn at random when the plugin starts, of
+  the Function, the group, the role, epoch, membership and role start time of every member this Agent sees in the
+  group, and the minute it was listed in. It shows nothing about the group and never names one directly.
+- A choice applies only while its token matches the group now, in the clock minute it was listed in or the next. An applied
+  request changes the member's role or epoch and when it took them, so the same request re-sent changes nothing; so
+  does a choice listed before another member's takeover, an election, a resume or hold through another request, a
+  plugin restart (new key), or in a clock minute before the previous one, as when a saved dashboard address restores
+  it. The row's result
+  says the choice is out of date and to choose the group again. A request that changed nothing (`already ...`, `not in
+  forced standby`) leaves the group as it was, so its choice keeps answering the same.
+- The admin check comes first, and an admin can name a group directly anyway: a choice limits the dashboard's requests,
+  it grants nothing.
+- The group can still change between the check and the request reaching it; the next re-sent request then changes
+  nothing.
 
 | Function | Effect | Result |
 |---|---|---|
@@ -413,9 +431,11 @@ then, so the list follows groups that start and stop.
   within 5 s by default.
 - Access and refusals: the admin access mask (`0x7b`, permission to edit the Agent's configuration) is required. An
   info request, a call without `group` and the `None` choice (ID `:none`, which no job name can be) change nothing
-  and list the running groups, so opening a Function in the dashboard changes nothing; a non-admin call (403), an
-  argument other than `group` (400, the Cloud table's request fields aside), an empty group (400) or a group that does
-  not run here (404) changes nothing. A save of `ha-standby` or
+  and list the running groups, so opening a Function in the dashboard changes nothing. The dashboard's own filters in
+  the payload, the search term (`query`) and column filters (`selections.<Column>`), are applied by the dashboard and
+  ignored here. A non-admin call (403), a `key:value` argument other than `group` (400), another payload field or
+  selection (400, the Cloud table's request fields aside), a group name selected without a choice (400), an empty
+  group (400) or a group that does not run here (404) changes nothing. A save of `ha-standby` or
   `ha-resume` that fails before the file is replaced answers 500 and changes nothing; one whose directory sync fails
   after it applies and answers that it is not confirmed durable (state file, above). A failed takeover write answers
   500 and ends the group's runtime, the reply saying that a forced standby may have ended. A group that stops first
