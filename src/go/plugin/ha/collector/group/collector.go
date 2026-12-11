@@ -18,6 +18,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/pkg/confopt"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
 	"github.com/netdata/netdata/go/plugins/pkg/ownership"
+	"github.com/netdata/netdata/go/plugins/pkg/safefile"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/ownersvc"
 	"github.com/netdata/netdata/go/plugins/plugin/ha/internal/peer"
@@ -93,6 +94,7 @@ func New(deps Dependencies) *Collector {
 		store:   store,
 		metrics: newCollectorMetrics(store.Write().SnapshotMeter("")),
 		now:     time.Now,
+		syncDir: safefile.SyncDir,
 	}
 }
 
@@ -109,6 +111,8 @@ type Collector struct {
 	network *peer.Config
 	// newTransport, when set, replaces the network transport; tests use it.
 	newTransport transportFactory
+	// syncDir makes a directory's entries durable: safefile.SyncDir outside tests.
+	syncDir func(dir string) error
 
 	mu    sync.Mutex
 	local *localState // set by Run while it runs

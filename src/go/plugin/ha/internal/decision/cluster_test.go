@@ -25,8 +25,9 @@ var testStart = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 // stalled member stays visible with its last advertisement but neither sets its units nor evaluates, like a member
 // whose failure is not detected yet or whose decision loop is stuck.
 //
-// Every round also checks two invariants: the persisted epoch equals the advertised one, and no evaluating member
-// stays pending for twice the hold-down.
+// Every round also checks these invariants: the persisted epoch equals the advertised one; no evaluating member stays
+// pending for twice the hold-down; a held member is in forced standby, advertises no units and keeps its epoch; and
+// no member's decision makes a member it sees in forced standby a unit's owner or candidate.
 type cluster struct {
 	t     *testing.T
 	now   time.Time
@@ -38,11 +39,13 @@ type cluster struct {
 }
 
 type node struct {
-	id        string
-	core      *Core
-	crashed   bool
-	paused    bool
-	stalled   bool
+	id      string
+	core    *Core
+	crashed bool
+	paused  bool
+	stalled bool
+	// held is the operator's hold as the member's state file keeps it: a restart applies it again.
+	held      bool
 	units     []string
 	persisted uint64
 	adv       Member
@@ -100,6 +103,7 @@ func (c *cluster) tick() {
 	c.now = c.now.Add(testTick)
 	ids := c.ids()
 	decisions := make(map[string]Decision, len(ids))
+	views := make(map[string][]Member, len(ids))
 	for _, id := range ids {
 		n := c.nodes[id]
 		if !n.evaluates() {
@@ -113,9 +117,11 @@ func (c *cluster) tick() {
 			}
 		}
 		decisions[id] = n.core.Evaluate(c.now, view)
+		views[id] = view
 	}
 	for id, d := range decisions {
 		n := c.nodes[id]
+		c.checkHold(n, d, views[id])
 		if d.PersistEpoch {
 			n.persisted = d.Self.Epoch
 		}
@@ -145,6 +151,26 @@ func (c *cluster) tick() {
 	}
 }
 
+// checkHold checks the forced standby invariants of one decision taken with view.
+func (c *cluster) checkHold(n *node, d Decision, view []Member) {
+	at := c.now.Sub(testStart)
+	if held := d.Self.State == StateForcedStandby; held != n.held {
+		c.t.Errorf("t=%s: %s is %s, held %v", at, n.id, d.Self.State, n.held)
+	}
+	if n.held && (len(d.Self.Units) > 0 || d.PersistEpoch) {
+		c.t.Errorf("t=%s: held %s advertises units %v, epoch change %v", at, n.id, d.Self.Units, d.PersistEpoch)
+	}
+	held := map[string]bool{n.id: n.held}
+	for _, m := range view {
+		held[m.ID] = m.State == StateForcedStandby
+	}
+	for _, u := range d.Units {
+		if held[u.Owner] || slices.ContainsFunc(u.Candidates, func(id string) bool { return held[id] }) {
+			c.t.Errorf("t=%s: %s decided unit %+v with a member in forced standby", at, n.id, u)
+		}
+	}
+}
+
 func (c *cluster) run(d time.Duration) {
 	for range int(d / testTick) {
 		c.tick()
@@ -160,6 +186,9 @@ func (c *cluster) restart(id string) {
 	n := c.nodes[id]
 	n.crashed, n.paused, n.stalled, n.published = false, false, false, false
 	n.core = c.newCore(id, n.persisted)
+	if n.held {
+		n.core.Hold()
+	}
 	n.last, n.pendingFrom = Decision{}, c.now
 }
 
@@ -215,7 +244,17 @@ func pause(id string) action {
 func resume(id string) action  { return func(c *cluster) { c.nodes[id].paused = false } }
 func stall(id string) action   { return func(c *cluster) { c.nodes[id].stalled = true } }
 func unstall(id string) action { return func(c *cluster) { c.nodes[id].stalled = false } }
-func promote(id string) action { return func(c *cluster) { c.nodes[id].core.Promote() } }
+
+// promote, hold and release act as the operator's Functions do: the hold they save survives a restart.
+func promote(id string) action {
+	return func(c *cluster) { c.nodes[id].held = false; c.nodes[id].core.Promote() }
+}
+func hold(id string) action {
+	return func(c *cluster) { c.nodes[id].held = true; c.nodes[id].core.Hold() }
+}
+func release(id string) action {
+	return func(c *cluster) { c.nodes[id].held = false; c.nodes[id].core.Release() }
+}
 func cutLink(a, b string) action {
 	return func(c *cluster) { c.setCut(a, b, true) }
 }

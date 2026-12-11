@@ -3,10 +3,12 @@
 package status
 
 import (
+	"context"
 	"testing"
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func member(id string, epoch uint64) MemberState {
@@ -55,12 +57,18 @@ func TestRegistryCopiesRows(t *testing.T) {
 	assert.Equal(t, []Group{{Name: "a", Members: []MemberState{member("1", 1)}}}, r.Groups())
 }
 
-// Updates and promotions reach only the current publication of a group.
-func TestRegistryUpdateAndPromote(t *testing.T) {
+// Updates and control requests reach only the current publication of a group.
+func TestRegistryUpdateAndControl(t *testing.T) {
 	r := NewRegistry()
-	var promoted []string
-	old := r.Publish("a", []MemberState{member("1", 1)}, func() { promoted = append(promoted, "old") })
-	current := r.Publish("a", []MemberState{member("1", 2)}, func() { promoted = append(promoted, "current") })
+	var called []string
+	hook := func(name string) Control {
+		return func(context.Context, Action) (ControlResult, error) {
+			called = append(called, name)
+			return ControlResult{Role: RoleForcedStandby, Epoch: 2, Result: "forced standby"}, nil
+		}
+	}
+	old := r.Publish("a", []MemberState{member("1", 1)}, hook("old"))
+	current := r.Publish("a", []MemberState{member("1", 2)}, hook("current"))
 	r.Publish("b", nil, nil)
 
 	units := []UnitState{{ID: "manual:x", Owner: Member{ID: "1"}, Candidates: []Member{{ID: "1"}}}}
@@ -71,10 +79,29 @@ func TestRegistryUpdateAndPromote(t *testing.T) {
 		{Name: "b", Members: nil},
 	}, r.Groups())
 
-	assert.True(t, r.Promote("a"))
-	assert.False(t, r.Promote("b"), "a group without a promotion")
-	assert.False(t, r.Promote("c"), "a group that does not run")
+	ctx := context.Background()
+	res, err := r.Control(ctx, "a", ActionStandby)
+	assert.NoError(t, err)
+	assert.Equal(t, ControlResult{Role: RoleForcedStandby, Epoch: 2, Result: "forced standby"}, res)
+	_, err = r.Control(ctx, "b", ActionStandby)
+	assert.ErrorIs(t, err, ErrNotRunning, "a group without a control hook")
+	_, err = r.Control(ctx, "c", ActionStandby)
+	assert.ErrorIs(t, err, ErrNotRunning, "a group that does not run")
 	current.Close()
-	assert.False(t, r.Promote("a"), "a withdrawn group")
-	assert.Equal(t, []string{"current"}, promoted)
+	_, err = r.Control(ctx, "a", ActionStandby)
+	assert.ErrorIs(t, err, ErrNotRunning, "a withdrawn group")
+	assert.Equal(t, []string{"current"}, called)
+}
+
+// The hook runs without the registry's lock: it may update the group's rows while it applies the request.
+func TestRegistryControlWithoutLock(t *testing.T) {
+	r := NewRegistry()
+	var pub *Publication
+	pub = r.Publish("a", nil, func(context.Context, Action) (ControlResult, error) {
+		pub.Update([]MemberState{member("1", 5)}, nil)
+		return ControlResult{}, nil
+	})
+	_, err := r.Control(context.Background(), "a", ActionResume)
+	require.NoError(t, err)
+	assert.Equal(t, []Group{{Name: "a", Members: []MemberState{member("1", 5)}}}, r.Groups())
 }

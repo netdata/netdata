@@ -463,11 +463,14 @@ func captureStderr(t *testing.T) func() string {
 	}
 }
 
-// The takeover Function changes nothing unless an admin call names a running group.
-func TestTakeoverFunction(t *testing.T) {
+// The operator Functions change nothing unless an admin call names a running group; applied requests answer with the
+// state they left.
+func TestControlFunctions(t *testing.T) {
 	schema := uiSchema(t)
 	a := startAgent(t, configDir(t, "jobs:\n  - name: files\n"), t.TempDir())
-	a.waitWire(t, `FUNCTION GLOBAL "ha-takeover"`)
+	for _, name := range []string{"ha-takeover", "ha-standby", "ha-resume"} {
+		a.waitWire(t, `FUNCTION GLOBAL "`+name+`"`)
+	}
 	a.enable(t, "ha:collector:group:files")
 	a.waitEpochs(t, map[string]uint64{"files": 1})
 
@@ -475,15 +478,27 @@ func TestTakeoverFunction(t *testing.T) {
 	tests := []struct {
 		name, permissions, command string
 		wantStatus                 int
-		wantResult                 string
+		wantRole, wantResult       string
 	}{
-		{name: "info", permissions: member, command: "ha-takeover info", wantStatus: 200},
-		{name: "member access", permissions: member, command: "ha-takeover group:files", wantStatus: 403},
-		{name: "no group", permissions: admin, command: "ha-takeover", wantStatus: 200},
-		{name: "empty group", permissions: admin, command: "ha-takeover group:", wantStatus: 400},
+		{name: "info", permissions: member, command: "ha-standby info", wantStatus: 200, wantRole: "active"},
+		{name: "member access", permissions: member, command: "ha-standby group:files", wantStatus: 403},
+		{name: "no group", permissions: admin, command: "ha-resume", wantStatus: 200, wantRole: "active"},
+		{name: "empty group", permissions: admin, command: "ha-standby group:", wantStatus: 400},
 		{name: "unknown group", permissions: admin, command: "ha-takeover group:other", wantStatus: 404},
-		{name: "running group", permissions: admin, command: "ha-takeover group:files", wantStatus: 200,
-			wantResult: "takeover requested"},
+		{name: "takeover when active", permissions: admin, command: "ha-takeover group:files", wantStatus: 200,
+			wantRole: "active", wantResult: "already active"},
+		{name: "resume when not held", permissions: admin, command: "ha-resume group:files", wantStatus: 200,
+			wantRole: "active", wantResult: "not in forced standby"},
+		{name: "standby", permissions: admin, command: "ha-standby group:files", wantStatus: 200,
+			wantRole: "forced_standby", wantResult: "forced standby"},
+		{name: "standby again", permissions: admin, command: "ha-standby group:files", wantStatus: 200,
+			wantRole: "forced_standby", wantResult: "already in forced standby"},
+		{name: "resume", permissions: admin, command: "ha-resume group:files", wantStatus: 200,
+			wantRole: "pending", wantResult: "resumed: pending"},
+		{name: "standby before a takeover", permissions: admin, command: "ha-standby group:files", wantStatus: 200,
+			wantRole: "forced_standby", wantResult: "forced standby"},
+		{name: "takeover ends the hold", permissions: admin, command: "ha-takeover group:files", wantStatus: 200,
+			wantRole: "active", wantResult: "active, forced standby ended"},
 	}
 	for _, test := range tests {
 		status, response := a.requestAs(t, test.permissions, test.command, "")
@@ -493,13 +508,13 @@ func TestTakeoverFunction(t *testing.T) {
 		}
 		require.NoError(t, schema.Validate(response), test.name)
 		columns := response["columns"].(map[string]any)
-		index := int(columns["Result"].(map[string]any)["index"].(float64))
+		index := func(name string) int { return int(columns[name].(map[string]any)["index"].(float64)) }
 		rows := response["data"].([]any)
 		require.Len(t, rows, 1, test.name)
-		assert.Equal(t, test.wantResult, rows[0].([]any)[index], test.name)
+		row := rows[0].([]any)
+		assert.Equal(t, test.wantRole, row[index("Role")], test.name)
+		assert.Equal(t, test.wantResult, row[index("Result")], test.name)
 	}
-	// The request is only queued here; that a takeover leaves an active member's role and epoch is checked where
-	// the decision is made (TestEvaluate in internal/decision).
 	a.stop(t)
 }
 

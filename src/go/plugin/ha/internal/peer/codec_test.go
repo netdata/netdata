@@ -40,6 +40,10 @@ func TestMetaRoundTrip(t *testing.T) {
 				Name:       "host-a",
 			},
 		},
+		"forced standby keeps its epoch and has no units": {
+			meta: Meta{State: decision.StateForcedStandby, Epoch: 7, Name: "host-b"},
+			want: Meta{State: decision.StateForcedStandby, Epoch: 7, Name: "host-b"},
+		},
 		"a long name is cut at a character boundary": {
 			meta: Meta{
 				State: decision.StateStandby,

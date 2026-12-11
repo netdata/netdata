@@ -47,10 +47,13 @@ type unitCounts struct {
 
 // Run holds the group runtime until the job stops. It decides the local member's role and the owner of every unit
 // with the decision core: with peers through the group's listener, or alone when the group has none, in which case
-// the member takes the active role at once. The units are those the local consumers hold leases on in the ownership
-// service; every decision is published there as the answers to the consumers. A takeover epoch is durable before
-// it is advertised, reported or answered, and the first decision is made before the group is reported ready. Run returns early only when the group's state cannot be trusted or
-// written; a network failure never ends it.
+// the member takes the active role at once unless it is held in forced standby. The units are those the local
+// consumers hold leases on in the ownership service; every decision is published there as the answers to the
+// consumers. A takeover epoch is durable before it is advertised, reported or answered; a saved forced standby is
+// applied before the first decision, and the first decision is made before the group is reported ready. Operator
+// requests are served between decisions. Run returns early only on a setup failure (the listen port used by another
+// group, listen or peer settings that do not validate), when the group's state cannot be trusted or when a takeover
+// cannot be written; a network failure never ends it.
 func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -61,28 +64,30 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		}
 		defer c.deps.Listeners.Release(c.network.Listen, c.Name)
 	}
-	epoch, err := loadEpoch(c.deps.StateDir, c.Name)
+	saved, err := loadState(c.deps.StateDir, c.Name)
 	if err != nil {
 		return err
 	}
-	core, resumed, err := c.newCore(epoch)
+	core, resumed, err := c.newCore(saved)
 	if err != nil {
 		return err
 	}
 	r := &groupRuntime{
 		c:         c,
 		core:      core,
-		persisted: epoch,
-		promoteCh: make(chan struct{}, 1),
+		saved:     saved,
+		controlCh: make(chan controlRequest),
+		stopped:   make(chan struct{}),
 		unitsCh:   make(chan struct{}, 1),
 		role:      resumed.role,
 		roleSince: resumed.roleSince,
 		status:    statusNoListener,
 	}
-	if c.network == nil {
+	if c.network == nil && !saved.ForcedStandby {
 		// A group of one has nobody to wait for.
 		core.Promote()
-	} else {
+	}
+	if c.network != nil {
 		cfg := *c.network
 		if c.newTransport != nil {
 			cfg.NewTransport = c.newTransport(cfg.Listen)
@@ -91,8 +96,10 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 			return err
 		}
 	}
-	r.publication = c.deps.Registry.Publish(c.Name, nil, r.requestPromote)
+	r.publication = c.deps.Registry.Publish(c.Name, nil, r.control)
 	defer r.publication.Close()
+	// Every return releases the control requests that wait for this runtime.
+	defer close(r.stopped)
 	defer c.setLocal(nil)
 	r.ownership = c.deps.Ownership.Register(c.Name, r.requestUnits)
 	defer r.ownership.Close()
@@ -123,8 +130,15 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 			r.stop(true)
 			return nil
 		case <-changes:
-		case <-r.promoteCh:
-			r.core.Promote()
+		case req := <-r.controlCh:
+			reply, err := r.applyControl(req.action)
+			req.reply <- reply
+			if err != nil {
+				r.stop(false)
+				return err
+			}
+			r.schedule(timer)
+			continue
 		case <-r.unitsCh:
 		case <-timer.C:
 		case <-retry:
@@ -140,8 +154,21 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 
 // newCore resumes the member's state left by the group's previous runtime in this process, or starts pending. It
 // also returns what that runtime left when its state is resumed, so the reported role keeps its start time; empty
-// otherwise.
-func (c *Collector) newCore(epoch uint64) (*decision.Core, handoff, error) {
+// otherwise. The saved state decides the forced standby, whatever the previous runtime left.
+func (c *Collector) newCore(saved groupState) (*decision.Core, handoff, error) {
+	core, ho, err := c.resumeOrNew(saved.TakeoverEpoch)
+	if err != nil {
+		return nil, handoff{}, err
+	}
+	if saved.ForcedStandby {
+		core.Hold()
+	} else {
+		core.Release()
+	}
+	return core, ho, nil
+}
+
+func (c *Collector) resumeOrNew(epoch uint64) (*decision.Core, handoff, error) {
 	cfg := decision.Config{
 		Self:     c.deps.Member.ID,
 		HoldDown: c.HoldDown.Duration(),
@@ -165,11 +192,14 @@ type groupRuntime struct {
 	membership  *peer.Membership // nil for a group without a listener
 	publication *status.Publication
 	ownership   *ownersvc.Registration
-	promoteCh   chan struct{}
-	unitsCh     chan struct{}
+	// controlCh carries the operator requests; stopped is closed when Run returns.
+	controlCh chan controlRequest
+	stopped   chan struct{}
+	unitsCh   chan struct{}
 
-	persisted uint64
-	decision  decision.Decision
+	// saved is the group's state as the state file holds it. The core's forced standby always equals its hold.
+	saved    groupState
+	decision decision.Decision
 	// units is the local unit list the decision was made with.
 	units ownersvc.Units
 	// sharedLogged is the shared-node report last logged, so it is logged once per change.
@@ -180,11 +210,125 @@ type groupRuntime struct {
 	status    string
 }
 
-func (r *groupRuntime) requestPromote() {
-	select {
-	case r.promoteCh <- struct{}{}:
-	default:
+// controlRequest is an operator request; the runtime sends exactly one reply on the buffered reply channel.
+type controlRequest struct {
+	action status.Action
+	reply  chan controlReply
+}
+
+type controlReply struct {
+	result status.ControlResult
+	err    error
+}
+
+// control hands an operator request to the runtime's loop and waits for its reply. A request still waiting when the
+// runtime stops is not applied.
+func (r *groupRuntime) control(ctx context.Context, action status.Action) (status.ControlResult, error) {
+	req := controlRequest{
+		action: action,
+		reply:  make(chan controlReply, 1),
 	}
+	select {
+	case r.controlCh <- req:
+	case <-r.stopped:
+		return status.ControlResult{}, status.ErrStopped
+	case <-ctx.Done():
+		return status.ControlResult{}, ctx.Err()
+	}
+	select {
+	case reply := <-req.reply:
+		return reply.result, reply.err
+	case <-r.stopped:
+		// The runtime replies before it stops.
+		select {
+		case reply := <-req.reply:
+			return reply.result, reply.err
+		default:
+			return status.ControlResult{}, status.ErrStopped
+		}
+	case <-ctx.Done():
+		return status.ControlResult{}, ctx.Err()
+	}
+}
+
+// applyControl applies an operator request and makes the decision that follows. A hold or its end is saved before it
+// is applied; a takeover is saved by the evaluation, which also ends a hold. The reply carries the request's own
+// failure; the returned error is a failure that ends the runtime.
+func (r *groupRuntime) applyControl(action status.Action) (controlReply, error) {
+	var result string
+	switch action {
+	case status.ActionStandby, status.ActionResume:
+		hold := action == status.ActionStandby
+		switch {
+		case hold && r.core.Held():
+			return r.reply("already in forced standby"), nil
+		case !hold && !r.core.Held():
+			return r.reply("not in forced standby"), nil
+		}
+		note, err := r.save(groupState{TakeoverEpoch: r.saved.TakeoverEpoch, ForcedStandby: hold})
+		if err != nil {
+			return controlReply{err: err}, nil
+		}
+		if hold {
+			r.core.Hold()
+		} else {
+			r.core.Release()
+		}
+		if err := r.evaluate(); err != nil {
+			return controlReply{err: err}, err
+		}
+		result = "forced standby"
+		if !hold {
+			result = "resumed: " + string(role(r.decision.Self.State))
+		}
+		if note != "" {
+			result += "; " + note
+		}
+	case status.ActionTakeover:
+		if r.decision.Self.State == decision.StateActive {
+			return r.reply("already active"), nil
+		}
+		held := r.core.Held()
+		r.core.Promote()
+		if err := r.evaluate(); err != nil {
+			if held {
+				err = fmt.Errorf("%w; the forced standby may have ended", err)
+			}
+			return controlReply{err: err}, err
+		}
+		result = "active"
+		if held {
+			result += ", forced standby ended"
+		}
+	default:
+		return controlReply{err: fmt.Errorf("unknown action %d", action)}, nil
+	}
+	return r.reply(result), nil
+}
+
+func (r *groupRuntime) reply(result string) controlReply {
+	return controlReply{result: status.ControlResult{
+		Role:   role(r.decision.Self.State),
+		Epoch:  r.decision.Self.Epoch,
+		Result: result,
+	}}
+}
+
+// save writes next as the group's state. An error means the file kept its state and nothing changed. When the file
+// holds next but the directory sync failed, next is in force, as the file holds it, and the returned note says the
+// save is not confirmed durable.
+func (r *groupRuntime) save(next groupState) (note string, err error) {
+	c := r.c
+	replaced, err := storeState(c.deps.StateDir, c.Name, r.saved, next, c.syncDir)
+	if !replaced {
+		return "", err
+	}
+	r.saved = next
+	if err != nil {
+		c.Warningf("group %s: %v", c.Name, err)
+		return fmt.Sprintf("saved, but the save is not confirmed durable: %v", err), nil
+	}
+	return "", nil
 }
 
 // requestUnits asks for an evaluation because the local unit list changed.
@@ -228,13 +372,23 @@ func (r *groupRuntime) evaluate() error {
 	r.core.SetUnits(units.IDs())
 	d := r.core.Evaluate(now, peers)
 	if d.PersistEpoch {
-		if err := storeEpoch(c.deps.StateDir, c.Name, r.persisted, d.Self.Epoch); err != nil {
+		// A takeover never happens in forced standby, and a promotion ends it: the new state holds no hold.
+		next := groupState{TakeoverEpoch: d.Self.Epoch}
+		if next.TakeoverEpoch <= r.saved.TakeoverEpoch {
+			return fmt.Errorf("group state %s: takeover epoch is exhausted", statePath(c.deps.StateDir, c.Name))
+		}
+		if _, err := storeState(c.deps.StateDir, c.Name, r.saved, next, c.syncDir); err != nil {
 			return err
 		}
-		r.persisted = d.Self.Epoch
+		r.saved = next
 	}
 	if r.membership != nil {
-		if err := r.membership.Advertise(d.Self, unitNodes(units)); err != nil {
+		// A member in forced standby advertises no units, so no nodes either.
+		var nodes map[string]peer.NodeID
+		if d.Self.State != decision.StateForcedStandby {
+			nodes = unitNodes(units)
+		}
+		if err := r.membership.Advertise(d.Self, nodes); err != nil {
 			c.Limit("ha-group-advertise:"+c.Name, 1, time.Minute).Warningf("group %s: advertise: %v", c.Name, err)
 		}
 	}
@@ -259,10 +413,16 @@ func (r *groupRuntime) evaluate() error {
 	return nil
 }
 
-// answers maps the decision to the answer every local consumer of a unit gets.
+// answers maps the decision to the answer every local consumer of a unit gets. In forced standby every local unit is
+// answered STANDBY, a unit only this member has included.
 func answers(d decision.Decision, units ownersvc.Units) map[string]ownership.Status {
 	out := make(map[string]ownership.Status, len(units.Units))
+	held := d.Self.State == decision.StateForcedStandby
 	for _, lu := range units.Units {
+		if held {
+			out[lu.ID] = ownership.StatusStandby
+			continue
+		}
 		if u, ok := d.Unit(lu.ID); ok {
 			out[lu.ID] = answer(d.Self.ID, u.Owner)
 		}
@@ -270,8 +430,8 @@ func answers(d decision.Decision, units ownersvc.Units) map[string]ownership.Sta
 	return out
 }
 
-// answer is what the local consumers of a unit are told for its owner. Without an owner, which happens only while
-// no active member is visible, they keep their current state: a member that starts claims nothing, and a restarted
+// answer is what the local consumers of a unit are told for its owner. Without an owner, which on a member not held
+// happens only while no active member is visible, they keep their current state: a member that starts claims nothing, and a restarted
 // coordinator does not stop the units its consumers still collect.
 func answer(self, owner string) ownership.Status {
 	switch owner {
@@ -300,8 +460,9 @@ func unitNodes(units ownersvc.Units) map[string]peer.NodeID {
 }
 
 // sharedNodeUnits returns, sorted, the units that report into a node another unit also reports into, as the local
-// member and its alive peers know the units' nodes. Such units are most likely one target configured twice under
-// different identities, so they are collected twice.
+// member and its alive peers that are not held know the units' nodes. Such units are most likely one target configured
+// twice under different identities, so they are collected twice. A held peer collects nothing; its node list is skipped
+// because an earlier list can arrive after the empty one it advertises.
 func sharedNodeUnits(units ownersvc.Units, view peer.View) []string {
 	byNode := make(map[peer.NodeID]map[string]bool)
 	add := func(unit string, node peer.NodeID) {
@@ -316,7 +477,7 @@ func sharedNodeUnits(units ownersvc.Units, view peer.View) []string {
 		}
 	}
 	for _, p := range view.Peers {
-		if p.State != peer.Alive {
+		if p.State != peer.Alive || p.Advertised.State == decision.StateForcedStandby {
 			continue
 		}
 		for unit, node := range p.Nodes {
@@ -361,8 +522,8 @@ func (r *groupRuntime) schedule(timer *time.Timer) {
 }
 
 // stop first tells the group's local consumers to keep their state, so they neither start nor stop collecting while
-// the member leaves. Then it withdraws the group's status, so ha-takeover refuses the group while it leaves; a
-// request that arrives together with the stop can still be acknowledged and dropped. With handOver it leaves the
+// the member leaves. Then it withdraws the group's status, so the operator Functions refuse the group while it leaves;
+// a request already waiting is answered that the group stopped. With handOver it leaves the
 // member's state for the group's next runtime. Then it leaves the group.
 func (r *groupRuntime) stop(handOver bool) {
 	c := r.c
@@ -496,6 +657,8 @@ func role(s decision.State) status.Role {
 		return status.RoleActive
 	case decision.StateStandby:
 		return status.RoleStandby
+	case decision.StateForcedStandby:
+		return status.RoleForcedStandby
 	default:
 		return status.RolePending
 	}

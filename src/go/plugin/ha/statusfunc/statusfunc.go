@@ -157,8 +157,9 @@ func (h *handler) units() *funcapi.FunctionResponse {
 		Status: 200,
 		Help: "One row per unit that this Agent's member or a peer it sees has in every running group: a target " +
 			"that collection plugins coordinate through the group. The owner collects the unit; the candidates are " +
-			"the members whose plugins have it, so with one candidate no other member can take it over. A unit has " +
-			"no owner only while no active member is visible.",
+			"the members whose plugins have it, except members in forced standby, so with one candidate no other " +
+			"member can take it over. A unit has no owner while no active member is visible, or when only members in " +
+			"forced standby have it; a member in forced standby lists its own units but its peers do not see them.",
 		Columns:           cols.BuildColumns(),
 		Data:              rows,
 		DefaultSortColumn: "Group",
@@ -204,11 +205,13 @@ func unitColumns() []funcapi.ColumnMeta {
 		textColumn("Unit", "Unit identifier the collection plugins report: one coordinated target", true),
 		textColumn("Owner", "Host name of the member that collects the unit; empty while no owner is decided", true),
 		textColumn("Owner ID", "Unique ID of the owner's Agent (its machine GUID)", false),
-		textColumn("Candidates", "Host names of the members whose plugins have the unit", true),
+		textColumn("Candidates", "Host names of the members whose plugins have the unit, except members in forced "+
+			"standby", true),
 		textColumn("Candidate IDs", "Unique IDs of the candidates' Agents", false),
 		{
-			Name:      "Candidate Count",
-			Tooltip:   "Number of members whose plugins have the unit; 1 means no other member can take it over",
+			Name: "Candidate Count",
+			Tooltip: "Number of members whose plugins have the unit, except members in forced standby; 1 means no " +
+				"other member can take it over",
 			Type:      funcapi.FieldTypeInteger,
 			Visible:   true,
 			Sortable:  true,
@@ -237,7 +240,8 @@ func columns() []funcapi.ColumnMeta {
 			"seconds, and up to three failure timeouts longer; then a configured peer is listed by its address as "+
 			"failed and any other member is no longer listed. A configured peer that matches no known member is "+
 			"failed", true),
-		textColumn("Role", "Role the member advertises: active, pending or standby; empty unless it is alive", true),
+		textColumn("Role", "Role the member advertises: active, pending, standby or forced_standby (held out of "+
+			"the group by an operator); empty unless it is alive", true),
 		{
 			Name:      "Takeover Epoch",
 			Tooltip:   "Epoch of the member's latest takeover of the active role, as it last advertised it; it only increases",

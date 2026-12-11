@@ -28,15 +28,19 @@ const (
 var modelUnits = []string{"u0", "u1", "u2", "u3", "u4", "u5"}
 
 // TestModel drives groups of two to four members through random schedules of crashes, restarts, pauses, stalls
-// (a member that stays visible but stops deciding), one-way and two-way link cuts, unit list changes and handovers.
-// Every round checks the harness invariants (see cluster). Once every member runs and every link is up, the views
-// converge and the test checks that exactly one member is active, every unit has exactly one owner that all members
-// agree on, and that nothing moves while nothing changes. Then the first-ranked member that is not active crashes and
-// restarts: the units it did not collect keep their owners, and the units it collected stay where they moved.
+// (a member that stays visible but stops deciding), one-way and two-way link cuts, unit list changes, handovers, and
+// forced standby holds and releases. Every round checks the harness invariants (see cluster). Once every member runs
+// and every link is up, the views converge and the test checks that exactly one member is active unless every member
+// is held, every unit a member that is not held has gets exactly one owner that all members agree on, and that nothing
+// moves while nothing changes. Then every held member is released: no unit moves to it. Last, the first-ranked member
+// that is not active crashes and restarts: the units it did not collect keep their owners, and the units it collected
+// stay where they moved.
 func TestModel(t *testing.T) {
 	// lackedUnits counts converged units owned by a member other than the active one, so the sticky rule is
 	// exercised and not only the active member's units.
 	lackedUnits := 0
+	// heldSchedules and allHeldSchedules count schedules that converged with a held member, and with every member held.
+	heldSchedules, allHeldSchedules := 0, 0
 	for i := range modelSchedules {
 		seed := uint64(modelSeedBase + i)
 		t.Run(fmt.Sprintf("seed=%d", seed), func(t *testing.T) {
@@ -45,6 +49,18 @@ func TestModel(t *testing.T) {
 				t.Fatalf("seed %d: not converged after the schedule: %v\nschedule:\n%s", seed, err, trace)
 			}
 			lackedUnits += countLackedUnits(c)
+			held := 0
+			for _, n := range c.nodes {
+				if n.held {
+					held++
+				}
+			}
+			if held > 0 {
+				heldSchedules++
+			}
+			if held == len(c.nodes) {
+				allHeldSchedules++
+			}
 
 			want := c.views()
 			for range int(modelQuiet / testTick) {
@@ -82,12 +98,17 @@ func TestModel(t *testing.T) {
 				}
 			}
 
+			if err := checkReleaseKeepsOwners(c); err != nil {
+				t.Fatalf("seed %d: %v\nschedule:\n%s", seed, err, trace)
+			}
 			if err := checkNoFailback(c); err != nil {
 				t.Fatalf("seed %d: %v\nschedule:\n%s", seed, err, trace)
 			}
 		})
 	}
 	assert.Positive(t, lackedUnits, "no schedule converged with a unit the active member lacks")
+	assert.Positive(t, heldSchedules, "no schedule converged with a held member")
+	assert.Positive(t, allHeldSchedules, "no schedule converged with every member held")
 }
 
 func runModelSchedule(t *testing.T, seed uint64) (*cluster, string) {
@@ -126,7 +147,7 @@ func runModelSchedule(t *testing.T, seed uint64) (*cluster, string) {
 
 	for range 10 + rng.IntN(30) {
 		event := "none"
-		switch rng.IntN(11) {
+		switch rng.IntN(13) {
 		case 0:
 			if n, ok := pick(func(n *node) bool { return !n.crashed }); ok {
 				c.crash(n.id)
@@ -166,7 +187,7 @@ func runModelSchedule(t *testing.T, seed uint64) (*cluster, string) {
 			}
 		case 8:
 			if n, ok := pick(func(n *node) bool { return !n.crashed }); ok {
-				n.core.Promote()
+				promote(n.id)(c)
 				event = "promote " + n.id
 			}
 		case 9:
@@ -178,6 +199,16 @@ func runModelSchedule(t *testing.T, seed uint64) (*cluster, string) {
 			if n, ok := pick(func(n *node) bool { return n.stalled }); ok {
 				unstall(n.id)(c)
 				event = "unstall " + n.id
+			}
+		case 11:
+			if n, ok := pick(func(n *node) bool { return !n.crashed }); ok {
+				hold(n.id)(c)
+				event = "hold " + n.id
+			}
+		case 12:
+			if n, ok := pick(func(n *node) bool { return !n.crashed && n.held }); ok {
+				release(n.id)(c)
+				event = "release " + n.id
 			}
 		}
 		d := time.Duration(rng.IntN(16)) * testTick
@@ -214,17 +245,27 @@ func checkConverged(c *cluster) error {
 	ids := c.ids()
 
 	var actives []string
+	allHeld := true
 	for _, id := range ids {
 		if c.nodes[id].last.Self.State == StateActive {
 			actives = append(actives, id)
 		}
+		allHeld = allHeld && c.nodes[id].held
 	}
-	if len(actives) != 1 {
+	var active string
+	switch {
+	case allHeld && len(actives) != 0:
+		return fmt.Errorf("active members %v, want none: every member is held", actives)
+	case !allHeld && len(actives) != 1:
 		return fmt.Errorf("active members %v, want exactly one", actives)
+	case !allHeld:
+		active = actives[0]
 	}
-	active := actives[0]
 
+	// holders lists the members that have a unit; candidates only those that are not held. Members are visited in ID
+	// order, so both are sorted.
 	holders := make(map[string][]string)
+	candidates := make(map[string][]string)
 	for _, id := range ids {
 		n := c.nodes[id]
 		if n.last.Active != active || n.last.Split() {
@@ -235,24 +276,46 @@ func checkConverged(c *cluster) error {
 		}
 		for _, u := range n.units {
 			holders[u] = append(holders[u], id)
+			if !n.held {
+				candidates[u] = append(candidates[u], id)
+			}
 		}
 	}
 
+	// A held member advertises no units: a unit that only held members have appears only in their own decisions.
+	lists := func(id, u string) bool {
+		return len(candidates[u]) > 0 || slices.Contains(c.nodes[id].units, u)
+	}
+	known := make(map[string]int)
 	for _, u := range slices.Sorted(maps.Keys(holders)) {
-		// All members agree with the first one; the owner is then checked against the unit rules.
-		want, _ := c.nodes[ids[0]].last.Unit(u)
+		// All members that list the unit agree with the first one; the owner is then checked against the unit rules.
+		var want Unit
+		first := ""
 		for _, id := range ids {
-			if got, _ := c.nodes[id].last.Unit(u); !assert.ObjectsAreEqual(want, got) {
-				errs = append(errs, fmt.Errorf("%s decided %+v, %s decided %+v", id, got, ids[0], want))
+			got, ok := c.nodes[id].last.Unit(u)
+			switch {
+			case !lists(id, u):
+				if ok {
+					errs = append(errs, fmt.Errorf("%s lists unit %s it cannot know", id, u))
+				}
+				continue
+			case first == "":
+				want, first = got, id
+			case !assert.ObjectsAreEqual(want, got):
+				errs = append(errs, fmt.Errorf("%s decided %+v, %s decided %+v", id, got, first, want))
 			}
+			known[id]++
 		}
-		if !slices.Equal(want.Candidates, holders[u]) {
-			errs = append(errs, fmt.Errorf("unit %s has candidates %v, want %v", u, want.Candidates, holders[u]))
+		if !slices.Equal(want.Candidates, candidates[u]) {
+			errs = append(errs, fmt.Errorf("unit %s has candidates %v, want %v", u, want.Candidates, candidates[u]))
 		}
 		switch {
-		case !slices.Contains(holders[u], want.Owner):
-			errs = append(errs, fmt.Errorf("unit %s is owned by %q, not a holder", u, want.Owner))
-		case slices.Contains(holders[u], active) && want.Owner != active:
+		case len(candidates[u]) == 0 && want.Owner != "":
+			errs = append(errs, fmt.Errorf("unit %s is owned by %q, but only held members have it", u, want.Owner))
+		case len(candidates[u]) == 0:
+		case !slices.Contains(candidates[u], want.Owner):
+			errs = append(errs, fmt.Errorf("unit %s is owned by %q, not a candidate", u, want.Owner))
+		case slices.Contains(candidates[u], active) && want.Owner != active:
 			errs = append(errs, fmt.Errorf("unit %s is owned by %q, but the active member %s has it", u, want.Owner,
 				active))
 		}
@@ -270,13 +333,15 @@ func checkConverged(c *cluster) error {
 				}
 			}
 		}
-		if len(owners) != 1 || !slices.Equal(owners, collectors) {
-			errs = append(errs, fmt.Errorf("unit %s has owners %v and collectors %v, want one", u, owners, collectors))
+		wantOwners := min(1, len(candidates[u]))
+		if len(owners) != wantOwners || !slices.Equal(owners, collectors) {
+			errs = append(errs, fmt.Errorf("unit %s has owners %v and collectors %v, want %d", u, owners, collectors,
+				wantOwners))
 		}
 	}
 	for _, id := range ids {
-		if n := len(c.nodes[id].last.Units); n != len(holders) {
-			errs = append(errs, fmt.Errorf("%s knows %d units, want %d", id, n, len(holders)))
+		if n := len(c.nodes[id].last.Units); n != known[id] {
+			errs = append(errs, fmt.Errorf("%s knows %d units, want %d", id, n, known[id]))
 		}
 	}
 	return errors.Join(errs...)
@@ -294,6 +359,40 @@ func countLackedUnits(c *cluster) int {
 		}
 	}
 	return n
+}
+
+// checkReleaseKeepsOwners releases every held member and lets the group settle. A released member claims nothing, so
+// every unit that has an owner keeps it; a unit that only held members had gets an owner once they are released.
+func checkReleaseKeepsOwners(c *cluster) error {
+	var released []string
+	for _, id := range c.ids() {
+		if c.nodes[id].held {
+			release(id)(c)
+			released = append(released, id)
+		}
+	}
+	if len(released) == 0 {
+		return nil
+	}
+	owners := make(map[string]string)
+	for _, id := range c.ids() {
+		for _, u := range c.nodes[id].last.Units {
+			owners[u.ID] = u.Owner
+		}
+	}
+
+	c.run(modelSettle)
+	if err := checkConverged(c); err != nil {
+		return fmt.Errorf("not converged after releasing %v: %w", released, err)
+	}
+	var errs []error
+	for _, u := range c.nodes[released[0]].last.Units {
+		if prev := owners[u.ID]; prev != "" && prev != u.Owner {
+			errs = append(errs, fmt.Errorf("unit %s moved from %s to %s when %v were released", u.ID, prev, u.Owner,
+				released))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // checkNoFailback crashes the first-ranked member that is not active, lets the group settle, restarts it and lets

@@ -1,12 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 // Package status holds the in-memory state every running group publishes for the
-// plugin's Functions: the member rows the status Function shows, and the promotion
-// the takeover Function requests. The binary owns one Registry and passes it to
+// plugin's Functions: the member rows the status Function shows, and the control hook
+// the operator Functions call. The binary owns one Registry and passes it to
 // every group job and to the Functions; nothing in it is package-global.
 package status
 
 import (
+	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
@@ -20,10 +22,44 @@ const (
 	RoleStandby Role = "standby"
 	RolePending Role = "pending"
 	RoleActive  Role = "active"
+	// RoleForcedStandby is a member an operator holds out of the group's decisions.
+	RoleForcedStandby Role = "forced_standby"
 )
 
 // Roles lists every role a member can report, in a fixed order.
-var Roles = []Role{RoleActive, RolePending, RoleStandby}
+var Roles = []Role{RoleActive, RolePending, RoleStandby, RoleForcedStandby}
+
+// Action is an operator request to the local member of a running group.
+type Action int
+
+const (
+	// ActionTakeover makes the member active. It ends a forced standby.
+	ActionTakeover Action = iota + 1
+	// ActionStandby holds the member in forced standby.
+	ActionStandby
+	// ActionResume ends a forced standby.
+	ActionResume
+)
+
+// ControlResult is the local member's role and takeover epoch once a control request is applied, and what the request
+// did.
+type ControlResult struct {
+	Role   Role
+	Epoch  uint64
+	Result string
+}
+
+// Control applies an operator request in the group's runtime and returns once the runtime has saved and decided
+// what follows from it. It returns ErrStopped when the group stops first, and the context's error when ctx ends first,
+// in which case the request may still apply.
+type Control func(ctx context.Context, action Action) (ControlResult, error)
+
+var (
+	// ErrNotRunning means the group does not run on this Agent, or runs without a control hook.
+	ErrNotRunning = errors.New("group is not running on this Agent")
+	// ErrStopped means the group stopped before it applied the request.
+	ErrStopped = errors.New("the group stopped before the request was applied")
+)
 
 // Membership is whether a member is part of its group as the local member sees it.
 type Membership string
@@ -93,7 +129,7 @@ type published struct {
 	token   uint64
 	members []MemberState
 	units   []UnitState
-	promote func()
+	control Control
 }
 
 func NewRegistry() *Registry {
@@ -110,17 +146,16 @@ type Publication struct {
 	once     sync.Once
 }
 
-// Publish adds or replaces the group's entry. promote, when set, asks the group's
-// runtime to take the active role; it MUST NOT block. A replaced publication's
-// Update and Close leave its successor in place.
-func (r *Registry) Publish(group string, members []MemberState, promote func()) *Publication {
+// Publish adds or replaces the group's entry. control, when set, serves the operator requests; Registry.Control calls
+// it without holding the registry's lock. A replaced publication's Update and Close leave its successor in place.
+func (r *Registry) Publish(group string, members []MemberState, control Control) *Publication {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.next++
 	r.groups[group] = published{
 		token:   r.next,
 		members: slices.Clone(members),
-		promote: promote,
+		control: control,
 	}
 	return &Publication{
 		registry: r,
@@ -169,15 +204,15 @@ func (r *Registry) Groups() []Group {
 	return groups
 }
 
-// Promote asks the running group to take the active role on this member. It
-// reports false when no such group runs or the group cannot be promoted.
-func (r *Registry) Promote(group string) bool {
+// Control applies an operator request to the local member of the running group; see Control. It returns ErrNotRunning
+// when no such group runs. The hook is called after the lock is released: the group's runtime takes the lock to
+// update its rows while it applies the request.
+func (r *Registry) Control(ctx context.Context, group string, action Action) (ControlResult, error) {
 	r.mu.Lock()
 	entry, ok := r.groups[group]
 	r.mu.Unlock()
-	if !ok || entry.promote == nil {
-		return false
+	if !ok || entry.control == nil {
+		return ControlResult{}, ErrNotRunning
 	}
-	entry.promote()
-	return true
+	return entry.control(ctx, action)
 }

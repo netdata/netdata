@@ -327,6 +327,212 @@ func TestEvaluate(t *testing.T) {
 				NextEvaluation: at(5 * time.Second),
 			},
 		},
+		"a held member keeps its epoch and advertises no units": {
+			epoch: 3,
+			units: []string{"u"},
+			prep:  func(c *Core) { c.Hold() },
+			now:   at(time.Second),
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateForcedStandby,
+					Epoch: 3,
+				},
+				Units: []Unit{{ID: "u", Candidates: []string{}}},
+			},
+		},
+		"a held active member steps down without a new epoch": {
+			units: []string{"u"},
+			prep: func(c *Core) {
+				c.Evaluate(at(testHoldDown), nil)
+				c.Hold()
+			},
+			now: at(testHoldDown + time.Second),
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateForcedStandby,
+					Epoch: 1,
+				},
+				Units: []Unit{{ID: "u", Candidates: []string{}}},
+			},
+		},
+		"a unit only a held member has stays without an owner while an active peer is visible": {
+			units: []string{"u"},
+			prep:  func(c *Core) { c.Hold() },
+			now:   at(time.Second),
+			peers: []Member{{ID: "b", State: StateActive, Epoch: 2}},
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateForcedStandby,
+				},
+				Active:        "b",
+				ActiveMembers: []string{"b"},
+				Units:         []Unit{{ID: "u", Candidates: []string{}}},
+			},
+		},
+		"a held member never owns a unit an active peer has": {
+			units: []string{"u"},
+			prep:  func(c *Core) { c.Hold() },
+			now:   at(time.Second),
+			peers: []Member{{ID: "b", State: StateActive, Epoch: 2, Units: []HeldUnit{{ID: "u", Collecting: true}}}},
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateForcedStandby,
+				},
+				Active:        "b",
+				ActiveMembers: []string{"b"},
+				Units:         []Unit{{ID: "u", Owner: "b", Candidates: []string{"b"}}},
+			},
+		},
+		"a held peer is never a candidate, even with a stale claim": {
+			units: []string{"s"},
+			now:   at(time.Second),
+			peers: []Member{
+				{ID: "b", State: StateForcedStandby, Epoch: 5, Units: []HeldUnit{{ID: "s", Collecting: true}}},
+				{ID: "c", State: StateActive, Epoch: 2},
+			},
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateStandby,
+					Units: []HeldUnit{{ID: "s", Collecting: true}},
+				},
+				Active:        "c",
+				ActiveMembers: []string{"c"},
+				Units:         []Unit{{ID: "s", Owner: "a", Candidates: []string{"a"}}},
+			},
+		},
+		"a released member that sees an active member is standby": {
+			units: []string{"u"},
+			prep: func(c *Core) {
+				c.Hold()
+				c.Evaluate(at(time.Second), nil)
+				c.Release()
+			},
+			now:   at(2 * time.Second),
+			peers: []Member{{ID: "b", State: StateActive, Epoch: 1}},
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateStandby,
+					Units: []HeldUnit{{ID: "u", Collecting: true}},
+				},
+				Active:        "b",
+				ActiveMembers: []string{"b"},
+				Units:         []Unit{{ID: "u", Owner: "a", Candidates: []string{"a"}}},
+			},
+		},
+		"a released member with no active member waits a full hold-down": {
+			units: []string{"u"},
+			prep: func(c *Core) {
+				c.Hold()
+				c.Evaluate(at(10*time.Second), nil)
+				c.Release()
+			},
+			now: at(11 * time.Second),
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StatePending,
+					Units: []HeldUnit{{ID: "u"}},
+				},
+				Units:          []Unit{{ID: "u", Candidates: []string{"a"}}},
+				NextEvaluation: at(11*time.Second + testHoldDown),
+			},
+		},
+		"a promotion ends a forced standby with an epoch above every epoch seen while held": {
+			units: []string{"u"},
+			prep: func(c *Core) {
+				c.Hold()
+				c.Evaluate(at(time.Second), []Member{{ID: "b", State: StateActive, Epoch: 7}})
+				c.Promote()
+			},
+			now: at(2 * time.Second),
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateActive,
+					Epoch: 8,
+					Units: []HeldUnit{{ID: "u", Collecting: true}},
+				},
+				PersistEpoch:  true,
+				Active:        "a",
+				ActiveMembers: []string{"a"},
+				Units:         []Unit{{ID: "u", Owner: "a", Candidates: []string{"a"}}},
+			},
+		},
+		"a hold cancels a promotion not yet applied": {
+			units: []string{"u"},
+			prep: func(c *Core) {
+				c.Promote()
+				c.Hold()
+			},
+			now: at(time.Second),
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateForcedStandby,
+				},
+				Units: []Unit{{ID: "u", Candidates: []string{}}},
+			},
+		},
+		"a promotion cancels a hold not yet applied": {
+			units: []string{"u"},
+			prep: func(c *Core) {
+				c.Hold()
+				c.Promote()
+			},
+			now: at(time.Second),
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateActive,
+					Epoch: 1,
+					Units: []HeldUnit{{ID: "u", Collecting: true}},
+				},
+				PersistEpoch:  true,
+				Active:        "a",
+				ActiveMembers: []string{"a"},
+				Units:         []Unit{{ID: "u", Owner: "a", Candidates: []string{"a"}}},
+			},
+		},
+		"of two entries with one ID and rank, a standby entry is used over a held one": {
+			now: at(time.Second),
+			peers: []Member{
+				{ID: "b", State: StateForcedStandby, Epoch: 1, Units: []HeldUnit{{ID: "v"}}},
+				{ID: "b", State: StateStandby, Epoch: 1, Units: []HeldUnit{{ID: "v"}}},
+				{ID: "c", State: StateActive, Epoch: 2},
+			},
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateStandby,
+				},
+				Active:        "c",
+				ActiveMembers: []string{"c"},
+				Units:         []Unit{{ID: "v", Owner: "b", Candidates: []string{"b"}}},
+			},
+		},
+		"of two entries with one ID and rank, a held entry is used over a pending one": {
+			now: at(time.Second),
+			peers: []Member{
+				{ID: "b", State: StatePending, Epoch: 1, Units: []HeldUnit{{ID: "v"}}},
+				{ID: "b", State: StateForcedStandby, Epoch: 1, Units: []HeldUnit{{ID: "v"}}},
+				{ID: "c", State: StateActive, Epoch: 2},
+			},
+			want: Decision{
+				Self: Member{
+					ID:    "a",
+					State: StateStandby,
+				},
+				Active:        "c",
+				ActiveMembers: []string{"c"},
+				Units:         []Unit{{ID: "v", Candidates: []string{}}},
+			},
+		},
 	}
 
 	for name, tc := range tests {

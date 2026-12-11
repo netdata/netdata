@@ -445,3 +445,81 @@ func runConsumerChild(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 	}
 }
+
+// A held member's plugins stand by for every unit, a unit only it has included, and its peer takes the shared unit.
+// Once resumed, the member collects the unit only it has and takes nothing back.
+func TestOwnershipForcedStandby(t *testing.T) {
+	ids := []string{"a", "b"}
+	tc := newTestCluster(t, ids...)
+	runDirs := withOwnership(t, tc)
+	tc.startAll()
+	active := tc.waitOneActive(2*testHoldDown+testSlack, ids...)
+	other := tc.others(active)[0]
+	mine := tc.startConsumer(active, runDirs[active], map[string]ownership.Unit{
+		"shared": unit("manual:x", 0),
+		"only":   unit("manual:only", 0),
+	})
+	tc.startConsumer(other, runDirs[other], map[string]ownership.Unit{"shared": unit("manual:x", 0)})
+	tc.wait(ownershipWait, "the active member collects both units", func() bool {
+		return mine.decision("shared") == ownedAnswer && mine.decision("only") == ownedAnswer
+	})
+
+	tc.control(active, status.ActionStandby)
+	tc.wait(ownershipWait, "the held member's plugin stands by for every unit", func() bool {
+		return mine.decision("shared") == standbyAnswer && mine.decision("only") == standbyAnswer
+	})
+	tc.wait(testHoldDown+ownershipWait, "the peer takes the shared unit over", func() bool {
+		rows := tc.unitRows(other)
+		return len(rows) == 1 && rows[0].ID == "manual:x" && rows[0].Owner == tc.member(other)
+	})
+	// The held member counts the shared unit as owned once it has the peer's advertisement.
+	tc.wait(ownershipWait, "nobody collects the unit only the held member has", func() bool {
+		got, err := collectSeries(tc, active)
+		return err == nil && got["units_no_owner"] == 1
+	})
+	got, err := collectSeries(tc, active)
+	require.NoError(t, err)
+	assert.Equal(t, 1.0, float64(got[`role_state{role_state="forced_standby"}`]))
+
+	tc.wait(testSlack, "the held member sees the active member", func() bool {
+		return tc.roleSeenBy(active, other) == status.RoleActive
+	})
+	tc.control(active, status.ActionResume)
+	tc.wait(ownershipWait, "the resumed member collects the unit only it has", func() bool {
+		return mine.decision("only") == ownedAnswer
+	})
+	for deadline := time.Now().Add(ownershipWait); time.Now().Before(deadline); time.Sleep(100 * time.Millisecond) {
+		require.Equal(t, standbyAnswer, mine.decision("shared"), "the shared unit stays with the peer")
+	}
+}
+
+// A held member advertises no units, so no nodes either: it still reports a node its own units share, and its peer
+// stops counting the held member's units.
+func TestOwnershipForcedStandbySharedNode(t *testing.T) {
+	ids := []string{"a", "b"}
+	tc := newTestCluster(t, ids...)
+	runDirs := withOwnership(t, tc)
+	tc.startAll()
+	tc.waitOneActive(2*testHoldDown+testSlack, ids...)
+	tc.startConsumer("a", runDirs["a"], map[string]ownership.Unit{
+		"one": unit("manual:core-a1", 9),
+		"two": unit("manual:core-a2", 9),
+	})
+	tc.startConsumer("b", runDirs["b"], map[string]ownership.Unit{"job": unit("manual:core-b", 9)})
+	sharedNode := func(id string) float64 {
+		got, err := collectSeries(tc, id)
+		if err != nil {
+			return -1
+		}
+		return float64(got["units_shared_node"])
+	}
+	for _, id := range ids {
+		tc.wait(ownershipWait, "member "+id+" flags the shared node", func() bool { return sharedNode(id) == 3 })
+	}
+
+	tc.control("a", status.ActionStandby)
+	tc.wait(ownershipWait, "the peer stops counting the held member's units", func() bool {
+		return sharedNode("b") == 0
+	})
+	assert.Equal(t, 3.0, sharedNode("a"), "the held member still reports its own units")
+}
