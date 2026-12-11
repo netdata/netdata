@@ -359,6 +359,21 @@ void stream_sender_move_queue_to_running_unsafe(struct stream_thread *sth) {
         sock_setcork(s->sock.fd, false);
 
         stream_sender_lock(s);
+        // A stop during connect or queueing had no session to send its opcode to. Check
+        // under the same lock that publishes the session, so later stops can use it.
+        if(unlikely(stream_connector_is_signaled_to_stop(s))) {
+            rrdhost_flag_clear(s->host, RRDHOST_FLAG_STREAM_SENDER_CONNECTED);
+            stream_sender_unlock(s);
+
+            // Already removed from this queue. Drop its lock before handing back to the connector.
+            spinlock_unlock(&sth->queue.spinlock);
+            nd_sock_close(&s->sock);
+            stream_thread_node_removed(s->host);
+            stream_connector_requeue(s, STRCNT_CMD_REMOVE);
+            spinlock_lock(&sth->queue.spinlock);
+            continue;
+        }
+
         s->thread.meta.type = POLLFD_TYPE_SENDER;
         s->thread.meta.s = s;
 

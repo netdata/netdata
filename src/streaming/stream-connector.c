@@ -150,7 +150,7 @@ stream_connect_validate_first_response(RRDHOST *host, struct sender_state *s, ch
         stream_parent_set_host_reconnect_delay(
             host, STREAM_HANDSHAKE_SP_CONNECTED, stream_send.parents.reconnect_delay_s);
         s->capabilities = convert_stream_version_to_capabilities(version, host, true);
-        s->host->stream.snd.status.reason = (STREAM_HANDSHAKE)s->capabilities;
+        __atomic_store_n(&s->host->stream.snd.status.reason, (STREAM_HANDSHAKE)s->capabilities, __ATOMIC_RELAXED);
         return true;
     }
 
@@ -160,7 +160,7 @@ stream_connect_validate_first_response(RRDHOST *host, struct sender_state *s, ch
     int delay = stream_responses[i].postpone_reconnect_seconds;
 
     worker_is_busy(worker_job_id);
-    stream_parent_set_host_connect_failure_reason(host, version, delay);
+    usec_t next_ut = stream_parent_set_host_connect_failure_reason(host, version, delay);
 
     ND_LOG_STACK lgs[] = {
         ND_LOG_FIELD_I64(NDF_RESPONSE_CODE, stream_handshake_error_to_response_code(version)),
@@ -169,7 +169,7 @@ stream_connect_validate_first_response(RRDHOST *host, struct sender_state *s, ch
     ND_LOG_STACK_PUSH(lgs);
 
     char buf[RFC3339_MAX_LENGTH];
-    rfc3339_datetime_ut(buf, sizeof(buf), stream_parent_get_reconnection_ut(host->stream.snd.parents.current), 0, false);
+    rfc3339_datetime_ut(buf, sizeof(buf), next_ut, 0, false);
 
     nd_log(NDLS_DAEMON, priority,
            "STREAM CONNECT '%s' [to %s]: %s - will retry in %d secs, at %s",

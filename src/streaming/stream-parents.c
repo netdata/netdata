@@ -96,17 +96,27 @@ static bool is_a_blocked_parent(STREAM_PARENT *d) {
 
 // --------------------------------------------------------------------------------------------------------------------
 
-STREAM_HANDSHAKE stream_parent_get_disconnect_reason(STREAM_PARENT *d) {
-    if(!d) return STREAM_HANDSHAKE_PARENT_INTERNAL_ERROR;
-    return d->reason;
+// Selection keeps the read lock across network calls. Other readers also take
+// selection_lock so they see a consistent list and parent state during those calls.
+static void stream_parents_lock(RRDHOST_STREAM_PARENTS *parents) {
+    rw_spinlock_read_lock(&parents->spinlock);
+    spinlock_lock(&parents->selection_lock);
+}
+
+static void stream_parents_unlock(RRDHOST_STREAM_PARENTS *parents) {
+    spinlock_unlock(&parents->selection_lock);
+    rw_spinlock_read_unlock(&parents->spinlock);
 }
 
 void stream_parent_set_host_disconnect_reason(RRDHOST *host, STREAM_HANDSHAKE reason, time_t since) {
-    host->stream.snd.status.reason = reason;
+    __atomic_store_n(&host->stream.snd.status.reason, reason, __ATOMIC_RELAXED);
+    rw_spinlock_write_lock(&host->stream.snd.parents.spinlock);
     struct stream_parent *d = host->stream.snd.parents.current;
-    if(!d) return;
-    d->since_ut = since * USEC_PER_SEC;
-    d->reason = reason;
+    if(d) {
+        d->since_ut = since * USEC_PER_SEC;
+        d->reason = reason;
+    }
+    rw_spinlock_write_unlock(&host->stream.snd.parents.spinlock);
 }
 
 static inline usec_t randomize_wait_ut(time_t min, time_t max) {
@@ -149,22 +159,21 @@ static void stream_parent_set_reconnect_delay(STREAM_PARENT *d, STREAM_HANDSHAKE
 }
 
 void stream_parent_set_host_reconnect_delay(RRDHOST *host, STREAM_HANDSHAKE reason, time_t secs) {
+    rw_spinlock_write_lock(&host->stream.snd.parents.spinlock);
     stream_parent_set_reconnect_delay(host->stream.snd.parents.current, reason, secs);
+    rw_spinlock_write_unlock(&host->stream.snd.parents.spinlock);
 }
 
-static void stream_parent_set_connect_failure_reason(RRDHOST *host, STREAM_PARENT *d, STREAM_HANDSHAKE reason, time_t secs) {
-    host->stream.snd.status.reason = reason;
+usec_t stream_parent_set_host_connect_failure_reason(RRDHOST *host, STREAM_HANDSHAKE reason, time_t secs) {
+    __atomic_store_n(&host->stream.snd.status.reason, reason, __ATOMIC_RELAXED);
     pulse_host_status(host, PULSE_HOST_STATUS_SND_NO_DST_FAILED, reason);
+    rw_spinlock_write_lock(&host->stream.snd.parents.spinlock);
+    STREAM_PARENT *d = host->stream.snd.parents.current;
     pulse_sender_connection_failed(d ? string2str(d->destination) : NULL, reason);
     stream_parent_set_reconnect_delay(d, reason, secs);
-}
-
-void stream_parent_set_host_connect_failure_reason(RRDHOST *host, STREAM_HANDSHAKE reason, time_t secs) {
-    stream_parent_set_connect_failure_reason(host, host->stream.snd.parents.current, reason, secs);
-}
-
-usec_t stream_parent_get_reconnection_ut(STREAM_PARENT *d) {
-    return d ? d->postpone_until_ut : 0;
+    usec_t next_ut = d ? d->postpone_until_ut : 0;
+    rw_spinlock_write_unlock(&host->stream.snd.parents.spinlock);
+    return next_ut;
 }
 
 bool stream_parent_is_ssl(STREAM_PARENT *d) {
@@ -173,21 +182,21 @@ bool stream_parent_is_ssl(STREAM_PARENT *d) {
 
 usec_t stream_parent_handshake_error_to_json(BUFFER *wb, RRDHOST *host) {
     usec_t last_attempt = 0;
-    rw_spinlock_read_lock(&host->stream.snd.parents.spinlock);
+    stream_parents_lock(&host->stream.snd.parents);
     for(STREAM_PARENT *d = host->stream.snd.parents.all; d ; d = d->next) {
         if(d->since_ut > last_attempt)
             last_attempt = d->since_ut;
 
         buffer_json_add_array_item_string(wb, stream_handshake_error_to_string(d->reason));
     }
-    rw_spinlock_read_unlock(&host->stream.snd.parents.spinlock);
+    stream_parents_unlock(&host->stream.snd.parents);
     return last_attempt;
 }
 
 void rrdhost_stream_parents_to_json(BUFFER *wb, RRDHOST_STATUS *s) {
     char buf[1024];
 
-    rw_spinlock_read_lock(&s->host->stream.snd.parents.spinlock);
+    stream_parents_lock(&s->host->stream.snd.parents);
 
     usec_t now_ut = now_realtime_usec();
     STREAM_PARENT *d;
@@ -234,7 +243,7 @@ void rrdhost_stream_parents_to_json(BUFFER *wb, RRDHOST_STATUS *s) {
         buffer_json_object_close(wb); // each candidate
     }
 
-    rw_spinlock_read_unlock(&s->host->stream.snd.parents.spinlock);
+    stream_parents_unlock(&s->host->stream.snd.parents);
 }
 
 void rrdhost_stream_parent_ssl_init(struct sender_state *s) {
@@ -246,25 +255,23 @@ void rrdhost_stream_parent_ssl_init(struct sender_state *s) {
         goto cleanup;
     }
 
-    rw_spinlock_read_lock(&s->host->stream.snd.parents.spinlock);
-
+    bool needs_ssl = false;
+    stream_parents_lock(&s->host->stream.snd.parents);
     for(STREAM_PARENT *d = s->host->stream.snd.parents.all; d ; d = d->next) {
         if (d->ssl) {
-            // we need to initialize SSL
-
-            netdata_ssl_initialize_ctx(NETDATA_SSL_STREAMING_SENDER_CTX);
-
-            ssl_security_location_for_context(
-                netdata_ssl_streaming_sender_ctx,
-                string2str(stream_send.parents.ssl_ca_file),
-                string2str(stream_send.parents.ssl_ca_path));
-
-            // stop the loop
+            needs_ssl = true;
             break;
         }
     }
+    stream_parents_unlock(&s->host->stream.snd.parents);
 
-    rw_spinlock_read_unlock(&s->host->stream.snd.parents.spinlock);
+    if(needs_ssl) {
+        netdata_ssl_initialize_ctx(NETDATA_SSL_STREAMING_SENDER_CTX);
+        ssl_security_location_for_context(
+            netdata_ssl_streaming_sender_ctx,
+            string2str(stream_send.parents.ssl_ca_file),
+            string2str(stream_send.parents.ssl_ca_path));
+    }
     spinlock_unlock(&sp);
 
 cleanup:
@@ -436,7 +443,6 @@ static bool stream_info_fetch(STREAM_PARENT *d, const char *uuid, int default_po
     pulse_stream_info_sent_request();
 
     // Establish connection
-    d->reason = STREAM_HANDSHAKE_SP_CONNECTING;
     if (!nd_sock_connect_to_this(&sock, string2str(d->destination), default_port, 5, ssl)) {
         d->selection.info = false;
         stream_parent_nd_sock_error_to_reason(d, &sock);
@@ -589,7 +595,7 @@ static int compare_last_time(const void *a, const void *b) {
     }
 }
 
-bool stream_parent_connect_to_one_unsafe(
+static bool stream_parent_connect_to_one_unsafe(
     ND_SOCK *sender_sock,
     RRDHOST *host,
     int default_port,
@@ -600,8 +606,7 @@ bool stream_parent_connect_to_one_unsafe(
 {
     sender_sock->error = ND_SOCK_ERR_NO_DESTINATION_AVAILABLE;
 
-    // the connector is the only writer of the ban fields under the read lock,
-    // see stream_parents_host_local_vnode_claimed()
+    // The connector owns selection. Status readers can inspect the list between updates.
     bool local_vnode_claimed =
         __atomic_exchange_n(&host->stream.snd.parents.local_vnode_claimed, false, __ATOMIC_ACQ_REL);
 
@@ -654,14 +659,14 @@ bool stream_parent_connect_to_one_unsafe(
 
         if (d->banned_temporarily_erroneous) {
             potential++;
-            host->stream.snd.status.reason = d->reason;
+            __atomic_store_n(&host->stream.snd.status.reason, d->reason, __ATOMIC_RELAXED);
             continue;
         }
 
         if (d->postpone_until_ut > now_ut) {
             skipped_but_useful++;
             potential++;
-            host->stream.snd.status.reason = d->reason;
+            __atomic_store_n(&host->stream.snd.status.reason, d->reason, __ATOMIC_RELAXED);
             nd_log(NDLS_DAEMON, NDLP_DEBUG,
                    "STREAM PARENTS '%s': skipping useful parent '%s': POSTPONED FOR %" PRId64 " SECS MORE: %s",
                    rrdhost_hostname(host),
@@ -671,8 +676,16 @@ bool stream_parent_connect_to_one_unsafe(
             continue;
         }
 
-        if(stream_info_fetch(d, host->machine_guid, default_port,
-                              sender_sock, stream_parent_is_ssl(d), rrdhost_hostname(host))) {
+        // Keep the list pinned, but let status queries run while we wait for the peer.
+        // Only this connector can change the parent under the list read lock.
+        d->reason = STREAM_HANDSHAKE_SP_CONNECTING;
+        STREAM_PARENT probe = *d;
+        spinlock_unlock(&host->stream.snd.parents.selection_lock);
+        bool fetched = stream_info_fetch(&probe, host->machine_guid, default_port,
+                                         sender_sock, stream_parent_is_ssl(&probe), rrdhost_hostname(host));
+        spinlock_lock(&host->stream.snd.parents.selection_lock);
+        *d = probe;
+        if(fetched) {
             uint8_t local_vnode_answers = d->local_vnode_answers;
             d->local_vnode_answers = 0;
 
@@ -700,7 +713,7 @@ bool stream_parent_connect_to_one_unsafe(
                         pulse_sender_stream_info_failed(string2str(d->destination), d->reason);
                         skipped_but_useful++;
                         potential++;
-                        host->stream.snd.status.reason = d->reason;
+                        __atomic_store_n(&host->stream.snd.status.reason, d->reason, __ATOMIC_RELAXED);
                         nd_log(NDLS_DAEMON, local_vnode_answers ? NDLP_DEBUG : NDLP_INFO,
                                "STREAM PARENTS '%s': destination '%s' %s, while we collect it locally - will retry later",
                                rrdhost_hostname(host), string2str(d->destination),
@@ -744,7 +757,7 @@ bool stream_parent_connect_to_one_unsafe(
                     pulse_sender_stream_info_failed(string2str(d->destination), d->reason);
                     skipped_but_useful++;
                     potential++;
-                    host->stream.snd.status.reason = d->reason;
+                    __atomic_store_n(&host->stream.snd.status.reason, d->reason, __ATOMIC_RELAXED);
                     nd_log(NDLS_DAEMON, NDLP_DEBUG,
                            "STREAM PARENTS '%s': skipping useful parent '%s': %s",
                            rrdhost_hostname(host), string2str(d->destination),
@@ -796,9 +809,9 @@ bool stream_parent_connect_to_one_unsafe(
                rrdhost_hostname(host), skipped_but_useful, skipped_not_useful, potential);
 
         if(!potential) {
-            if(host->stream.snd.status.reason != STREAM_HANDSHAKE_SP_NO_DESTINATION) {
-                host->stream.snd.status.reason = STREAM_HANDSHAKE_SP_NO_DESTINATION;
-                pulse_sender_connection_failed(NULL, host->stream.snd.status.reason);
+            if(__atomic_load_n(&host->stream.snd.status.reason, __ATOMIC_RELAXED) != STREAM_HANDSHAKE_SP_NO_DESTINATION) {
+                __atomic_store_n(&host->stream.snd.status.reason, STREAM_HANDSHAKE_SP_NO_DESTINATION, __ATOMIC_RELAXED);
+                pulse_sender_connection_failed(NULL, STREAM_HANDSHAKE_SP_NO_DESTINATION);
             }
             pulse_host_status(host, PULSE_HOST_STATUS_SND_NO_DST, 0);
         }
@@ -892,8 +905,8 @@ bool stream_parent_connect_to_one_unsafe(
 
         if(nd_thread_signaled_to_cancel()) {
             sender_sock->error = ND_SOCK_ERR_THREAD_CANCELLED;
-            host->stream.snd.status.reason = STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP;
-            pulse_host_status(host, PULSE_HOST_STATUS_SND_OFFLINE, host->stream.snd.status.reason);
+            __atomic_store_n(&host->stream.snd.status.reason, STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP, __ATOMIC_RELAXED);
+            pulse_host_status(host, PULSE_HOST_STATUS_SND_OFFLINE, STREAM_HANDSHAKE_DISCONNECT_SIGNALED_TO_STOP);
             goto cleanup;
         }
 
@@ -914,8 +927,11 @@ bool stream_parent_connect_to_one_unsafe(
         d->since_ut = now_ut;
         d->attempts++;
         pulse_host_status(host, PULSE_HOST_STATUS_SND_CONNECTING, 0);
-        if (nd_sock_connect_to_this(sender_sock, string2str(d->destination),
-                                    default_port, timeout, stream_parent_is_ssl(d))) {
+        spinlock_unlock(&host->stream.snd.parents.selection_lock);
+        bool connected = nd_sock_connect_to_this(sender_sock, string2str(d->destination),
+                                                 default_port, timeout, stream_parent_is_ssl(d));
+        spinlock_lock(&host->stream.snd.parents.selection_lock);
+        if (connected) {
 
             if (connected_to && connected_to_size)
                 strncpyz(connected_to, string2str(d->destination), connected_to_size);
@@ -934,16 +950,16 @@ bool stream_parent_connect_to_one_unsafe(
                    sender_sock->fd);
 
             sender_sock->error = ND_SOCK_ERR_NONE;
-            host->stream.snd.status.reason = STREAM_HANDSHAKE_SP_CONNECTED;
-            pulse_host_status(host, PULSE_HOST_STATUS_SND_CONNECTING, host->stream.snd.status.reason);
+            __atomic_store_n(&host->stream.snd.status.reason, STREAM_HANDSHAKE_SP_CONNECTED, __ATOMIC_RELAXED);
+            pulse_host_status(host, PULSE_HOST_STATUS_SND_CONNECTING, STREAM_HANDSHAKE_SP_CONNECTED);
             rc = true;
             goto cleanup;
         }
         else {
             stream_parent_nd_sock_error_to_reason(d, sender_sock);
-            host->stream.snd.status.reason = d->reason;
+            __atomic_store_n(&host->stream.snd.status.reason, d->reason, __ATOMIC_RELAXED);
             pulse_sender_connection_failed(string2str(d->destination), d->reason);
-            pulse_host_status(host, PULSE_HOST_STATUS_SND_CONNECTING, host->stream.snd.status.reason);
+            pulse_host_status(host, PULSE_HOST_STATUS_SND_CONNECTING, d->reason);
             nd_log(NDLS_DAEMON, NDLP_DEBUG,
                    "STREAM PARENTS '%s': stream connection to '%s' failed (default port: %d): %s",
                    rrdhost_hostname(host),
@@ -968,10 +984,10 @@ bool stream_parent_connect_to_one(
     size_t connected_to_size,
     STREAM_PARENT **destination) {
 
-    rw_spinlock_read_lock(&host->stream.snd.parents.spinlock);
+    stream_parents_lock(&host->stream.snd.parents);
     bool rc = stream_parent_connect_to_one_unsafe(
         sender_sock, host, default_port, timeout, connected_to, connected_to_size, destination);
-    rw_spinlock_read_unlock(&host->stream.snd.parents.spinlock);
+    stream_parents_unlock(&host->stream.snd.parents);
     return rc;
 }
 
@@ -1049,4 +1065,5 @@ void rrdhost_stream_parents_free(RRDHOST *host, bool having_write_lock) {
 
 void rrdhost_stream_parents_init(RRDHOST *host) {
     rw_spinlock_init(&host->stream.snd.parents.spinlock);
+    spinlock_init(&host->stream.snd.parents.selection_lock);
 }
