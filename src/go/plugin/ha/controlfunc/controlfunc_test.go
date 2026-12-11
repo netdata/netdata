@@ -59,9 +59,58 @@ func TestDeclarations(t *testing.T) {
 	for _, d := range Declarations() {
 		names = append(names, d.FunctionName)
 		assert.True(t, d.RawRequest, d.FunctionName)
-		assert.Equal(t, []string{paramGroup}, d.AcceptedParams, d.FunctionName)
+		assert.Empty(t, d.AcceptedParams, d.FunctionName)
+		assert.Equal(t, []funcapi.ParamConfig{groupParam(nil)}, d.RequiredParams, d.FunctionName)
 	}
 	assert.Equal(t, []string{TakeoverFunctionName, StandbyFunctionName, ResumeFunctionName}, names)
+}
+
+// The group selector offers None, the default, then the running groups by name; with no running group, None only.
+func TestGroupParam(t *testing.T) {
+	tests := map[string]struct {
+		running []string
+		want    []funcapi.ParamOption
+	}{
+		"no running group": {
+			want: []funcapi.ParamOption{{ID: noGroup, Name: "None", Default: true}},
+		},
+		"running groups": {
+			running: []string{"pollers", "other"},
+			want: []funcapi.ParamOption{
+				{ID: noGroup, Name: "None", Default: true},
+				{ID: "other", Name: "other"},
+				{ID: "pollers", Name: "pollers"},
+			},
+		},
+	}
+	for name, tc := range tests {
+		t.Run(name, func(t *testing.T) {
+			p := groupParam((&fakeDeps{running: tc.running}).Groups())
+			assert.Equal(t, paramGroup, p.ID)
+			assert.Equal(t, funcapi.ParamSelect, p.Selection)
+			assert.Equal(t, tc.want, p.Options)
+		})
+	}
+}
+
+// Every response offers the groups that run when it is built, so the dashboard's list follows groups that start and
+// stop; a member without a running group offers None only and lists nothing.
+func TestResponsesOfferTheRunningGroups(t *testing.T) {
+	deps := &fakeDeps{}
+	h := New(deps).(funcapi.RawMethodHandler)
+	info := funcapi.RawMethodRequest{
+		Method: methodStandby,
+		Info:   true,
+	}
+	resp := h.HandleRaw(context.Background(), info)
+	require.Equal(t, 200, resp.Status)
+	assert.Equal(t, [][]any{}, resp.Data)
+	assert.Equal(t, []funcapi.ParamConfig{groupParam(nil)}, resp.RequiredParams)
+
+	deps.running = []string{"pollers"}
+	resp = h.HandleRaw(context.Background(), info)
+	require.Equal(t, 200, resp.Status)
+	assert.Equal(t, []funcapi.ParamConfig{groupParam(deps.Groups())}, resp.RequiredParams)
 }
 
 // Only an admin data request naming a running group changes it; every other request changes nothing. The named
@@ -95,6 +144,41 @@ func TestHandleRaw(t *testing.T) {
 			req:        request(methodResume, admin),
 			wantStatus: 200,
 			wantRows:   [][]any{{"other", "standby", uint64(3), ""}, {"pollers", "standby", uint64(3), ""}},
+		},
+		"None lists the groups": {
+			req:        request(methodTakeover, admin, "group:"+noGroup),
+			wantStatus: 200,
+			wantRows:   [][]any{{"other", "standby", uint64(3), ""}, {"pollers", "standby", uint64(3), ""}},
+		},
+		"the dashboard's default request changes nothing": {
+			req: funcapi.RawMethodRequest{
+				Method:      methodTakeover,
+				Permissions: admin,
+				Payload:     []byte(`{"selections":{"group":[":none"]},"timeout":120000,"last":200}`),
+			},
+			wantStatus: 200,
+			wantRows:   [][]any{{"other", "standby", uint64(3), ""}, {"pollers", "standby", uint64(3), ""}},
+		},
+		"the dashboard's choice is applied": {
+			req: funcapi.RawMethodRequest{
+				Method:      methodTakeover,
+				Permissions: admin,
+				Payload:     []byte(`{"selections":{"group":["pollers"]},"timeout":120000,"last":200}`),
+			},
+			wantStatus:  200,
+			wantApplied: []status.Action{status.ActionTakeover},
+			wantRows: [][]any{
+				{"other", "standby", uint64(3), ""},
+				{"pollers", "forced_standby", uint64(3), "forced standby"},
+			},
+		},
+		"a group that stopped after the dashboard listed it": {
+			req: funcapi.RawMethodRequest{
+				Method:      methodResume,
+				Permissions: admin,
+				Payload:     []byte(`{"selections":{"group":["stopped"]},"timeout":120000,"last":200}`),
+			},
+			wantStatus: 404,
 		},
 		"a misspelled argument is refused": {
 			req:        request(methodStandby, admin, "grp:pollers"),

@@ -397,7 +397,10 @@ With `view:units` it returns one row per unit this member or a visible peer has,
 (hidden), `Candidates` (host names of the visible members that have the unit, members in forced standby excepted),
 `Candidate IDs` (hidden) and `Candidate Count`. The default view is `members`.
 
-Three operator Functions change this Agent's member of a running group, `group:<name>`:
+Three operator Functions change this Agent's member of a running group. The group is a required single-select
+parameter, `group`: the dashboard draws it as a dropdown of `None`, the default, followed by the running groups, and
+sends the choice as `selections.group`; an API caller passes `group:<name>`. Every response offers the groups running
+then, so the list follows groups that start and stop.
 
 | Function | Effect | Result |
 |---|---|---|
@@ -409,7 +412,8 @@ Three operator Functions change this Agent's member of a running group, `group:<
   and epoch then, and the other groups' current state. Collection plugins learn the new answer at their next renewal,
   within 5 s by default.
 - Access and refusals: the admin access mask (`0x7b`, permission to edit the Agent's configuration) is required. An
-  info request or a call without `group` changes nothing and lists the running groups; a non-admin call (403), an
+  info request, a call without `group` and the `None` choice (ID `:none`, which no job name can be) change nothing
+  and list the running groups, so opening a Function in the dashboard changes nothing; a non-admin call (403), an
   argument other than `group` (400, the Cloud table's request fields aside), an empty group (400) or a group that does
   not run here (404) changes nothing. A save of `ha-standby` or
   `ha-resume` that fails before the file is replaced answers 500 and changes nothing; one whose directory sync fails

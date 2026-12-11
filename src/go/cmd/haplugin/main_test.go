@@ -464,7 +464,7 @@ func captureStderr(t *testing.T) func() string {
 }
 
 // The operator Functions change nothing unless an admin call names a running group; applied requests answer with the
-// state they left.
+// state they left. The dashboard's requests carry the group selector's choice under selections, None by default.
 func TestControlFunctions(t *testing.T) {
 	schema := uiSchema(t)
 	a := startAgent(t, configDir(t, "jobs:\n  - name: files\n"), t.TempDir())
@@ -475,38 +475,69 @@ func TestControlFunctions(t *testing.T) {
 	a.waitEpochs(t, map[string]uint64{"files": 1})
 
 	const admin, member = "0x7b", "0x1b"
+	dashboard := func(group string) string {
+		return `{"selections":{"group":["` + group + `"]},"timeout":120000,"last":200}`
+	}
 	tests := []struct {
-		name, permissions, command string
-		wantStatus                 int
-		wantRole, wantResult       string
+		name, permissions, command, payload string
+		wantStatus                          int
+		wantRole, wantResult                string
+		// wantEpoch, when set, is the takeover epoch the request left: a repeated takeover keeps it.
+		wantEpoch float64
 	}{
 		{name: "info", permissions: member, command: "ha-standby info", wantStatus: 200, wantRole: "active"},
 		{name: "member access", permissions: member, command: "ha-standby group:files", wantStatus: 403},
 		{name: "no group", permissions: admin, command: "ha-resume", wantStatus: 200, wantRole: "active"},
+		{name: "dashboard default takeover", permissions: admin, command: "ha-takeover", payload: dashboard(":none"),
+			wantStatus: 200, wantRole: "active"},
+		{name: "dashboard default standby", permissions: admin, command: "ha-standby", payload: dashboard(":none"),
+			wantStatus: 200, wantRole: "active"},
+		{name: "dashboard default resume", permissions: admin, command: "ha-resume", payload: dashboard(":none"),
+			wantStatus: 200, wantRole: "active"},
 		{name: "empty group", permissions: admin, command: "ha-standby group:", wantStatus: 400},
 		{name: "unknown group", permissions: admin, command: "ha-takeover group:other", wantStatus: 404},
 		{name: "takeover when active", permissions: admin, command: "ha-takeover group:files", wantStatus: 200,
 			wantRole: "active", wantResult: "already active"},
+		{name: "dashboard takeover when active", permissions: admin, command: "ha-takeover",
+			payload: dashboard("files"), wantStatus: 200, wantRole: "active", wantResult: "already active"},
 		{name: "resume when not held", permissions: admin, command: "ha-resume group:files", wantStatus: 200,
 			wantRole: "active", wantResult: "not in forced standby"},
 		{name: "standby", permissions: admin, command: "ha-standby group:files", wantStatus: 200,
 			wantRole: "forced_standby", wantResult: "forced standby"},
 		{name: "standby again", permissions: admin, command: "ha-standby group:files", wantStatus: 200,
 			wantRole: "forced_standby", wantResult: "already in forced standby"},
+		{name: "dashboard standby again", permissions: admin, command: "ha-standby", payload: dashboard("files"),
+			wantStatus: 200, wantRole: "forced_standby", wantResult: "already in forced standby"},
 		{name: "resume", permissions: admin, command: "ha-resume group:files", wantStatus: 200,
 			wantRole: "pending", wantResult: "resumed: pending"},
 		{name: "standby before a takeover", permissions: admin, command: "ha-standby group:files", wantStatus: 200,
 			wantRole: "forced_standby", wantResult: "forced standby"},
 		{name: "takeover ends the hold", permissions: admin, command: "ha-takeover group:files", wantStatus: 200,
-			wantRole: "active", wantResult: "active, forced standby ended"},
+			wantRole: "active", wantResult: "active, forced standby ended", wantEpoch: 2},
+		{name: "dashboard takeover again", permissions: admin, command: "ha-takeover", payload: dashboard("files"),
+			wantStatus: 200, wantRole: "active", wantResult: "already active", wantEpoch: 2},
+		{name: "dashboard takeover a third time", permissions: admin, command: "ha-takeover",
+			payload: dashboard("files"), wantStatus: 200, wantRole: "active", wantResult: "already active",
+			wantEpoch: 2},
 	}
 	for _, test := range tests {
-		status, response := a.requestAs(t, test.permissions, test.command, "")
+		status, response := a.requestAs(t, test.permissions, test.command, test.payload)
 		require.Equal(t, test.wantStatus, status, test.name)
 		if status != 200 {
 			continue
 		}
 		require.NoError(t, schema.Validate(response), test.name)
+		assert.Equal(t, []any{map[string]any{
+			"id":   "group",
+			"name": "Group",
+			"help": "High availability group to apply the request to; None changes nothing and lists the running groups",
+			"type": "select",
+			"options": []any{
+				map[string]any{"id": ":none", "name": "None", "defaultSelected": true},
+				map[string]any{"id": "files", "name": "files"},
+			},
+		}}, response["required_params"], test.name)
+		assert.Equal(t, []any{"group"}, response["accepted_params"], test.name)
 		columns := response["columns"].(map[string]any)
 		index := func(name string) int { return int(columns[name].(map[string]any)["index"].(float64)) }
 		rows := response["data"].([]any)
@@ -514,6 +545,9 @@ func TestControlFunctions(t *testing.T) {
 		row := rows[0].([]any)
 		assert.Equal(t, test.wantRole, row[index("Role")], test.name)
 		assert.Equal(t, test.wantResult, row[index("Result")], test.name)
+		if test.wantEpoch != 0 {
+			assert.Equal(t, test.wantEpoch, row[index("Takeover Epoch")], test.name)
+		}
 	}
 	a.stop(t)
 }

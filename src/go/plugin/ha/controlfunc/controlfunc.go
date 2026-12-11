@@ -21,6 +21,9 @@ const (
 	methodStandby  = "standby"
 	methodResume   = "resume"
 	paramGroup     = "group"
+	// noGroup is the group selector's default choice: it names no group, so opening a Function in the dashboard
+	// changes nothing. Job names never contain ':', so no group has this ID.
+	noGroup = ":none"
 	// adminAccess is HTTP_ACCESS_MAP_OLD_ADMIN from src/libnetdata/user-auth/http-access.h: member access plus viewing
 	// and editing Agent configuration. Only callers holding every bit may change a member's role.
 	adminAccess uint64 = 0x7b
@@ -34,8 +37,8 @@ const (
 )
 
 const (
-	accessAndListing = " Requires permission to edit the Agent's configuration. Without a group it changes nothing " +
-		"and lists the running groups."
+	accessAndListing = " Requires permission to edit the Agent's configuration. The default choice, None, changes " +
+		"nothing and lists the running groups."
 	renewal = " Collection plugins learn the new answer at their next renewal, within 5 s by default; ha-status " +
 		"shows the effect."
 )
@@ -52,7 +55,7 @@ var methods = []method{
 		id:           methodTakeover,
 		functionName: TakeoverFunctionName,
 		name:         "High Availability Takeover",
-		help: "Makes this Agent the active member of a high availability group: pass group:<name>. The member " +
+		help: "Makes this Agent the active member of the chosen high availability group (group:<name>). The member " +
 			"takes over with a takeover epoch above every epoch it has seen, and the previous active member steps " +
 			"down when it sees it; both collect until then. It also ends a forced standby on this member." +
 			renewal + accessAndListing,
@@ -63,7 +66,7 @@ var methods = []method{
 		id:           methodStandby,
 		functionName: StandbyFunctionName,
 		name:         "High Availability Forced Standby",
-		help: "Holds this Agent's member of a high availability group in forced standby: pass group:<name>. The " +
+		help: "Holds this Agent's member of the chosen high availability group in forced standby (group:<name>). The " +
 			"member gives up the active role and every unit it collects, and takes no part in the election until " +
 			"ha-resume or ha-takeover; the hold survives restarts. Peers take over after their hold-down, so for a " +
 			"planned handover run ha-takeover on the target member first." + renewal + accessAndListing,
@@ -74,10 +77,11 @@ var methods = []method{
 		id:           methodResume,
 		functionName: ResumeFunctionName,
 		name:         "High Availability Resume",
-		help: "Ends a forced standby: pass group:<name>. The member becomes standby when it sees an active member; " +
-			"otherwise it waits the hold-down from now and takes part in the election, which it can win by its " +
-			"takeover epoch. It never takes the active role at once: use ha-takeover for that. A group removed " +
-			"while held keeps its hold and starts held when it is added again." + renewal + accessAndListing,
+		help: "Ends a forced standby in the chosen high availability group (group:<name>). The member becomes " +
+			"standby when it sees an active member; otherwise it waits the hold-down from now and takes part in the " +
+			"election, which it can win by its takeover epoch. It never takes the active role at once: use " +
+			"ha-takeover for that. A group removed while held keeps its hold and starts held when it is added " +
+			"again." + renewal + accessAndListing,
 		action:   status.ActionResume,
 		canceled: "High availability resume request canceled",
 	},
@@ -108,7 +112,7 @@ func Declarations() []funcapi.FunctionConfig {
 			Help:           m.help,
 			ResponseType:   "table",
 			RawRequest:     true,
-			AcceptedParams: []string{paramGroup},
+			RequiredParams: []funcapi.ParamConfig{groupParam(nil)},
 		})
 	}
 	return decls
@@ -132,8 +136,8 @@ func (*handler) Handle(_ context.Context, method string, _ funcapi.ResolvedParam
 }
 
 // HandleRaw applies the request to the named group only for a data request with admin access that names a running
-// group, and answers once the group applied it. Info, a request without a group and every refused request change
-// nothing.
+// group, and answers once the group applied it. Info, a request without a group or with the None choice, and every
+// refused request change nothing.
 func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
 	m, ok := lookup(req.Method)
 	if !ok {
@@ -155,7 +159,7 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 	if name, ok := unsupportedParam(params); ok {
 		return funcapi.ErrorResponse(400, "unsupported argument %q", name)
 	}
-	if !slices.Contains(params.Names(), paramGroup) {
+	if !params.Has(paramGroup) {
 		return h.table(m, "", status.ControlResult{})
 	}
 	group, err := params.Text(paramGroup)
@@ -163,8 +167,11 @@ func (h *handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *
 		return funcapi.ErrorResponse(400, "%v", err)
 	}
 	group = strings.TrimSpace(group)
-	if group == "" {
+	switch group {
+	case "":
 		return funcapi.ErrorResponse(400, "group is empty")
+	case noGroup:
+		return h.table(m, "", status.ControlResult{})
 	}
 	res, err := h.deps.Control(ctx, group, m.action)
 	switch {
@@ -207,11 +214,35 @@ func permitted(permissions string) bool {
 	return err == nil && mask&adminAccess == adminAccess
 }
 
-// table lists the running groups with the local member's role. The named group's row shows its state once the request
-// was applied and the result; the other rows show their current state.
+// groupParam is the group selector: None, the default, then the running groups by name.
+func groupParam(groups []status.Group) funcapi.ParamConfig {
+	options := []funcapi.ParamOption{{
+		ID:      noGroup,
+		Name:    "None",
+		Default: true,
+	}}
+	for _, g := range groups {
+		options = append(options, funcapi.ParamOption{
+			ID:   g.Name,
+			Name: g.Name,
+		})
+	}
+	slices.SortFunc(options[1:], func(a, b funcapi.ParamOption) int { return strings.Compare(a.ID, b.ID) })
+	return funcapi.ParamConfig{
+		ID:        paramGroup,
+		Name:      "Group",
+		Help:      "High availability group to apply the request to; None changes nothing and lists the running groups",
+		Selection: funcapi.ParamSelect,
+		Options:   options,
+	}
+}
+
+// table lists the running groups with the local member's role, and offers them in the group selector. The named
+// group's row shows its state once the request was applied and the result; the other rows show their current state.
 func (h *handler) table(m method, named string, res status.ControlResult) *funcapi.FunctionResponse {
+	groups := h.deps.Groups()
 	rows := [][]any{}
-	for _, g := range h.deps.Groups() {
+	for _, g := range groups {
 		if g.Name == named {
 			continue
 		}
@@ -235,6 +266,7 @@ func (h *handler) table(m method, named string, res status.ControlResult) *funca
 		Columns:           cols.BuildColumns(),
 		Data:              rows,
 		DefaultSortColumn: "Group",
+		RequiredParams:    []funcapi.ParamConfig{groupParam(groups)},
 	}
 }
 
