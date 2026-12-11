@@ -19,7 +19,6 @@ pub(crate) use cursor::{
 mod memory;
 #[cfg(test)]
 pub(crate) use memory::{TYPED_SLOT_BYTES, computed_floats};
-pub(crate) use memory::{DirectFloatReader, DirectValueReader, direct_floats, direct_values};
 mod scheduled;
 pub(crate) use scheduled::{visit_once_row, visit_retained_histogram_row, visit_selected_row};
 pub(crate) mod selector;
@@ -42,6 +41,10 @@ pub(crate) struct Endpoint {
 
 /// One resumable vector. Stored points and replay decoders remain owned by the source.
 pub(crate) trait SeriesSource {
+    /// Second typed lane of the most recently replayed computed timestamp.
+    fn window_companion(&self) -> Option<Point<'_>> {
+        None
+    }
     #[doc(hidden)]
     type Owner: ResourcePolicy;
     fn resources(&self) -> ProviderResources;
@@ -304,7 +307,7 @@ impl<S: SeriesSource> SeriesReader<S> {
         }
         let mut row = Row::new(control, account);
         let end_ms = bounds.end_ms;
-        let result = self.window_row(bounds.start_ms, &mut row, &mut |point| {
+        let result = self.window_row(bounds.start_ms, bounds.end_ms, &mut row, &mut |point| {
             if point.sample.time_ms > end_ms {
                 return Ok(ControlFlow::Break(()));
             }
@@ -367,9 +370,10 @@ impl<S: SeriesSource> SeriesReader<S> {
         self.release_inclusive_row(from_ms.saturating_sub(1), row)
     }
 
-    fn window_row(
+    pub(crate) fn window_row(
         &mut self,
         first_ms: i64,
+        matrix_end_ms: i64,
         row: &mut Row,
         visit: &mut impl FnMut(Point<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
@@ -405,8 +409,18 @@ impl<S: SeriesSource> SeriesReader<S> {
                         return Err(error);
                     }
                     let at_end = point.sample.time_ms == to;
-                    let flow = visit(point)?;
-                    if flow.is_break() || at_end {
+                    let take_companion = point.sample.time_ms < matrix_end_ms;
+                    if visit(point)?.is_break() {
+                        break;
+                    }
+                    // matrixIterSlice takes only the first lane at the exact upper endpoint.
+                    if take_companion
+                        && let Some(companion) = source.value.window_companion()
+                        && visit(companion)?.is_break()
+                    {
+                        break;
+                    }
+                    if at_end {
                         break;
                     }
                 }
@@ -661,7 +675,7 @@ impl<S: SeriesSource> Vector for SeriesReader<S> {
         row: &mut Row,
         visit: &mut impl FnMut(Point<'_>) -> Result<ControlFlow<()>, ExecutionError>,
     ) -> Result<(), ExecutionError> {
-        self.window_row(first_ms, row, visit)
+        self.window_row(first_ms, self.scanned_to().unwrap_or(first_ms), row, visit)
     }
 }
 

@@ -295,11 +295,105 @@ impl<P: ProduceFloat> SeriesSource for MemoryVector<P> {
     }
 }
 
+// A matrix can contain a float and a histogram with the same labels and time.
+pub(crate) enum TickLanes {
+    Float {
+        value: f64,
+        _samples: Option<OwnedSamples>,
+    },
+    Histogram(crate::result::OwnedHistogram),
+    Both {
+        float: f64,
+        float_start: i64,
+        histogram: crate::result::OwnedHistogram,
+    },
+}
+
+impl TickLanes {
+    pub(crate) fn single(parts: ValueParts) -> Self {
+        match parts.value {
+            crate::result::OwnedValue::Float(value) => Self::Float {
+                value,
+                _samples: parts.float_samples,
+            },
+            crate::result::OwnedValue::Histogram(value) => Self::Histogram(value),
+        }
+    }
+
+    pub(crate) fn kinds(&self) -> u8 {
+        match self {
+            Self::Float { .. } => 1,
+            Self::Histogram(_) => 2,
+            Self::Both { .. } => 3,
+        }
+    }
+
+    pub(crate) fn pair(
+        first: (i64, Self),
+        second: (i64, Self),
+    ) -> Result<(i64, Self), ExecutionError> {
+        match (first, second) {
+            (
+                (float_start, Self::Float { value: float, .. }),
+                (start, Self::Histogram(histogram)),
+            )
+            | (
+                (start, Self::Histogram(histogram)),
+                (float_start, Self::Float { value: float, .. }),
+            ) => Ok((
+                start,
+                Self::Both {
+                    float,
+                    float_start,
+                    histogram,
+                },
+            )),
+            _ => Err(crate::evaluator::EvaluationError::Invalid(
+                crate::histogram_call::DUPLICATE_LABELSET,
+            )
+            .into()),
+        }
+    }
+}
+
 struct TypedPoint {
     time_ms: i64,
     start_time_ms: i64,
-    value: ValueParts,
+    lanes: TickLanes,
 }
+
+impl TypedPoint {
+    fn first(&self) -> SampleRef<'_> {
+        let (start_time_ms, value) = match &self.lanes {
+            TickLanes::Float { value, .. } => (self.start_time_ms, SampleValueRef::Float(*value)),
+            TickLanes::Histogram(hist) => (
+                self.start_time_ms,
+                SampleValueRef::FloatHistogram(hist.as_ref()),
+            ),
+            TickLanes::Both {
+                float, float_start, ..
+            } => (*float_start, SampleValueRef::Float(*float)),
+        };
+        SampleRef {
+            time_ms: self.time_ms,
+            start_time_ms,
+            value,
+        }
+    }
+
+    fn ring_units(&self) -> u64 {
+        match &self.lanes {
+            // The ring owns both the extra float and its sample charge alongside the histogram.
+            TickLanes::Both { histogram, .. } => {
+                crate::statistics::weight(SampleValueRef::FloatHistogram(histogram.as_ref())) + 2
+            }
+            _ => crate::statistics::weight(self.first().value),
+        }
+    }
+}
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<Option<TypedPoint>>() == 48);
 
 #[cfg(test)]
 pub(crate) const TYPED_SLOT_BYTES: u64 = size_of::<Option<TypedPoint>>() as u64;
@@ -345,29 +439,29 @@ pub(crate) fn direct_values(
 }
 
 impl TypedMemoryVector {
-    fn point(&self, index: usize) -> (i64, i64, &ValueParts) {
-        let point = self.values[(self.head + index) % self.values.len()]
+    fn point(&self, index: usize) -> &TypedPoint {
+        self.values[(self.head + index) % self.values.len()]
             .as_ref()
-            .expect("occupied typed ring slot");
-        (point.time_ms, point.start_time_ms, &point.value)
+            .expect("occupied typed ring slot")
     }
 
     fn push(
         &mut self,
         time_ms: i64,
         start_time_ms: i64,
-        value: ValueParts,
+        lanes: TickLanes,
     ) -> Result<(), ExecutionError> {
         if self.len == self.values.len() {
             return Err(ExecutionError::Internal);
         }
-        let weight = crate::statistics::weight(value.as_ref());
-        let slot = (self.head + self.len) % self.values.len();
-        self.values[slot] = Some(TypedPoint {
+        let point = TypedPoint {
             time_ms,
             start_time_ms,
-            value,
-        });
+            lanes,
+        };
+        let weight = point.ring_units();
+        let slot = (self.head + self.len) % self.values.len();
+        self.values[slot] = Some(point);
         self.len += 1;
         self.weight = self.weight.saturating_add(weight);
         self.samples.resize(self.weight);
@@ -380,7 +474,7 @@ impl SeriesReader<TypedMemoryVector> {
         &mut self,
         time_ms: i64,
         start_time_ms: i64,
-        value: Option<ValueParts>,
+        value: Option<TickLanes>,
         row: &mut Row,
     ) -> Result<(), ExecutionError> {
         if self.failed {
@@ -443,17 +537,13 @@ impl SeriesSource for TypedMemoryVector {
         }
         *position += 1;
         Ok(CursorNext::Point(VectorPoint {
-            sample: SampleRef {
-                time_ms: point.time_ms,
-                start_time_ms: point.start_time_ms,
-                value: point.value.as_ref(),
-            },
+            sample: point.first(),
             rollup_interval_s: 0,
         }))
     }
 
     fn next_sample_ms(&self) -> Option<i64> {
-        (self.position < self.len).then(|| self.point(self.position).0)
+        (self.position < self.len).then(|| self.point(self.position).time_ms)
     }
 
     fn release(&mut self, from_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
@@ -466,7 +556,7 @@ impl SeriesSource for TypedMemoryVector {
             if point.time_ms >= from_ms {
                 break;
             }
-            weight = weight.saturating_add(crate::statistics::weight(point.value.as_ref()));
+            weight = weight.saturating_add(point.ring_units());
             expired += 1;
         }
         let capacity = self.values.len();
@@ -484,10 +574,25 @@ impl SeriesSource for TypedMemoryVector {
 
     fn window(&mut self, first_ms: i64, _: &mut Row) -> Result<(), ExecutionError> {
         self.replay = 0;
-        while self.replay < self.len && self.point(self.replay).0 < first_ms {
+        while self.replay < self.len && self.point(self.replay).time_ms < first_ms {
             self.replay += 1;
         }
         Ok(())
+    }
+
+    fn window_companion(&self) -> Option<VectorPoint<'_>> {
+        let point = self.point(self.replay.checked_sub(1)?);
+        let TickLanes::Both { histogram, .. } = &point.lanes else {
+            return None;
+        };
+        Some(VectorPoint {
+            sample: SampleRef {
+                time_ms: point.time_ms,
+                start_time_ms: point.start_time_ms,
+                value: SampleValueRef::FloatHistogram(histogram.as_ref()),
+            },
+            rollup_interval_s: 0,
+        })
     }
 
     fn window_next(
@@ -513,11 +618,7 @@ impl SeriesSource for TypedMemoryVector {
         }
         *replay += 1;
         Ok(CursorNext::Point(VectorPoint {
-            sample: SampleRef {
-                time_ms: point.time_ms,
-                start_time_ms: point.start_time_ms,
-                value: point.value.as_ref(),
-            },
+            sample: point.first(),
             rollup_interval_s: 0,
         }))
     }

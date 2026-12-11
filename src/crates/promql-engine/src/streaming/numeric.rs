@@ -4,7 +4,7 @@ use crate::{
     matrix_reader::window_value,
     range_step::{Kernel, Output, Pass},
     statistics::add_units,
-    streaming::{Point, Row, SeriesReader, SeriesSource, Vector},
+    streaming::{Point, Row, SeriesReader, SeriesSource},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -325,7 +325,7 @@ pub(super) fn ranked_window(
             )?;
             Ok(ControlFlow::Continue(()))
         };
-        reader.window(range.start_ms, row, &mut member)?;
+        reader.window_row(range.start_ms, grid.end_ms, row, &mut member)?;
         row.samples_read(distinct);
         let output = finish_window(
             &mut step,
@@ -335,7 +335,7 @@ pub(super) fn ranked_window(
             scratch,
             &arithmetic,
             |visit| {
-                reader.window(range.start_ms, row, &mut |point| {
+                reader.window_row(range.start_ms, grid.end_ms, row, &mut |point| {
                     visit(first_window_view(point.sample, grid))?;
                     Ok(ControlFlow::Continue(()))
                 })

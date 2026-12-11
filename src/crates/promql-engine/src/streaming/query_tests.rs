@@ -9124,6 +9124,89 @@ fn computed_window_ring_releases_only_produced_inner_ticks() {
 }
 
 #[test]
+fn computed_ring_replays_both_typed_lanes_from_one_fixed_slot() {
+    use crate::result::OwnedHistogram;
+    use crate::streaming::{TickLanes, Vector};
+    let account = EngineAccounting::default().query();
+    let control = Control::default();
+    let mut row = crate::streaming::Row::new(&control, &account);
+    let bounds = TimeBounds {
+        start_ms: 0,
+        end_ms: 1_000,
+    };
+    let float = || {
+        (
+            200,
+            TickLanes::single(crate::statistics::ValueParts::new(
+                OwnedValue::Float(-0.0),
+                &account,
+            )),
+        )
+    };
+    let histogram = || {
+        (
+            300,
+            TickLanes::Histogram(OwnedHistogram::new(
+                crate::histogram::FloatHistogram::default(),
+                AllocationContext::new(&account, MemoryKind::Workspace),
+            )),
+        )
+    };
+    for pair in [(float(), float()), (histogram(), histogram())] {
+        assert!(matches!(
+            TickLanes::pair(pair.0, pair.1),
+            Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                crate::histogram_call::DUPLICATE_LABELSET
+            )))
+        ));
+    }
+    let hist_weight = crate::statistics::weight(SampleValueRef::FloatHistogram(
+        crate::histogram::FloatHistogram::default().as_ref(),
+    ));
+    for float_first in [true, false] {
+        let mut reader = crate::streaming::direct_values(bounds, 1, &account).unwrap();
+        let (hist_start, lanes) = if float_first {
+            TickLanes::pair(float(), histogram())
+        } else {
+            TickLanes::pair(histogram(), float())
+        }
+        .unwrap();
+        reader
+            .produce(1_000, hist_start, Some(lanes), &mut row)
+            .unwrap();
+        // Both the owned values and their participation in the ring are charged.
+        assert_eq!(account.current_samples(), 2 * (1 + hist_weight));
+        for matrix_end in [1_000, 1_500] {
+            let mut observed = Vec::new();
+            reader
+                .window_row(0, matrix_end, &mut row, &mut |point| {
+                    let sample = point.sample;
+                    let bits = match sample.value {
+                        SampleValueRef::Float(value) => Some(value.to_bits()),
+                        SampleValueRef::FloatHistogram(_) => None,
+                        _ => panic!("unexpected integer histogram"),
+                    };
+                    observed.push((sample.time_ms, sample.start_time_ms, bits));
+                    Ok(ControlFlow::Continue(()))
+                })
+                .unwrap();
+            let float_lane = (1_000, 200, Some((-0.0f64).to_bits()));
+            assert_eq!(observed[0], float_lane);
+            if matrix_end == 1_000 {
+                assert_eq!(observed.len(), 1);
+            } else {
+                // Acquisition ends at 1000, interior to the requested matrix.
+                assert_eq!(&observed[1..], &[(1_000, 300, None)]);
+            }
+        }
+        reader.release(1_001, &mut row).unwrap();
+        assert_eq!(account.current_samples(), 0);
+        drop(reader);
+        account.snapshot().assert_memory_released();
+    }
+}
+
+#[test]
 fn disjoint_subquery_ring_rejects_a_sixth_unreleased_point() {
     let grid = Grid {
         start_ms: 0,
@@ -9148,10 +9231,22 @@ fn disjoint_subquery_ring_rejects_a_sixth_unreleased_point() {
     };
     // Exactly five integer-second points can coexist in (T-5s,T].
     for second in 1..=5 {
-        input.produce(second * 1_000, 0, point(), &mut row).unwrap();
+        input
+            .produce(
+                second * 1_000,
+                0,
+                point().map(crate::streaming::TickLanes::single),
+                &mut row,
+            )
+            .unwrap();
     }
     assert!(matches!(
-        input.produce(6_000, 0, point(), &mut row),
+        input.produce(
+            6_000,
+            0,
+            point().map(crate::streaming::TickLanes::single),
+            &mut row
+        ),
         Err(ExecutionError::Internal)
     ));
     drop(input);

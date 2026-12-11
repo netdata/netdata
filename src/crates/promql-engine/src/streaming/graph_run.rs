@@ -1610,7 +1610,12 @@ where
             self.nodes[self.root].operation,
             Operation::Map(MapOperator::Value(Map::Labels(_)))
         );
+        let unary_output = matches!(
+            self.nodes[self.root].operation,
+            Operation::Map(MapOperator::Value(Map::Negate))
+        );
         let merge_output = label_output
+            || unary_output
             || self
                 .selection
                 .and_then(|s| s.selector_clock.as_ref())
@@ -1741,7 +1746,8 @@ where
                         collisions.begin();
                     }
                     for sample in &mut vector.samples {
-                        if let Some(collisions) = self.states[self.root].cleanup_collisions()
+                        if !unary_output
+                            && let Some(collisions) = self.states[self.root].cleanup_collisions()
                             && collisions.duplicate(sample.ordinal, self.run.control)?
                         {
                             cleanup_duplicate = true;

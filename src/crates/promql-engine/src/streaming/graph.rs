@@ -627,8 +627,7 @@ impl<'q> SelectionLabels<'q> {
         let clock = self.selector_clock.as_mut().expect("direct selector");
         // Projected keys can coincide even when every member is filtered out.
         // Each map checks its surviving rows at the depth where the labels change.
-        clock.productive_collisions = (keys.intermediate || keys.output || keys.input)
-            && !matches!(&self.maps[..], [Map::Negate]);
+        clock.productive_collisions = keys.intermediate || keys.output || keys.input;
         clock.merge_output = keys.output && self.root.absence().is_none();
         Ok(())
     }
@@ -1395,7 +1394,128 @@ impl MapLabels {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum UnaryConsumer {
+    Matrix,
+    Vector,
+    Invariant,
+}
+
+impl UnaryConsumer {
+    fn at(
+        mut ast: NodeId,
+        compiled: &CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+    ) -> Result<Self, Interrupted> {
+        // Transparent syntax can own Go's invariant wrapper even when it has no graph node.
+        for (index, parent) in compiled
+            .expression
+            .arena
+            .nodes
+            .iter()
+            .enumerate()
+            .skip(ast.0 + 1)
+        {
+            control.check()?;
+            if !parent.expression.children().any(|id| id == ast) {
+                continue;
+            }
+            if prepared.flags().boundaries[ast.0] {
+                return Ok(Self::Invariant);
+            }
+            match &parent.expression {
+                Expr::Paren(_)
+                | Expr::Unary {
+                    operator: TokenKind::ADD,
+                    ..
+                } => ast = NodeId(index),
+                Expr::Unary { .. } | Expr::Subquery { .. } => return Ok(Self::Matrix),
+                expr if label_functions::is_label_call(expr) => return Ok(Self::Matrix),
+                _ => return Ok(Self::Vector),
+            }
+        }
+        Ok(if prepared.flags().boundaries[ast.0] {
+            Self::Invariant
+        } else {
+            Self::Matrix
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct UnaryClass {
+    time: i64,
+    kinds: u8,
+    blocked_histogram: bool,
+}
+
+struct UnaryLanes {
+    consumer: UnaryConsumer,
+    classes: AccountedVec<UnaryClass>,
+}
+
+impl UnaryLanes {
+    fn gather(
+        &mut self,
+        collisions: &CollisionState,
+        input: &mut TickVector,
+        control: &Control,
+        resume: &mut impl FnMut(usize, ResumePoint<ValueParts>) -> Result<(), ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        self.classes
+            .resize(collisions.stamps.len(), UnaryClass::default());
+        for sample in &input.samples {
+            let Some(class) = self.classes.get_mut(collisions.by_ordinal[sample.ordinal]) else {
+                continue;
+            };
+            control.check()?;
+            if class.time != input.time_ms {
+                class.time = input.time_ms;
+                class.kinds = 0;
+            }
+            let kind = sample.value.as_ref().kind_bit();
+            if class.kinds & kind != 0 {
+                return Err(
+                    EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into(),
+                );
+            }
+            class.kinds |= kind;
+            if class.kinds == 3 {
+                if self.consumer == UnaryConsumer::Invariant {
+                    return Err(EvaluationError::Invalid("unexpected number of samples").into());
+                }
+                class.blocked_histogram = true;
+            }
+        }
+        if self.consumer == UnaryConsumer::Vector {
+            // gatherVector takes the float first. The histogram left at that time
+            // can never match a later evaluation timestamp.
+            let mut retained = 0;
+            for index in 0..input.samples.len() {
+                let sample = &mut input.samples[index];
+                let blocked = sample.value.as_ref().kind_bit() == 2
+                    && self
+                        .classes
+                        .get(collisions.by_ordinal[sample.ordinal])
+                        .is_some_and(|c| c.blocked_histogram);
+                if blocked {
+                    if let Some((source, point)) = sample.value.take_resume() {
+                        resume(source, point)?;
+                    }
+                } else {
+                    input.samples.swap(retained, index);
+                    retained += 1;
+                }
+            }
+            input.samples.truncate(retained);
+        }
+        Ok(())
+    }
+}
+
 struct MapState {
+    unary_lanes: Option<AccountedBox<UnaryLanes>>,
     fixed: bool,
     fixed_complete: bool,
     deferred_duplicates: bool,
@@ -1427,6 +1547,7 @@ impl MapState {
         account: &QueryAccounting,
     ) -> Self {
         Self {
+            unary_lanes: None,
             fixed,
             fixed_complete: false,
             deferred_duplicates,
@@ -1569,6 +1690,9 @@ impl MapState {
         time: i64,
         evaluation_time_ms: Option<i64>,
         defer_failure: bool,
+        ast: NodeId,
+        compiled: &CompiledQuery,
+        prepared: &Prepared<'_>,
         effects: &mut MapEffects<'_>,
         control: &Control,
         account: &QueryAccounting,
@@ -1690,24 +1814,52 @@ impl MapState {
         input.samples.truncate(retained);
         input.set_computed_time(time);
         self.remember_productive(input, account, control)?;
-        if !self.deferred_duplicates
+        let check = if matches!(operator, MapOperator::Value(Map::Negate))
+            && !compiled.options.delayed_name_removal
+        {
+            if let Some(collisions) = self
+                .labels
+                .as_ref()
+                .and_then(MapLabels::collision_classes)
+                .filter(|classes| classes.has_collisions())
+            {
+                if self.unary_lanes.is_none() {
+                    self.unary_lanes = Some(AccountedBox::new(
+                        UnaryLanes {
+                            consumer: UnaryConsumer::at(ast, compiled, prepared, control)?,
+                            classes: AccountedVec::new(account, MemoryKind::Workspace),
+                        },
+                        &AllocationContext::new(account, MemoryKind::Workspace),
+                    ));
+                }
+                self.unary_lanes
+                    .as_mut()
+                    .expect("unary collisions")
+                    .gather(collisions, input, control, resume)
+            } else {
+                Ok(())
+            }
+        } else if !self.deferred_duplicates
             && let Some(collisions) = self.collisions()
         {
-            match collisions.check(input, control) {
-                Err(ExecutionError::Evaluation(EvaluationError::Invalid(
-                    crate::histogram_call::DUPLICATE_LABELSET,
-                ))) if defer_failure => {
-                    // Go evaluates the entire child range before checking this vector.
-                    self.duplicate = true;
-                    for sample in &mut input.samples {
-                        if let Some((source, point)) = sample.value.take_resume() {
-                            resume(source, point)?;
-                        }
+            collisions.check(input, control)
+        } else {
+            Ok(())
+        };
+        match check {
+            Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                crate::histogram_call::DUPLICATE_LABELSET,
+            ))) if defer_failure => {
+                // Go evaluates the entire child range before checking this vector.
+                self.duplicate = true;
+                for sample in &mut input.samples {
+                    if let Some((source, point)) = sample.value.take_resume() {
+                        resume(source, point)?;
                     }
-                    input.samples.clear();
                 }
-                result => result?,
+                input.samples.clear();
             }
+            result => result?,
         }
         self.fixed_complete = self.fixed;
         Ok(())
@@ -3661,6 +3813,9 @@ impl<'q> Graph<'q> {
                         time,
                         nodes[index].evaluation_time_ms,
                         run.plan.map_grid.start_ms != run.plan.map_grid.end_ms,
+                        nodes[index].ast,
+                        run.compiled,
+                        run.scope.prepared,
                         effects[index].as_mut().expect("prepared map effects"),
                         run.control,
                         run.account,
@@ -3677,6 +3832,9 @@ impl<'q> Graph<'q> {
                     time,
                     nodes[index].evaluation_time_ms,
                     run.plan.map_grid.start_ms != run.plan.map_grid.end_ms,
+                    nodes[index].ast,
+                    run.compiled,
+                    run.scope.prepared,
                     effects[index].as_mut().expect("prepared map effects"),
                     run.control,
                     run.account,

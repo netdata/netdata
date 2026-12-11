@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     range_step::{Kernel, Output, Pass},
     statistics::{add_units, weight},
-    streaming::{Row, SeriesReader, SeriesSource, Vector},
+    streaming::{Row, SeriesReader, SeriesSource},
 };
 
 impl MovingScan {
@@ -118,7 +118,7 @@ impl MovingScan {
                 .statistics_only
                 .then(crate::histogram_stats::StatisticsDecoder::default);
             let mut index = 0;
-            reader.window(replay_start, row, &mut |point| {
+            reader.window_row(replay_start, tick, row, &mut |point| {
                 let sample = point.sample;
                 if self.statistics_only
                     && !sample.value.is_stale()

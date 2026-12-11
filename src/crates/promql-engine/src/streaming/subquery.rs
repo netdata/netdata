@@ -143,8 +143,8 @@ impl WindowNames {
 }
 
 enum InnerValue {
-    OutsideWindow,
-    Member(i64, ValueParts),
+    OutsideWindow(u8),
+    Member(i64, crate::streaming::TickLanes),
 }
 
 pub(super) struct SubqueryState {
@@ -361,16 +361,21 @@ impl SubqueryState {
                 run.control,
                 run.account,
             )?;
-            if self.values[binding].is_some() {
+            let prior = self.values[binding].take();
+            let kinds = match &prior {
+                None => 0,
+                Some(InnerValue::OutsideWindow(kinds)) => *kinds,
+                Some(InnerValue::Member(_, lanes)) => lanes.kinds(),
+            };
+            let kind = sample.value.as_ref().kind_bit();
+            if kinds & kind != 0 {
                 run.control.check()?;
-                return Err(EvaluationError::Invalid(
-                    "vector cannot contain metrics with the same labelset",
-                )
-                .into());
+                return Err(
+                    EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into(),
+                );
             }
             if !retain {
-                // The matrix still checks duplicate rows on producer ticks after its fixed end.
-                self.values[binding] = Some(InnerValue::OutsideWindow);
+                self.values[binding] = Some(InnerValue::OutsideWindow(kinds | kind));
                 continue;
             }
             let mut value = OwnedValue::from_sample_checked(
@@ -381,13 +386,23 @@ impl SubqueryState {
             )?;
             value.clear_subquery_reset_hint();
             let float_samples = crate::statistics::hold_float(run.account, value.as_ref());
-            self.values[binding] = Some(InnerValue::Member(
+            let current = (
                 sample.value.start_ms(),
-                ValueParts {
+                crate::streaming::TickLanes::single(ValueParts {
                     value,
                     float_samples,
-                },
-            ));
+                }),
+            );
+            let (start, lanes) = match prior {
+                Some(InnerValue::Member(start, lanes)) => {
+                    crate::streaming::TickLanes::pair((start, lanes), current)?
+                }
+                None => current,
+                Some(InnerValue::OutsideWindow(_)) => {
+                    unreachable!("one membership decision per tick")
+                }
+            };
+            self.values[binding] = Some(InnerValue::Member(start, lanes));
         }
         // A disjoint outer window can start beyond the next unproduced inner tick.
         let retain_from = (outer_time - self.outer_width_ms + 1).min(inner_time.saturating_add(1));
@@ -399,7 +414,9 @@ impl SubqueryState {
             let (start, value) = match value {
                 Some(InnerValue::Member(start, value)) => (start, Some(value)),
                 None => (0, None),
-                Some(InnerValue::OutsideWindow) => unreachable!("membership checked at this tick"),
+                Some(InnerValue::OutsideWindow(_)) => {
+                    unreachable!("membership checked at this tick")
+                }
             };
             // A failed consumer can leave its previous window full while the producer
             // still owes later errors. Expire the old prefix before adding a live point.
