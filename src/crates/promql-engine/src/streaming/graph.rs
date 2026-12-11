@@ -547,6 +547,14 @@ impl<Q> RuntimeState<'_, '_, '_, Q>
 where
     Q: QueryProvider,
 {
+    fn cleanup_collisions(&mut self) -> Option<&mut CollisionState> {
+        match self {
+            Self::Map(state) if state.deferred_duplicates => state.collisions(),
+            Self::Stored(state) => state.cleanup_collisions(),
+            _ => None,
+        }
+    }
+
     fn sync_resources(&mut self) {
         match self {
             Self::Selector(state) => state.sync_resources(),
@@ -846,7 +854,7 @@ impl CollisionState {
     }
 
     pub(super) fn has_collisions(&self) -> bool {
-        self.by_ordinal.iter().any(|class| *class != usize::MAX)
+        !self.stamps.is_empty()
     }
 
     fn begin(&mut self) {
@@ -862,24 +870,21 @@ impl CollisionState {
         };
     }
 
-    fn check_one(&mut self, ordinal: usize, control: &Control) -> Result<(), ExecutionError> {
+    fn duplicate(&mut self, ordinal: usize, control: &Control) -> Result<bool, ExecutionError> {
         if self.stamps.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         let class = self.by_ordinal[ordinal];
         if class == usize::MAX {
-            return Ok(());
+            return Ok(false);
         }
         if self.stamps[class] == self.generation {
             // Match the evaluator's completed-comparison cancellation boundary.
             control.check()?;
-            return Err(EvaluationError::Invalid(
-                "vector cannot contain metrics with the same labelset",
-            )
-            .into());
+            return Ok(true);
         }
         self.stamps[class] = self.generation;
-        Ok(())
+        Ok(false)
     }
 
     pub(super) fn check(
@@ -889,7 +894,11 @@ impl CollisionState {
     ) -> Result<(), ExecutionError> {
         self.begin();
         for sample in &vector.samples {
-            self.check_one(sample.ordinal, control)?;
+            if self.duplicate(sample.ordinal, control)? {
+                return Err(
+                    EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into(),
+                );
+            }
         }
         Ok(())
     }
@@ -937,27 +946,6 @@ impl MapState {
             MapLabels::Selection { collisions, .. } => collisions.as_mut(),
             MapLabels::Forward => None,
         }
-    }
-
-    fn begin_deferred_duplicates(&mut self) {
-        if self.deferred_duplicates
-            && let Some(collisions) = self.collisions()
-        {
-            collisions.begin();
-        }
-    }
-
-    fn check_deferred_duplicate(
-        &mut self,
-        ordinal: usize,
-        control: &Control,
-    ) -> Result<(), ExecutionError> {
-        if self.deferred_duplicates
-            && let Some(collisions) = self.collisions()
-        {
-            collisions.check_one(ordinal, control)?;
-        }
-        Ok(())
     }
 
     fn evaluate(

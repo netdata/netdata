@@ -91,6 +91,7 @@ where
 {
     members: AccountedVec<StoredMember<'r, 'q, Q>>,
     collisions: super::graph::CollisionState,
+    defer_duplicates: bool,
     operands: RangeOperands,
     pub(super) output: Option<super::graph::TickVector>,
     len: usize,
@@ -108,6 +109,7 @@ where
     pub(super) fn new(
         roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>],
         spec: &super::graph::StoredSpec,
+        defer_duplicates: bool,
         run: &mut FoldRun<'r>,
     ) -> Result<Self, ExecutionError> {
         let changing = spec.window.changing();
@@ -135,6 +137,7 @@ where
         Ok(Self {
             members,
             collisions: super::group::projected_collisions::<Q>(roster, &spec.plan, run)?,
+            defer_duplicates,
             operands: spec.operands.clone(),
             output: Some(super::graph::TickVector::with_capacity(
                 0,
@@ -150,6 +153,10 @@ where
 
     pub(super) fn len(&self) -> usize {
         self.len
+    }
+
+    pub(super) fn cleanup_collisions(&mut self) -> Option<&mut super::graph::CollisionState> {
+        self.defer_duplicates.then_some(&mut self.collisions)
     }
 
     fn physical(spec: &super::graph::StoredSpec, run: &FoldRun<'_>) -> RateWindow {
@@ -318,7 +325,9 @@ where
         }
         self.first = false;
         output.set_computed_time(time);
-        self.collisions.check(&output, run.control)?;
+        if !self.defer_duplicates {
+            self.collisions.check(&output, run.control)?;
+        }
         self.output = Some(output);
         Ok(())
     }
@@ -341,7 +350,9 @@ where
         }
         let output = self.output.as_mut().expect("stored output");
         output.set_computed_time(time);
-        self.collisions.check(output, run.control)?;
+        if !self.defer_duplicates {
+            self.collisions.check(output, run.control)?;
+        }
         Ok(())
     }
 

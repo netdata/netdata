@@ -7190,6 +7190,123 @@ fn private_execution_declines_before_open_and_aborts_late_failures_once() {
     report.assert_retained_callback_error_memory();
 }
 
+#[test]
+fn fixed_child_credits_precede_delayed_duplicate_cleanup() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for expression in [
+        r#"ceil({__name__=~"a|b"} @ 1)"#,
+        r#"changes({__name__=~"a|b"}[1s] @ 1)"#,
+    ] {
+        let options = EngineOptions {
+            delayed_name_removal: true,
+            ..Default::default()
+        };
+        let query = engine
+            .compile(expression.as_bytes(), options, &control)
+            .unwrap();
+        for (request, steps) in [
+            (QueryRequest::Instant { time_ms: 1000 }, 1),
+            (range(1000, 3000, 1000), 3),
+        ] {
+            let mut provider = binary_provider(1, 1, &[b"a", b"b"]);
+            provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
+            let mut sink = Transaction::default();
+            let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+            assert!(
+                matches!(
+                    report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                        "vector cannot contain metrics with the same labelset"
+                    )))
+                ),
+                "{expression}: {:?}",
+                report.result
+            );
+            let samples = report.observations.statistics.samples;
+            // Each fixed child reads one sample per member. Go credits both at each request step.
+            assert_eq!(
+                (samples.total_queryable_samples, samples.samples_read),
+                (2 * steps, 2),
+                "{expression}"
+            );
+            assert_eq!((sink.commits, sink.aborts), (0, 1));
+            provider.assert_closed();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn binary_matching_failure_consumes_both_operand_matrices() {
+    let control = Control::default();
+    let engine = Engine::default();
+    fn ends_stale(index: usize) -> Sample {
+        let mut sample = crate::test_storage::counter(index);
+        if index == 2 {
+            sample.value = SampleValue::Float(f64::from_bits(STALE_NAN_BITS));
+        }
+        sample
+    }
+    for (expression, duplicate_right) in [("lhs > on(job) rhs", false), ("rhs > on(job) lhs", true)]
+    {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        for (request, stale, logical) in [
+            (QueryRequest::Instant { time_ms: 1000 }, false, 3),
+            (range(1000, 3000, 1000), false, 9),
+            (range(1000, 3000, 1000), true, 8),
+        ] {
+            let mut provider = binary_provider(3, 1, &[b"lhs", b"lhs", b"rhs"]);
+            if stale {
+                provider.series[2].source.sample = ends_stale;
+            }
+            let mut sink = Transaction::default();
+            let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+            match &report.result {
+                Err(ExecutionError::Evaluation(EvaluationError::Runtime(message))) if duplicate_right =>
+                    assert!(message.ends_with(b"many-to-many matching not allowed: matching labels must be unique on one side")),
+                Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                    "multiple matches for labels: many-to-one matching must be explicit (group_left/group_right)"
+                ))) if !duplicate_right => {}
+                result => panic!("{expression}: {result:?}"),
+            }
+            // Both complete operand matrices precede matching. A stale final point contributes zero.
+            assert_eq!(
+                report
+                    .observations
+                    .statistics
+                    .samples
+                    .total_queryable_samples,
+                logical,
+                "{expression}"
+            );
+            assert_eq!((sink.commits, sink.aborts), (0, 1));
+            provider.assert_closed();
+        }
+        let mut provider = binary_provider(3, 1, &[b"lhs", b"lhs", b"rhs"]);
+        provider.series[2].source.fail_position = Some(2);
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            range(1000, 3000, 1000),
+            &control,
+            &mut sink,
+        );
+        assert!(
+            matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(
+            StorageError::Provider(message)
+        ))) if &message[..] == b"injected page failure"),
+            "{expression}: {:?}",
+            report.result
+        );
+        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        provider.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
 fn binary_provider(count: usize, page: usize, names: &[&[u8]]) -> FixtureProvider {
     let mut provider = FixtureProvider::new(count, page, names.len());
     for (series, name) in provider.series.iter_mut().zip(names) {

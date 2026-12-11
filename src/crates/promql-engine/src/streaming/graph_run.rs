@@ -466,9 +466,14 @@ where
                                 )?)
                             }
                         }
-                        Operation::Stored(spec) => RuntimeState::Stored(
-                            stored_window::StoredState::new(&roster, spec, &mut run)?,
-                        ),
+                        Operation::Stored(spec) => {
+                            RuntimeState::Stored(stored_window::StoredState::new(
+                                &roster,
+                                spec,
+                                !nested && index == *root && compiled.options.delayed_name_removal,
+                                &mut run,
+                            )?)
+                        }
                         Operation::Aggregate => {
                             if let Some(descriptors) = descriptor_nodes[index].as_deref() {
                                 RuntimeState::Aggregate(group::AggregateState::new(
@@ -519,7 +524,8 @@ where
                         Operation::Map(_) => RuntimeState::Map(MapState::new(
                             node.fixed,
                             compiled.options.delayed_name_removal
-                                && map_grid.start_ms == map_grid.end_ms
+                                && (map_grid.start_ms == map_grid.end_ms
+                                    || (!nested && index == *root && *fixed))
                                 && (selection_labels
                                     .as_ref()
                                     .is_none_or(|labels| labels.selector_clock.is_some())
@@ -953,6 +959,9 @@ where
         let ordinal_major = self.fixed
             && self.nodes[self.root].fixed
             && publication.is_none()
+            && !self.states[self.root]
+                .cleanup_collisions()
+                .is_some_and(|c| c.has_collisions())
             && self
                 .selection
                 .is_some_and(|labels| labels.selector_clock.is_some())
@@ -1006,12 +1015,15 @@ where
                 }
                 let mut vector = self.states[owner].take_output();
                 let publish = (|| {
-                    if let RuntimeState::Map(state) = &mut self.states[self.root] {
-                        state.begin_deferred_duplicates();
+                    if let Some(collisions) = self.states[self.root].cleanup_collisions() {
+                        collisions.begin();
                     }
                     for sample in &mut vector.samples {
-                        if let RuntimeState::Map(state) = &mut self.states[self.root] {
-                            state.check_deferred_duplicate(sample.ordinal, self.run.control)?;
+                        if let Some(collisions) = self.states[self.root].cleanup_collisions()
+                            && collisions.duplicate(sample.ordinal, self.run.control)?
+                        {
+                            cleanup_duplicate = true;
+                            continue;
                         }
                         let (series_id, labels) = if let Some(publication) = &mut publication {
                             let (id, duplicate, labels) = match &mut self.states[self.root] {

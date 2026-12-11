@@ -24,6 +24,7 @@ where
     output_index: PositionIndex,
     positions: [AccountedVec<usize>; 2],
     bounds: [usize; 2],
+    matching_error: Option<AccountedBox<EvaluationError>>,
     complete: bool,
     fixed_complete: bool,
 }
@@ -89,6 +90,7 @@ where
                 AccountedVec::new(account, MemoryKind::Workspace),
             ],
             bounds,
+            matching_error: None,
             complete: false,
             fixed_complete: false,
         })
@@ -170,7 +172,14 @@ where
         let right_result = self.right.finish_nested(true);
         let right_notes = self.right.merge_notes(parent);
         right_result?;
-        right_notes
+        right_notes?;
+        if let Some(error) = self.matching_error.take() {
+            parent
+                .account
+                .queryable_samples(self.logical_units(parent.plan.last));
+            return Err(error.into_inner().into());
+        }
+        Ok(())
     }
 
     pub(crate) fn current_descriptors(
@@ -287,6 +296,9 @@ where
         let Produced::Vector(right_owner) = right else {
             return Err(ExecutionError::Internal);
         };
+        if self.matching_error.is_some() {
+            return Ok(Produced::Vector(0));
+        }
         self.rebind(run.control, run.account)?;
         if self.fixed_complete && self.complete {
             self.output_mut().set_computed_time(time);
@@ -327,7 +339,7 @@ where
         });
         output.samples.clear();
         loop {
-            let action = step.advance(
+            let action = match step.advance(
                 node,
                 options,
                 Some(crate::vector_matching::Preparation {
@@ -337,7 +349,21 @@ where
                 None,
                 run.control,
                 run.account,
-            )?;
+            ) {
+                Ok(action) => action,
+                // Go finishes both operand matrices before matching. The root clock keeps reading them.
+                Err(error @ (EvaluationError::Invalid(_) | EvaluationError::Runtime(_)))
+                    if !(self.left.fixed && self.right.fixed) =>
+                {
+                    self.matching_error = Some(AccountedBox::new(
+                        error,
+                        &AllocationContext::new(run.account, MemoryKind::Workspace),
+                    ));
+                    output.samples.clear();
+                    break;
+                }
+                Err(error) => return Err(error.into()),
+            };
             match action {
                 crate::vector_matching::Action::Child { side, ordinal } => {
                     let ordinal = ordinal.copied();
