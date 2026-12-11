@@ -37,15 +37,6 @@ typedef struct {
     char error[192];
 } PROMQL_PROVIDER_CONTEXT;
 
-// Frozen comparison entry points. Both take only the public provider table.
-uint32_t netdata_promql_execute_native_range(const netdata_promql_query_t *, const netdata_promql_provider_t *,
-    const netdata_promql_precise_request_t *, const netdata_promql_control_t *,
-    const netdata_promql_output_t *, netdata_promql_report_t **);
-#ifdef NETDATA_PROMQL_QUALIFICATION
-uint32_t netdata_promql_execute_streaming_precise(const netdata_promql_query_t *, const netdata_promql_provider_t *,
-    const netdata_promql_precise_request_t *, const netdata_promql_control_t *,
-    const netdata_promql_output_t *, netdata_promql_report_t **);
-#endif
 netdata_promql_provider_t promql_provider(PROMQL_PROVIDER_CONTEXT *context);
 
 typedef struct {

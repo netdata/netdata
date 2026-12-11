@@ -163,12 +163,10 @@ impl Cache {
             lookup: None,
         }
     }
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn binding_labels(&self, ordinal: usize) -> Option<&OwnedLabels> {
         self.entries.get(ordinal).map(|entry| &entry.labels)
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn binding_count(&self) -> usize {
         self.entries.len()
     }

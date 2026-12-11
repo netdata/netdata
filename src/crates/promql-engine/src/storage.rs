@@ -1639,7 +1639,6 @@ pub(crate) fn validate_walk_sample<E: From<StorageError> + From<Interrupted>>(
     Ok(())
 }
 
-#[cfg(any(test, feature = "qualification"))]
 pub(crate) fn validate_stream_sample(
     sample: SampleRef<'_>,
     bounds: TimeBounds,

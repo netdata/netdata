@@ -53,7 +53,6 @@ impl Function {
             index
         }
     }
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn scalar_index(self, argument: usize) -> Option<usize> {
         match self {
             Self::Quantile => (argument == 0).then_some(argument),
@@ -112,7 +111,6 @@ impl<'a> Arguments<'a> {
         Ok(result)
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn validate(
         &self,
         control: &Control,
@@ -128,12 +126,10 @@ impl<'a> Arguments<'a> {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn scalar_index(&self, argument: usize) -> Option<usize> {
         self.function.scalar_index(argument)
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn scalar_nodes(
         &self,
         node: NodeId,
@@ -534,7 +530,6 @@ impl Plan {
         }
         Ok(left)
     }
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn labels_for_ordinal(
         &self,
         ordinal: usize,
@@ -611,7 +606,6 @@ impl Cache {
         self.bindings.get(ordinal).map(|binding| &binding.labels)
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn binding_count(&self) -> usize {
         self.bindings.len()
     }
@@ -742,7 +736,6 @@ impl<'a> Step<'a> {
         }
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn new_current(
         plan: &'a Plan,
         arguments: Arguments<'a>,

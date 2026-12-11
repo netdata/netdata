@@ -119,7 +119,6 @@ impl<'a> Group<'a> {
         })
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn add_sample_with(
         &mut self,
         operator: TokenKind,

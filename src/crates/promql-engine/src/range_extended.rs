@@ -62,7 +62,6 @@ impl<S: Series> Reader<'_, S> {
             input: self.input,
             control: self.control,
             account: self.account,
-            #[cfg(any(test, feature = "qualification"))]
             row: None,
             visit: |emit: &mut Visit<'_>| self.walk::<StorageError>(emit).map(drop),
         }
@@ -75,7 +74,6 @@ struct Operands<'a, V> {
     input: RateInput,
     control: &'a Control,
     account: &'a QueryAccounting,
-    #[cfg(any(test, feature = "qualification"))]
     row: Option<&'a crate::streaming::Row<'a>>,
     visit: V,
 }
@@ -86,7 +84,6 @@ where
     V: FnMut(&mut Visit<'_>) -> Result<(), E>,
 {
     fn work(&self) -> HistogramWork<'a> {
-        #[cfg(any(test, feature = "qualification"))]
         if let Some(row) = self.row {
             return HistogramWork::streaming(row);
         }
@@ -376,7 +373,6 @@ fn extended_float_value(
 }
 
 /// A float after both smoothed boundaries can supply raw matrix endpoints, but cannot yield a rate.
-#[cfg(any(test, feature = "qualification"))]
 #[derive(Clone, Copy, Default, PartialEq)]
 enum FloatBracket {
     #[default]
@@ -386,7 +382,6 @@ enum FloatBracket {
     AfterEnd,
 }
 
-#[cfg(any(test, feature = "qualification"))]
 #[derive(Clone, Copy, Default)]
 pub(crate) struct ExtendedFloats {
     bracket: FloatBracket,
@@ -396,7 +391,6 @@ pub(crate) struct ExtendedFloats {
     correction: f64,
 }
 
-#[cfg(any(test, feature = "qualification"))]
 impl ExtendedFloats {
     pub(crate) fn captures(&self) -> u64 {
         match self.bracket {
@@ -483,7 +477,6 @@ impl ExtendedFloats {
 }
 
 /// Keep the two extended-range boundaries and chronological counter resets during one scan.
-#[cfg(any(test, feature = "qualification"))]
 pub(crate) struct ForwardRange {
     input: RateInput,
     kind: RateKind,
@@ -493,7 +486,6 @@ pub(crate) struct ForwardRange {
     captures: crate::statistics::OwnedSamples,
 }
 
-#[cfg(any(test, feature = "qualification"))]
 impl ForwardRange {
     pub(crate) fn new(
         input: RateInput,
@@ -549,14 +541,12 @@ impl ForwardRange {
             input: self.input,
             control,
             account,
-            #[cfg(any(test, feature = "qualification"))]
             row: None,
             visit,
         }
         .rate(self.description, self.kind, self.smoothed, float)
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn finish_with<E>(
         self,
         row: &crate::streaming::Row,
@@ -959,7 +949,6 @@ pub(crate) fn smooth_input(
     }
 }
 
-#[cfg(any(test, feature = "qualification"))]
 pub(crate) fn smooth_float(
     lookup: i64,
     previous: Option<(i64, f64)>,
@@ -981,7 +970,6 @@ pub(crate) fn smooth_float(
 }
 
 /// One float slot holds the left neighbor until the first point at or past the lookup.
-#[cfg(any(test, feature = "qualification"))]
 pub(crate) struct ForwardSmooth {
     input: RateInput,
     description: Description,
@@ -989,7 +977,6 @@ pub(crate) struct ForwardSmooth {
     capture: crate::statistics::OwnedSamples,
 }
 
-#[cfg(any(test, feature = "qualification"))]
 impl ForwardSmooth {
     pub(crate) fn new(input: RateInput, account: &QueryAccounting) -> Self {
         Self {
@@ -1038,13 +1025,11 @@ impl ForwardSmooth {
             input: self.input,
             control,
             account,
-            #[cfg(any(test, feature = "qualification"))]
             row: None,
             visit,
         }
         .smooth(self.description, self.float.map(|(_, value)| value))
     }
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn finish_with<E>(
         self,
         row: &crate::streaming::Row,

@@ -15,7 +15,6 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WindowOperator {
     Rolling(RollingOperator),
-    #[cfg(any(test, feature = "qualification"))]
     SmoothedSelector,
     Count,
     Present,
@@ -203,7 +202,6 @@ impl WeightedWindows {
 
 pub(crate) enum FloatWindows {
     Rolling(Windows, RollingOperator),
-    #[cfg(any(test, feature = "qualification"))]
     SmoothedSelector {
         windows: OccupiedWindows<Option<f64>>,
         previous: Option<(i64, f64)>,
@@ -252,7 +250,6 @@ impl WindowOperator {
     pub(crate) fn open(self, first: i64, account: &QueryAccounting) -> FloatWindows {
         match self {
             Self::Rolling(kind) => FloatWindows::Rolling(Windows::new(account), kind),
-            #[cfg(any(test, feature = "qualification"))]
             Self::SmoothedSelector => FloatWindows::SmoothedSelector {
                 windows: OccupiedWindows::new(first, account),
                 previous: None,
@@ -328,7 +325,6 @@ impl FloatWindows {
         let time = sample.time_ms;
         let last = ticks.end_ms;
         match (self, sample.value) {
-            #[cfg(any(test, feature = "qualification"))]
             (Self::SmoothedSelector { windows, previous }, SampleValueRef::Float(value)) => {
                 windows.open_for_sample(time, last, schedule, None, control, work)?;
                 if windows.active.is_empty() {
@@ -602,7 +598,6 @@ impl FloatWindows {
                 captures.resize(windows.tail_len(2));
                 Ok(())
             }
-            #[cfg(any(test, feature = "qualification"))]
             Self::SmoothedSelector { windows, previous } => {
                 windows.finish_before(time, control, |end, result, count| {
                     let center = end - schedule.width / 2;
@@ -707,7 +702,6 @@ impl FloatWindows {
     pub(crate) fn read_units(&self, account: &QueryAccounting) -> u64 {
         match self {
             Self::Rolling(w, _) => w.seen,
-            #[cfg(any(test, feature = "qualification"))]
             Self::SmoothedSelector { windows, .. } => windows.position,
             Self::Counts { windows, .. } | Self::LastTimestamp { windows, .. } => {
                 report_units(windows.units, account)

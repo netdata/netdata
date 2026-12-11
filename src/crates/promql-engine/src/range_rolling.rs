@@ -20,7 +20,6 @@ pub(crate) enum RollingOperator {
         start_timestamps: bool,
     },
     Numeric(FoldKind),
-    #[cfg(any(test, feature = "qualification"))]
     Extended {
         kind: RateKind,
         smoothed: bool,
@@ -111,7 +110,6 @@ pub(crate) struct WindowWork {
 enum Accumulator {
     First(Point),
     Numeric(NumericalFold),
-    #[cfg(any(test, feature = "qualification"))]
     Extended(crate::range_extended::ExtendedFloats),
 }
 
@@ -172,7 +170,6 @@ impl Windows {
                             Accumulator::Numeric(NumericalFold::new(kind).expect("numeric fold"))
                         }
                         RollingOperator::Extrapolated { .. } => Accumulator::First(point),
-                        #[cfg(any(test, feature = "qualification"))]
                         RollingOperator::Extended { .. } => {
                             Accumulator::Extended(Default::default())
                         }
@@ -217,7 +214,6 @@ impl Windows {
                     stride.tick()?;
                     match &mut window.accumulator {
                         Accumulator::Numeric(fold) => fold.add(point.value),
-                        #[cfg(any(test, feature = "qualification"))]
                         Accumulator::Extended(floats) => {
                             let RollingOperator::Extended { kind, smoothed } = operator else {
                                 unreachable!("extended window")
@@ -264,7 +260,6 @@ impl Windows {
             control.check()?;
             let count = self.seen - w.before;
             let (value, overlap) = match (operator, w.accumulator) {
-                #[cfg(any(test, feature = "qualification"))]
                 (RollingOperator::Extended { kind, .. }, Accumulator::Extended(floats)) => {
                     let value = floats.rate(kind, schedule.range_ns);
                     captures.resize(captures.units() - floats.captures());

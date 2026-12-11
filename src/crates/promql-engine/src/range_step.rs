@@ -106,7 +106,6 @@ impl Kernel {
         }
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn numeric_current(
         function: NumericRangeFunction,
         parameters: [f64; 2],
@@ -120,7 +119,6 @@ impl Kernel {
         }
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn backed_pass(&mut self, value: f64, account: &QueryAccounting) -> Pass {
         match self {
             Self::Quantile(step) => Pass::Complete(step.backed_output(value, account).into()),

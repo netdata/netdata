@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Qualification interface for one independent consumer of a stored or computed series.
+//! Point-by-point access to stored and computed series.
 use crate::{
     accounting::{MemoryKind, QueryAccounting},
     execution::ExecutionError,

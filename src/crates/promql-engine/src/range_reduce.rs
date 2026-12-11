@@ -634,7 +634,6 @@ impl FoldStep {
         }
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn replace_transition_anchor(
         &mut self,
         sample: SampleRef<'_>,

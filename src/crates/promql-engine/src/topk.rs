@@ -181,7 +181,6 @@ impl Parameters {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn productive_tick(operator: TokenKind, value: f64) -> bool {
         matches!(
             SelectionParameter::classify(operator, value, value, value.is_nan()),
@@ -269,12 +268,10 @@ impl Plan {
             cache: RefCell::new(None),
         }
     }
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn input_count(&self) -> usize {
         self.inputs.len()
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn input_labels(&self, ordinal: usize) -> Option<&crate::result::OwnedLabels> {
         self.inputs.get(ordinal).map(|row| &row.labels)
     }
@@ -290,7 +287,6 @@ impl Plan {
         self.prepare_rows_with_validation(rows, expression, node, true, control, account)
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn prepare_current_rows(
         &mut self,
         rows: AccountedVec<Descriptor>,
@@ -393,7 +389,6 @@ impl Plan {
         result
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn append_current_rows(
         &mut self,
         rows: AccountedVec<Descriptor>,
@@ -698,7 +693,6 @@ impl<'a> Step<'a> {
             emitted: None,
         }
     }
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn new_current(
         plan: &'a Plan,
         options: EvaluationOptions,

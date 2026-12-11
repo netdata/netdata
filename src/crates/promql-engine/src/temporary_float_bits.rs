@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Literal pinned sorting over provider backing with two bounded dirty pages.
-#[cfg(any(test, feature = "qualification"))]
 use crate::accounting::AccountedVec;
 use crate::{
     accounting::{AccountedBox, AllocationContext, MemoryKind, QueryAccounting},
@@ -247,13 +246,11 @@ pub(crate) fn quantile<Q: QueryProvider, E: From<StorageError>>(
         .map_err(|error| E::from(error.accounted(account)))?
 }
 
-#[cfg(any(test, feature = "qualification"))]
 pub(crate) struct RamWriter<'a> {
     values: &'a mut AccountedVec<u64>,
     count: usize,
 }
 
-#[cfg(any(test, feature = "qualification"))]
 impl RamWriter<'_> {
     pub(crate) fn push_with(
         &mut self,
@@ -272,7 +269,6 @@ impl RamWriter<'_> {
 }
 
 /// Exact current-window sorting uses RAM only after rank ambiguity requires raw float bits.
-#[cfg(any(test, feature = "qualification"))]
 pub(crate) fn quantile_ram(
     count: u64,
     plan: Plan,

@@ -45,18 +45,15 @@ mod forward_range;
 #[path = "scheduled_output.rs"]
 mod scheduled_output;
 
-#[cfg(any(test, feature = "qualification"))]
 #[path = "streaming/query.rs"]
 mod streaming_query;
 
-#[cfg(any(test, feature = "qualification"))]
 #[path = "streaming/scalar.rs"]
 mod streaming_scalar;
 
 #[derive(Clone, Copy)]
 pub(crate) enum Driver {
     Current,
-    #[cfg(any(test, feature = "qualification"))]
     Streaming,
 }
 
@@ -689,7 +686,6 @@ impl CompiledQuery {
                 control,
                 account,
             )?;
-            #[cfg(any(test, feature = "qualification"))]
             let streaming = match driver {
                 Driver::Current => None,
                 Driver::Streaming => Some(streaming_query::PreparedQuery::prepare(
@@ -723,7 +719,6 @@ impl CompiledQuery {
                     Driver::Current => {
                         self.evaluate(&catalog, scope, control, account, sink, annotations)
                     }
-                    #[cfg(any(test, feature = "qualification"))]
                     Driver::Streaming => streaming.expect("prepared streaming request").run(
                         self,
                         &catalog,

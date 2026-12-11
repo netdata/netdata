@@ -116,7 +116,6 @@ pub use shared::Strong;
 mod selection_tests;
 pub mod storage;
 mod storage_observed;
-#[cfg(any(test, feature = "qualification"))]
 #[doc(hidden)]
 pub mod streaming;
 mod temporal_quantile;

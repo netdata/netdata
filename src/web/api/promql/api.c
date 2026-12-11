@@ -386,15 +386,8 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
     request->request.kind = range ? NETDATA_PROMQL_REQUEST_RANGE : NETDATA_PROMQL_REQUEST_INSTANT;
     report = NULL;
     request->execution_started = true;
-    __typeof__(&netdata_promql_execute_native_range) execute_with_reader = range ? netdata_promql_execute_native_range : NULL;
-#ifdef NETDATA_PROMQL_QUALIFICATION
-    const char *streaming = getenv("PROMQL_QUALIFICATION_STREAMING");
-    if(streaming && !strcmp(streaming, "1")) execute_with_reader = netdata_promql_execute_streaming_precise;
-#endif
-    status = execute_with_reader ? execute_with_reader(request->query, &provider, &request->request,
-                        request->operation.control, &output, &report) :
-                     netdata_promql_execute_precise(request->query, &provider, &request->request,
-                        request->operation.control, &output, &report);
+    status = netdata_promql_execute_precise(request->query, &provider, &request->request,
+                                           request->operation.control, &output, &report);
     promql_api_replace_report(request, report);
     if(status != NETDATA_PROMQL_OK) { promql_api_report_failure(request, status, NULL, source); return false; }
     request->body = promql_output_take_body(request->output);

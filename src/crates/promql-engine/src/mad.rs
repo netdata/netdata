@@ -64,7 +64,6 @@ pub(crate) struct Step {
     mixed_nan: bool,
 }
 impl Step {
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn new_current() -> Self {
         Self {
             exact_bits: true,
@@ -185,7 +184,6 @@ impl Step {
         ))
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn backed_output(
         &mut self,
         value: f64,
@@ -205,7 +203,6 @@ impl Step {
         }
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn backing_center(&self) -> Option<f64> {
         self.median.as_ref().and_then(|median| median.center)
     }

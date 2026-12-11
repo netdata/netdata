@@ -102,7 +102,6 @@ pub(crate) struct StatisticsDecoder {
     last_is_current: bool,
 }
 impl StatisticsDecoder {
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn next_accounted(
         &mut self,
         value: SampleValueRef<'_>,

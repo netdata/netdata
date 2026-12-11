@@ -3,6 +3,36 @@
 In the Netdata checkout, run this guide's commands from `src/crates/promql-engine`. This directory's
 "repository root" means that independent Cargo workspace, which contains both the engine and this harness.
 
+## Netdata query evaluator
+
+Netdata runs instant and range HTTP queries through the streaming evaluator. At signed
+pre-cutover revision `9b53dfd36f`, the evaluator matched all 21,442 pinned Prometheus
+requests in both Rust build profiles at page sizes 1, 17 and 1024. The production composition
+panel passed all 2,880 requests, the generated nesting panel passed all 9,020 requests under
+the documented map-order policy, and the scalar-argument panel passed all 4,074,560 requests.
+Both Rust profiles passed 1,400 library tests and the fixture test, with two ignored.
+
+## Known issues
+
+- A later first contribution can change which labels Prometheus assigns to earlier subquery points.
+  In the `system_cpu` reproducer below, the system dimension first contributes at 8s. Streaming
+  returns −1 at steps 1–7 and 17 at step 8. Pinned Prometheus returns 3, 8, 2, 7, 5, 11, 13, 17.
+  Holding back just the affected subtree is the planned repair.
+- A configurable per-series decoded buffer for Netdata Parents remains unimplemented.
+- Seven-day `avg_over_time` missed the 2× speed target on the original disk layout (1.20×).
+  The interleaved layout reached 2.23×. These are medians from four matched pairs per layout.
+- Three release-min measurements exceeded the previous evaluator’s resident memory by 12, 4 and
+  68 KiB. All 48 tracked workspace comparisons stayed below the previous evaluator.
+
+<details>
+<summary>Late-contribution query on the system and user CPU dimensions</summary>
+
+```promql
+sum((last_over_time((label_join(label_replace(label_replace(sum by (netdata_dimension_id) (sum_over_time(system_cpu{netdata_dimension_id=~"system|user"}[1s])), "__name__", "", "netdata_dimension_id", "system"), "__type__", "gauge", "", ".*"), "netdata_dimension_id", "", "missing"))[1s:1s]) and on(__type__) label_replace(vector(1), "__type__", "gauge", "", ".*")) or on() vector(-1))
+```
+
+</details>
+
 This directory defines the independent reference and comparison contract for completing the Rust engine.
 It targets the complete pinned language, including all required SRE recording and alert expressions.
 Candidate qualification uses separately retained complete results; reference self-tests and SRE parsing alone

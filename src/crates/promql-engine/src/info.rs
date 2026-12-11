@@ -24,7 +24,6 @@ use crate::{
 };
 use std::{cell::RefCell, fmt::Write};
 
-#[cfg(any(test, feature = "qualification"))]
 pub(crate) mod range;
 
 const NAME: &[u8] = b"__name__";
@@ -41,7 +40,6 @@ struct Binding {
     hash: u64,
     labels: OwnedLabels,
     drop_name: bool,
-    #[cfg(any(test, feature = "qualification"))]
     source: usize,
 }
 pub(crate) struct Cache {
@@ -71,23 +69,19 @@ impl Cache {
             hash,
             labels,
             drop_name,
-            #[cfg(any(test, feature = "qualification"))]
             source: _source,
         });
         Ok(ordinal)
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn len(&self) -> usize {
         self.bindings.len()
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn labels(&self, ordinal: usize) -> &OwnedLabels {
         &self.bindings[ordinal].labels
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn source(&self, ordinal: usize) -> (usize, bool) {
         let binding = &self.bindings[ordinal];
         (binding.source, binding.drop_name)
@@ -449,7 +443,6 @@ impl Plan {
         Ok(())
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn instant_labels(
         &self,
         timestamps: &[i64],

@@ -477,7 +477,7 @@ export! {
         unsafe { execute(query, raw_provider, RawRequest::Milliseconds(raw_request), crate::execution::Driver::Current, raw_control, raw_output, out_report) }
     }
     fn netdata_promql_execute_precise(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::PreciseRequest, raw_control: *const types::Control, raw_output: *const types::Output, out_report: *mut *mut types::Report) {
-        unsafe { execute(query, raw_provider, RawRequest::Precise(raw_request), crate::execution::Driver::Current, raw_control, raw_output, out_report) }
+        unsafe { execute(query, raw_provider, RawRequest::Precise(raw_request), crate::execution::Driver::Streaming, raw_control, raw_output, out_report) }
     }
     fn netdata_promql_collect(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::Request, raw_control: *const types::Control, out_result: *mut *mut types::ResultHandle, out_report: *mut *mut types::Report) {
         unsafe { collect(query, raw_provider, RawRequest::Milliseconds(raw_request), raw_control, out_result, out_report) }
@@ -487,18 +487,4 @@ export! {
     }
     fn netdata_promql_report_release(value: *mut types::Report) { unsafe { release::<Report, _>(value) } }
     fn netdata_promql_result_release(value: *mut types::ResultHandle) { unsafe { release::<ResultOwner, _>(value) } }
-}
-
-#[cfg(all(feature = "netdata-provider", feature = "qualification"))]
-export! {
-    fn netdata_promql_execute_streaming_precise(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::PreciseRequest, raw_control: *const types::Control, raw_output: *const types::Output, out_report: *mut *mut types::Report) {
-        unsafe { execute(query, raw_provider, RawRequest::Precise(raw_request), crate::execution::Driver::Streaming, raw_control, raw_output, out_report) }
-    }
-}
-
-#[cfg(feature = "netdata-provider")]
-export! {
-    fn netdata_promql_execute_native_range(query: *const types::Query, raw_provider: *const types::Provider, raw_request: *const types::PreciseRequest, raw_control: *const types::Control, raw_output: *const types::Output, out_report: *mut *mut types::Report) {
-        unsafe { execute(query, raw_provider, RawRequest::Precise(raw_request), crate::execution::Driver::Current, raw_control, raw_output, out_report) }
-    }
 }

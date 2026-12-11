@@ -23,7 +23,6 @@ type OwnedSelection<'q, Q> = ResourceOwner<
     <<Q as QueryProvider>::Selection<'q> as SeriesSelection>::Owner,
 >;
 enum SiteSelection<'q, Q: QueryProvider + 'q> {
-    #[cfg(any(test, feature = "qualification"))]
     Unopened,
     Open(OwnedSelection<'q, Q>),
     Failed(Option<AccountedVec<u8>>),
@@ -65,7 +64,6 @@ pub(crate) struct Catalog<'q, Q: QueryProvider + 'q> {
 #[derive(Clone, Copy)]
 pub(crate) enum InfoSite {
     Narrow(usize),
-    #[cfg(any(test, feature = "qualification"))]
     Range(NodeId),
 }
 #[derive(Clone, Copy)]
@@ -125,7 +123,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         for _node in &expression.arena.nodes {
             control.check()?;
             account.work(1);
-            #[cfg(any(test, feature = "qualification"))]
             if matches!(&_node.expression, Expr::Call { function: Some(f), .. } if f.name == "info")
             {
                 sites.push(Some(Site::new(SiteSelection::Unopened)));
@@ -299,7 +296,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
     }
 
     /// The AST site owns the broad roster for the lifetime of its point cursors.
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn range_info(
         &self,
         node: NodeId,
@@ -341,7 +337,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         }
         let mut selection = site.selection.borrow_mut();
         let selection = match &mut *selection {
-            #[cfg(any(test, feature = "qualification"))]
             SiteSelection::Unopened => unreachable!("selection must be open before expansion"),
             SiteSelection::Open(selection) => selection,
             SiteSelection::Failed(message) => {
@@ -499,7 +494,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
         self.sites[node.0].as_ref().expect("selector site").rows()
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn with_roster<R>(
         &self,
         node: NodeId,
@@ -511,7 +505,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
     pub(crate) fn info_len(&self, site: InfoSite) -> usize {
         match site {
             InfoSite::Narrow(id) => self.info_sites.borrow()[id].rows().len(),
-            #[cfg(any(test, feature = "qualification"))]
             InfoSite::Range(node) => self.roster_view(node).len(),
         }
     }
@@ -527,7 +520,6 @@ impl<'q, Q: QueryProvider + 'q> Catalog<'q, Q> {
                 .rows()
                 .get(ordinal)
                 .map(|series| visit(&series.value)),
-            #[cfg(any(test, feature = "qualification"))]
             InfoSite::Range(node) => self.with_series(node, ordinal, visit),
         }
     }

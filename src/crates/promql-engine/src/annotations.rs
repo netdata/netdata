@@ -498,7 +498,6 @@ fn copy_annotation(
 }
 
 impl AnnotationBuilder {
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }

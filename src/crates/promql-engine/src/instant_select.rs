@@ -138,7 +138,6 @@ impl<T> ResumePoint<T> {
     pub(crate) fn parts(&self) -> (i64, i64, &T) {
         (self.time_ms, 0, &self.value)
     }
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn into_value(self) -> T {
         self.value
     }
@@ -442,7 +441,6 @@ impl ScheduleRow for CheckedScheduleRow {
     }
 }
 
-#[cfg(any(test, feature = "qualification"))]
 impl ScheduleRow for crate::streaming::Row<'_> {
     fn check(&self, _control: &Control, _cancellation_only: bool) -> Result<(), Interrupted> {
         Ok(())
@@ -770,7 +768,6 @@ pub(crate) fn visit_once<P: Projector>(
     })
 }
 
-#[cfg(any(test, feature = "qualification"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn visit_once_with<P: Projector>(
     series: impl ScheduledInput<P::Error>,
@@ -801,7 +798,6 @@ pub(crate) fn visit_once_with<P: Projector>(
     })
 }
 
-#[cfg(any(test, feature = "qualification"))]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn visit_selected_with<P: Projector>(
     series: impl ScheduledInput<P::Error>,

@@ -36,12 +36,10 @@ impl Plan {
             cache: RefCell::new(None),
         }
     }
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn input_group(&self, ordinal: usize) -> usize {
         self.bindings[ordinal]
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn input_labels(&self, ordinal: usize) -> Option<&crate::result::OwnedLabels> {
         self.inputs.get(ordinal).map(|row| &row.labels)
     }
@@ -136,7 +134,6 @@ impl Plan {
         Ok(groups)
     }
 
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn append_current_rows(
         &mut self,
         rows: AccountedVec<Descriptor>,
@@ -284,7 +281,6 @@ impl<'a> Step<'a> {
             ignored: false,
         }
     }
-    #[cfg(any(test, feature = "qualification"))]
     pub(crate) fn new_current(
         plan: &'a Plan,
         descriptors: &'a [GroupDescriptor],
