@@ -19,7 +19,7 @@ DEFINITIONS = {"vf", "frexp", "vffrexpSC", "frexpSC", "vffrexpBC", "frexpBC", "l
 
 
 def input_ledger():
-    return reference_json.load(HERE / "numerical-original-inputs.json.gz")
+    return reference_json.load(reference_json.fixture_path("numerical-original-inputs.json.gz"))
 
 
 def result(value, mode):

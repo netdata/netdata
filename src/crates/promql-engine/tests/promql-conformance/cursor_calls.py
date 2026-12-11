@@ -1,4 +1,5 @@
 """Capture complete original cursor outcomes and qualify paged candidate replay."""
+import reference_json
 
 import argparse
 import hashlib
@@ -39,7 +40,7 @@ def manifest_digest(value):
 
 
 def cases():
-    path = HERE / "cursor-original-inputs.json"
+    path = reference_json.fixture_path("cursor-original-inputs.json")
     if sha(path) != INPUT_SHA256:
         raise ValueError("independently declared cursor inputs changed")
     result = json.loads(path.read_bytes())

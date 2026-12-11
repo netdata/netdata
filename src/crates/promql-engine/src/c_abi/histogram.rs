@@ -345,10 +345,24 @@ mod tests {
     #[cfg(feature = "fixtures")]
     #[test]
     fn original_upstream_all_bucket_expectations_match_exact_bits() {
-        let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/promql-conformance/histogram-original-inputs.json");
-        let ledger: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(source).unwrap()).unwrap();
+        let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../go/testdata");
+        let directory = match std::env::var_os("NETDATA_PROMQL_TESTDATA_DIR") {
+            Some(path) => std::path::PathBuf::from(path),
+            None if !checkout.exists()
+                && std::env::var("NETDATA_PROMQL_TESTDATA_REQUIRED").as_deref() != Ok("1") =>
+            {
+                eprintln!(
+                    "SKIP: PromQL testdata missing. Set NETDATA_PROMQL_TESTDATA_DIR to the promql directory of netdata/testdata."
+                );
+                return;
+            }
+            None => checkout.join("promql"),
+        };
+        let source = directory.join("histogram-original-inputs.json");
+        let ledger: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(&source).unwrap_or_else(|e| panic!("{}: {e}", source.display())),
+        )
+        .unwrap();
         assert_eq!(ledger["commit"], "5241a27fe3c6983549fccc32f6e65917408c63cd");
         let mut cases = 0;
         for case in ledger["cases"].as_array().unwrap() {

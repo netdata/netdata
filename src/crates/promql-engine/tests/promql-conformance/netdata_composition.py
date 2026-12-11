@@ -1,4 +1,5 @@
 """Replay the private HTTP composition sweep on deterministic Netdata-shaped series."""
+import reference_json
 
 import argparse
 import gzip
@@ -32,9 +33,8 @@ def main():
     parser.add_argument("--evaluator", choices=("current", "streaming"), default="current")
     parser.add_argument("--page-size", type=int, default=17)
     args = parser.parse_args()
-    directory = Path(__file__).resolve().parent
-    queries = json.loads((directory / "netdata-composition-queries.json").read_bytes())
-    with gzip.open(directory / "netdata-composition-capture.json.gz", "rt") as source:
+    queries = json.loads(reference_json.fixture_path("netdata-composition-queries.json").read_bytes())
+    with gzip.open(reference_json.fixture_path("netdata-composition-capture.json.gz"), "rt") as source:
         capture = json.load(source)
     if len(queries) != 1440 or len({query for query, _ in queries}) != len(queries):
         raise ValueError("composition expression roster changed")

@@ -47,7 +47,7 @@ def capture(histogram_capture, write_input_ledger=False):
     if profile != {"GOVERSION": "go1.27.1", "GOOS": "linux", "GOARCH": "amd64", "GOAMD64": "v1", "GOEXPERIMENT": ""}:
         raise ValueError("unexpected Go numerical build profile")
     manifest = source_manifest(root)
-    old_path = HERE / "numerical-original-inputs.json.gz"
+    old_path = reference_json.fixture_path("numerical-original-inputs.json.gz", for_capture=write_input_ledger)
     if old_path.exists() and reference_json.load(old_path)["source_manifest_sha256"] != digest(manifest):
         raise ValueError("Go numerical source pin changed")
     command = ["go", "run", HERE / "capture/numerical_sources.go", root]

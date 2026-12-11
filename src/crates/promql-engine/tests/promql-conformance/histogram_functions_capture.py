@@ -168,7 +168,7 @@ def capture(mod_cache, write_input_ledger=False):
               "definitions": definitions, "source_commands": source_commands, "commands": documents["promqltest"]["commands"],
               "cases": [{key: row[key] for key in ("id", "mode", "request", "declared", "source")}
                         for data in documents.values() for row in data["cases"]]}
-    ledger_path = HERE / "histogram-functions-original-inputs.json.gz"
+    ledger_path = reference_json.fixture_path("histogram-functions-original-inputs.json.gz", for_capture=write_input_ledger)
     if not write_input_ledger:
         previous = reference_json.load(ledger_path)
         if ledger != previous:

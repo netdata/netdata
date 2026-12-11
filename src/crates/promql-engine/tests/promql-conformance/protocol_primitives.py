@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Replay frozen original API primitive outcomes through the actual typed C facade."""
+import reference_json
 import argparse
 import base64
 import hashlib
@@ -144,9 +145,9 @@ def compare(binary, reference):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--binary", required=True, type=Path)
-    parser.add_argument("--reference", type=Path, default=HERE / "protocol-original.json")
+    parser.add_argument("--reference", type=Path)
     args = parser.parse_args()
-    task, result = compare(args.binary, args.reference)
+    task, result = compare(args.binary, args.reference or reference_json.fixture_path("protocol-original.json"))
     print(json.dumps({"receipt": str(task / "comparison.json"), "cases": result["cases"],
                       "labelset_comparisons": result["selector_labelset_comparisons"],
                       "failures": result["failures"]}, indent=2))

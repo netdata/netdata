@@ -120,7 +120,7 @@ class RegexReferenceTests(unittest.TestCase):
         (task / "source-manifests.json").write_text(json.dumps(manifests))
         metadata = {"source_file_counts": {name: 1 for name in manifests},
                     "source_digests": {name: row["digest"] for name, row in baseline.items()}, "hook_digests": hooks}
-        with patch.object(reference, "HERE", task):
+        with patch.object(reference, "HERE", task), patch.object(reference_json, "fixture_path", side_effect=lambda name: task / name):
             reference.validate_sources(task, metadata)
             for field in metadata:
                 changed = deepcopy(metadata)

@@ -1,4 +1,5 @@
 """Qualify cursor originals and the approved physical-Seek reachability policy."""
+import reference_json
 
 import argparse
 from copy import deepcopy
@@ -29,10 +30,13 @@ POLICY_IDS = VECTOR_CONTROLS.keys() | PHASE_IDS
 
 def harness_identity():
     here = Path(__file__).resolve(strict=True).parent
-    return {name: cursor_calls.sha(here / name) for name in (
+    hashes = {name: cursor_calls.sha(here / name) for name in (
         "cursor_policy_calls.py", "cursor_calls.py", "compare.py",
-        "native_matrix_calls.py", "query.py", "cursor-original-inputs.json",
+        "native_matrix_calls.py", "query.py",
     )}
+    name = "cursor-original-inputs.json"
+    hashes[name] = cursor_calls.sha(reference_json.fixture_path(name))
+    return hashes
 
 
 def controls():

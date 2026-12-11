@@ -16,7 +16,7 @@ FUNCTIONS = ('changes', 'resets')
 
 
 def _supplement():
-    packed = reference_json.load(Path(__file__).with_name('literal_predecessor_inputs.json.gz'))
+    packed = reference_json.load(reference_json.fixture_path("literal_predecessor_inputs.json.gz"))
     def expand(case):
         case = deepcopy(case)
         case['dataset'] = packed['datasets'][case.pop('dataset_index')]

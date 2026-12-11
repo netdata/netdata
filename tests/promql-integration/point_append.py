@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import sys
 import tempfile
 
 from backing import digest, execute, safe_directory
@@ -51,6 +52,10 @@ def main():
     parser.add_argument("--output-source", type=Path, help="Captured in-repository output.c for comparisons")
     parser.add_argument("--allow-legacy-polls", action="store_true", help="Record old work without the improvement bound")
     args = parser.parse_args()
+    core = REPO / "src/crates/promql-engine"
+    sys.path.insert(0, str(core / "tests/promql-conformance"))
+    from reference_json import fixture_path
+    corpus = fixture_path("protocol-original.json")
     parent = safe_directory(REPO / ".tmp")
     run = safe_directory(Path(tempfile.mkdtemp(prefix="point-append-", dir=parent)))
     if run.parent != parent or run.stat().st_uid != os.getuid() or run.stat().st_mode & 0o077:
@@ -62,13 +67,15 @@ def main():
         raise RuntimeError("library and output source must be files in this repository")
     names = ("output.c", "output.h", "body.c", "body.h", "backing.c", "backing.h",
              "json.c", "json.h", "keys.h", "notes.c", "notes.h")
-    core = REPO / "src/crates/promql-engine"
-    corpus = core / "tests/promql-conformance/protocol-original.json"
     inputs = [output_source if name == "output.c" else source / name for name in names]
     inputs += [Path(__file__).resolve(), Path(__file__).with_name("point_append.c"),
                Path(__file__).with_name("output_records.c"), Path(__file__).with_name("output_records_memory.h"),
-               Path(__file__).with_name("backing.py"), core / "include/netdata-promql.h", corpus]
-    pins = {path.relative_to(REPO).as_posix(): digest(path) for path in inputs}
+               Path(__file__).with_name("backing.py"), core / "include/netdata-promql.h"]
+    def input_pins():
+        return {**{path.relative_to(REPO).as_posix(): digest(path) for path in inputs},
+                "testdata/promql/protocol-original.json": digest(corpus)}
+
+    pins = input_pins()
     library_pin = digest(library)
     for name in names:
         shutil.copyfile(output_source if name == "output.c" else source / name, run / name)
@@ -108,7 +115,7 @@ def main():
         receipt["records"] = [json.loads(line) for line in (run / "probe.stdout").read_text().splitlines()]
         receipt["passed"] = not status and len(receipt["records"]) == 25 and len({
             row["case"] for row in receipt["records"]}) == 25 and all(not row["errors"] for row in receipt["records"])
-    if digest(library) != library_pin or {path.relative_to(REPO).as_posix(): digest(path) for path in inputs} != pins:
+    if digest(library) != library_pin or input_pins() != pins:
         raise RuntimeError("fixture inputs changed during execution")
     receipt["exit"] = status
     (run / "receipt.json").write_text(json.dumps(receipt, indent=2) + "\n")

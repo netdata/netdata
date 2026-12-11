@@ -31,7 +31,7 @@ def encoded(value):
 
 
 def input_ledger():
-    return reference_json.load(HERE / "classic-original-inputs.json.gz")
+    return reference_json.load(reference_json.fixture_path("classic-original-inputs.json.gz"))
 
 
 def buckets(value):

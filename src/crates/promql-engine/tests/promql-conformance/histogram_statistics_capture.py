@@ -111,7 +111,7 @@ def capture(mod_cache, write_input_ledger=False):
     ledger = {"schema_version": 1, "commit": COMMIT, "module": MODULE, "source_manifest_sha256": digest(manifest),
               "definitions": sources["definitions"], "source_commands": sources["commands"], "commands": document["commands"],
               "cases": [{key: row[key] for key in ("id", "mode", "request", "declared", "source")} for row in document["cases"]]}
-    ledger_path = HERE / "histogram-statistics-original-inputs.json.gz"
+    ledger_path = reference_json.fixture_path("histogram-statistics-original-inputs.json.gz", for_capture=write_input_ledger)
     if not write_input_ledger and ledger != reference_json.load(ledger_path):
         raise ValueError("native statistic source/input bindings changed")
     from histogram_statistics_reference import validate_cases

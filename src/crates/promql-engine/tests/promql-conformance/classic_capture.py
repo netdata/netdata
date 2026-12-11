@@ -111,7 +111,7 @@ def capture(mod_cache, write_input_ledger=False):
     ledger = {"schema_version": 1, "commit": COMMIT, "module": MODULE, "source_manifest_sha256": digest(manifest),
               "go_manifest": go_manifest, "definitions": definitions,
               "cases": [{key: row[key] for key in ("id", "mode", "request", "declared", "source")} for row in document["cases"]]}
-    ledger_path = HERE / "classic-original-inputs.json.gz"
+    ledger_path = reference_json.fixture_path("classic-original-inputs.json.gz", for_capture=write_input_ledger)
     if not write_input_ledger and ledger != reference_json.load(ledger_path):
         raise ValueError("classic original source/input bindings changed")
     from classic_reference import validate_cases

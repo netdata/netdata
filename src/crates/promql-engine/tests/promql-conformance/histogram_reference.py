@@ -1,4 +1,5 @@
 """Strict validation of independently captured, source-attributed histogram kernels."""
+import reference_json
 import hashlib
 import json
 from pathlib import Path
@@ -77,7 +78,7 @@ def compare_value(expected, actual, identity, path, failures, bit_differences, e
 
 
 def input_ledger():
-    ledger = json.loads((HERE / "histogram-original-inputs.json").read_bytes())
+    ledger = json.loads(reference_json.fixture_path("histogram-original-inputs.json").read_bytes())
     fields(ledger, ("schema_version", "commit", "module", "source_manifest_sha256", "tables", "cases"))
     if (type(ledger["schema_version"]) is not int or ledger["schema_version"] != 1
             or ledger["commit"] != COMMIT or ledger["module"] != MODULE

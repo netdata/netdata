@@ -20,7 +20,7 @@ OPTIONS = {"EnableExperimentalFunctions": True, "ExperimentalDurationExpr": True
 
 
 def input_ledger():
-    return reference_json.load(HERE / "histogram-statistics-original-inputs.json.gz")
+    return reference_json.load(reference_json.fixture_path("histogram-statistics-original-inputs.json.gz"))
 
 
 def validate_outcome(mode, request, actual):

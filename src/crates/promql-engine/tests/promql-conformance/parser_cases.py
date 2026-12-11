@@ -117,4 +117,4 @@ if __name__ == "__main__":
     if args.mod_cache:
         capture(args.mod_cache)
     else:
-        qualify(args.reference or HERE / "parser-cases.json.gz")
+        qualify(args.reference or reference_json.fixture_path("parser-cases.json.gz"))

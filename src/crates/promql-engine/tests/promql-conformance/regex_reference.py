@@ -50,7 +50,7 @@ def byte_list(values):
 
 
 def bindings(requests):
-    baseline = reference_json.load(HERE / "regex-original-inputs.json.gz")
+    baseline = reference_json.load(reference_json.fixture_path("regex-original-inputs.json.gz"))
     if (baseline["schema_version"] != 1 or baseline["commits"] != {
             "grafana": GRAFANA_COMMIT, "prometheus": PROMETHEUS_COMMIT}
             or len(baseline["syntax"]) != 610 or len(baseline["regexp"]) != 226
@@ -247,7 +247,7 @@ def validate_cases(name, data, requests):
 
 
 def validate_sources(reference, metadata):
-    baseline = reference_json.load(HERE / "regex-original-inputs.json.gz")["sources"]
+    baseline = reference_json.load(reference_json.fixture_path("regex-original-inputs.json.gz"))["sources"]
     manifests = json.loads((reference / "source-manifests.json").read_bytes())
     keys(manifests, baseline)
     keys(metadata["source_file_counts"], baseline)
@@ -288,7 +288,7 @@ def load(reference):
     keys(metadata, ("schema_version", "source_file_counts", "source_digests", "hook_digests", "requests_sha256", "outputs"))
     if type(metadata["schema_version"]) is not int or metadata["schema_version"] != 1:
         raise ValueError("invalid regex metadata version")
-    raw_requests = (HERE / "regex-requests.json").read_bytes()
+    raw_requests = reference_json.fixture_path("regex-requests.json").read_bytes()
     if metadata["requests_sha256"] != hashlib.sha256(raw_requests).hexdigest():
         raise ValueError("targeted regex requests changed")
     requests = json.loads(raw_requests)

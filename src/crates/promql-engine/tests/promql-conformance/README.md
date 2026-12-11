@@ -13198,37 +13198,37 @@ binaries, raw responses and compressed capture beneath the scratch directory.
 
 ## Retained qualification inputs
 
-Historical measurement receipts are available at [the last revision containing the complete set](https://github.com/ktsaou/netdata/tree/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance). The table lists every retained JSON reference in this directory. The Rust bucket-iterator test reads compact JSON directly so that its Cargo fixture build has no decompressor dependency. Large Python-only fixtures use gzip.
+Historical measurement receipts are available at [the last revision containing the complete set](https://github.com/ktsaou/netdata/tree/62d24e4e1c4cbd071900d5cdb5422c49f538ab29/src/crates/promql-engine/tests/promql-conformance). Files over 100,000 uncompressed bytes live under `promql/` in [netdata/testdata](https://github.com/netdata/testdata). For a local checkout, set `NETDATA_PROMQL_TESTDATA_DIR` to its `promql` directory or sparse-check out that directory under `src/go/testdata`. Commands that need external data print a skip when the checkout is absent locally. CI sets `NETDATA_PROMQL_TESTDATA_REQUIRED=1` and verifies file hashes with `python3 reference_json.py`. An explicit path or a partial checkout must contain the requested fixtures. The Rust bucket-iterator test reads compact JSON directly so that its Cargo fixture build has no decompressor dependency. Large Python-only fixtures use gzip.
 
 | Input | Stored bytes | Consumer or purpose |
 | --- | ---: | --- |
 | [api-limit-original.json](api-limit-original.json) | 17,672 | Pinned HTTP limit responses, consumed by the integration runner |
-| [classic-original-inputs.json.gz](classic-original-inputs.json.gz) | 57,145 | `classic_capture.py`, `classic_reference.py` |
+| [classic-original-inputs.json.gz](https://github.com/netdata/testdata/blob/master/promql/classic-original-inputs.json.gz) | 57,145 | `classic_capture.py`, `classic_reference.py` |
 | [contract.json](contract.json) | 24,554 | Versioned semantics and qualification policy |
-| [cursor-original-inputs.json](cursor-original-inputs.json) | 185,204 | `cursor_calls.py`, `cursor_policy_calls.py` |
-| [histogram-functions-original-inputs.json.gz](histogram-functions-original-inputs.json.gz) | 109,810 | `histogram_functions_capture.py`, `histogram_functions_reference.py` |
-| [histogram-original-inputs.json](histogram-original-inputs.json) | 2,111,370 | `histogram_capture.py`, `histogram_reference.py` and the Rust ABI histogram iterator test |
-| [histogram-statistics-original-inputs.json.gz](histogram-statistics-original-inputs.json.gz) | 24,514 | `histogram_statistics_capture.py`, `histogram_statistics_reference.py` |
+| [cursor-original-inputs.json](https://github.com/netdata/testdata/blob/master/promql/cursor-original-inputs.json) | 185,204 | `cursor_calls.py`, `cursor_policy_calls.py` |
+| [histogram-functions-original-inputs.json.gz](https://github.com/netdata/testdata/blob/master/promql/histogram-functions-original-inputs.json.gz) | 109,810 | `histogram_functions_capture.py`, `histogram_functions_reference.py` |
+| [histogram-original-inputs.json](https://github.com/netdata/testdata/blob/master/promql/histogram-original-inputs.json) | 2,111,370 | `histogram_capture.py`, `histogram_reference.py` and the Rust ABI histogram iterator test |
+| [histogram-statistics-original-inputs.json.gz](https://github.com/netdata/testdata/blob/master/promql/histogram-statistics-original-inputs.json.gz) | 24,514 | `histogram_statistics_capture.py`, `histogram_statistics_reference.py` |
 | [language-catalog.json](language-catalog.json) | 17,077 | `unvisited_matrix_cases.py` |
 | [literal-cases.json](literal-cases.json) | 7,191 | `literals.py` |
-| [literal_deriv_inputs.json.gz](literal_deriv_inputs.json.gz) | 41,241 | `literal_deriv_cases.py` |
-| [literal_predecessor_inputs.json.gz](literal_predecessor_inputs.json.gz) | 57,669 | `literal_predecessor_cases.py` |
+| [literal_deriv_inputs.json.gz](https://github.com/netdata/testdata/blob/master/promql/literal_deriv_inputs.json.gz) | 41,241 | `literal_deriv_cases.py` |
+| [literal_predecessor_inputs.json.gz](https://github.com/netdata/testdata/blob/master/promql/literal_predecessor_inputs.json.gz) | 57,669 | `literal_predecessor_cases.py` |
 | [literal_variance_inputs.json](literal_variance_inputs.json) | 43,423 | `literal_variance_cases.py` |
 | [native-trim-source-results.json](native-trim-source-results.json) | 4,879 | `test_native_matrix_calls.py` |
-| [netdata-composition-capture.json.gz](netdata-composition-capture.json.gz) | 48,037 | Frozen and Go comparison plus the local and fleet datasets |
-| [netdata-composition-queries.json](netdata-composition-queries.json) | 101,826 | `netdata_composition.py` |
-| [netdata-nesting-capture.json.gz](netdata-nesting-capture.json.gz) | 166,145 | Original and first-insertion Go results by generated query ID |
-| [numerical-original-inputs.json.gz](numerical-original-inputs.json.gz) | 178,377 | `numerical_capture.py`, `numerical_reference.py` |
-| [parser-cases.json.gz](parser-cases.json.gz) | 52,560 | `parser_cases.py` |
+| [netdata-composition-capture.json.gz](https://github.com/netdata/testdata/blob/master/promql/netdata-composition-capture.json.gz) | 48,037 | Frozen and Go comparison plus the local and fleet datasets |
+| [netdata-composition-queries.json](https://github.com/netdata/testdata/blob/master/promql/netdata-composition-queries.json) | 101,826 | `netdata_composition.py` |
+| [netdata-nesting-capture.json.gz](https://github.com/netdata/testdata/blob/master/promql/netdata-nesting-capture.json.gz) | 166,145 | Original and first-insertion Go results by generated query ID |
+| [numerical-original-inputs.json.gz](https://github.com/netdata/testdata/blob/master/promql/numerical-original-inputs.json.gz) | 178,377 | `numerical_capture.py`, `numerical_reference.py` |
+| [parser-cases.json.gz](https://github.com/netdata/testdata/blob/master/promql/parser-cases.json.gz) | 52,560 | `parser_cases.py` |
 | [parser-requests.json](parser-requests.json) | 1,201 | `parser_cases.py` |
 | [precision-original.json](precision-original.json) | 15,268 | `precision.py` |
-| [protocol-original.json](protocol-original.json) | 342,205 | `protocol_primitives.py` |
+| [protocol-original.json](https://github.com/netdata/testdata/blob/master/promql/protocol-original.json) | 342,205 | `protocol_primitives.py` |
 | [public-hour-originals.json](public-hour-originals.json) | 14,573 | `public_hour_calls.py` |
-| [regex-original-inputs.json.gz](regex-original-inputs.json.gz) | 28,651 | `regex_reference.py` |
-| [regex-requests.json](regex-requests.json) | 421,448 | `regex_capture.py`, `regex_reference.py` |
+| [regex-original-inputs.json.gz](https://github.com/netdata/testdata/blob/master/promql/regex-original-inputs.json.gz) | 28,651 | `regex_reference.py` |
+| [regex-requests.json](https://github.com/netdata/testdata/blob/master/promql/regex-requests.json) | 421,448 | `regex_capture.py`, `regex_reference.py` |
 | [selector-prefix-inputs.json](selector-prefix-inputs.json) | 3,038 | `selector_prefix_cases.py` |
 | [selector-suffix-inputs.json](selector-suffix-inputs.json) | 25,760 | `selector_suffix_cases.py` |
-| [trim-original-inputs.json.gz](trim-original-inputs.json.gz) | 22,048 | `trim_capture.py`, `trim_reference.py` |
+| [trim-original-inputs.json.gz](https://github.com/netdata/testdata/blob/master/promql/trim-original-inputs.json.gz) | 22,048 | `trim_capture.py`, `trim_reference.py` |
 | [upstream-sources.json](upstream-sources.json) | 7,642 | `upstream_inventory.py` |
 
-Total for 28 inputs and policy files: **4,130,528 bytes**.
+The 12 in-tree files occupy 182,278 bytes. The 16 external files occupy 3,948,250 bytes (33,532,220 uncompressed).

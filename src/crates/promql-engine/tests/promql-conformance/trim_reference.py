@@ -50,7 +50,7 @@ def definitions(value):
 
 
 def input_ledger():
-    ledger = reference_json.load(HERE / "trim-original-inputs.json.gz")
+    ledger = reference_json.load(reference_json.fixture_path("trim-original-inputs.json.gz"))
     fields(ledger, ("schema_version", "commit", "module", "source_manifest_sha256", "definitions", "cases"))
     if (type(ledger["schema_version"]) is not int or ledger["schema_version"] != 1
             or ledger["commit"] != COMMIT or ledger["module"] != MODULE

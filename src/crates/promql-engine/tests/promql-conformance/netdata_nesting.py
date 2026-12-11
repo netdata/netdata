@@ -1,4 +1,5 @@
 """Generate typed aggregate/function/operator compositions on fixed single- and multi-series inputs."""
+import reference_json
 
 from itertools import product
 from pathlib import Path
@@ -145,8 +146,7 @@ def capture_references(original, insertion, scratch):
     if executable_hash(original) != ORACLE_SHA256:
         raise ValueError("unrecognized unmodified Prometheus oracle")
     scratch.mkdir(mode=0o700, exist_ok=False)
-    directory = Path(__file__).resolve().parent
-    with gzip.open(directory / "netdata-composition-capture.json.gz", "rt") as source:
+    with gzip.open(reference_json.fixture_path("netdata-composition-capture.json.gz"), "rt") as source:
         groups = requests(json.load(source)["datasets"])
     captures = []
     for name, binary in (("original", original), ("insertion", insertion)):
@@ -178,10 +178,9 @@ def main():
     parser.add_argument("--evaluator", choices=("streaming", "current"), default="streaming")
     parser.add_argument("--page-size", type=int, default=17)
     args = parser.parse_args()
-    directory = Path(__file__).resolve().parent
-    with gzip.open(directory / "netdata-composition-capture.json.gz", "rt") as source:
+    with gzip.open(reference_json.fixture_path("netdata-composition-capture.json.gz"), "rt") as source:
         groups = requests(json.load(source)["datasets"])
-    with gzip.open(directory / "netdata-nesting-capture.json.gz", "rt") as source:
+    with gzip.open(reference_json.fixture_path("netdata-nesting-capture.json.gz"), "rt") as source:
         capture = json.load(source)
     if (capture["reference"] != REFERENCE or capture["raw_executable"] != ORACLE_SHA256
             or capture["input_sha256"] != payload_hash(groups)):

@@ -169,13 +169,13 @@ def capture(mod_cache, write_input_ledger=False):
               "cases": [{key: row[key] for key in ("id", "mode", "request", "declared")}
                         for data in documents.values() for row in data["cases"]]}
     if not write_input_ledger:
-        previous = reference_json.load(HERE / "trim-original-inputs.json.gz")
+        previous = reference_json.load(reference_json.fixture_path("trim-original-inputs.json.gz"))
         if ledger != previous:
             raise ValueError("trim source input bindings changed")
         ledger = previous
     counts = validate_cases(documents, ledger)
     if write_input_ledger:
-        reference_json.store(HERE / "trim-original-inputs.json.gz", ledger)
+        reference_json.store(reference_json.fixture_path("trim-original-inputs.json.gz", for_capture=True), ledger)
     (task / "definitions.json").write_text(json.dumps(definitions, indent=2) + "\n")
     (task / "source-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     metadata = {"schema_version": 1, "commit": COMMIT, "counts": counts,

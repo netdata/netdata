@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Capture independent pinned Go regex corpora without modifying module caches."""
+import reference_json
 import argparse
 import hashlib
 import json
@@ -35,7 +36,7 @@ def capture(mod_cache):
     parent.mkdir(exist_ok=True)
     directory(parent)
     task = directory(tempfile.mkdtemp(prefix="regex-capture-", dir=parent))
-    request_bytes = (HERE / "regex-requests.json").read_bytes()
+    request_bytes = reference_json.fixture_path("regex-requests.json").read_bytes()
     requests = json.loads(request_bytes)
     expected_bindings = bindings(requests)
     request_digest = hashlib.sha256(request_bytes).hexdigest()
@@ -70,7 +71,7 @@ def capture(mod_cache):
                NETDATA_REGEX_SYNTAX_CAPTURE=str(task / "syntax.json"),
                NETDATA_REGEX_CAPTURE=str(task / "regexp.json"),
                NETDATA_REGEX_SELECTOR_CAPTURE=str(task / "selectors.json"))
-    env["NETDATA_REGEX_REQUESTS"] = str(HERE / "regex-requests.json")
+    env["NETDATA_REGEX_REQUESTS"] = str(reference_json.fixture_path("regex-requests.json"))
     run(["go", "mod", "verify"], HERE / "oracle", env)
     run(["go", "test", "-p", "4", "-parallel", "4", "-count=1", "-timeout", "10m", "-run",
          "^TestNetdataCaptureRegex(Syntax)?$", "./..."], task / "grafana", env)
@@ -104,7 +105,7 @@ def capture(mod_cache):
             raise ValueError("duplicate regex case identity")
         counts[name] = expected_count
         metadata["outputs"][name] = {"sha256": hashlib.sha256(raw).hexdigest(), "cases": expected_count}
-    if (HERE / "regex-requests.json").read_bytes() != request_bytes:
+    if reference_json.fixture_path("regex-requests.json").read_bytes() != request_bytes:
         raise ValueError("targeted requests changed during regex capture")
     (task / "metadata.json").write_text(json.dumps(metadata, indent=2)+"\n")
     print(json.dumps({"capture": str(task), "cases": counts, "source_files": metadata["source_file_counts"]}))

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Capture source-derived histogram kernels in an unchanged pinned Go facade."""
+import reference_json
 import argparse
 import hashlib
 import json
@@ -240,7 +241,7 @@ def capture(mod_cache, write_input_ledger=False):
                   "source_manifest_sha256": digest, "tables": tables,
                   "cases": [{key: case[key] for key in ("id", "mode", "request", "declared")} for case in data["cases"]]}
         counts = validate_cases(data, tables, ledger=ledger)
-        (HERE / "histogram-original-inputs.json").write_text(json.dumps(ledger, separators=(",", ":"), ensure_ascii=False) + "\n")
+        reference_json.fixture_path("histogram-original-inputs.json", for_capture=True).write_text(json.dumps(ledger, separators=(",", ":"), ensure_ascii=False) + "\n")
     else:
         counts = validate_cases(data, tables)
     (task / "tables.json").write_text(json.dumps(tables, indent=2) + "\n")

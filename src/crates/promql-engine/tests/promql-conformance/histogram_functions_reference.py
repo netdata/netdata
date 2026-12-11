@@ -70,7 +70,7 @@ def definitions(value):
 
 
 def input_ledger():
-    return reference_json.load(HERE / "histogram-functions-original-inputs.json.gz")
+    return reference_json.load(reference_json.fixture_path("histogram-functions-original-inputs.json.gz"))
 
 
 def roster(source_commands):
