@@ -371,6 +371,17 @@ static bool query(PROMQL_API_REQUEST *request, bool range) {
         promql_api_report_failure(request, NETDATA_PROMQL_OUTPUT_ERROR, NULL, source); return false;
     }
     netdata_promql_provider_t provider = promql_provider(&request->context);
+#ifdef NETDATA_PROMQL_QUALIFICATION
+    const char *automatic = getenv("PROMQL_QUALIFICATION_AUTO_TIERS");
+    bool plan_tiers = range && !request->context.tier_forced && automatic &&
+                      (!strcmp(automatic, "1") || !strcmp(automatic, "lookback"));
+    if(!plan_tiers || lookback > 0 || strcmp(automatic, "lookback"))
+        provider.series_selector_span = NULL;
+    if(!plan_tiers) provider.query_tier_plan = NULL;
+#else
+    provider.query_tier_plan = NULL;
+    provider.series_selector_span = NULL;
+#endif
     netdata_promql_output_t output = promql_output_callbacks(request->output);
     request->request.kind = range ? NETDATA_PROMQL_REQUEST_RANGE : NETDATA_PROMQL_REQUEST_INSTANT;
     report = NULL;

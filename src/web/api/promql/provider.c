@@ -609,7 +609,11 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
             continue;
         }
         time_t timestamp = page.first + (time_t)position * page.cadence;
-        if(timestamp > span.last || timestamp > cursor->last || timestamp > promql_floor_seconds(until_ms))
+        if(timestamp > span.last || timestamp > cursor->last) {
+            cursor_advance(cursor, projection, MIN(span.last, cursor->last), 1);
+            continue;
+        }
+        if(timestamp > promql_floor_seconds(until_ms))
             return NETDATA_PROMQL_BEFORE_NEXT;
         // The ABI checks cancellation on the row and on page load. Slot and promise validation still run here.
         if(!rrdeng_reader_point(projection->reader, position, &point, NULL, &failure))
