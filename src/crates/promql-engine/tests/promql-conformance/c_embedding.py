@@ -124,6 +124,12 @@ def layouts(crate):
             r"typedef (?:struct|union) netdata_promql_(\w+)_t \{([^}]+)\}", header
         )
     }
+    # C flattens the size-negotiated output table. Rust names its mandatory prefix.
+    _, prefix = shapes["output"]
+    kind, extension = shapes.pop("output_with_identity")
+    if extension[0] != "prefix":
+        raise ValueError("missing mandatory output prefix")
+    shapes["output"] = (kind, [*prefix, *extension[1:]])
     if {name: fields for name, (_, fields) in shapes.items()} != c_shapes:
         raise ValueError("Rust/header structure and field rosters differ")
     callbacks = {
@@ -179,9 +185,13 @@ def probes(task, shapes, callbacks, constants):
         **shapes,
         **{name: (kind, []) for name, kind in callbacks.items()},
     }.items():
-        offsets = ", ".join(
-            f'("{field}", std::mem::offset_of!({kind}, {field}))' for field in fields
-        )
+        offsets = []
+        for field in fields:
+            rust_field = field
+            if name == "output" and field != "final_identity":
+                rust_field = "prefix." + field
+            offsets.append(f'("{field}", std::mem::offset_of!({kind}, {rust_field}))')
+        offsets = ", ".join(offsets)
         rust.append(f'layout::<{kind}>("{name}", &[{offsets}]);')
         c_kind = "netdata_promql_" + name + "_t"
         c.append(
