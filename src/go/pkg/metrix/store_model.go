@@ -375,6 +375,9 @@ type storeCore struct {
 	// settledDescs is the canonical pass's descriptor set, kept between commits so a commit
 	// does not allocate it. It is empty outside CommitCycleSuccess.
 	settledDescs map[*instrumentDescriptor]struct{}
+	// A clone can carry spare map capacity indefinitely. Rebuild once after a commit
+	// deletes entries. Aborts leave both the map and this decision unchanged.
+	rebuildSeries bool
 
 	snapshot atomic.Pointer[readSnapshot] // atomically swapped immutable read view
 }

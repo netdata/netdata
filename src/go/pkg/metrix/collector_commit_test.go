@@ -297,6 +297,38 @@ func requireCommittedDescriptors(t *testing.T, core *storeCore) {
 	}
 }
 
+func TestCommitRebuildsAfterExpiryAcrossAbort(t *testing.T) {
+	store := NewCollectorStore(WithExpireAfterSuccessCycles(1))
+	core := collectorStoreViewForTest(t, store).core
+	cycle := cycleController(t, store)
+	gauge := store.Write().SnapshotMeter("svc").Vec("id").Gauge("value")
+	commit := func(ids ...string) {
+		t.Helper()
+		cycle.BeginCycle()
+		for i, id := range ids {
+			gauge.WithLabelValues(id).Observe(float64(i + 1))
+		}
+		require.NoError(t, cycle.CommitCycleSuccess())
+	}
+	commit("keep", "expire")
+	old := store.Read(ReadRaw())
+	commit("keep")
+	require.True(t, core.rebuildSeries)
+	cycle.BeginCycle()
+	gauge.WithLabelValues("aborted").Observe(3)
+	cycle.AbortCycle()
+	require.True(t, core.rebuildSeries)
+	commit("keep")
+	assert.False(t, core.rebuildSeries)
+	current := store.Read(ReadRaw())
+	mustValue(t, current, "svc.value", Labels{"id": "keep"}, 1)
+	mustValue(t, old, "svc.value", Labels{"id": "expire"}, 2)
+	for _, id := range []string{"expire", "aborted"} {
+		_, ok := current.Value("svc.value", Labels{"id": id})
+		assert.False(t, ok)
+	}
+}
+
 func TestCommitCanonicalDescriptors(t *testing.T) {
 	type unitsByName map[string]string
 
