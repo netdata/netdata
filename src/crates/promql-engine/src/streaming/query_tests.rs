@@ -2822,6 +2822,10 @@ fn nested_subqueries_use_each_producers_aligned_grid() {
             16.,
         ),
         (
+            "sum_over_time(sum_over_time((counter_total + counter_total + counter_total)[2s:1s])[2s:1s])",
+            24.,
+        ),
+        (
             "sum_over_time(sum_over_time(counter_total[2s:1s] @ 2)[2s:1s])",
             6.,
         ),
@@ -2836,7 +2840,7 @@ fn nested_subqueries_use_each_producers_aligned_grid() {
             QueryRequest::Instant { time_ms: 3000 },
             true,
         );
-        // The outer window sees 3 and 5, twice those values, or two copies of the fixed sum 3.
+        // The outer window counts two sums, regardless of how many binary operands produced them.
         assert_eq!(
             floats(&answer.series[0]),
             [(3000, f64::to_bits(expected))],
@@ -2898,6 +2902,85 @@ fn parent_maps_consume_the_value_emitted_by_the_computed_range() {
         drop((answer, query));
         cost.assert_memory_released();
     }
+}
+
+#[test]
+fn mapped_computed_windows_expose_the_name_until_delayed_cleanup() {
+    let engine = Engine::default();
+    let control = Control::default();
+    for delayed in [true, false] {
+        let options = EngineOptions {
+            delayed_name_removal: delayed,
+            ..Default::default()
+        };
+        for (expr, copied) in [
+            ("-sum_over_time(counter_total[2s:1s])", false),
+            (
+                r#"label_replace(-last_over_time(counter_total[2s:1s]), "src", "$1", "__name__", "(.+)")"#,
+                delayed,
+            ),
+        ] {
+            let query = engine.compile(expr.as_bytes(), options, &control).unwrap();
+            let (answer, _) = collect(
+                &query,
+                &FixtureProvider::new(3, 1, 1),
+                range(2000, 3000, 1000),
+                true,
+            );
+            let [series] = &answer.series[..] else {
+                panic!("one productive window")
+            };
+            assert!(
+                !series
+                    .labels
+                    .0
+                    .iter()
+                    .any(|label| &*label.name == b"__name__"),
+                "{expr}"
+            );
+            assert_eq!(
+                series
+                    .labels
+                    .0
+                    .iter()
+                    .find(|label| &*label.name == b"src")
+                    .map(|l| &l.value[..]),
+                copied.then_some(&b"counter_total"[..]),
+                "{expr}"
+            );
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn direct_timestamp_inside_a_fixed_subquery_uses_the_selector_reference() {
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"sum_over_time(timestamp(timestamp(counter_total @ 999))[10s:1s] @ 10)",
+            EngineOptions::default(),
+            &Control::default(),
+        )
+        .unwrap();
+    let mut provider = FixtureProvider::new(1, 1, 1);
+    provider.series[0].source.sample = |_| Sample {
+        time_ms: 999_000,
+        start_time_ms: 0,
+        value: SampleValue::Float(1.0),
+    };
+    let (answer, cost) = collect(
+        &query,
+        &provider,
+        QueryRequest::Instant { time_ms: 1000 },
+        true,
+    );
+    // The inner timestamp reads the point at 999s once. The outer timestamp stamps ticks 1s through 10s.
+    assert_eq!(floats(&answer.series[0]), [(1000, 55.0_f64.to_bits())]);
+    let stats = cost.statistics.samples;
+    assert_eq!((stats.total_queryable_samples, stats.samples_read), (10, 1));
+    drop((answer, query));
+    engine.accounting.snapshot().assert_memory_released();
 }
 
 #[test]
@@ -2998,6 +3081,12 @@ fn computed_windows_keep_fixed_and_offset_membership_on_the_prepared_grid() {
             [1., 2., 3.],
             12,
         ),
+        // q at 3s is 0.5. Three outputs each credit the median's three members and one scalar.
+        (
+            "quantile_over_time(scalar(q @ 3), counter_total[3s:1s] @ 3)",
+            [2., 2., 2.],
+            12,
+        ),
     ] {
         let query = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
@@ -3052,6 +3141,57 @@ fn subquery_quantile_warnings_use_the_inner_request_clock() {
     }
     drop((actual, expected, query));
     engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn computed_quantile_evaluates_vector_sourced_scalar_arithmetic_on_the_parent_tick() {
+    let engine = Engine::default();
+    let control = Control::default();
+    for (expr, units) in [
+        (
+            "quantile_over_time(scalar(q) + 1, counter_total[3s:1s] @ 3)",
+            12,
+        ),
+        (
+            "quantile_over_time(scalar(q) + scalar(counter_total @ 1), counter_total[3s:1s] @ 3)",
+            15,
+        ),
+        (
+            "quantile_over_time(scalar(missing) + 1, missing[3s:1s] @ 3)",
+            0,
+        ),
+    ] {
+        let query = engine
+            .compile(expr.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = binary_provider(3, 1, &[b"counter_total", b"q"]);
+        provider.filter_selectors = true;
+        provider.series[1].source.sample = |i| Sample {
+            time_ms: (i as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(i as f64 / 2. - 1.),
+        };
+        let (answer, cost) = collect(&query, &provider, range(1000, 3000, 1000), true);
+        if units == 0 {
+            assert!(answer.series.is_empty());
+        } else {
+            // q + 1 is 0, 0.5, 1. Their quantiles over [1,2,3] are 1, 2 and 3.
+            assert_eq!(
+                floats(&answer.series[0]),
+                [
+                    (1000, 1.0_f64.to_bits()),
+                    (2000, 2.0_f64.to_bits()),
+                    (3000, 3.0_f64.to_bits())
+                ]
+            );
+        }
+        assert_eq!(
+            cost.statistics.samples.total_queryable_samples, units,
+            "{expr}"
+        );
+        drop((answer, query));
+        cost.assert_memory_released();
+    }
 }
 
 #[test]
@@ -6374,6 +6514,115 @@ fn instant_info_reads_all_candidates_before_reporting_a_timestamp_conflict() {
     }
     drop(query);
     engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn aggregate_groups_the_enriched_instant_row() {
+    let engine = Engine::default();
+    let opts = EngineOptions {
+        parser: ParserOptions {
+            experimental_functions: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let mut provider = binary_provider(1, 1, &[b"metric", b"target_info"]);
+    provider.filter_selectors = true;
+    provider.series[1].labels[1].1 = b"0".to_vec();
+    provider.series[1]
+        .labels
+        .push((b"version".to_vec(), b"new".to_vec()));
+    for (expr, keep) in [
+        ("sum(info(metric))", false),
+        ("sum by(version)(info(metric))", true),
+    ] {
+        let query = engine
+            .compile(expr.as_bytes(), opts, &Control::default())
+            .unwrap();
+        let (answer, cost) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 1000 },
+            true,
+        );
+        let [series] = &answer.series[..] else {
+            panic!("one base value")
+        };
+        assert_eq!(floats(series), [(1000, 1.0_f64.to_bits())]);
+        let labels: Vec<_> = series
+            .labels
+            .0
+            .iter()
+            .map(|l| (&l.name[..], &l.value[..]))
+            .collect();
+        assert_eq!(
+            labels,
+            if keep {
+                vec![(&b"version"[..], &b"new"[..])]
+            } else {
+                vec![]
+            }
+        );
+        assert_eq!(cost.statistics.samples.total_queryable_samples, 2);
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn instant_info_uses_the_absent_rows_identifying_labels_and_reference_time() {
+    let engine = Engine::default();
+    let opts = EngineOptions {
+        parser: ParserOptions {
+            experimental_functions: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    const FAR: i64 = (1_i64 << 53) + 2;
+    for (reference, far) in [("2", false), ("9007199254740.994", true)] {
+        let expr = format!(r#"info(absent(missing{{instance="0",job="worker"}} @ {reference}))"#);
+        let query = engine
+            .compile(expr.as_bytes(), opts, &Control::default())
+            .unwrap();
+        let mut provider = binary_provider(1, 1, &[b"target_info"]);
+        provider.filter_selectors = true;
+        provider.series[0].source.sample = if far {
+            |_| Sample {
+                time_ms: FAR,
+                start_time_ms: 0,
+                value: SampleValue::Float(1.),
+            }
+        } else {
+            |_| Sample {
+                time_ms: 2000,
+                start_time_ms: 0,
+                value: SampleValue::Float(1.),
+            }
+        };
+        provider.series[0]
+            .labels
+            .push((b"version".to_vec(), b"new".to_vec()));
+        let (answer, cost) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 0 },
+            true,
+        );
+        let [series] = &answer.series[..] else {
+            panic!("absent produces one row")
+        };
+        assert_eq!(floats(series), [(0, 1.0_f64.to_bits())]);
+        assert!(
+            series
+                .labels
+                .0
+                .iter()
+                .any(|l| &*l.name == b"version" && &*l.value == b"new")
+        );
+        assert_eq!(cost.statistics.samples.total_queryable_samples, 1);
+        drop((answer, query));
+        cost.assert_memory_released();
+    }
 }
 
 #[test]
