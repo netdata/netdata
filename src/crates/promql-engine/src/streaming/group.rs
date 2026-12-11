@@ -2119,10 +2119,57 @@ impl<'d, 'r> AggregateState<'d, 'r> {
     }
 }
 
+// Prometheus separates fields with 0xff for grouping, even when a value contains that byte.
+fn grouping_bytes<'a>(labels: impl Iterator<Item = LabelRef<'a>>) -> impl Iterator<Item = u8> {
+    labels.flat_map(|label| {
+        [label.name, &[0xff], label.value, &[0xff]].into_iter().flatten().copied()
+    })
+}
+
+fn raw_labels(labels: &OwnedLabels) -> impl Iterator<Item = LabelRef<'_>> {
+    labels.0.iter().map(|label| LabelRef { name: &label.name, value: &label.value })
+}
+
+fn same_group_key<'a>(
+    prior: &OwnedLabels,
+    labels: impl Iterator<Item = LabelRef<'a>>,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<bool, Interrupted> {
+    let mut left = grouping_bytes(raw_labels(prior));
+    let mut right = grouping_bytes(labels);
+    loop {
+        control.check()?;
+        account.work(1);
+        for _ in 0..256 {
+            match (left.next(), right.next()) {
+                (Some(a), Some(b)) if a == b => {}
+                (None, None) => return Ok(true),
+                _ => return Ok(false),
+            }
+        }
+    }
+}
+
+struct ComputedGroupKeys {
+    positions: crate::position_index::PositionIndex,
+    // Empty values participate in grouping and are removed from the published descriptor.
+    unnormalized: AccountedVec<(usize, OwnedLabels)>,
+}
+
+impl ComputedGroupKeys {
+    fn new(account: &QueryAccounting) -> Self {
+        Self {
+            positions: crate::position_index::PositionIndex::new(account),
+            unnormalized: AccountedVec::new(account, MemoryKind::Workspace),
+        }
+    }
+}
+
 pub(super) struct ComputedAggregateState {
     pub(super) descriptors: AccountedVec<GroupDescriptor>,
     membership: Memberships<'static>,
-    positions: crate::position_index::PositionIndex,
+    positions: ComputedGroupKeys,
     collisions: super::graph::CollisionState,
     pub(super) output: Option<super::graph::TickVector>,
     root: NodeId,
@@ -2139,7 +2186,7 @@ impl ComputedAggregateState {
         Self {
             descriptors: AccountedVec::new(account, MemoryKind::Workspace),
             membership: Memberships::Owned(AccountedVec::new(account, MemoryKind::Workspace)),
-            positions: crate::position_index::PositionIndex::new(account),
+            positions: ComputedGroupKeys::new(account),
             collisions: super::graph::CollisionState::empty_appendable(account),
             output: None,
             root,
@@ -2531,7 +2578,7 @@ impl Plan {
         child: &GroupDescriptor,
         descriptors: &mut AccountedVec<GroupDescriptor>,
         membership: &mut AccountedVec<Membership<AccountedVec<u8>>>,
-        positions: &mut crate::position_index::PositionIndex,
+        keys: &mut ComputedGroupKeys,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         let Expr::Aggregate {
@@ -2555,10 +2602,18 @@ impl Plan {
             run.control,
             run.account,
         )?;
-        labels.reset_checked(run.account, run.control)?;
-        let group = positions.find(
+        let group = keys.positions.find(
             hash,
-            |position| Ok(descriptors[position].labels.same(&labels)),
+            |position| {
+                let descriptor = &descriptors[position];
+                if descriptor.hash != hash {
+                    return Ok(false);
+                }
+                let prior = keys.unnormalized.binary_search_by_key(&position, |(group, _)| *group)
+                    .map(|index| &keys.unnormalized[index].1)
+                    .unwrap_or(&descriptor.labels);
+                same_group_key(prior, raw_labels(&labels), run.control, run.account)
+            },
             run.control,
             run.account,
         )?;
@@ -2566,12 +2621,16 @@ impl Plan {
             group
         } else {
             let group = descriptors.len();
+            if labels.0.iter().any(|label| label.value.is_empty()) {
+                keys.unnormalized.push((group, labels.copy_checked(run.account, MemoryKind::Workspace, run.control)?));
+                labels.reset_checked(run.account, run.control)?;
+            }
             descriptors.push(GroupDescriptor {
                 hash,
                 labels,
                 whole_drop_name: None,
             });
-            positions.insert_new(
+            keys.positions.insert_new(
                 hash,
                 group,
                 |position| Ok(descriptors[position].hash),
@@ -2599,7 +2658,7 @@ impl Plan {
         let mut descriptors =
             AccountedVec::<GroupDescriptor>::new(run.account, MemoryKind::Workspace);
         let mut membership = AccountedVec::with_capacity_in(children.len(), Some(&workspace));
-        let mut positions = crate::position_index::PositionIndex::new(run.account);
+        let mut positions = ComputedGroupKeys::new(run.account);
         for child in children {
             Self::append_computed_group_member(
                 root,
@@ -2719,18 +2778,15 @@ impl Plan {
                     projected.push(*label);
                 }
             }
-            let same_labels = |group: &GroupDescriptor| {
-                group.labels.0.len() == projected.len()
-                    && group
-                        .labels
-                        .0
-                        .iter()
-                        .zip(projected.iter())
-                        .all(|(a, b)| &*a.name == b.name && &*a.value == b.value)
-            };
             let group = if let Some(group) = positions.find(
                 hash,
-                |position| Ok(same_labels(&descriptors[position])),
+                |position| {
+                    let prior = &descriptors[position];
+                    if prior.hash != hash {
+                        return Ok(false);
+                    }
+                    same_group_key(&prior.labels, projected.iter().copied(), control, account)
+                },
                 control,
                 account,
             )? {

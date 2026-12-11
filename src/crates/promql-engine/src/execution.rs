@@ -22202,16 +22202,25 @@ mod tests {
         let engine = Engine::default();
         let control = Control::default();
         for delayed in [false, true] {
-            let query = engine
-                .compile(b"sum by(a,c)(m)", options(delayed), &control)
-                .unwrap();
-            let (result, _) = query
-                .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
-                .unwrap();
-            assert_eq!(result.series.len(), 1);
-            assert_eq!(float_bits(&result.series[0].points[0]), 3.0f64.to_bits());
-            assert_eq!(result.series[0].labels.0.len(), 1);
-            assert_eq!(&*result.series[0].labels.0[0].value, b"b\xffc\xffd");
+            // Both selected keys encode as a FF b FF c FF d FF. The first
+            // member supplies the published labels and the two floats add to 3.
+            for expression in [
+                "sum by(a,c)(m)",
+                "sum without(id)(m)",
+                "sum by(a,c)(abs(m))",
+                "sum without(id)(abs(m))",
+            ] {
+                let query = engine
+                    .compile(expression.as_bytes(), options(delayed), &control)
+                    .unwrap();
+                let (result, _) = query
+                    .collect(&provider, QueryRequest::Instant { time_ms: 1000 }, &control)
+                    .unwrap();
+                assert_eq!(result.series.len(), 1);
+                assert_eq!(float_bits(&result.series[0].points[0]), 3.0f64.to_bits());
+                assert_eq!(result.series[0].labels.0.len(), 1);
+                assert_eq!(&*result.series[0].labels.0[0].value, b"b\xffc\xffd");
+            }
         }
         provider.assert_closed();
     }
