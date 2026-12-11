@@ -1456,7 +1456,8 @@ where
             let Some(reader) = crate::streaming::open_window_cursor(
                 &row.value,
                 run.scope.data_bounds,
-                Some(interval),
+                interval,
+                self.statistics_only,
                 run.control,
                 run.account,
             )?
@@ -1706,7 +1707,8 @@ where
                 match crate::streaming::open_window_cursor(
                     &row.value,
                     bounds,
-                    Some(initial),
+                    initial,
+                    plan.statistics_only,
                     run.control,
                     account,
                 )? {

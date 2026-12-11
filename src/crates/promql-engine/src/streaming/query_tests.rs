@@ -602,8 +602,8 @@ fn moving_histogram_headers_use_the_original_buckets_for_reset_detection() {
                 let stats = work.statistics.samples;
                 assert_eq!(stats.total_queryable_samples, 55);
                 if private {
-                    // One forward delivery per member; the window replay adds no second read.
-                    assert_eq!(stats.samples_read, 11);
+                    // The samples at 2s and 3s each contribute one bucket-free header.
+                    assert_eq!(stats.samples_read, 22);
                 }
             }
         }
@@ -708,7 +708,8 @@ fn moving_header_replay_keeps_the_first_members_inferred_reset() {
             }
             let stats = work.statistics.samples;
             assert_eq!(stats.total_queryable_samples, 22 * steps as u64);
-            assert_eq!(stats.samples_read, 11 * steps as u64);
+            // At 7s the first window consumes two headers. At 8s one more is new.
+            assert_eq!(stats.samples_read, 11 * (1 + steps as u64));
             assert_eq!(
                 provider.series[0]
                     .source
@@ -4015,7 +4016,8 @@ fn moving_smoothed_selectors_share_float_brackets_and_publish_on_the_request_clo
         assert!(result.annotations.is_empty());
         if private {
             assert_eq!(observed.statistics.samples.total_queryable_samples, 0);
-            assert_eq!(observed.statistics.samples.samples_read, 3);
+            // Four live inputs at 4.5, 5.5, 6.5 and 7.5 seconds bracket the centers.
+            assert_eq!(observed.statistics.samples.samples_read, 4);
             assert_eq!(
                 provider.series[0]
                     .source
@@ -4214,7 +4216,8 @@ fn moving_smoothed_rates_complete_on_the_widened_clock_and_share_a_bracket() {
         );
         assert_eq!(work.statistics.samples.total_queryable_samples, 12);
         if private {
-            assert_eq!(work.statistics.samples.samples_read, 9);
+            // The two widened windows cover every input from 5700 through 11500 ms.
+            assert_eq!(work.statistics.samples.samples_read, 10);
             assert_eq!(
                 provider.series[0]
                     .source
@@ -4303,7 +4306,8 @@ fn moving_anchored_transitions_expire_a_shared_predecessor_at_each_ticks_left_ed
                 );
                 assert_eq!(cost.statistics.samples.total_queryable_samples, units);
                 if private {
-                    assert_eq!(cost.statistics.samples.samples_read, 1);
+                    // The live predecessor at 0s and the interior at 4s are each read once.
+                    assert_eq!(cost.statistics.samples.samples_read, 2);
                     assert_eq!(
                         provider.series[0]
                             .source

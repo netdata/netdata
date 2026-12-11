@@ -110,11 +110,15 @@ fn histogram_weight(lengths: [u64; 5]) -> u64 {
         bytes.saturating_add(length.saturating_mul(8))
     }) / 16
 }
+pub(crate) fn histogram_header_weight() -> u64 {
+    histogram_weight([0; 5])
+}
+
 pub(crate) fn numeric_input_weight(value: SampleValueRef<'_>, headers_only: bool) -> u64 {
     // Numeric range functions observe a histogram's presence. The stats iterator
     // charges its bucket-free representation when a parent requests headers.
     if headers_only && !matches!(value, SampleValueRef::Float(_)) {
-        histogram_weight([0; 5])
+        histogram_header_weight()
     } else {
         weight(value)
     }

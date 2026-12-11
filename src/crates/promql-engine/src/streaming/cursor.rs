@@ -321,23 +321,26 @@ pub(crate) fn open_matrix<'a, S: Series>(
 pub(crate) fn open_window_cursor<'a, S: Series>(
     series: &'a S,
     bounds: TimeBounds,
-    initial_matrix: Option<MatrixInterval>,
+    initial_matrix: MatrixInterval,
+    statistics_only: bool,
     control: &Control,
     account: &'a QueryAccounting,
 ) -> Result<Option<SeriesReader<CursorSource<S::Vector<'a>>>>, ExecutionError> {
     control.check()?;
     let cursor = own_cursor(series, bounds, control, account)?;
-    if let Some(window) = initial_matrix {
-        let reader = prime_matrix(cursor, bounds, window, control, account)?;
-        return Ok(reader.map(|matrix| {
-            if let Some(initial) = matrix.initial_read {
-                // Forward iteration resumes after the point already admitted at reset.
-                account.samples_read(initial);
-            }
-            matrix.stream
-        }));
-    }
-    Ok(Some(from_owner(cursor, bounds, account)?))
+    let reader = prime_matrix(cursor, bounds, initial_matrix, control, account)?;
+    Ok(reader.map(|matrix| {
+        if let Some(initial) = matrix.initial_read {
+            // A float retains its one unit. A projected histogram contributes its header.
+            let weight = if statistics_only {
+                initial.min(crate::statistics::histogram_header_weight())
+            } else {
+                initial
+            };
+            account.samples_read(weight);
+        }
+        matrix.stream
+    }))
 }
 
 pub(crate) fn read_matrix<S: Series>(
