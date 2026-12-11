@@ -909,6 +909,26 @@ impl<'a> Step<'a> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Action<'a>, EvaluationError> {
+        let count = self.plan.inputs.len();
+        self.advance_in_order(
+            target,
+            sources,
+            count,
+            |position| position,
+            control,
+            account,
+        )
+    }
+
+    pub(crate) fn advance_in_order(
+        &mut self,
+        target: Option<usize>,
+        sources: Option<&[usize]>,
+        count: usize,
+        ordinal: impl Fn(usize) -> usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Action<'a>, EvaluationError> {
         control.check()?;
         account.work(1);
         match self.stage {
@@ -941,16 +961,17 @@ impl<'a> Step<'a> {
                         });
                     }
                 }
-                if self.input == self.plan.inputs.len() {
+                if self.input == count {
                     self.group = 0;
                     self.stage = Stage::Sort;
                     return Ok(Action::Continue);
                 }
+                let candidate = ordinal(self.input);
                 if !self.waiting {
-                    return Ok(self.request(self.input));
+                    return Ok(self.request(candidate));
                 }
                 self.waiting = false;
-                let group = self.plan.bindings[self.input].group;
+                let group = self.plan.bindings[candidate].group;
                 let pending_samples = self.pending_samples.take();
                 match std::mem::replace(&mut self.pending, Pending::Empty) {
                     Pending::Empty => self.input += 1,
@@ -966,7 +987,7 @@ impl<'a> Step<'a> {
                         };
                         if self.plan.operator == TokenKind::LIMIT_RATIO {
                             let hash = label_hash::full(
-                                &self.plan.inputs[self.input].labels,
+                                &self.plan.inputs[candidate].labels,
                                 control,
                                 account,
                             )?;
@@ -979,7 +1000,7 @@ impl<'a> Step<'a> {
                         }
                         let heap = &mut self.heaps[group].indices;
                         if heap.len() < self.k {
-                            heap.push_with_capacity_hint(self.input, self.k);
+                            heap.push_with_capacity_hint(candidate, self.k);
                             let program = Program::heap_push(heap.len() as u64);
                             self.input += 1;
                             self.start_program(program, group, Resume::Scan);
@@ -1008,7 +1029,7 @@ impl<'a> Step<'a> {
                 }) || root.is_nan() && !self.candidate.is_nan();
                 self.candidate_samples = None;
                 if replace {
-                    self.heaps[self.group].indices[0] = self.input;
+                    self.heaps[self.group].indices[0] = ordinal(self.input);
                 }
                 self.input += 1;
                 if replace && self.k > 1 {

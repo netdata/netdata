@@ -333,12 +333,71 @@ impl GroupMarks {
 
 type GroupMarkSlot = Option<AccountedBox<GroupMarks>>;
 
+/// Ordinals enter a rangeEval matrix on their first productive tick.
+struct FirstSeen {
+    count: usize,
+    ranks: AccountedVec<usize>,
+}
+
+impl FirstSeen {
+    fn rank(&mut self, ordinal: usize) -> usize {
+        if self.ranks.is_empty() {
+            if ordinal < self.count {
+                return ordinal;
+            }
+            if ordinal == self.count {
+                self.count += 1;
+                return ordinal;
+            }
+            // Dense provider order needs no per-series allocation.
+            for index in 0..self.count {
+                self.ranks.push(index);
+            }
+        }
+        if ordinal >= self.ranks.len() {
+            self.ranks.resize(ordinal + 1, usize::MAX);
+        }
+        if self.ranks[ordinal] == usize::MAX {
+            self.ranks[ordinal] = self.count;
+            self.count += 1;
+        }
+        self.ranks[ordinal]
+    }
+
+    fn arrange(
+        &mut self,
+        row: &mut TickVector,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), Interrupted> {
+        let mut previous = None;
+        let mut sorted = true;
+        for sample in &row.samples {
+            control.check()?;
+            let rank = self.rank(sample.ordinal);
+            sorted &= previous.is_none_or(|last| last <= rank);
+            previous = Some(rank);
+        }
+        if !sorted {
+            crate::evaluator_order::sort(&mut row.samples, control, account, |a, b| {
+                if self.ranks.is_empty() {
+                    a.ordinal.cmp(&b.ordinal)
+                } else {
+                    self.ranks[a.ordinal].cmp(&self.ranks[b.ordinal])
+                }
+            })?;
+        }
+        Ok(())
+    }
+}
+
 struct Node<'q> {
     ast: NodeId,
     children: AccountedVec<usize>,
     metadata: Option<usize>,
     operation: Operation,
     name_policy: NamePolicy,
+    first_seen: Option<AccountedBox<std::cell::RefCell<FirstSeen>>>,
     projection: LabelProjection,
     fixed: bool,
     label_operation: Option<AccountedBox<crate::label_functions::LabelOperation<'q>>>,
@@ -360,7 +419,7 @@ pub(super) enum MapOperator {
 
 impl MapOperator {
     pub(super) fn requires_vector_input(&self) -> bool {
-        matches!(self, Self::Sort(_) | Self::Info | Self::Absence(_))
+        !matches!(self, Self::Value(_))
     }
 
     pub(super) fn parse(
@@ -713,6 +772,14 @@ pub(super) struct SmoothSpec {
 }
 
 impl WindowSpec {
+    fn member_operator(&self) -> WindowOperator {
+        match self.plan.operator {
+            Operator::Window(operator) => operator,
+            Operator::Numeric(_) => WindowOperator::Present,
+            _ => unreachable!("graph window leaf"),
+        }
+    }
+
     fn window(
         plan: Plan,
         query: &CompiledQuery,
@@ -1940,6 +2007,88 @@ pub(super) fn scope_end(run: &FoldRun<'_>) -> i64 {
 }
 
 impl<'q> Graph<'q> {
+    fn bind_matrix_order(
+        &mut self,
+        prepared: &Prepared<'_>,
+        query: &CompiledQuery,
+        nested: bool,
+        account: &QueryAccounting,
+    ) {
+        if let Some(binary) = self.binary.as_mut() {
+            binary
+                .left
+                .bind_matrix_order(prepared, query, true, account);
+            binary
+                .right
+                .bind_matrix_order(prepared, query, true, account);
+        }
+        if let Some(arguments) = self.arguments.as_mut() {
+            for argument in arguments.iter_mut() {
+                argument
+                    .graph
+                    .bind_matrix_order(prepared, query, true, account);
+            }
+        }
+        if let Some(subquery) = self.subquery.as_mut() {
+            subquery
+                .child
+                .bind_matrix_order(prepared, query, true, account);
+        }
+        let workspace = AllocationContext::new(account, MemoryKind::Workspace);
+        for (index, node) in self.nodes.iter_mut().enumerate() {
+            // HTTP range output is label-sorted. Only intermediate matrices need insertion ranks.
+            if index == self.root && !nested {
+                continue;
+            }
+            let header =
+                prepared.scope_header(node.ast, self.map_grid.header(prepared.evaluator_header()));
+            if header.start_ms == header.end_ms || node.fixed {
+                continue;
+            }
+            let assembled = match &node.operation {
+                Operation::Map(MapOperator::Value(Map::Negate | Map::Labels(_))) => false,
+                Operation::Map(_) | Operation::Info | Operation::Binary => true,
+                Operation::Rule => {
+                    crate::topk::is_selection(&query.expression.arena[node.ast].expression)
+                        || crate::count_values::is_count(
+                            &query.expression.arena[node.ast].expression,
+                        )
+                }
+                Operation::Selector(selector) => selector
+                    .direct
+                    .as_ref()
+                    .is_some_and(|s| matches!(s.kind, DirectKind::Clock)),
+                _ => false,
+            };
+            if assembled {
+                node.first_seen = Some(AccountedBox::new(
+                    std::cell::RefCell::new(FirstSeen {
+                        count: 0,
+                        ranks: AccountedVec::new(account, MemoryKind::Workspace),
+                    }),
+                    &workspace,
+                ));
+            }
+        }
+    }
+
+    fn order_matrix<Q: QueryProvider>(
+        node: &Node<'_>,
+        produced: Produced,
+        states: &mut [RuntimeState<'_, '_, '_, Q>],
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        if let Some(order) = &node.first_seen
+            && let Produced::Vector(owner) = produced
+        {
+            order
+                .borrow_mut()
+                .arrange(states[owner].output_mut(), control, account)?;
+        }
+        Ok(())
+    }
+
     // A series' labels are available before its final DropName bit. Binding a parent
     // uses the current labels; the final public projection consumes the bit.
     fn bind_name_policies(&mut self, query: &CompiledQuery, nested: bool) {
@@ -2125,6 +2274,7 @@ impl<'q> Graph<'q> {
             };
             nodes.push(Node {
                 name_policy: NamePolicy::Keep,
+                first_seen: None,
                 ast: parameter,
                 children: child_nodes(&[], account),
                 metadata: None,
@@ -2154,6 +2304,7 @@ impl<'q> Graph<'q> {
                 };
                 nodes.push(Node {
                     name_policy: NamePolicy::Keep,
+                    first_seen: None,
                     ast: *parameter,
                     children: child_nodes(&[], account),
                     metadata: None,
@@ -2214,6 +2365,7 @@ impl<'q> Graph<'q> {
                 ));
         nodes.push(Node {
             name_policy: NamePolicy::Keep,
+            first_seen: None,
             ast,
             children,
             metadata: None,
@@ -2532,8 +2684,9 @@ impl<'q> Graph<'q> {
             if let Some(operator) = operator {
                 graph_maps.push((node, operator));
             }
-            debug_assert_eq!(child, map_child);
-            node = map_child;
+            let child = arena.unparenthesized(child, control, account)?;
+            debug_assert_eq!(child, arena.unparenthesized(map_child, control, account)?);
+            node = child;
         }
     }
 
@@ -2751,21 +2904,31 @@ impl<'q> Graph<'q> {
                 child = next;
             }
             if !raw && child == plan.fold {
-                if subquery_leaf.is_some()
-                    || inner_maps
-                        .iter()
-                        .any(|(_, map)| map.requires_vector_input())
+                // The window supplies its own values. The enclosing group consumes every
+                // intervening map, including the absence conversion of a presence window.
+                if let Expr::Call {
+                    function: Some(function),
+                    arguments,
+                } = &query.expression.arena[child].expression
+                    && function.name == "absent_over_time"
                 {
-                    // A sort or absence consumes the whole tick before the group folds it.
-                    plan.maps.clear();
-                    plan.projection = if delayed {
-                        LabelProjection::All
-                    } else {
-                        plan.operator.labels()
-                    };
-                } else {
-                    inner_maps.clear();
+                    let argument = prepared.preprocessing.child(
+                        &query.expression,
+                        child,
+                        arguments[0],
+                        control,
+                        account,
+                    )?;
+                    inner_maps.push((child, MapOperator::Absence(argument)));
                 }
+                plan.maps.clear();
+                plan.projection = if delayed {
+                    LabelProjection::All
+                } else {
+                    plan.operator.labels()
+                };
+                root_plan.maps.clear();
+                root_plan.projection = plan.projection;
             }
             aggregates.push((root, rule, inner_maps));
             aggregate = match &query.expression.arena[child].expression {
@@ -2781,7 +2944,7 @@ impl<'q> Graph<'q> {
                     None
                 }
                 Expr::Call { .. } | Expr::Binary { .. }
-                    if matches!(plan.operator, Operator::Window(_)) =>
+                    if matches!(plan.operator, Operator::Window(_) | Operator::Numeric(_)) =>
                 {
                     None
                 }
@@ -2841,6 +3004,7 @@ impl<'q> Graph<'q> {
         let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
         nodes.push(Node {
             name_policy: NamePolicy::Keep,
+            first_seen: None,
             ast: selector,
             children: child_nodes(&[], account),
             metadata: None,
@@ -2861,6 +3025,7 @@ impl<'q> Graph<'q> {
             let fixed_node = fixed && prepared.flags().invariants[ast.0];
             nodes.push(Node {
                 name_policy: NamePolicy::Keep,
+                first_seen: None,
                 ast,
                 children: child_nodes(&[0], account),
                 metadata: None,
@@ -2909,6 +3074,7 @@ impl<'q> Graph<'q> {
                 let ast = spec.parameter;
                 nodes.push(Node {
                     name_policy: NamePolicy::Keep,
+                    first_seen: None,
                     ast,
                     children: child_nodes(&[], account),
                     metadata: None,
@@ -2930,6 +3096,7 @@ impl<'q> Graph<'q> {
             };
             nodes.push(Node {
                 name_policy: NamePolicy::Keep,
+                first_seen: None,
                 ast: aggregate,
                 children,
                 metadata: None,
@@ -2956,6 +3123,7 @@ impl<'q> Graph<'q> {
         if let Some(argument) = absence {
             nodes.push(Node {
                 name_policy: NamePolicy::Keep,
+                first_seen: None,
                 ast: root_ast,
                 children: child_nodes(&[parent], account),
                 metadata: None,
@@ -3157,6 +3325,7 @@ impl<'q> Graph<'q> {
         let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
         nodes.push(Node {
             name_policy: NamePolicy::Keep,
+            first_seen: None,
             ast: root_ast,
             children: child_nodes(&[], account),
             metadata: None,
@@ -3303,6 +3472,7 @@ impl<'q> Graph<'q> {
                 row,
             )?;
             if is_input {
+                Self::order_matrix(&nodes[child], produced, inputs, run.control, run.account)?;
                 input = Some(produced);
                 continue;
             }
@@ -3726,12 +3896,7 @@ impl<'q> Graph<'q> {
     }
 
     fn source_projection(operation: &Operation) -> Option<LabelProjection> {
-        match operation {
-            Operation::Selector(spec) => Some(spec.plan.projection),
-            Operation::Window(spec) => Some(spec.plan.projection),
-            Operation::Stored(spec) => Some(spec.plan.projection),
-            _ => None,
-        }
+        operation.storage_input().map(|plan| plan.projection)
     }
 
     fn compare_sort_labels<Q: QueryProvider>(
@@ -4399,6 +4564,7 @@ impl<'q> Graph<'q> {
     ) -> Result<(), ExecutionError> {
         let mut resources = AccountedVec::new(account, MemoryKind::Workspace);
         self.bind_name_policies(compiled, false);
+        self.bind_matrix_order(scope.prepared, compiled, false, account);
         let mut result = Self::prepare_resources(
             self,
             compiled,

@@ -140,13 +140,32 @@ The [README](README.md#standalone-expression-core) summarizes implementation and
 
 ### 9. Define deterministic order only where upstream leaves it unspecified
 
-- **Choice:** at source-unspecified intermediate map-assembly boundaries, order by full label bytes. Preserve
-  source-specified traversal, sorting operations and provider order elsewhere.
-- **Reason:** identical Go requests can produce different reduction and boolean results at those unspecified
-  boundaries. A fixed policy makes Netdata's answers reproducible.
-- **Consequence:** this is an explicit compatibility policy, not a claim that every raw oracle order matches.
-  Keep original order/membership/bit disagreements and qualify policy-dependent outcomes separately.
-- **Evidence:** [ordering and compatibility report](core-qualification.json), [numerical contract](contract.json).
+Record series in first-insertion order at the four intermediate boundaries where pinned
+Prometheus iterates a Go map. The order is fixed by the first productive step for each key.
+Keep explicit sorting, direct instant results and provider traversal on their own order.
+
+| Prometheus boundary | Map iteration in the pinned source |
+| --- | --- |
+| Range evaluation | [engine.go:1622](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L1622) |
+| Ranking and sampling aggregation | [engine.go:1751](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L1751) |
+| Count by sample value | [engine.go:4307](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/engine.go#L4307) |
+| Info enrichment | [info.go:513](https://github.com/prometheus/prometheus/blob/5241a27fe3c6983549fccc32f6e65917408c63cd/promql/info.go#L513) |
+
+A single Go group has eight slots. These four maps insert keys and never delete them during
+assembly. In a small map, successive first insertions occupy the first empty slots, and the
+iterator visits slots in rotation. Offset zero visits them in insertion order. See
+[slot count](https://github.com/golang/go/blob/go1.27.1/src/internal/abi/map.go#L15),
+[small-map insertion](https://github.com/golang/go/blob/go1.27.1/src/internal/runtime/maps/map.go#L556),
+[iterator initialization](https://github.com/golang/go/blob/go1.27.1/src/internal/runtime/maps/table.go#L751)
+and [slot traversal](https://github.com/golang/go/blob/go1.27.1/src/internal/runtime/maps/table.go#L886).
+
+Larger maps also use insertion order in Netdata. Go seeds each map and traverses hashed
+groups. The seed alone gives no proof that sorting by label bytes is a reachable order.
+The small-map rotation proof applies only to one-group small maps. Qualification retains
+the original oracle results alongside the deterministic reference and checks order-sensitive
+controls on unmodified Go. See [map seed](https://github.com/golang/go/blob/go1.27.1/src/internal/runtime/maps/map.go#L198),
+[table traversal](https://github.com/golang/go/blob/go1.27.1/src/internal/runtime/maps/table.go#L980)
+and the [nesting panel](README.md#netdata-nesting-panel).
 
 ### 10. Preserve value fidelity and keep float slots compact
 

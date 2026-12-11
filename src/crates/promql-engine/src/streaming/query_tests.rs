@@ -3294,27 +3294,76 @@ fn scalar_argument_faults_follow_the_written_operand_order() {
 }
 
 #[test]
-fn effectful_scalar_operands_stay_unsupported_before_source_reads() {
+fn scalar_vector_time_adds_the_request_seconds() {
     let control = Control::default();
-    for expression in [
-        "counter_total + scalar(vector(time()))",
-        "counter_total + (1 >/ time())",
-    ] {
-        let query = Engine::default()
-            .compile(expression.as_bytes(), EngineOptions::default(), &control)
-            .unwrap();
-        let mut provider = FixtureProvider::new(4, 1, 1);
-        provider.series[0].source.fail_page = Some(0);
-        let report = query.collect_streaming_reported(&provider, range(2000, 4000, 1000), &control);
-        assert!(matches!(
-            report.result,
-            Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
-        ));
-        assert_eq!(report.observations.samples_fetched, 0);
-        assert_eq!(provider.counts.selections_opened.load(Ordering::Relaxed), 0);
-        assert_eq!(provider.counts.series_opened.load(Ordering::Relaxed), 0);
-        provider.assert_closed();
+    let query = Engine::default()
+        .compile(
+            b"counter_total + scalar(vector(time()))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let provider = FixtureProvider::new(4, 1, 1);
+    let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000), true);
+    // The counter equals elapsed seconds. time() contributes those seconds again.
+    assert_eq!(answer.series.len(), 1);
+    assert_eq!(
+        floats(&answer.series[0]),
+        vec![
+            (2000, 4.0_f64.to_bits()),
+            (3000, 6.0_f64.to_bits()),
+            (4000, 8.0_f64.to_bits()),
+        ]
+    );
+}
+
+#[test]
+fn sum_consumes_absence_once_after_all_window_members() {
+    let control = Control::default();
+    let query = Engine::default()
+        .compile(
+            b"sum(absent_over_time(counter_total[4s]))",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    for members in [0, 2] {
+        let provider = FixtureProvider::new(4, 1, members);
+        let (answer, _) = collect(&query, &provider, range(2000, 4000, 1000), true);
+        if members == 0 {
+            assert_eq!(answer.series.len(), 1);
+            assert_eq!(
+                floats(&answer.series[0]),
+                vec![
+                    (2000, 1.0_f64.to_bits()),
+                    (3000, 1.0_f64.to_bits()),
+                    (4000, 1.0_f64.to_bits()),
+                ]
+            );
+        } else {
+            assert!(answer.series.is_empty());
+        }
     }
+}
+
+#[test]
+fn scalar_trim_stays_unsupported_before_source_reads() {
+    let control = Control::default();
+    let expression = "counter_total + (1 >/ time())";
+    let query = Engine::default()
+        .compile(expression.as_bytes(), EngineOptions::default(), &control)
+        .unwrap();
+    let mut provider = FixtureProvider::new(4, 1, 1);
+    provider.series[0].source.fail_page = Some(0);
+    let report = query.collect_streaming_reported(&provider, range(2000, 4000, 1000), &control);
+    assert!(matches!(
+        report.result,
+        Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
+    ));
+    assert_eq!(report.observations.samples_fetched, 0);
+    assert_eq!(provider.counts.selections_opened.load(Ordering::Relaxed), 0);
+    assert_eq!(provider.counts.series_opened.load(Ordering::Relaxed), 0);
+    provider.assert_closed();
 }
 
 #[test]

@@ -696,6 +696,7 @@ impl ComputedWindowState {
                 interval_ms: plan.schedule.step_ms,
             };
             let (mut result, units) = numeric::ranked_window(
+                false,
                 window,
                 &mut typed.input,
                 grid,

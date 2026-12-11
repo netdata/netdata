@@ -3,7 +3,7 @@ use super::*;
 use crate::{
     matrix_reader::window_value,
     range_step::{Kernel, Output, Pass},
-    statistics::{add_units, weight},
+    statistics::add_units,
     streaming::{Point, Row, SeriesReader, SeriesSource, Vector},
 };
 
@@ -125,6 +125,7 @@ impl Plan {
                     interval_ms: self.schedule.step_ms,
                 };
                 let (result, units) = ranked_window(
+                    self.statistics_only,
                     window,
                     &mut reader,
                     grid,
@@ -180,6 +181,7 @@ pub(super) fn first_window_view(sample: SampleRef<'_>, grid: Grid) -> SampleRef<
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn ranked_window(
+    headers_only: bool,
     window: NumericWindow,
     reader: &mut SeriesReader<impl SeriesSource>,
     grid: Grid,
@@ -203,13 +205,21 @@ pub(super) fn ranked_window(
             };
             let sample = first_window_view(point.sample, grid);
             if !sample.value.is_stale() {
-                add_units(&mut distinct, weight(sample.value), account);
+                add_units(
+                    &mut distinct,
+                    crate::statistics::numeric_input_weight(sample.value, headers_only),
+                    account,
+                );
             }
         }
         let mut member = |point: Point<'_>| -> Result<ControlFlow<()>, ExecutionError> {
             let sample = first_window_view(point.sample, grid);
             if !sample.value.is_stale() {
-                add_units(&mut units, weight(sample.value), account);
+                add_units(
+                    &mut units,
+                    crate::statistics::numeric_input_weight(sample.value, headers_only),
+                    account,
+                );
                 work.max_windows = work.max_windows.max(1);
                 work.folds = work.folds.saturating_add(1);
             }
@@ -683,6 +693,7 @@ mod tests {
             .unwrap();
             let mut row = Row::new(&control, &account);
             let result = ranked_window(
+                false,
                 MEDIAN,
                 &mut reader,
                 Grid {
@@ -739,6 +750,7 @@ mod tests {
         let mut reader = crate::streaming::open_cursor(&input, bounds, &control, &account).unwrap();
         let mut row = Row::new(&control, &account);
         let result = ranked_window(
+            false,
             MEDIAN,
             &mut reader,
             Grid {
@@ -796,6 +808,7 @@ mod tests {
         let mut row = Row::new(&control, &account);
         let mut scratch = AccountedVec::new(&account, MemoryKind::Workspace);
         let (output, units) = ranked_window(
+            false,
             NumericWindow {
                 kind: NumericRangeFunction::Mad,
                 parameters: [0.0; 2],
@@ -854,6 +867,7 @@ mod tests {
         let mut reader = crate::streaming::open_cursor(&input, bounds, &control, &account).unwrap();
         let mut row = Row::new(&control, &account);
         let result = ranked_window(
+            false,
             NumericWindow {
                 kind: NumericRangeFunction::Mad,
                 parameters: [0.0; 2],

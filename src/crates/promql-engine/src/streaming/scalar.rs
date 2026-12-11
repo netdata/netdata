@@ -87,10 +87,12 @@ impl Instruction {
     fn operand_safe(self) -> bool {
         use TokenKind::*;
         match self {
-            Self::Literal(_) | Self::Source(_) | Self::Time | Self::Negate => true,
+            Self::Literal(_) | Self::Source(_) | Self::Time | Self::Negate | Self::ToScalar => true,
             Self::Binary(operator) => {
                 !matches!(operator, TRIM_LOWER | TRIM_UPPER)
-                    && (arithmetic(operator) || operator.is_comparison())
+                    && (arithmetic(operator)
+                        || operator.is_comparison()
+                        || matches!(operator, MIN | MAX))
             }
             _ => false,
         }

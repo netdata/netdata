@@ -300,11 +300,7 @@ where
                                 && spec.smooth.is_none()
                                 && !grouped_leaf =>
                         {
-                            let operator = match spec.plan.operator {
-                                Operator::Window(operator) => operator,
-                                Operator::Numeric(_) => WindowOperator::Present,
-                                _ => unreachable!("graph window leaf"),
-                            };
+                            let operator = spec.member_operator();
                             let (selected, membership) =
                                 plan.prepare_window_members::<Q>(&roster, &mut run, operator)?;
                             window_members = Some(selected);
@@ -317,10 +313,14 @@ where
                             membership_nodes.push(None);
                         }
                         Operation::Rule
-                            if matches!(
-                                nodes[nodes[index].children[0]].operation,
-                                Operation::Selector(_) | Operation::Window(_)
-                            ) =>
+                            if nodes[nodes[index].children[0]]
+                                .operation
+                                .storage_input()
+                                .is_some()
+                                && matches!(
+                                    nodes[nodes[index].children[0]].operation,
+                                    Operation::Selector(_) | Operation::Window(_)
+                                ) =>
                         {
                             let input = nodes[index].children[0];
                             let membership = match &nodes[input].operation {
@@ -331,9 +331,7 @@ where
                                     membership
                                 }
                                 Operation::Window(leaf) => {
-                                    let Operator::Window(operator) = leaf.plan.operator else {
-                                        unreachable!("window leaf")
-                                    };
+                                    let operator = leaf.member_operator();
                                     let (selected, membership) = plan
                                         .prepare_window_members::<Q>(&roster, &mut run, operator)?;
                                     window_members = Some(selected);
@@ -347,10 +345,11 @@ where
                         }
                         Operation::Aggregate => {
                             let input = nodes[index].children[0];
-                            let direct = matches!(
-                                nodes[input].operation,
-                                Operation::Selector(_) | Operation::Window(_)
-                            );
+                            let direct = nodes[input].operation.storage_input().is_some()
+                                && matches!(
+                                    nodes[input].operation,
+                                    Operation::Selector(_) | Operation::Window(_)
+                                );
                             let (mut descriptors, membership) = if direct {
                                 match &nodes[input].operation {
                                     Operation::Selector(spec)
@@ -378,9 +377,7 @@ where
                                         (descriptors, membership)
                                     }
                                     Operation::Window(leaf) => {
-                                        let Operator::Window(operator) = leaf.plan.operator else {
-                                            unreachable!("window leaf")
-                                        };
+                                        let operator = leaf.member_operator();
                                         let (descriptors, selected, membership) =
                                             plan.prepare_group_members::<group::WindowInput, Q>(
                                                 nodes[index].ast,
@@ -968,6 +965,13 @@ where
             &mut self.run,
             row,
         )?;
+        Graph::order_matrix(
+            &self.nodes[self.root],
+            produced,
+            &mut self.states,
+            self.run.control,
+            self.run.account,
+        )?;
         if self.nodes[self.root].fixed {
             let index = (time - self.run.plan.first) / self.run.plan.schedule.step_ms;
             self.run.scope.prepared.statistics_index(
@@ -1337,8 +1341,10 @@ where
                 ));
         let mut invariant_mixed = false;
         let delayed_publication = delayed
-            && (self.nodes[self.root].name_policy == NamePolicy::LastProductive
-                || Graph::maps_computed_window(self.nodes, self.root)
+            && (matches!(
+                self.nodes[self.root].name_policy,
+                NamePolicy::LastProductive | NamePolicy::Drop
+            ) || Graph::maps_computed_window(self.nodes, self.root)
                 || matches!(
                     self.nodes[self.root].operation,
                     Operation::Binary

@@ -16,7 +16,7 @@
   "numerical_contract": {
     "algorithms": "Use upstream algorithms and operation order.",
     "structure": "Exact value kind, byte labels and strings, timestamps, sample types, series membership, error attribution and warning/info sets.",
-    "ordering": "Preserve source-specified traversal and order-sensitive outcomes. At source-unspecified intermediate map assembly boundaries, use deterministic full label-byte order (approved 9.A). Preserve raw oracle disagreements and separately qualify policy-dependent outcomes.",
+    "ordering": "Preserve source-specified traversal and order-sensitive outcomes. At source-unspecified intermediate map assembly boundaries, use first-insertion order (DESIGN section 9, small-map rotation offset zero). Preserve raw oracle disagreements and separately qualify policy-dependent outcomes.",
     "numeric_fields": "Pinned util/almost.Equal with epsilon 1e-6, including its near-zero and NaN rules. Histogram bucket boundaries are exact; equivalent zero-bucket packing follows Compact(0).",
     "discrete_results": "Case authors must set exact_numeric for boolean or other discrete output checks. Test complete threshold, matching and ranking expressions.",
     "raw_bits": "Report every paired binary64 difference even when accepted numerically; strict-bits is a separate diagnostic gate.",

@@ -9,6 +9,23 @@ import subprocess
 from query import checked_candidate_ids, dataset_hex, qualify_outputs, request_hex
 
 
+def execute(fixture, groups, page_size, evaluator):
+    packets = []
+    for group in groups.values():
+        packets.append(dict(op="dataset", dataset_id=group["id"], page_size=page_size,
+                            dataset=dataset_hex(group["dataset"])))
+        for request in group["requests"]:
+            packet = request_hex(request, group["id"])
+            if evaluator == "streaming":
+                packet["evaluator"] = evaluator
+            packets.append(packet)
+    data = "".join(json.dumps(packet) + "\n" for packet in packets)
+    result = subprocess.run([fixture.resolve()], input=data, text=True, stdout=subprocess.PIPE,
+                            check=True, timeout=600)
+    return checked_candidate_ids([json.loads(line) for line in result.stdout.splitlines()],
+                                      groups.values())
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("fixture", type=Path)
@@ -38,20 +55,7 @@ def main():
     if len(capture["expected"]) != len(entries):
         raise ValueError("composition reference roster changed")
 
-    packets = []
-    for group in groups.values():
-        packets.append(dict(op="dataset", dataset_id=group["id"], page_size=args.page_size,
-                            dataset=dataset_hex(group["dataset"])))
-        for request in group["requests"]:
-            packet = request_hex(request, group["id"])
-            if args.evaluator == "streaming":
-                packet["evaluator"] = args.evaluator
-            packets.append(packet)
-    data = "".join(json.dumps(packet) + "\n" for packet in packets)
-    result = subprocess.run([args.fixture.resolve()], input=data, text=True, stdout=subprocess.PIPE,
-                            check=True, timeout=600)
-    responses = checked_candidate_ids([json.loads(line) for line in result.stdout.splitlines()],
-                                      groups.values())
+    responses = execute(args.fixture, groups, args.page_size, args.evaluator)
     report, actual = qualify_outputs(entries, responses)
     lost = [entry["request"]["id"] for entry in entries if entry["result"]["kind"] != "error"
             and actual.get(entry["request"]["id"], {}).get("kind", "error") == "error"]

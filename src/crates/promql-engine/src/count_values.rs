@@ -341,7 +341,7 @@ impl<'a> Step<'a> {
             full_hash: 0,
             labels,
             count: 1,
-            ordinal: 0,
+            ordinal: self.groups.len(),
         };
         if self.groups.len() < LINEAR_ENTRIES {
             self.groups.push(group);
@@ -427,6 +427,17 @@ impl<'a> Step<'a> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), EvaluationError> {
+        self.finish_in_order(options, preparation, false, control, account)
+    }
+
+    pub(crate) fn finish_in_order(
+        &mut self,
+        options: EvaluationOptions,
+        preparation: Option<Preparation<'_>>,
+        insertion_order: bool,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
         // Finish reorders groups; their collection positions must not survive that boundary.
         self.lookup = None;
         if !options.delayed_name_removal || options.start_ms != options.end_ms {
@@ -446,7 +457,15 @@ impl<'a> Step<'a> {
                 }
             }
         }
-        self.sort(control, account)?;
+        if insertion_order {
+            if !options.delayed_name_removal || options.start_ms != options.end_ms {
+                evaluator_order::sort(&mut self.groups, control, account, |a, b| {
+                    a.ordinal.cmp(&b.ordinal)
+                })?;
+            }
+        } else {
+            self.sort(control, account)?;
+        }
         for group in &mut *self.groups {
             if let Some(preparation) = preparation {
                 let mut cache = preparation.cache.borrow_mut();

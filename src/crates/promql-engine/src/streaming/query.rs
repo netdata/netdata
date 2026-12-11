@@ -694,16 +694,6 @@ impl Plan {
             if let Some(child) =
                 maps::map_child(query, prepared, node, &mut maps, control, account)?
             {
-                if aggregate.is_some()
-                    && matches!(
-                        maps.last(),
-                        Some(Map::Function(
-                            PointwiseFunction::Timestamp | PointwiseFunction::StartTimestamp { .. }
-                        ))
-                    )
-                {
-                    return Err(unsupported().into());
-                }
                 node = arena.unparenthesized(child, control, account)?;
                 if maps.len() != previous_maps {
                     let Some((Some(operator), parsed_child)) =
@@ -725,12 +715,10 @@ impl Plan {
             else {
                 return Err(unsupported().into());
             };
-            if function.name == "info" || crate::vector_sort::is_sort(&arena[node].expression) {
-                let Some((Some(operator), child)) =
-                    graph::MapOperator::parse(node, query, prepared, control, account)?
-                else {
-                    return Err(unsupported().into());
-                };
+            if let Some((Some(operator), child)) =
+                graph::MapOperator::parse(node, query, prepared, control, account)?
+                && operator.requires_vector_input()
+            {
                 window_maps.push((node, operator));
                 node = child;
                 continue;
@@ -758,8 +746,7 @@ impl Plan {
                 }
                 .ok_or_else(unsupported)?;
             let count = match function {
-                RangeFunction::Numeric(kind) if aggregate.is_none() => kind.parameters(),
-                RangeFunction::Numeric(_) => return Err(unsupported().into()),
+                RangeFunction::Numeric(kind) => kind.parameters(),
                 _ => 0,
             };
             if parameters.len() != count {
@@ -780,8 +767,7 @@ impl Plan {
                     RangeFunction::Numeric(
                         NumericRangeFunction::PredictLinear | NumericRangeFunction::Quantile
                     )
-                ) || aggregate.is_some()
-                {
+                ) {
                     return Err(unsupported().into());
                 }
                 if streaming_scalar::graph_operand(query, prepared, id, control, account)?.is_none()
@@ -797,9 +783,6 @@ impl Plan {
                 arena.unparenthesized(*matrix, control, account)?,
             );
         };
-        if aggregate.is_some() && maps.iter().any(|map| matches!(map, Map::Labels(_))) {
-            return Err(unsupported().into());
-        }
         if let Expr::Subquery { expression, .. } = arena[argument].expression
         {
             let window = subquery::ComputedRange::prepare(
@@ -985,28 +968,7 @@ impl Plan {
                 extended_rate,
             })
         } else {
-            // The selector's prepared decode mode applies to the whole map stack.
-            let typed_maps = aggregate.is_none()
-                && (!s.skip_histogram_buckets
-                    || matches!(
-                        function,
-                        RangeFunction::Rate(_)
-                            | RangeFunction::Fold(
-                                FoldKind::First | FoldKind::Last | FoldKind::Sum | FoldKind::Avg
-                            )
-                    ));
-            let mapped_profile = !maps.is_empty()
-                && (query.options.start_timestamps || query.options.delayed_name_removal);
-            let ordinary_maps = Self::supports_float_window_maps(
-                &maps,
-                aggregate.is_some(),
-                s.skip_histogram_buckets,
-                mapped_profile,
-            );
-            if (!typed_maps && !ordinary_maps)
-                || offset_ns % 1_000_000 != 0
-                || (!fixed && s.modifiers.start_or_end.is_some())
-            {
+            if offset_ns % 1_000_000 != 0 || (!fixed && s.modifiers.start_or_end.is_some()) {
                 return Err(unsupported().into());
             }
             // Checked reset comparisons need the order of the single-series walk.
@@ -1074,7 +1036,9 @@ impl Plan {
             first: inner_grid.start_ms,
             last,
         };
-        if plan.aggregate.is_some() && matches!(plan.operator, Operator::Window(_)) {
+        if plan.aggregate.is_some()
+            && matches!(plan.operator, Operator::Window(_) | Operator::Numeric(_))
+        {
             return Ok(PreparedQuery::Graph(graph::Graph::raw(
                 plan,
                 graph_maps,
@@ -1200,23 +1164,6 @@ impl Plan {
             schedule: self.schedule,
             statistics_only: self.statistics_only,
         }
-    }
-
-    fn supports_float_window_maps(
-        maps: &[Map],
-        grouped: bool,
-        headers: bool,
-        mapped_profile: bool,
-    ) -> bool {
-        (!mapped_profile || (!grouped && !headers))
-            && maps.iter().copied().all(|map| match map {
-                Map::Labels(_) | Map::Negate => !grouped,
-                Map::Function(PointwiseFunction::Float(..))
-                | Map::FunctionParameters { .. }
-                | Map::Scalar { .. } => !mapped_profile || !map.needs_tick_diagnostics(),
-                Map::Histogram { .. } => !mapped_profile,
-                _ => false,
-            })
     }
 }
 

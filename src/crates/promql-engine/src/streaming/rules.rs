@@ -376,7 +376,19 @@ impl State {
                 let mut step =
                     crate::topk::Step::new_current(plan, options, step_index, parameter, account);
                 loop {
-                    match step.advance(None, None, control, account)? {
+                    let action = if let Some(vector) = input {
+                        step.advance_in_order(
+                            None,
+                            None,
+                            vector.samples.len(),
+                            |index| vector.samples[index].ordinal,
+                            control,
+                            account,
+                        )?
+                    } else {
+                        step.advance(None, None, control, account)?
+                    };
+                    match action {
                         crate::topk::Action::Continue => {}
                         crate::topk::Action::Child { parameter, ordinal } => {
                             assert!(!parameter, "current selection parameter is prepared");
@@ -499,9 +511,10 @@ impl State {
                         )?;
                     }
                 }
-                step.finish(
+                step.finish_in_order(
                     options,
                     Some(crate::count_values::Preparation { node, cache }),
+                    true,
                     control,
                     account,
                 )?;

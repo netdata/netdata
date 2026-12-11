@@ -13170,3 +13170,28 @@ The capture binds each ID to the frozen result at `db7f61094c` and uses pinned P
 comparator. Range rows and explicit instant sorts are ordered. Other instant vectors, including
 `info()`, can vary in series order. The runner checks values, floating-point bits, labels, warnings,
 errors, missing responses and declines, and reports every success that became an error.
+
+## Netdata nesting panel
+
+The generator covers all 14 aggregations over functions, operators and other aggregations on
+the local and fleet inputs, on instant and range clocks. Seed 67371 adds at least 512 distinct
+depth-three expressions per input. The runner checks 9,020 requests, including floating-point
+bits under the conformance numeric rules, errors, annotations and membership.
+
+```sh
+python3 netdata_nesting.py /path/to/promql-query-fixture
+```
+
+The capture retains the original pinned Go answers and the [first-insertion reference](netdata_nesting_policy.py).
+The latter changes only the four Go map traversals identified in [DESIGN §9](DESIGN.md#9-define-deterministic-order-only-where-upstream-leaves-it-unspecified).
+All 9,020 requests matched that reference. Against the original single Go capture, 62 requests
+differed in membership or ordering and five point values differed in bits. Across the 68 IDs
+replayed on unmodified Go, including the two required controls, every complete evaluator
+answer was observed. For `limitk` over `sort` and `sort_by_label_desc`, the local counter and
+local gauge appeared together in 66/96 and 69/96 runs respectively. The former label-byte
+policy selected the two child series, an impossible rotation on these inputs.
+
+To regenerate, create an empty scratch directory and run
+`python3 netdata_nesting_policy.py GO_1_27_1 MODULE_CACHE SCRATCH --capture-with UNMODIFIED_ORACLE`.
+The driver verifies the unmodified executable and source hashes. It writes the reference
+binaries, raw responses and compressed capture beneath the scratch directory.

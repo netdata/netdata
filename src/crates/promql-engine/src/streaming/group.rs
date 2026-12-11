@@ -1796,6 +1796,7 @@ where
                         interval_ms: plan.schedule.step_ms,
                     };
                     let (mut result, units) = numeric::ranked_window(
+                        plan.statistics_only,
                         window,
                         &mut self.readers[ordinal],
                         grid,
