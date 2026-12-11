@@ -1,7 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Per-series identities through pointwise maps and label operations.
 use super::*;
-use crate::result::OwnedLabels;
+use crate::{result::OwnedLabels, storage::LabelRef};
+
+pub(super) fn publication_views<'a>(
+    mut views: AccountedVec<LabelRef<'a>>,
+    drop_reserved: bool,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<AccountedVec<LabelRef<'a>>, ExecutionError> {
+    if drop_reserved {
+        crate::evaluator::check_reserved_name(views.first().map(|l| l.name), account, control)?;
+        views.retain(|label| LabelProjection::DropReserved.keeps(label.name));
+    }
+    Ok(views)
+}
 
 #[derive(Clone, Copy)]
 pub(super) enum SeriesRoot {
@@ -128,6 +141,7 @@ impl<'a> OrderedLabels<'a> {
             account,
             identity,
         )
+        .map(|(row, _)| row)
     }
 
     pub(super) fn rewrite_prepared(
@@ -141,7 +155,7 @@ impl<'a> OrderedLabels<'a> {
         control: &Control,
         account: &QueryAccounting,
         mut identity: impl FnMut(&OwnedLabels) -> Result<(), EvaluationError>,
-    ) -> Result<OwnedLabels, EvaluationError> {
+    ) -> Result<(OwnedLabels, bool), EvaluationError> {
         let labels = series.label_views_checked(account, control)?;
         let mut row =
             OwnedLabels::copy_from_checked(&labels, account, MemoryKind::Workspace, control)?;
@@ -156,19 +170,21 @@ impl<'a> OrderedLabels<'a> {
             )?;
         }
         let mut calls = calls.iter().rev();
-        for map in maps.iter().rev() {
+        let mut wrote_outer_name = false;
+        for (depth, map) in maps.iter().enumerate().rev() {
             control.check()?;
             if let Map::Labels(_) = map {
                 let call = calls.next().expect("prepared label call");
                 if call.apply(&mut row, account, control)? {
                     drop_name = false;
+                    wrote_outer_name = depth == 0;
                 }
                 identity(&row)?;
                 continue;
             }
             if let Map::Histogram { vector, .. } = map {
                 if Some(*vector) == before_distribution {
-                    return Ok(row);
+                    return Ok((row, false));
                 }
                 if row.position(b"le", account, control)?.is_ok() {
                     return Err(maps::classic_buckets());
@@ -196,7 +212,7 @@ impl<'a> OrderedLabels<'a> {
             // Members whose last name write cleared DropName still share this output roster.
             identity(&row)?;
         }
-        Ok(row)
+        Ok((row, wrote_outer_name))
     }
 
     pub(super) fn check<Q: QueryProvider>(

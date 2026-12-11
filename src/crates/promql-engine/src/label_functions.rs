@@ -67,6 +67,14 @@ pub(crate) fn valid_name(
 }
 
 impl<'a> LabelOperation<'a> {
+    pub(crate) fn targets_metric_name(&self) -> bool {
+        match self {
+            Self::Join { destination, .. } | Self::Replace { destination, .. } => {
+                *destination == b"__name__"
+            }
+        }
+    }
+
     pub(crate) fn prepare(
         expression: &'a ParsedExpression,
         node: NodeId,
@@ -241,7 +249,7 @@ impl<'a> LabelOperation<'a> {
         labels.reset_checked(account, control)?;
         labels.set(destination, &value, account, MemoryKind::Workspace, control)?;
         crate::label_encoding::finalized(labels, control, account)?;
-        Ok(destination == b"__name__")
+        Ok(self.targets_metric_name())
     }
 }
 

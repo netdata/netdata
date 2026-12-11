@@ -111,10 +111,6 @@ where
         self.output_drop_names[ordinal]
     }
 
-    pub(super) fn publication_source(&self, ordinal: usize) -> (&OwnedLabels, bool) {
-        (&self.output_labels[ordinal], self.drop_name(ordinal))
-    }
-
     pub(crate) fn cardinality(&self) -> usize {
         self.output_labels.len()
     }
@@ -338,6 +334,7 @@ where
             TickVector::with_capacity(time, self.output_labels.len(), run.account)
         });
         output.samples.clear();
+        let mut selected_drop_name = false;
         loop {
             let action = match step.advance(
                 node,
@@ -371,6 +368,8 @@ where
                     if let Some(ordinal) = ordinal {
                         let position = self.positions[side][ordinal];
                         if position != usize::MAX {
+                            selected_drop_name = input.samples[position].drop_name
+                                || self.plan.sides[side].rows[ordinal].drop_name;
                             Self::feed(
                                 &self.plan,
                                 &mut step,
@@ -402,14 +401,22 @@ where
                     )
                     .into_owned(run.account, run.control)?;
                     let hash = crate::label_hash::full(&labels, run.control, run.account)?;
-                    let drop_name = sample.drop_name;
+                    // A set chooses the current operand unchanged, including its name-removal mark.
+                    let drop_name = if self.operator.is_set() {
+                        selected_drop_name
+                    } else {
+                        sample.drop_name
+                    };
                     let ordinal = if let Some(ordinal) = self.output_index.find(
                         hash,
                         |prior| Ok(self.output_labels[prior].same(&labels)),
                         run.control,
                         run.account,
                     )? {
-                        self.output_drop_names[ordinal] |= drop_name;
+                        // rangeEval fixes a set series' mark when its first point creates the series.
+                        if !self.operator.is_set() {
+                            self.output_drop_names[ordinal] |= drop_name;
+                        }
                         ordinal
                     } else {
                         let ordinal = self.output_labels.len();
@@ -427,6 +434,9 @@ where
                     };
                     let mut sample = TickSample::computed(sample);
                     sample.ordinal = ordinal;
+                    if self.operator.is_set() {
+                        sample.drop_name = self.output_drop_names[ordinal];
+                    }
                     output.samples.push(sample);
                 }
                 crate::vector_matching::Action::Done(diagnostic) => {

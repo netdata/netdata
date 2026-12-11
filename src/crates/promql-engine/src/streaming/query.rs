@@ -80,7 +80,8 @@ impl<'q> PreparedQuery<'q> {
         let (series_root, input) =
             SeriesRoot::from_expression(query, prepared, root, control, account)?;
         if vector_vector_binary(query, root) {
-            return prepare_binary_graph(query, prepared, root, control, account).map(Self::Graph);
+            return prepare_binary_graph(query, prepared, root, None, control, account)
+                .map(Self::Graph);
         }
         if let Some(graph) =
             graph::Graph::selection(query, prepared, series_root, input, control, account)?
@@ -423,9 +424,10 @@ impl Plan {
         let grid = grid_override.unwrap_or_else(|| Grid::from(prepared.evaluator_header()));
         let instant = grid_override.is_none() && prepared.header.step_ms == 0;
         if !grid.forward_without_wrap()
-            || (!instant
+            || (grid_override.is_none()
+                && !instant
                 && (prepared.header.value_type != ValueType::Matrix
-                    || (grid_override.is_none() && grid.interval_ms != prepared.header.step_ms)))
+                    || grid.interval_ms != prepared.header.step_ms))
         {
             return Err(unsupported().into());
         }
@@ -571,8 +573,11 @@ impl Plan {
                 else {
                     unreachable!("vector binary graph leaf")
                 };
-                let left = prepare_binary_graph(query, prepared, *left, control, account)?;
-                let right = prepare_binary_graph(query, prepared, *right, control, account)?;
+                let operand_grid = outer.is_some().then_some(inner_grid).or(grid_override);
+                let left =
+                    prepare_binary_graph(query, prepared, *left, operand_grid, control, account)?;
+                let right =
+                    prepare_binary_graph(query, prepared, *right, operand_grid, control, account)?;
                 let graph = graph::Graph::binary_with_parents(
                     left,
                     right,
@@ -956,7 +961,7 @@ impl Plan {
                                 FoldKind::First | FoldKind::Last | FoldKind::Sum | FoldKind::Avg
                             )
                     ));
-            let mapped_profile = node != input
+            let mapped_profile = !maps.is_empty()
                 && (query.options.start_timestamps || query.options.delayed_name_removal);
             let ordinary_maps = Self::supports_float_window_maps(
                 &maps,
@@ -1250,6 +1255,7 @@ fn prepare_binary_graph<'q>(
     query: &'q CompiledQuery,
     prepared: &Prepared<'_>,
     node: NodeId,
+    grid: Option<Grid>,
     control: &Control,
     account: &'q QueryAccounting,
 ) -> Result<graph::Graph<'q>, ExecutionError> {
@@ -1268,15 +1274,15 @@ fn prepare_binary_graph<'q>(
         else {
             unreachable!("vector binary expression")
         };
-        let left = prepare_binary_graph(query, prepared, *left, control, account)?;
-        let right = prepare_binary_graph(query, prepared, *right, control, account)?;
+        let left = prepare_binary_graph(query, prepared, *left, grid, control, account)?;
+        let right = prepare_binary_graph(query, prepared, *right, grid, control, account)?;
         return Ok(graph::Graph::binary(
             left,
             right,
             *operator,
             matching.clone().expect("typed vector matching"),
             *return_bool,
-            Grid::from(prepared.evaluator_header()),
+            grid.unwrap_or_else(|| Grid::from(prepared.evaluator_header())),
             node,
             prepared,
             account,
@@ -1291,7 +1297,7 @@ fn prepare_binary_graph<'q>(
         input,
         node,
         true,
-        None,
+        grid,
         control,
         account,
     )? {

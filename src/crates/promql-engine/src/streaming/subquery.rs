@@ -25,8 +25,16 @@ pub(super) struct Average {
 pub(super) struct TypedRow {
     input: DirectValueReader,
     labels: OwnedLabels,
-    metric: AccountedVec<u8>,
+    metric_index: Option<usize>,
+    drop_name: bool,
     decoder: Option<crate::histogram_stats::StatisticsDecoder>,
+}
+
+impl TypedRow {
+    fn metric(&self) -> &[u8] {
+        self.metric_index
+            .map_or(&[], |i| &self.labels.0[i].value[..])
+    }
 }
 
 pub(super) struct SubqueryState<'r, 'q, Q>
@@ -41,6 +49,7 @@ where
     ring_capacity: Option<usize>,
     outer_width_ms: i64,
     bare: bool,
+    delayed: bool,
     rows: AccountedVec<TypedRow>,
     bindings: AccountedVec<usize>,
     identities: crate::position_index::PositionIndex,
@@ -88,6 +97,7 @@ where
             ring_capacity: spec.ring_capacity,
             outer_width_ms: spec.outer_width_ms,
             bare: spec.bare,
+            delayed: compiled.options.delayed_name_removal,
             child: AccountedBox::new(
                 child,
                 &AllocationContext::new(account, MemoryKind::Workspace),
@@ -128,6 +138,7 @@ where
     fn bind(
         &mut self,
         ordinal: usize,
+        drop_name: bool,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<usize, ExecutionError> {
@@ -138,14 +149,10 @@ where
             return Ok(self.bindings[ordinal]);
         }
         let source = self.child.labels(ordinal, control, account)?;
-        let mut labels =
+        let labels =
             OwnedLabels::copy_from_checked(&source, account, MemoryKind::Workspace, control)?;
-        let mut metric = AccountedVec::new(account, MemoryKind::Workspace);
-        if let Some(label) = source.iter().find(|label| label.name == b"__name__") {
-            crate::result::append_bytes_checked(&mut metric, label.value, account, control)?;
-        }
+        let metric_index = source.iter().position(|label| label.name == b"__name__");
         drop(source);
-        crate::evaluator::drop_reserved(&mut labels, false, account, control)?;
         let hash = crate::label_hash::full(&labels, control, account)?;
         let row = if let Some(row) = self.identities.find(
             hash,
@@ -168,7 +175,8 @@ where
                     account,
                 )?,
                 labels,
-                metric,
+                metric_index,
+                drop_name,
                 decoder: None,
             });
             self.values.push(None);
@@ -195,7 +203,7 @@ where
         row: &mut crate::streaming::Row,
     ) -> Result<(), ExecutionError> {
         for sample in &vector.samples {
-            let binding = self.bind(sample.ordinal, run.control, run.account)?;
+            let binding = self.bind(sample.ordinal, sample.drop_name, run.control, run.account)?;
             if self.values[binding].is_some() {
                 run.control.check()?;
                 return Err(EvaluationError::Invalid(
@@ -270,6 +278,23 @@ where
 
     pub(super) fn rows(&mut self) -> &mut [TypedRow] {
         &mut self.rows
+    }
+
+    pub(super) fn computed_labels(
+        &self,
+        ordinal: usize,
+        projection: LabelProjection,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
+        let row = &self.rows[ordinal];
+        let drop = row.drop_name || projection != LabelProjection::All;
+        labels::publication_views(
+            row.labels.views_checked(account, control)?,
+            drop && !self.delayed,
+            control,
+            account,
+        )
     }
 
     pub(super) fn output(&self) -> &super::graph::TickVector {
@@ -365,15 +390,15 @@ impl ComputedWindowState {
                 run.account,
                 &mut run.work,
             )?;
-            run.window_notes(&result.annotations, &typed.metric)?;
+            run.window_notes(&result.annotations, typed.metric())?;
             let produced = run.value(
                 ordinal,
                 time,
                 result.value.as_ref().map(OwnedValue::as_ref),
                 units,
-                &typed.metric,
+                typed.metric(),
                 None,
-                |_| Ok(Bytes::Borrowed(&typed.metric)),
+                |_| Ok(Bytes::Borrowed(typed.metric())),
             )?;
             if let Some(value) = produced {
                 let parts = match value {
@@ -397,11 +422,10 @@ impl ComputedWindowState {
                         }
                     }
                 };
-                output
-                    .samples
-                    .push(super::graph::TickSample::computed_value(
-                        ordinal, parts, time,
-                    ));
+                let mut sample = super::graph::TickSample::computed_value(ordinal, parts, time);
+                sample.drop_name =
+                    typed.drop_name || plan.operator.labels() != LabelProjection::All;
+                output.samples.push(sample);
             }
             if let Some(released) = released
                 && typed
@@ -461,15 +485,15 @@ impl ComputedWindowState {
                 &mut run.work,
                 &mut run.rank_bits,
             )?;
-            run.annotations(&result, Some(window.parameters[0]), &typed.metric)?;
+            run.annotations(&result, Some(window.parameters[0]), typed.metric())?;
             let produced = run.value(
                 ordinal,
                 time,
                 result.value.as_ref().map(OwnedValue::as_ref),
                 units,
-                &typed.metric,
+                typed.metric(),
                 None,
-                |_| Ok(Bytes::Borrowed(&typed.metric)),
+                |_| Ok(Bytes::Borrowed(typed.metric())),
             )?;
             if let Some(value) = produced {
                 let parts = match value {
@@ -493,11 +517,10 @@ impl ComputedWindowState {
                         }
                     }
                 };
-                output
-                    .samples
-                    .push(super::graph::TickSample::computed_value(
-                        ordinal, parts, time,
-                    ));
+                let mut sample = super::graph::TickSample::computed_value(ordinal, parts, time);
+                sample.drop_name =
+                    typed.drop_name || plan.operator.labels() != LabelProjection::All;
+                output.samples.push(sample);
             }
             let next = time.checked_add(plan.schedule.step_ms);
             if let Some(scanned) = typed.input.scanned_to() {

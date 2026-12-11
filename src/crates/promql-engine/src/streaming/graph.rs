@@ -244,15 +244,16 @@ struct SelectorLabelClock {
     fixed: bool,
     request_maps: usize,
     moving: bool,
+    productive_collisions: bool,
 }
 
-impl SelectionLabels<'_> {
+impl<'q> SelectionLabels<'q> {
     fn depth(&self, ast: NodeId) -> Option<usize> {
         self.nodes.iter().position(|node| *node == ast)
     }
 
     fn preflight<Q: QueryProvider>(
-        &self,
+        &mut self,
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
         catalog: &Catalog<'_, Q>,
@@ -260,7 +261,7 @@ impl SelectionLabels<'_> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        let Some(clock) = &self.selector_clock else {
+        let Some(clock) = &mut self.selector_clock else {
             return catalog.with_roster(selector, |roster| {
                 for member in roster {
                     match self.rewrite(0, &member.value, control, account) {
@@ -322,7 +323,19 @@ impl SelectionLabels<'_> {
             )
             .into());
         }
+        clock.productive_collisions = keys.output || keys.input;
         Ok(())
+    }
+
+    fn calls_from(
+        &self,
+        depth: usize,
+    ) -> &[AccountedBox<crate::label_functions::LabelOperation<'q>>] {
+        let skip = self.maps[..depth]
+            .iter()
+            .filter(|map| matches!(map, Map::Labels(_)))
+            .count();
+        &self.calls[skip..]
     }
 
     fn rewrite(
@@ -331,14 +344,10 @@ impl SelectionLabels<'_> {
         series: &impl Series,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<OwnedLabels, ExecutionError> {
-        let skip = self.maps[..depth]
-            .iter()
-            .filter(|map| matches!(map, Map::Labels(_)))
-            .count();
+    ) -> Result<(OwnedLabels, bool), ExecutionError> {
         OrderedLabels::rewrite_prepared(
             &self.maps[depth..],
-            &self.calls[skip..],
+            self.calls_from(depth),
             self.child,
             self.delayed,
             depth == 0 && self.root_cleanup,
@@ -924,6 +933,7 @@ struct MapState {
     labels: Option<MapLabels>,
     scalar_values: AccountedVec<(NodeId, f64)>,
     input_names: AccountedVec<AccountedVec<u8>>,
+    name_writes: Option<AccountedBox<AccountedVec<u64>>>,
     output: Option<TickVector>,
 }
 
@@ -936,8 +946,22 @@ impl MapState {
             labels: None,
             scalar_values: AccountedVec::new(account, MemoryKind::Workspace),
             input_names: AccountedVec::new(account, MemoryKind::Workspace),
+            name_writes: None,
             output: None,
         }
+    }
+
+    fn record_name_write(&mut self, ordinal: usize, account: &QueryAccounting) {
+        let bits = self.name_writes.get_or_insert_with(|| {
+            AccountedBox::new(
+                AccountedVec::new(account, MemoryKind::Workspace),
+                &AllocationContext::new(account, MemoryKind::Workspace),
+            )
+        });
+        if bits.len() <= ordinal / 64 {
+            bits.resize(ordinal / 64 + 1, 0);
+        }
+        bits[ordinal / 64] |= 1 << (ordinal % 64);
     }
 
     fn collisions(&mut self) -> Option<&mut CollisionState> {
@@ -951,7 +975,6 @@ impl MapState {
     fn evaluate(
         &mut self,
         operator: &MapOperator,
-        projection: LabelProjection,
         input: &mut TickVector,
         time: i64,
         evaluation_time_ms: Option<i64>,
@@ -1051,7 +1074,21 @@ impl MapState {
                     }
                     sample.source_time_ms = time;
                     sample.source_start_time_ms = 0;
-                    sample.drop_name = projection != LabelProjection::All;
+                    if let MapOperator::Value(map) = operator {
+                        if matches!(map, Map::Labels(_)) {
+                            if self
+                                .name_writes
+                                .as_ref()
+                                .and_then(|bits| bits.get(ordinal / 64))
+                                .is_some_and(|bits| bits & (1 << (ordinal % 64)) != 0)
+                            {
+                                sample.drop_name = false;
+                            }
+                        } else {
+                            sample.drop_name |=
+                                map.projects(LabelProjection::All) != LabelProjection::All;
+                        }
+                    }
                     if retained != index {
                         input.samples.swap(retained, index);
                     }
@@ -1781,6 +1818,7 @@ impl<'q> Graph<'q> {
                         fixed,
                         request_maps,
                         moving: schedule.start_ms != schedule.end_ms,
+                        productive_collisions: false,
                     }),
                     root,
                 };
@@ -2178,8 +2216,16 @@ impl<'q> Graph<'q> {
             };
         }
         if delayed {
+            let query_root =
+                query
+                    .expression
+                    .arena
+                    .unparenthesized(query.expression.root, control, account)?;
             for node in &mut nodes {
-                if node.projection == LabelProjection::DropName {
+                if matches!(node.operation, Operation::Map(_)) && node.ast != query_root {
+                    // A parent matches on the full labels before delayed root cleanup.
+                    node.projection = LabelProjection::All;
+                } else if node.projection == LabelProjection::DropName {
                     node.projection = LabelProjection::DropReserved;
                 }
             }
@@ -2633,7 +2679,6 @@ impl<'q> Graph<'q> {
                         };
                     state.evaluate(
                         operator,
-                        nodes[index].projection,
                         &mut output,
                         time,
                         nodes[index].evaluation_time_ms,
@@ -2665,7 +2710,6 @@ impl<'q> Graph<'q> {
                 };
                 state.evaluate(
                     operator,
-                    nodes[index].projection,
                     input,
                     time,
                     nodes[index].evaluation_time_ms,
@@ -2796,7 +2840,7 @@ impl<'q> Graph<'q> {
             let RuntimeState::Subquery(source) = &mut states[input] else {
                 unreachable!("computed window requires subquery input")
             };
-            return source.labels(ordinal, control, account);
+            return source.computed_labels(ordinal, nodes[index].projection, control, account);
         }
         match (&nodes[index].operation, &mut states[index]) {
             (Operation::Selector(plan), RuntimeState::Selector(_)) => projected_labels(
@@ -2865,8 +2909,9 @@ impl<'q> Graph<'q> {
                     MapLabels::Selection { labels, .. } => {
                         let selection = selection.expect("selection label specification");
                         let depth = selection.depth(nodes[index].ast).expect("selection map");
-                        *labels =
-                            selection.rewrite(depth, &roster[ordinal].value, control, account)?;
+                        *labels = selection
+                            .rewrite(depth, &roster[ordinal].value, control, account)?
+                            .0;
                         labels.views_checked(account, control).map_err(Into::into)
                     }
                     MapLabels::Owned { labels, .. } => labels[ordinal]
@@ -2971,18 +3016,37 @@ impl<'q> Graph<'q> {
             && let Some(depth) = selection.depth(nodes[index].ast)
         {
             let len = Self::cardinality(nodes, inputs, input);
-            let labels = match state.labels.take() {
-                Some(MapLabels::Selection { labels, .. }) => labels,
-                _ => OwnedLabels::new(account, MemoryKind::Workspace),
+            let (labels, previous) = match state.labels.take() {
+                Some(MapLabels::Selection { labels, len, .. }) => (labels, len),
+                _ => (OwnedLabels::new(account, MemoryKind::Workspace), 0),
             };
             let map = selection.maps[depth];
+            if selection.delayed
+                && matches!(map, Map::Labels(_))
+                && selection.calls_from(depth)[0].targets_metric_name()
+            {
+                for ordinal in previous..len {
+                    if selection
+                        .rewrite(depth, &roster[ordinal].value, control, account)?
+                        .1
+                    {
+                        state.record_name_write(ordinal, account);
+                    }
+                }
+            }
             let checked = matches!(map, Map::Labels(_))
                 || (!selection.delayed
                     && map.projects(LabelProjection::All) != LabelProjection::All)
                 || (depth == 0 && selection.root_cleanup);
-            let collisions = if selection.selector_clock.is_none() && checked && len > 1 {
+            let needs_check = selection
+                .selector_clock
+                .as_ref()
+                .is_none_or(|clock| clock.productive_collisions);
+            let collisions = if needs_check && checked && len > 1 {
                 let rewrite = |ordinal: usize| {
-                    selection.rewrite(depth, &roster[ordinal].value, control, account)
+                    selection
+                        .rewrite(depth, &roster[ordinal].value, control, account)
+                        .map(|(row, _)| row)
                 };
                 Some(CollisionState::new_with_growth(
                     len,
@@ -3005,7 +3069,9 @@ impl<'q> Graph<'q> {
             });
             return Ok(());
         }
-        if label_operation.is_none() && nodes[index].projection == nodes[input].projection {
+        if matches!(nodes[index].operation, Operation::Map(MapOperator::Sort(_)))
+            || (label_operation.is_none() && nodes[index].projection == nodes[input].projection)
+        {
             state.labels.get_or_insert(MapLabels::Forward);
             return Ok(());
         }
@@ -3027,6 +3093,9 @@ impl<'q> Graph<'q> {
                 OwnedLabels::copy_from_checked(&child, account, MemoryKind::Workspace, control)?;
             if let Some(operation) = &label_operation {
                 let rewrote_name = operation.apply(&mut output, account, control)?;
+                if rewrote_name && compiled.options.delayed_name_removal {
+                    state.record_name_write(ordinal, account);
+                }
                 match nodes[index].projection {
                     LabelProjection::DropReserved if rewrote_name => {
                         output.retain_labels_checked(account, control, |label| {

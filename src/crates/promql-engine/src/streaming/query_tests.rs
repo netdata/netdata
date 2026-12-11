@@ -7307,6 +7307,352 @@ fn binary_matching_failure_consumes_both_operand_matrices() {
     engine.accounting.snapshot().assert_memory_released();
 }
 
+#[test]
+fn set_matching_uses_full_delayed_labels_and_the_first_productive_mark() {
+    fn rising(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float(if index == 0 { 0.0 } else { 2.0 }),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    fn falling(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float(if index == 0 { 2.0 } else { 0.0 }),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    let options = EngineOptions {
+        delayed_name_removal: true,
+        ..Default::default()
+    };
+    let mut provider = binary_provider(2, 1, &[b"m"]);
+    let series = &mut provider.series[0];
+    series.labels.extend([
+        (b"__type__".to_vec(), b"gauge".to_vec()),
+        (b"__unit__".to_vec(), b"bytes".to_vec()),
+    ]);
+    series.labels.sort_by(|a, b| a.0.cmp(&b.0));
+    for (expression, sample, named, expected) in [
+        (
+            "(m + 1) and m",
+            rising as fn(usize) -> Sample,
+            false,
+            [1.0_f64, 3.0],
+        ),
+        ("(m + 1) or m", rising, false, [1.0, 3.0]),
+        ("((m > 0) + 1) or m", rising, true, [0.0, 3.0]),
+        ("((m > 0) + 1) or m", falling, false, [3.0, 0.0]),
+    ] {
+        provider.series[0].source.sample = sample;
+        let query = engine
+            .compile(expression.as_bytes(), options, &control)
+            .unwrap();
+        let (answer, _) = collect(&query, &provider, range(1000, 2000, 1000), true);
+        assert_eq!(answer.series.len(), 1, "{expression}");
+        let result = &answer.series[0];
+        for field in [b"__name__".as_slice(), b"__type__", b"__unit__"] {
+            assert_eq!(
+                result.labels.0.iter().any(|label| &label.name[..] == field),
+                named,
+                "{expression}"
+            );
+        }
+        assert_eq!(
+            floats(result),
+            [(1000, expected[0].to_bits()), (2000, expected[1].to_bits())],
+            "{expression}"
+        );
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn delayed_root_wrappers_preserve_the_selected_members_name_mark() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut provider = binary_provider(2, 1, &[b"m"]);
+    provider.series[0].labels = [
+        ("__name__", "m"),
+        ("__type__", "gauge"),
+        ("__unit__", "bytes"),
+        ("job", "x"),
+    ]
+    .map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec()))
+    .to_vec();
+    let options = EngineOptions {
+        delayed_name_removal: true,
+        lookback_ms: 500,
+        ..Default::default()
+    };
+    for (expression, named, matrix) in [
+        (
+            r#"label_replace(m + 1, "__name__", "renamed", "job", "miss") or m"#,
+            false,
+            false,
+        ),
+        (
+            r#"label_replace(m + 1, "__name__", "renamed", "job", "x") or m"#,
+            true,
+            false,
+        ),
+        ("sort((m + 1) or m)", false, false),
+        (
+            r#"sort(label_replace(m + 1, "__name__", "renamed", "job", "x"))"#,
+            true,
+            false,
+        ),
+        ("(m + 1)[2s:1s]", false, true),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), options, &control)
+            .unwrap();
+        let (answer, _) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 2000 },
+            true,
+        );
+        assert_eq!(answer.series.len(), 1, "{expression}");
+        let row = &answer.series[0];
+        let labels: Vec<_> = row
+            .labels
+            .0
+            .iter()
+            .map(|l| (&l.name[..], &l.value[..]))
+            .collect();
+        let job = (b"job".as_slice(), b"x".as_slice());
+        let expected = if named {
+            vec![
+                (b"__name__".as_slice(), b"renamed".as_slice()),
+                (b"__type__", b"gauge"),
+                (b"__unit__", b"bytes"),
+                job,
+            ]
+        } else {
+            vec![job]
+        };
+        assert_eq!(labels, expected, "{expression}");
+        // The source is 1 and 2 at successive seconds. Only the bare matrix publishes both ticks.
+        let points = if matrix {
+            vec![(1000, 2.0_f64.to_bits()), (2000, 3.0_f64.to_bits())]
+        } else {
+            vec![(2000, 3.0_f64.to_bits())]
+        };
+        assert_eq!(floats(row), points, "{expression}");
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn delayed_set_publication_merges_float_and_histogram_lanes() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut provider = binary_provider(2, 1, &[b"a", b"b"]);
+    for (series, unit) in provider
+        .series
+        .iter_mut()
+        .zip([b"other".as_slice(), b"bytes"])
+    {
+        series.labels[1] = (b"__unit__".to_vec(), unit.to_vec());
+    }
+    provider.series[1].source.sample = zero_histogram;
+    for (expression, request, matrix) in [
+        (
+            "(-a) or (-b)",
+            QueryRequest::Instant { time_ms: 1000 },
+            false,
+        ),
+        (
+            "(-b) or (-a)",
+            QueryRequest::Instant { time_ms: 1000 },
+            false,
+        ),
+        ("(-a) or (-b)", range(1000, 2000, 1000), true),
+        ("(-b) or (-a)", range(1000, 2000, 1000), true),
+        (
+            "((-a) or (-b))[2s:1s]",
+            QueryRequest::Instant { time_ms: 2000 },
+            true,
+        ),
+    ] {
+        let query = engine
+            .compile(
+                expression.as_bytes(),
+                EngineOptions {
+                    delayed_name_removal: true,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let (answer, _) = collect(&query, &provider, request, true);
+        assert_eq!(answer.series.len(), 1);
+        let series = &answer.series[0];
+        assert_eq!(series.labels.0.len(), 1);
+        assert_eq!(&series.labels.0[0].name[..], b"job");
+        let histogram = |t| {
+            series
+                .points
+                .iter()
+                .filter(|p| {
+                    p.time_ms == t
+                        && matches!(&p.value, OwnedValue::Histogram(h) if h.as_ref().count == -4.0)
+                })
+                .count()
+        };
+        assert_eq!(histogram(1000), 1);
+        if !matrix {
+            // Instant vector conversion retains the histogram from the cleaned one-step matrix.
+            assert_eq!(series.points.len(), 1);
+        } else {
+            assert_eq!(series.points.len(), 4);
+            assert_eq!(histogram(2000), 1);
+            let values: Vec<_> = series
+                .points
+                .iter()
+                .filter_map(|p| match &p.value {
+                    OwnedValue::Float(value) => Some((p.time_ms, *value)),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(values, [(1000, -1.0), (2000, -2.0)], "{expression}");
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn histogram_pointwise_identity_checks_only_productive_members() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for delayed in [false, true] {
+        let options = EngineOptions {
+            parser: ParserOptions {
+                experimental_functions: true,
+                ..Default::default()
+            },
+            delayed_name_removal: delayed,
+            ..Default::default()
+        };
+        for expression in [
+            r#"histogram_count({__name__=~"a|b"})"#,
+            r#"abs(histogram_count({__name__=~"a|b"} >/ 2))"#,
+        ] {
+            let query = engine
+                .compile(expression.as_bytes(), options, &control)
+                .unwrap();
+            let mut provider = binary_provider(1, 1, &[b"a", b"b"]);
+            provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
+            provider.series[0].source.sample = zero_histogram;
+            provider.series[1].source.sample = zero_histogram;
+            let mut sink = Transaction::default();
+            let report = query.execute_streaming_reported(
+                &provider,
+                QueryRequest::Instant { time_ms: 1000 },
+                &control,
+                &mut sink,
+            );
+            assert!(
+                matches!(
+                    report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                        "vector cannot contain metrics with the same labelset"
+                    )))
+                ),
+                "{expression} delayed={delayed}: {:?}",
+                report.result
+            );
+            assert_eq!((sink.commits, sink.aborts), (0, 1));
+            provider.assert_closed();
+            provider.series[1].source.sample = crate::test_storage::counter;
+            let (answer, _) = collect(
+                &query,
+                &provider,
+                QueryRequest::Instant { time_ms: 1000 },
+                true,
+            );
+            assert_eq!(answer.series.len(), 1);
+            // Only A has a histogram. The trim removes all of its zero-bucket mass.
+            let expected: f64 = if expression.starts_with("abs(") {
+                0.0
+            } else {
+                4.0
+            };
+            assert_eq!(floats(&answer.series[0]), [(1000, expected.to_bits())]);
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn computed_range_identity_is_checked_after_the_outer_window() {
+    fn gauge(index: usize) -> Sample {
+        Sample {
+            time_ms: 5000 + index as i64 * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(10.0 + index as f64 * 2.0),
+        }
+    }
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut provider = binary_provider(2, 1, &[b"m_total", b"m_total"]);
+    provider.series[1].source.sample = gauge;
+    for (series, kind) in provider
+        .series
+        .iter_mut()
+        .zip([b"counter".as_slice(), b"gauge"])
+    {
+        series.labels[1] = (b"__type__".to_vec(), kind.to_vec());
+    }
+    for delayed in [false, true] {
+        let query = engine
+            .compile(
+                br#"avg_over_time((sum by (__type__,job)(last_over_time(m_total[2s])))[2s:1s])"#,
+                EngineOptions {
+                    lookback_ms: 500,
+                    delayed_name_removal: delayed,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let request = range(4000, 6000, 1000);
+        if delayed {
+            let (answer, _) = collect(&query, &provider, request, true);
+            assert_eq!(answer.series.len(), 1);
+            assert_eq!(answer.series[0].labels.0.len(), 1);
+            assert_eq!(&answer.series[0].labels.0[0].name[..], b"job");
+            assert_eq!(
+                floats(&answer.series[0]),
+                [
+                    (4000, 2.0_f64.to_bits()),
+                    (5000, 10.0_f64.to_bits()),
+                    (6000, 11.0_f64.to_bits())
+                ]
+            );
+        } else {
+            // The matrix function checks all productive projected series, including disjoint ones.
+            let mut sink = Transaction::default();
+            let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+            assert!(
+                matches!(
+                    report.result,
+                    Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                        "vector cannot contain metrics with the same labelset"
+                    )))
+                ),
+                "{:?}",
+                report.result
+            );
+            assert_eq!((sink.commits, sink.aborts), (0, 1));
+            provider.assert_closed();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
 fn binary_provider(count: usize, page: usize, names: &[&[u8]]) -> FixtureProvider {
     let mut provider = FixtureProvider::new(count, page, names.len());
     for (series, name) in provider.series.iter_mut().zip(names) {

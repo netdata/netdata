@@ -11,6 +11,7 @@ struct PublicationKey {
     hash: u64,
     drop_reserved: bool,
     last_tick: i64,
+    kinds: u8,
 }
 
 struct Publication {
@@ -28,68 +29,34 @@ impl Publication {
         }
     }
 
-    fn views<'a>(
-        labels: &'a OwnedLabels,
-        drop_reserved: bool,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<AccountedVec<LabelRef<'a>>, ExecutionError> {
-        let mut views = labels.views_checked(account, control)?;
-        if drop_reserved {
-            crate::evaluator::check_reserved_name(views.first().map(|l| l.name), account, control)?;
-            views.retain(|label| LabelProjection::DropReserved.keeps(label.name));
-        }
-        Ok(views)
-    }
-
-    fn resolve<'a>(
+    fn intern(
         &mut self,
         ordinal: usize,
-        tick: i64,
-        source: impl Fn(usize) -> (&'a OwnedLabels, bool),
+        drop_reserved: bool,
+        hash: u64,
+        mut same: impl FnMut(&PublicationKey) -> Result<bool, ExecutionError>,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(usize, bool, AccountedVec<LabelRef<'a>>), ExecutionError> {
-        if let Some(&id) = self.ids.get(ordinal)
-            && id != usize::MAX
-        {
-            let key = &mut self.keys[id];
-            let labels = Self::views(source(key.ordinal).0, key.drop_reserved, control, account)?;
-            return Ok((
-                id,
-                std::mem::replace(&mut key.last_tick, tick) == tick,
-                labels,
-            ));
-        }
-        let (row, drop_reserved) = source(ordinal);
-        let labels = Self::views(row, drop_reserved, control, account)?;
-        let hash = crate::label_hash::full_views(labels.iter().copied(), control, account)?;
+    ) -> Result<usize, ExecutionError> {
         let existing = self.index.try_find(
             hash,
             |id| {
                 let key = &self.keys[id];
-                if key.hash != hash {
-                    return Ok::<_, ExecutionError>(false);
-                }
-                let prior =
-                    Self::views(source(key.ordinal).0, key.drop_reserved, control, account)?;
-                Ok(prior[..] == labels[..])
+                Ok::<_, ExecutionError>(key.hash == hash && same(key)?)
             },
             control,
             account,
         )?;
-        let (id, duplicate) = if let Some(id) = existing {
-            (
-                id,
-                std::mem::replace(&mut self.keys[id].last_tick, tick) == tick,
-            )
+        let id = if let Some(id) = existing {
+            id
         } else {
             let id = self.keys.len();
             self.keys.push(PublicationKey {
                 ordinal,
                 hash,
                 drop_reserved,
-                last_tick: tick,
+                last_tick: 0,
+                kinds: 0,
             });
             self.index.insert_new(
                 hash,
@@ -98,13 +65,24 @@ impl Publication {
                 control,
                 account,
             )?;
-            (id, false)
+            id
         };
         if self.ids.len() <= ordinal {
             self.ids.resize(ordinal + 1, usize::MAX);
         }
         self.ids[ordinal] = id;
-        Ok((id, duplicate, labels))
+        Ok(id)
+    }
+
+    fn observe(&mut self, id: usize, tick: i64, kind: u8) -> bool {
+        let key = &mut self.keys[id];
+        if key.last_tick != tick {
+            key.last_tick = tick;
+            key.kinds = 0;
+        }
+        let duplicate = key.kinds & kind != 0;
+        key.kinds |= kind;
+        duplicate
     }
 }
 
@@ -231,7 +209,7 @@ where
         {
             run.map_effects.prepare_moving_trim(roster.len(), false)?;
         }
-        if let Some(selection) = selection_labels.as_ref() {
+        if let Some(selection) = selection_labels.as_mut() {
             selection.preflight(
                 compiled,
                 scope.prepared,
@@ -946,14 +924,81 @@ where
         self.finish_work(publish)
     }
 
+    fn publication_views(
+        &mut self,
+        ordinal: usize,
+        drop_reserved: bool,
+    ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
+        let (control, account) = (self.run.control, self.run.account);
+        labels::publication_views(
+            self.labels(ordinal, control, account)?,
+            drop_reserved,
+            control,
+            account,
+        )
+    }
+
+    fn publication_binding<'a>(
+        &'a mut self,
+        publication: &mut Publication,
+        sample: &TickSample,
+    ) -> Result<(usize, AccountedVec<LabelRef<'a>>), ExecutionError> {
+        let (control, account) = (self.run.control, self.run.account);
+        let ordinal = sample.ordinal;
+        let id = if let Some(&id) = publication.ids.get(ordinal)
+            && id != usize::MAX
+        {
+            id
+        } else {
+            let drop_reserved = match &self.states[self.root] {
+                RuntimeState::Histogram(_) => self.run.compiled.options.delayed_name_removal,
+                RuntimeState::Binary(state) => state.drop_name(ordinal),
+                _ => sample.drop_name,
+            };
+            let hash = crate::label_hash::full_views(
+                self.publication_views(ordinal, drop_reserved)?
+                    .iter()
+                    .copied(),
+                control,
+                account,
+            )?;
+            publication.intern(
+                ordinal,
+                drop_reserved,
+                hash,
+                |key| {
+                    // Label-rewrite views borrow one scratch row. Copy only to compare equal hashes.
+                    let row = OwnedLabels::copy_from_checked(
+                        &self.publication_views(ordinal, drop_reserved)?,
+                        account,
+                        MemoryKind::Workspace,
+                        control,
+                    )?;
+                    let prior = self.publication_views(key.ordinal, key.drop_reserved)?;
+                    Ok(row.views_checked(account, control)?[..] == prior[..])
+                },
+                control,
+                account,
+            )?
+        };
+        let key = &publication.keys[id];
+        Ok((id, self.publication_views(key.ordinal, key.drop_reserved)?))
+    }
+
     pub(in crate::execution) fn drive<S: OutputSink>(
         mut self,
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
         let delayed = self.run.compiled.options.delayed_name_removal;
         let histogram_root = matches!(self.states[self.root], RuntimeState::Histogram(_));
+        let computed_window = matches!(self.states[self.root], RuntimeState::ComputedWindow(_));
         let mut publication = (histogram_root
-            || (delayed && matches!(self.states[self.root], RuntimeState::Binary(_))))
+            || computed_window
+            || (delayed
+                && matches!(
+                    self.nodes[self.root].operation,
+                    Operation::Binary | Operation::Subquery | Operation::Map(MapOperator::Sort(_))
+                )))
         .then(|| Publication::new(self.run.account));
         let mut cleanup_duplicate = false;
         let ordinal_major = self.fixed
@@ -1015,6 +1060,26 @@ where
                 }
                 let mut vector = self.states[owner].take_output();
                 let publish = (|| {
+                    let (control, account) = (self.run.control, self.run.account);
+                    // Go cleans a one-step matrix before selecting its histogram lane for an instant vector.
+                    let mixed_instant = delayed
+                        && publication.is_some()
+                        && self.run.scope.prepared.header.value_type == ValueType::Vector
+                        && vector
+                            .samples
+                            .iter()
+                            .any(|s| matches!(s.value.as_ref(), SampleValueRef::Float(_)))
+                        && vector
+                            .samples
+                            .iter()
+                            .any(|s| !matches!(s.value.as_ref(), SampleValueRef::Float(_)));
+                    if let Some(index) = publication.as_mut().filter(|_| mixed_instant) {
+                        for sample in &vector.samples {
+                            let (id, _) = self.publication_binding(index, sample)?;
+                            cleanup_duplicate |=
+                                index.observe(id, time, sample.value.as_ref().kind_bit());
+                        }
+                    }
                     if let Some(collisions) = self.states[self.root].cleanup_collisions() {
                         collisions.begin();
                     }
@@ -1026,35 +1091,24 @@ where
                             continue;
                         }
                         let (series_id, labels) = if let Some(publication) = &mut publication {
-                            let (id, duplicate, labels) = match &mut self.states[self.root] {
-                                RuntimeState::Histogram(state) => {
-                                    let cache = state.cache.get_mut();
-                                    publication.resolve(
-                                        sample.ordinal,
-                                        time,
-                                        |i| {
-                                            (
-                                                cache
-                                                    .binding_labels(i)
-                                                    .expect("emitted histogram binding"),
-                                                delayed,
-                                            )
-                                        },
-                                        self.run.control,
-                                        self.run.account,
-                                    )?
+                            let (id, labels) = self.publication_binding(publication, sample)?;
+                            let duplicate = if mixed_instant {
+                                if sample.value.as_ref().kind_bit() == 1
+                                    && publication.keys[id].kinds & 2 != 0
+                                {
+                                    continue;
                                 }
-                                RuntimeState::Binary(state) => publication.resolve(
-                                    sample.ordinal,
-                                    time,
-                                    |i| state.publication_source(i),
-                                    self.run.control,
-                                    self.run.account,
-                                )?,
-                                _ => unreachable!("publication owner"),
+                                false
+                            } else {
+                                publication.observe(id, time, sample.value.as_ref().kind_bit())
                             };
+                            // An immediate matrix function checks all productive series after evaluation.
+                            let duplicate = duplicate
+                                || (computed_window
+                                    && !delayed
+                                    && publication.keys[id].ordinal != sample.ordinal);
                             if duplicate {
-                                if histogram_root && delayed {
+                                if delayed || computed_window {
                                     cleanup_duplicate = true;
                                     continue;
                                 }
@@ -1088,10 +1142,10 @@ where
                                 start_time_ms: 0,
                                 value: sample.value.as_ref(),
                             },
-                            self.run.control,
-                            self.run.account,
+                            control,
+                            account,
                         )?;
-                        self.run.account.output(1);
+                        account.output(1);
                     }
                     Ok::<_, ExecutionError>(())
                 })();
