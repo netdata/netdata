@@ -125,8 +125,8 @@ exit:
     if (rc) {
         freez(auth->client_id);
         freez(auth->username);
-        freez(auth->passwd);
-        auth->client_id = auth->username = auth->passwd = NULL;
+        auth->client_id = auth->username = NULL;
+        aclk_sensitive_free(&auth->passwd);
     }
     json_object_put(json);
     return rc;
@@ -1030,6 +1030,11 @@ static int aclk_otp_unittest_passwd(void)
                   "/password without password is rejected");
     ACLK_OTP_TEST(!auth.client_id && !auth.username && !auth.passwd,
                   "/password without password releases the parsed fields");
+
+    ACLK_OTP_TEST(parse_passwd_response("{\"clientID\":\"c\",\"username\":\"u\",\"password\":\"p\",\"topics\":\"x\"}", &auth) != 0,
+                  "/password with invalid topics is rejected");
+    ACLK_OTP_TEST(!auth.client_id && !auth.username && !auth.passwd,
+                  "/password with invalid topics releases the parsed password");
 
     return errors;
 }
