@@ -59,6 +59,13 @@ struct spawn_server {
 #endif
 };
 
+struct popen_instance {
+    SPAWN_INSTANCE *si;
+    bool strict_status;
+    FILE *child_stdin_fp;
+    FILE *child_stdout_fp;
+};
+
 struct spawn_instance {
     size_t request_id;
     int sock;

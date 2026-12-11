@@ -1,13 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-#include "spawn_popen.h"
-
-struct popen_instance {
-    SPAWN_INSTANCE *si;
-    bool strict_status;
-    FILE *child_stdin_fp;
-    FILE *child_stdout_fp;
-};
+#include "spawn_server_internals.h"
 
 SPAWN_SERVER *netdata_main_spawn_server = NULL;
 static SPINLOCK netdata_main_spawn_server_spinlock = SPINLOCK_INITIALIZER;
@@ -217,7 +210,8 @@ SPAWN_TIMEDWAIT_RESULT spawn_popen_timedwait(POPEN_INSTANCE *pi, int timeout_ms,
     return SPAWN_TIMEDWAIT_EXITED;
 }
 
-static int spawn_popen_terminate(POPEN_INSTANCE *pi, int timeout_ms, bool drain_output) {
+static int spawn_popen_terminate(POPEN_INSTANCE *pi, int timeout_ms, bool drain_output, bool *external_sigkill) {
+    if(external_sigkill) *external_sigkill = false;
     if(!pi) return -1;
 
     spawn_popen_close_files(pi);
@@ -227,11 +221,11 @@ static int spawn_popen_terminate(POPEN_INSTANCE *pi, int timeout_ms, bool drain_
 
     int rc;
     if(drain_output && !signalled && !pi->strict_status &&
-       status != -1 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL)
-        // Killed from outside (the OOM killer, an operator, a service manager), not by this call:
-        // report it the way a shell does. A child can also exit with this code by itself; both are
-        // error exits for the caller, so the value is not proof of a signal.
+       status != -1 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL) {
+        // A normal exit can have the same code. Preserve the distinction for diagnostics.
+        if(external_sigkill) *external_sigkill = true;
         rc = SPAWN_POPEN_RC_KILLED;
+    }
     else
         rc = spawn_popen_status_rc(status, pi->strict_status);
 
@@ -240,11 +234,11 @@ static int spawn_popen_terminate(POPEN_INSTANCE *pi, int timeout_ms, bool drain_
 }
 
 int spawn_popen_kill(POPEN_INSTANCE *pi, int timeout_ms) {
-    return spawn_popen_terminate(pi, timeout_ms, false);
+    return spawn_popen_terminate(pi, timeout_ms, false, NULL);
 }
 
-int spawn_popen_shutdown(POPEN_INSTANCE *pi, int timeout_ms) {
-    return spawn_popen_terminate(pi, timeout_ms, true);
+int spawn_popen_shutdown(POPEN_INSTANCE *pi, int timeout_ms, bool *external_sigkill) {
+    return spawn_popen_terminate(pi, timeout_ms, true, external_sigkill);
 }
 
 pid_t spawn_popen_pid(POPEN_INSTANCE *pi) {

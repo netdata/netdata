@@ -111,7 +111,7 @@ static void pluginsd_worker_thread_handle_failure(struct plugind *cd, const char
     plugin_set_disabled(cd);
 }
 
-static void pluginsd_worker_thread_handle_error(struct plugind *cd, int worker_ret_code) {
+static void pluginsd_worker_thread_handle_error(struct plugind *cd, int worker_ret_code, bool external_sigkill) {
     if (worker_ret_code == -1) {
         netdata_log_info("PLUGINSD: 'host:%s', '%s' (pid %d) exited abnormally. Disabling it.",
              rrdhost_hostname(cd->host), string2str(cd->fullfilename), cd->unsafe.pid);
@@ -119,10 +119,8 @@ static void pluginsd_worker_thread_handle_error(struct plugind *cd, int worker_r
         return;
     }
 
-    // A SIGKILL from outside the agent (often the OOM killer) arrives as an error code, so the plugin
-    // follows the error-exit policy instead of being disabled as crashed.
     char failure[100];
-    if (worker_ret_code == SPAWN_POPEN_RC_KILLED)
+    if (external_sigkill)
         snprintfz(failure, sizeof(failure), "was killed with SIGKILL, possibly by the OOM killer (exit code %d)", worker_ret_code);
     else
         snprintfz(failure, sizeof(failure), "exited with error code %d", worker_ret_code);
@@ -181,7 +179,8 @@ static void pluginsd_worker_thread(void *arg) {
                "PLUGINSD: 'host:%s', '%s' (pid %d) disconnected after %zu successful data collections.",
                rrdhost_hostname(cd->host), string2str(cd->fullfilename), cd->unsafe.pid, count);
 
-        int worker_ret_code = spawn_popen_shutdown(cd->unsafe.pi, 3 * MSEC_PER_SEC);
+        bool external_sigkill;
+        int worker_ret_code = spawn_popen_shutdown(cd->unsafe.pi, 3 * MSEC_PER_SEC, &external_sigkill);
         cd->unsafe.pi = NULL;
 
         if (retry && worker_ret_code != -1)
@@ -193,7 +192,7 @@ static void pluginsd_worker_thread(void *arg) {
         else if(likely(worker_ret_code == 0))
             pluginsd_worker_thread_handle_success(cd);
         else
-            pluginsd_worker_thread_handle_error(cd, worker_ret_code);
+            pluginsd_worker_thread_handle_error(cd, worker_ret_code, external_sigkill);
 
         cd->unsafe.pid = 0;
 
@@ -212,7 +211,7 @@ static void pluginsd_worker_thread(void *arg) {
     spinlock_unlock(&cd->unsafe.spinlock);
 
     if (pi)
-        spawn_popen_shutdown(pi, 3 * MSEC_PER_SEC);
+        spawn_popen_shutdown(pi, 3 * MSEC_PER_SEC, NULL);
 
     worker_unregister();
 }

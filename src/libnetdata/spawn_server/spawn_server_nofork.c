@@ -1764,10 +1764,8 @@ int spawn_server_exec_wait(SPAWN_SERVER *server __maybe_unused, SPAWN_INSTANCE *
 // the legacy single-process mode retains its existing race.
 // A failed status channel skips grace and may lose buffered output. Do not add an unobserved delay
 // before signalling the legacy PID; safe grace after server failure needs stable child identity.
-// *signalled (optional) tells the caller whether a status it gets back can be the result of this call's own
-// termination: it is set when the call signalled the child, or asked the spawn server to terminate its group,
-// even if that signal failed. A shutdown polls once before signalling, even with a non-positive timeout_ms, so
-// a child that had already exited is reported as not signalled.
+// Even with no grace, shutdown polls for an exit report before signalling. The report can lag
+// the child's exit, so *signalled records the termination attempt, regardless of its success.
 static int spawn_server_exec_kill_internal(SPAWN_SERVER *server, SPAWN_INSTANCE *instance, int timeout_ms, bool drain_output,
                                            bool *signalled) {
     if(signalled) *signalled = false;

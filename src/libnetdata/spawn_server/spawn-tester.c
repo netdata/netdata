@@ -1115,7 +1115,7 @@ static void test_cancelled_shutdown_worker(void *arg) {
     nd_thread_signal_cancel(nd_thread_self());
     usec_t start = now_monotonic_usec();
     if(test->popen)
-        test->status = spawn_popen_shutdown(test->popen, test->grace_ms);
+        test->status = spawn_popen_shutdown(test->popen, test->grace_ms, NULL);
     else if(test->drain_output)
         test->status = spawn_server_exec_shutdown(test->server, test->instance, test->grace_ms, NULL);
     else {
@@ -1219,14 +1219,17 @@ static bool shutdown_signal_child_ready(int output) {
     return poll(&pfd, 1, 5000) == 1 && read(output, &ready, 1) == 1 && ready == 'R';
 }
 
-// Signal the child from outside and wait until it is gone and reaped, so a shutdown with no grace
-// still finds its exit report.
-static void shutdown_signal_child_and_wait(pid_t pid, int output, int signo) {
-    if(kill(pid, signo) != 0) exit(1);
-    struct pollfd pfd = { .fd = output, .events = POLLIN };
-    char byte;
-    if(poll(&pfd, 1, 5000) != 1 || read(output, &byte, 1) != 0) exit(1);
-    sleep_usec(500 * USEC_PER_MS);
+static void shutdown_signal_child(SPAWN_INSTANCE *si, int signo, int grace_ms) {
+    if(kill(spawn_server_instance_pid(si), signo) != 0) exit(1);
+
+    // With no grace the test needs an already published report. Leave it for shutdown to read.
+    if(grace_ms <= 0) {
+        struct pollfd report = { .fd = si->sock, .events = POLLIN };
+        if(poll(&report, 1, 5000) != 1 || !(report.revents & POLLIN)) {
+            nd_log(NDLS_COLLECTORS, NDLP_ERR, "No exit report before zero-grace shutdown");
+            exit(1);
+        }
+    }
 }
 
 // spawn_server_exec_shutdown() reports whether it terminated the child itself.
@@ -1255,7 +1258,7 @@ static void test_shutdown_signalled(SPAWN_SERVER *server, const char *argv0) {
             exit(1);
         }
         if(cases[i].signo)
-            shutdown_signal_child_and_wait(spawn_server_instance_pid(si), output, cases[i].signo);
+            shutdown_signal_child(si, cases[i].signo, cases[i].grace_ms);
 
         bool signalled = !cases[i].signalled;
         int status = spawn_server_exec_shutdown(server, si, cases[i].grace_ms, cases[i].null_flag ? NULL : &signalled);
@@ -1272,22 +1275,33 @@ static void test_shutdown_signalled(SPAWN_SERVER *server, const char *argv0) {
 // spawn_popen_shutdown() reports a SIGKILL it did not send as an error exit, and keeps -1 for crashes and
 // for its own escalation.
 static void test_popen_shutdown_kill_classification(const char *argv0) {
+    // The shell convention for SIGKILL is also a valid normal exit code.
+    POPEN_INSTANCE *normal = spawn_popen_run("exit 137");
+    bool killed = true;
+    if(spawn_popen_shutdown(normal, 3000, &killed) != 137 || killed) {
+        nd_log(NDLS_COLLECTORS, NDLP_ERR, "Normal exit 137 misclassified during shutdown");
+        exit(1);
+    }
+
     struct {
         const char *mode;
         int signo;          // sent from outside before the shutdown; 0 for none
         int grace_ms;
+        bool group;
         int code;
+        bool external_sigkill;
     } cases[] = {
-        { "plugin-wait-for-signal", SIGKILL, 3000, SPAWN_POPEN_RC_KILLED },
-        { "plugin-wait-for-signal", SIGKILL, 0, SPAWN_POPEN_RC_KILLED },
-        { "plugin-wait-for-signal", SIGTERM, 3000, 0 },
-        { "plugin-wait-for-signal", SIGSEGV, 3000, -1 },
+        { "plugin-wait-for-signal", SIGKILL, 3000, false, SPAWN_POPEN_RC_KILLED, true },
+        { "plugin-wait-for-signal", SIGKILL, 0, false, SPAWN_POPEN_RC_KILLED, true },
+        { "plugin-wait-for-signal", SIGKILL, 3000, true, -1, false },
+        { "plugin-wait-for-signal", SIGTERM, 3000, false, 0, false },
+        { "plugin-wait-for-signal", SIGSEGV, 3000, false, -1, false },
         // ignores SIGTERM, so the shutdown escalates to SIGKILL itself
-        { "plugin-shutdown-drain", 0, 100, -1 },
+        { "plugin-shutdown-drain", 0, 100, false, -1, false },
     };
     for(size_t i = 0; i < _countof(cases); i++) {
         const char *args[] = { argv0, cases[i].mode, "ignore", NULL };
-        POPEN_INSTANCE *pi = spawn_popen_run_argv(args);
+        POPEN_INSTANCE *pi = cases[i].group ? spawn_popen_run_argv_group(args) : spawn_popen_run_argv(args);
         if(!pi) exit(1);
         int output = spawn_popen_read_fd(pi);
         if(!shutdown_signal_child_ready(output)) {
@@ -1295,12 +1309,14 @@ static void test_popen_shutdown_kill_classification(const char *argv0) {
             exit(1);
         }
         if(cases[i].signo)
-            shutdown_signal_child_and_wait(spawn_popen_pid(pi), output, cases[i].signo);
+            shutdown_signal_child(pi->si, cases[i].signo, cases[i].grace_ms);
 
-        int code = spawn_popen_shutdown(pi, cases[i].grace_ms);
-        if(code != cases[i].code) {
+        killed = !cases[i].external_sigkill;
+        int code = spawn_popen_shutdown(pi, cases[i].grace_ms, &killed);
+        if(code != cases[i].code || killed != cases[i].external_sigkill) {
             nd_log(NDLS_COLLECTORS, NDLP_ERR,
-                   "Popen shutdown classification failed: case=%zu code=%d expected=%d", i, code, cases[i].code);
+                   "Popen shutdown classification failed: case=%zu code=%d expected=%d external_sigkill=%d expected=%d",
+                   i, code, cases[i].code, killed, cases[i].external_sigkill);
             exit(1);
         }
     }
