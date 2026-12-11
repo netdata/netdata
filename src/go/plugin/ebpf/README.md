@@ -7,8 +7,9 @@ block request latency (`disk`), filesystem method latency (`filesystem`),
 OOM victim marks (`oomkill`), VFS operations (`vfs`), System V shared-memory calls (`shm`), task lifecycle events (`process`), logical swap requests (`swap`), interrupt handler time (`softirq`, `hardirq`),
 TCP and UDP activity (`socket`), and DNS queries (`dns`) through the shared Go Agent.
 Each collector runs as a singleton job with its own update interval.
-The `socket` job can trace [outbound TCP outcomes](#outbound-tcp-connection-outcomes)
-and [per-process activity](#per-process-socket-activity) independently.
+The `socket` job can trace [outbound TCP outcomes](#outbound-tcp-connection-outcomes),
+[outbound retransmissions](#outbound-tcp-retransmissions) and
+[per-process activity](#per-process-socket-activity) independently.
 [proc.plugin](/src/collectors/proc.plugin/README.md#host-network-protocols) provides the
 host TCP and UDP counters independently. The socket job and other jobs that attach
 eBPF probes require readable kernel BTF at `/sys/kernel/btf/vmlinux` and report a
@@ -34,6 +35,8 @@ have their own kernel requirements.
 | `ebpf.tcp_connect_attempts` | `started` | `attempts/s` |
 | `ebpf.tcp_connect_outcomes` | `established`, `refused`, `timed_out`, `unreachable`, `local_error`, `closed_pending`, `other_error` | `attempts/s` |
 | `ebpf.tcp_connect_observation_loss` | `unknown_outcomes`, `omitted_details` | `attempts/s` |
+| `ebpf.tcp_retransmissions` | `grouped`, `unattributed` | `segments/s` |
+| `ebpf.tcp_retransmission_tracking_loss` | `untracked` | `attempts/s` |
 | `dns.questions` | `observed` | `questions/s` |
 | `dns.replies` | `NOERROR`, `NXDOMAIN`, `SERVFAIL`, `REFUSED`, `other`, `unknown` | `replies/s` |
 | `dns.expirations` | `expired` | `expirations/s` |
@@ -500,13 +503,14 @@ jobs:
     collect_tcp_outcomes: true
 ```
 
-Both `collect_tcp_outcomes` and `collect_pids` default to false. Enable at least one.
+The three modes, `collect_tcp_outcomes`, `collect_tcp_retransmissions` and
+`collect_pids`, default to false. Enable at least one.
 An existing PID-only job continues to collect just PID activity after an upgrade.
 The default sample interval is 10 seconds. A configuration test checks the settings.
 The job must start successfully to attach the probes. Outcome collection requires
 kernel BTF, IPv4 and IPv6 TCP connect entry and return hooks, socket error and
-close hooks, and the TCP state tracepoint. With both modes enabled, a missing hook
-can interrupt **both**. Restore the previous settings and check the running job
+close hooks, and the TCP state tracepoint. If a required hook is missing,
+the entire job fails to start. Restore the previous settings and check the running job
 status if an update fails.
 
 ### Read the charts
@@ -532,9 +536,11 @@ An IPv4-mapped IPv6 connect counts once as IPv6.
    not track or classify. They may have succeeded. `omitted_details` counts
    classified unsuccessful completions missing from the table. These still
    contribute to their outcome chart. Neither loss counter indicates a peer error.
-   A failed counter read skips a sample. Check the `failed` dimension of
-   `netdata.plugin_data_collection_status` for the socket job. The Agent
-   can interpolate the rate across the missing sample when counts return.
+   A failed counter read skips a sample. Check the plugin log for read errors.
+   The job can report success while another enabled chart mode still works.
+   If all chart reads fail, check the `failed` dimension of
+   `netdata.plugin_data_collection_status`. The Agent can interpolate the
+   rate across the missing sample when counts return.
 
 ### Investigate a recent spike
 
@@ -585,6 +591,84 @@ Unix microseconds. `scan_end` equals `through`.
   unsuccessful completions were retained. Connections can still be pending.
   An untracked start before the window can finish within it. Unknowns are
   recorded when tracking fails and omissions at completion.
+
+## Outbound TCP retransmissions
+
+Use `ebpf.tcp_retransmissions` to spot an increase in retries. Open **Live** on
+the same node and select `network-tcp-retransmissions` to see which connecting
+workloads and peers are affected, including connections that have already closed.
+
+Enable the `socket` module in [the development plugin](#install-and-enable-on-a-development-agent).
+In `/etc/netdata/ebpf-dev/socket.conf`, enable both charts and the Function with
+one setting. This example uses one-second samples for live investigation.
+
+```yaml
+jobs:
+  - name: socket
+    collect_tcp_retransmissions: true
+    update_every: 1
+```
+
+The default interval is 10 seconds. Shorter intervals increase polling for
+**all** enabled socket modes, subject to the plugin's minimum interval.
+The job must collect regularly, so it cannot use `function_only: true`.
+Tracing runs even when nobody views the table. The kernel must support BTF,
+TCP connect and lifetime hooks, the state and retransmission tracepoints,
+and switching between aggregation maps. Check the running job status after
+enabling the option. A missing hook prevents the whole socket job from starting.
+
+### Read the two charts together
+
+- **Outbound TCP retransmissions** counts segments Linux tried to retransmit
+  after establishment, including local send errors. Add `grouped` and
+  `unattributed` for the measured rate. Unattributed segments had no usable
+  group or arrived after the sample filled its 1,024 groups. Already admitted
+  groups keep counting. Every sample starts with fresh capacity.
+- **Outbound TCP retransmission tracking loss** counts active opens that the
+  observer could not track reliably. Up to 32,768 pending or established
+  connections can be tracked at once. An untracked attempt may never establish.
+  Its missing retransmission volume is unknown. The Function keeps a warning
+  until the observer restarts because a missed connection may still be active.
+
+The observer follows local active opens across all network namespaces, including
+loopback. Counting starts at the kernel's established transition and can continue
+during teardown after the original process exits. A Fast Open data retry after
+that transition counts. Handshake retries, accepted sockets, connections opened
+before attachment, TCP repair and Multipath TCP subflows are excluded. The host
+namespace's `RetransSegs` in `network-protocols` has a different scope.
+
+### Identify recent retries
+
+Compare **latest interval** with **window**. A zero latest count alongside
+a positive window total means the retries were observed earlier. The last
+affected sample end gives the interval boundary, not the time of a packet.
+Counts measure volume. They cannot establish a failure percentage, a failed
+application request or which hop caused the retry.
+
+- Each row identifies the connecting task's cgroup v2 ID, socket network
+  namespace cookie, address family, observed peer IP and port. Link-local
+  IPv6 includes the interface index. A mapped IPv4 address counts once under
+  IPv6. Names are hints. Use IDs to distinguish repeated or unresolved names.
+  A shared root cgroup provides no finer breakdown. Moving the task or passing
+  the descriptor does not change the origin. A proxy can hide the final peer.
+- The Function requires a signed-in user in the same Space with sensitive
+  data access. It displays recent observations across namespaces, including
+  IP addresses. The job keeps them only in memory and clears them on restart.
+  It cannot reconstruct a historical chart selection.
+- Check the displayed time range and coverage, even on an empty table.
+  The job retains whole samples covering roughly one minute, up to 60 samples
+  and 4,096 distinct groups. It drops the oldest samples first. Rapid turnover
+  can shorten the window. A delayed poll can extend it. The latest complete
+  sample is always included. Empty means no grouped retries were observed
+  in the displayed window. Check unattributed segments and untracked opens.
+- `tcp_retransmission_coverage` reports the actual window, latest interval,
+  scan bounds and age in microseconds. Chart counters and the table have
+  separate read times. A retry during the scan may appear one poll apart.
+  The table can also contain activity before the first chart rate baseline.
+  A failed detail read leaves healthy chart counters available. Missing or
+  stale detail returns 503. A lost interval clears the retained window and
+  the next sample reports the gap. If the reader cannot verify which map is
+  active, the job stops and requires a restart.
 
 ## Per-process socket activity
 
@@ -828,7 +912,7 @@ modules:
   process: yes
   shm: yes
   softirq: yes
-  socket: yes  # Enable collect_tcp_outcomes, collect_pids or both in the job.
+  socket: yes  # Enable at least one collection mode in the socket job.
   swap: yes
   sync: yes
   vfs: yes

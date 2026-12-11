@@ -47,3 +47,24 @@ groups:
             name: unknown_outcomes
           - selector: tcp_connect_omitted_details
             name: omitted_details
+  - family: outbound TCP retransmissions
+    metrics:
+      - tcp_retransmissions_grouped
+      - tcp_retransmissions_unattributed
+      - tcp_retransmission_untracked
+    charts:
+      - title: Outbound TCP retransmissions
+        context: tcp_retransmissions
+        units: segments/s
+        type: stacked
+        dimensions:
+          - selector: tcp_retransmissions_grouped
+            name: grouped
+          - selector: tcp_retransmissions_unattributed
+            name: unattributed
+      - title: Outbound TCP retransmission tracking loss
+        context: tcp_retransmission_tracking_loss
+        units: attempts/s
+        dimensions:
+          - selector: tcp_retransmission_untracked
+            name: untracked

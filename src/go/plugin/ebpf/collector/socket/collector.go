@@ -12,13 +12,12 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
 	"github.com/netdata/netdata/go/plugins/pkg/metrix"
-	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket/failuresfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidtracker"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpoutcome"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpretransmit"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/chartengine"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -28,14 +27,15 @@ import (
 var configSchema string
 
 //go:embed charts.yaml
-var outcomeChartTemplate string
+var chartTemplate string
 
 const defaultUpdateEvery = 10
 
 type Config struct {
-	UpdateEvery        int  `yaml:"update_every,omitempty" json:"update_every"`
-	CollectPIDs        bool `yaml:"collect_pids,omitempty" json:"collect_pids,omitempty"`
-	CollectTCPOutcomes bool `yaml:"collect_tcp_outcomes,omitempty" json:"collect_tcp_outcomes,omitempty"`
+	UpdateEvery               int  `yaml:"update_every,omitempty" json:"update_every"`
+	CollectPIDs               bool `yaml:"collect_pids,omitempty" json:"collect_pids,omitempty"`
+	CollectTCPOutcomes        bool `yaml:"collect_tcp_outcomes,omitempty" json:"collect_tcp_outcomes,omitempty"`
+	CollectTCPRetransmissions bool `yaml:"collect_tcp_retransmissions,omitempty" json:"collect_tcp_retransmissions,omitempty"`
 }
 
 func Register(reg collectorapi.Registry, publisher *pidpublish.Service) {
@@ -44,24 +44,12 @@ func Register(reg collectorapi.Registry, publisher *pidpublish.Service) {
 			UpdateEvery: defaultUpdateEvery,
 			Disabled:    true,
 		},
-		InstancePolicy:  collectorapi.InstancePolicySingle,
-		CreateV2:        func() collectorapi.CollectorV2 { return New(publisher) },
-		Config:          func() any { return &Config{} },
-		JobConfigSchema: configSchema,
-		InstanceFunctions: func(job collectorapi.RuntimeJob) []funcapi.FunctionConfig {
-			c, ok := job.Collector().(*Collector)
-			if !ok || !c.CollectTCPOutcomes {
-				return nil
-			}
-			return failuresfunc.Methods(c.UpdateEvery)
-		},
-		MethodHandler: func(job collectorapi.RuntimeJob) funcapi.MethodHandler {
-			c, ok := job.Collector().(*Collector)
-			if !ok {
-				return nil
-			}
-			return failuresfunc.New(&c.outcomeView, c.UpdateEvery)
-		},
+		InstancePolicy:    collectorapi.InstancePolicySingle,
+		CreateV2:          func() collectorapi.CollectorV2 { return New(publisher) },
+		Config:            func() any { return &Config{} },
+		JobConfigSchema:   configSchema,
+		InstanceFunctions: instanceFunctions,
+		MethodHandler:     methodHandler,
 	})
 }
 
@@ -70,10 +58,11 @@ func New(publisher *pidpublish.Service) *Collector {
 		Config: Config{
 			UpdateEvery: defaultUpdateEvery,
 		},
-		store:        metrix.NewCollectorStore(),
-		open:         native.Open,
-		openOutcomes: tcpoutcome.Open,
-		startPIDs:    func(interval int) (pidOutput, error) { return publisher.StartSocket(interval) },
+		store:               metrix.NewCollectorStore(),
+		open:                native.Open,
+		openOutcomes:        tcpoutcome.Open,
+		openRetransmissions: tcpretransmit.Open,
+		startPIDs:           func(interval int) (pidOutput, error) { return publisher.StartSocket(interval) },
 	}
 }
 
@@ -89,8 +78,17 @@ type Collector struct {
 	outcomes       tcpoutcome.Reader
 	outcomeView    atomic.Pointer[tcpoutcome.View]
 	outcomeMetrics outcomeMetrics
-	store          metrix.CollectorStore
-	templates      *chartengine.TemplateSet
+
+	openRetransmissions  func() (tcpretransmit.Reader, error)
+	retransmissions      tcpretransmit.Reader
+	retransmissionView   retransmissionPublisher
+	retransmissionWindow tcpretransmit.Window
+	retransmitMetrics    retransmissionMetrics
+	retransmissionRun    context.Context
+	failRetransmissions  context.CancelCauseFunc
+
+	store     metrix.CollectorStore
+	templates *chartengine.TemplateSet
 }
 
 func (c *Collector) Configuration() any                         { return c.Config }
@@ -98,7 +96,19 @@ func (c *Collector) MetricStore() metrix.CollectorStore         { return c.store
 func (c *Collector) ChartTemplateSet() *chartengine.TemplateSet { return c.templates }
 
 func (c *Collector) UnmarshalYAML(decode func(any) error) error {
-	return jobconfig.DecodeLocal(decode, "socket", &c.Config)
+	job := struct {
+		Config       `yaml:",inline"`
+		FunctionOnly any `yaml:"function_only"`
+	}{Config: c.Config}
+	if err := jobconfig.DecodeLocal(decode, "socket", &job); err != nil {
+		return err
+	}
+	// Match the job manager, which enables function_only only for boolean true.
+	if functionOnly, _ := job.FunctionOnly.(bool); functionOnly && job.CollectTCPRetransmissions {
+		return errors.New("collect_tcp_retransmissions requires collection; remove function_only: true")
+	}
+	c.Config = job.Config
+	return nil
 }
 
 func (c *Collector) Init(ctx context.Context) error {
@@ -108,10 +118,10 @@ func (c *Collector) Init(ctx context.Context) error {
 	}
 	var templates *chartengine.TemplateSet
 	var err error
-	if !c.CollectTCPOutcomes {
+	if !c.CollectTCPOutcomes && !c.CollectTCPRetransmissions {
 		templates, err = chartengine.NewTemplateSet(chartengine.TemplateSetSpec{})
 	} else {
-		templates, err = chartengine.NewTemplateSetYAML([]byte(outcomeChartTemplate))
+		templates, err = chartengine.NewTemplateSetYAML([]byte(chartTemplate))
 	}
 	if err != nil {
 		return err
@@ -119,6 +129,9 @@ func (c *Collector) Init(ctx context.Context) error {
 	c.templates = templates
 	if c.CollectTCPOutcomes {
 		c.outcomeMetrics = newOutcomeMetrics(c.store.Write().SnapshotMeter(""))
+	}
+	if c.CollectTCPRetransmissions {
+		c.retransmitMetrics = newRetransmissionMetrics(c.store.Write().SnapshotMeter(""))
 	}
 	return ctx.Err()
 }
@@ -129,8 +142,8 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !c.CollectPIDs && !c.CollectTCPOutcomes {
-		return errors.New("set collect_pids: true or collect_tcp_outcomes: true to enable the socket job")
+	if !c.CollectPIDs && !c.CollectTCPOutcomes && !c.CollectTCPRetransmissions {
+		return errors.New("enable at least one socket mode: collect_pids, collect_tcp_outcomes, collect_tcp_retransmissions")
 	}
 	var reader native.Reader
 	var pids pidtracker.Collection
@@ -154,18 +167,17 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		}
 	}
 
-	if c.CollectTCPOutcomes {
-		outcomes, err := c.openOutcomes()
-		if err != nil {
-			return fmt.Errorf("attach TCP outcome probes: %w", err)
-		}
-		if err := ctx.Err(); err != nil {
-			outcomes.Close()
-			return err
-		}
-		// Cleanup closes the reader after Run and in-flight collection exit.
-		c.outcomes = outcomes
-		defer c.outcomeView.Store(nil)
+	if err := c.attachChartReaders(ctx); err != nil {
+		c.Cleanup(ctx)
+		return err
+	}
+	// After readiness Cleanup owns the readers, since Collect may still be using them.
+	defer c.outcomeView.Store(nil)
+	defer c.retransmissionView.clear()
+	if c.CollectTCPRetransmissions {
+		c.retransmissionRun, c.failRetransmissions = context.WithCancelCause(ctx)
+		ctx = c.retransmissionRun
+		defer c.failRetransmissions(nil)
 	}
 
 	ready()
@@ -173,45 +185,72 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		return c.runPIDs(ctx, reader, pids)
 	}
 	<-ctx.Done()
+	return context.Cause(ctx)
+}
+
+func (c *Collector) attachChartReaders(ctx context.Context) error {
+	if c.CollectTCPOutcomes {
+		reader, err := c.openOutcomes()
+		if err != nil {
+			return fmt.Errorf("attach TCP outcome probes: %w", err)
+		}
+		c.outcomes = reader
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.CollectTCPRetransmissions {
+		reader, err := c.openRetransmissions()
+		if err != nil {
+			return fmt.Errorf("attach TCP retransmission probes: %w", err)
+		}
+		c.retransmissions = reader
+	}
 	return ctx.Err()
 }
 
 func (c *Collector) Collect(ctx context.Context) error {
-	if !c.CollectTCPOutcomes {
+	if !c.CollectTCPOutcomes && !c.CollectTCPRetransmissions {
 		return nil
 	}
-	if err := ctx.Err(); err != nil {
-		c.outcomeView.Store(nil)
-		return err
-	}
-	if c.outcomes == nil {
-		return errors.New("TCP outcome probes are not attached")
-	}
-	counts, err := c.outcomes.Snapshot()
-	if err != nil {
-		c.outcomeView.Store(nil)
-		return fmt.Errorf("read TCP outcome counters: %w", err)
-	}
-	view, detailErr := c.outcomes.Recent()
-	if err := ctx.Err(); err != nil {
-		c.outcomeView.Store(nil)
-		return err
-	}
-	c.outcomeMetrics.observe(counts)
-	if detailErr != nil || view == nil {
-		c.outcomeView.Store(nil)
-		if detailErr != nil {
-			c.Limit("socket-tcp-failures", 1, time.Minute).Warningf("collect recent TCP failures: %v", detailErr)
+	// The runner may still be waiting for an in-flight PID read to finish.
+	// Keep collection fenced after an uncertain retransmission bank switch.
+	if c.retransmissionRun != nil {
+		if cause := context.Cause(c.retransmissionRun); errors.Is(cause, tcpretransmit.ErrUnrecoverable) {
+			return cause
 		}
-		return nil
 	}
-	sample := *view
-	// Permit a one-second scheduler tick for the next poll. Retention can
-	// expire sooner when the sample is close to a rotation boundary.
-	if until := sample.Through.Add((time.Duration(c.UpdateEvery) + 1) * time.Second); until.Before(sample.Expires) {
-		sample.Expires = until
+	var outcomesErr, retransmissionsErr error
+	if c.CollectTCPOutcomes && ctx.Err() == nil {
+		outcomesErr = c.collectOutcomes(ctx)
 	}
-	c.outcomeView.Store(&sample)
+	if c.CollectTCPRetransmissions && ctx.Err() == nil {
+		retransmissionsErr = c.collectRetransmissions(ctx)
+	}
+	if err := ctx.Err(); err != nil {
+		c.outcomeView.Store(nil)
+		c.retransmissionView.clear()
+		return err
+	}
+	if errors.Is(retransmissionsErr, tcpretransmit.ErrUnrecoverable) {
+		c.failRetransmissions(retransmissionsErr)
+		return retransmissionsErr
+	}
+	if !c.CollectTCPRetransmissions {
+		return outcomesErr
+	}
+	if !c.CollectTCPOutcomes {
+		return retransmissionsErr
+	}
+	if outcomesErr != nil && retransmissionsErr != nil {
+		return errors.Join(outcomesErr, retransmissionsErr)
+	}
+	if outcomesErr != nil {
+		c.Limit("socket-tcp-outcomes", 1, time.Minute).Warningf("%v", outcomesErr)
+	}
+	if retransmissionsErr != nil {
+		c.Limit("socket-tcp-retransmissions", 1, time.Minute).Warningf("%v", retransmissionsErr)
+	}
 	return nil
 }
 
@@ -220,5 +259,13 @@ func (c *Collector) Cleanup(context.Context) {
 	if c.outcomes != nil {
 		c.outcomes.Close()
 		c.outcomes = nil
+	}
+	c.retransmissionView.clear()
+	c.retransmissionWindow = tcpretransmit.Window{}
+	c.retransmissionRun = nil
+	c.failRetransmissions = nil
+	if c.retransmissions != nil {
+		c.retransmissions.Close()
+		c.retransmissions = nil
 	}
 }

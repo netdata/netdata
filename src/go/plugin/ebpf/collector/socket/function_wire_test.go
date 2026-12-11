@@ -12,12 +12,14 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/netdata/netdata/go/plugins/plugin/agent/discovery"
 	"github.com/netdata/netdata/go/plugins/plugin/agent/jobmgr/composition"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpoutcome"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpretransmit"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/confgroup"
@@ -28,6 +30,7 @@ import (
 
 func TestSocketFunctionWire(t *testing.T) {
 	const publicName = "network-connection-failures"
+	const retransmissionsName = "network-tcp-retransmissions"
 	output := &functionWireOutput{}
 	input, commands := io.Pipe()
 	defer commands.Close()
@@ -36,6 +39,7 @@ func TestSocketFunctionWire(t *testing.T) {
 	Register(registry, pidpublish.New())
 	creator := registry["socket"]
 	create := creator.CreateV2
+	var retransmissionAttaches atomic.Int32
 	creator.CreateV2 = func() collectorapi.CollectorV2 {
 		c := create().(*Collector)
 		c.openOutcomes = func() (tcpoutcome.Reader, error) {
@@ -65,6 +69,14 @@ func TestSocketFunctionWire(t *testing.T) {
 				close:  func() {},
 				recent: func() (*tcpoutcome.View, error) { return view, nil },
 			}, nil
+		}
+		c.openRetransmissions = func() (tcpretransmit.Reader, error) {
+			retransmissionAttaches.Add(1)
+			return &wireRetransmissionReader{retransmissionTestReader{
+				groups:       []tcpretransmit.Group{testRetransmissionGroup(5)},
+				unattributed: 3,
+				counts:       tcpretransmit.Counters{Untracked: 2},
+			}}, nil
 		}
 		return c
 	}
@@ -100,18 +112,19 @@ func TestSocketFunctionWire(t *testing.T) {
 		}
 	})
 
-	require.Eventually(t, func() bool {
-		return strings.Contains(output.String(), `FUNCTION GLOBAL "network-connection-failures"`)
-	}, 5*time.Second, 5*time.Millisecond, "publication missing: %s", output.String())
-	var registration string
-	for _, line := range strings.Split(output.String(), "\n") {
-		if strings.HasPrefix(line, `FUNCTION GLOBAL "network-connection-failures"`) {
-			registration = line
-			break
+	for _, method := range []string{publicName, retransmissionsName} {
+		prefix := fmt.Sprintf("FUNCTION GLOBAL %q", method)
+		require.Eventually(t, func() bool {
+			return strings.Contains(output.String(), prefix)
+		}, 5*time.Second, 5*time.Millisecond, "publication missing: %s", output.String())
+		for _, line := range strings.Split(output.String(), "\n") {
+			if strings.HasPrefix(line, prefix) {
+				assert.Contains(t, line, `"top" 0x0013 100 3`)
+				break
+			}
 		}
+		assert.NotContains(t, output.String(), fmt.Sprintf("FUNCTION GLOBAL %q", "socket:"+method))
 	}
-	assert.Contains(t, registration, `"top" 0x0013 100 3`)
-	assert.NotContains(t, output.String(), `FUNCTION GLOBAL "socket:network-connection-failures"`)
 
 	schema := loadFunctionWireSchema(t)
 	info := callSocketFunction(t, commands, output, "failure-info", publicName+" info", "0x0013", 200)
@@ -155,10 +168,72 @@ func TestSocketFunctionWire(t *testing.T) {
 	assert.Equal(t, row[8], row[9])
 	assert.Contains(t, data["retention_warning"], "Omitted details 2.")
 
+	info = callSocketFunction(t, commands, output, "retransmission-info", retransmissionsName+" info", "0x0013", 200)
+	require.NoError(t, schema.Validate(info))
+	assert.Equal(t, false, info["has_history"])
+	assert.Empty(t, info["accepted_params"])
+	assert.Empty(t, info["required_params"])
+	for _, key := range []string{"data", "columns", "tcp_retransmission_coverage", "retention_warning"} {
+		assert.NotContains(t, info, key)
+	}
+	for i, mask := range []string{"0x0", "0x1", "0x3", "0x11"} {
+		denied := callSocketFunction(t, commands, output, fmt.Sprintf("retransmission-denied-%d", i), retransmissionsName, mask, 403)
+		for _, key := range []string{"data", "columns", "tcp_retransmission_coverage", "retention_warning"} {
+			assert.NotContains(t, denied, key)
+		}
+	}
+	deniedInfo = callSocketFunction(t, commands, output, "retransmission-denied-info", retransmissionsName+" info", "0x3", 403)
+	assert.NotContains(t, deniedInfo, "help")
+	require.Eventually(t, func() bool {
+		return strings.Contains(output.String(), "SET 'grouped' = 5")
+	}, 5*time.Second, 5*time.Millisecond, "first retransmission sample missing: %s", output.String())
+	data = callSocketFunction(t, commands, output, "retransmission-data", retransmissionsName, "0x0013", 200)
+	require.NoError(t, schema.Validate(data))
+	assert.Equal(t, false, data["has_history"])
+	assert.EqualValues(t, 0, data["expires"])
+	assert.Equal(t, "latest_segments", data["default_sort_column"])
+	assert.Equal(t, true, data["partial"])
+	coverage = data["tcp_retransmission_coverage"].(map[string]any)
+	assert.EqualValues(t, 5, coverage["latest_grouped"])
+	assert.EqualValues(t, 3, coverage["latest_unattributed"])
+	assert.EqualValues(t, 2, coverage["untracked"])
+	rows = data["data"].([]any)
+	require.Len(t, rows, 1)
+	row = rows[0].([]any)
+	require.Len(t, row, 10)
+	assert.Equal(t, []any{"worker.service", "9007199254740993", "98765", "IPv6", "fe80::21%13", float64(8443), float64(5)}, row[:7])
+	assert.Equal(t, row[7], coverage["window_grouped"])
+	assert.Contains(t, data["retention_warning"], "TCP retransmission attribution is incomplete.")
+	assert.Contains(t, data["retention_warning"], "Untracked opens since attach: 2.")
+
+	const dyncfgTest = "config ebpf-dev:collector:socket test socket"
+	for name, tc := range map[string]struct {
+		payload string
+		status  int
+	}{
+		"enabled":       {payload: `{"collect_tcp_retransmissions":true}`, status: 200},
+		"off":           {payload: `{"collect_tcp_retransmissions":false,"function_only":true}`, status: 200},
+		"null":          {payload: `{"collect_tcp_retransmissions":null,"function_only":true}`, status: 200},
+		"omitted":       {payload: `{}`, status: 200},
+		"invalid-type":  {payload: `{"collect_tcp_retransmissions":"true"}`, status: 400},
+		"function-only": {payload: `{"collect_tcp_retransmissions":true,"function_only":true}`, status: 400},
+	} {
+		uid := "config-" + name
+		_, err := fmt.Fprintf(commands, "FUNCTION_PAYLOAD %s 5 %q 0xFFFF \"user=fixture\" application/json\n%s\nFUNCTION_PAYLOAD_END\n",
+			uid, dyncfgTest, tc.payload)
+		require.NoError(t, err)
+		response := readSocketFunction(t, output, uid, dyncfgTest, tc.status)
+		if name == "function-only" {
+			assert.Contains(t, response["errorMessage"], "remove function_only: true")
+		}
+	}
+	assert.EqualValues(t, 1, retransmissionAttaches.Load(), "DynCfg TEST must avoid attaching probes")
+
 	shutdown, stop := context.WithTimeout(t.Context(), 5*time.Second)
 	defer stop()
 	require.NoError(t, proc.Terminate(shutdown))
 	assert.Contains(t, output.String(), `FUNCTION_DEL GLOBAL "network-connection-failures"`)
+	assert.Contains(t, output.String(), `FUNCTION_DEL GLOBAL "network-tcp-retransmissions"`)
 }
 
 type functionWireSource struct{}
@@ -167,13 +242,14 @@ func (functionWireSource) Run(ctx context.Context, out chan<- []*confgroup.Group
 	group := &confgroup.Group{
 		Source: "socket-fixture",
 		Configs: []confgroup.Config{{
-			"module":               "socket",
-			"name":                 "socket",
-			"update_every":         1,
-			"collect_tcp_outcomes": true,
-			"__source_type__":      "user",
-			"__source__":           "socket-fixture",
-			"__provider__":         "socket-fixture",
+			"module":                      "socket",
+			"name":                        "socket",
+			"update_every":                1,
+			"collect_tcp_outcomes":        true,
+			"collect_tcp_retransmissions": true,
+			"__source_type__":             "user",
+			"__source__":                  "socket-fixture",
+			"__provider__":                "socket-fixture",
 		}},
 	}
 	select {
@@ -207,6 +283,11 @@ func callSocketFunction(
 	t.Helper()
 	_, err := fmt.Fprintf(input, "FUNCTION %s 5 %q %s \"user=fixture\"\n", uid, command, mask)
 	require.NoError(t, err)
+	return readSocketFunction(t, output, uid, command, status)
+}
+
+func readSocketFunction(t *testing.T, output *functionWireOutput, uid, command string, status int) map[string]any {
+	t.Helper()
 	prefix := "FUNCTION_RESULT_BEGIN " + uid + " "
 	var frame string
 	require.Eventually(t, func() bool {
@@ -223,6 +304,14 @@ func callSocketFunction(
 	var response map[string]any
 	require.NoError(t, json.Unmarshal([]byte(body), &response))
 	return response
+}
+
+type wireRetransmissionReader struct{ retransmissionTestReader }
+
+func (r *wireRetransmissionReader) Snapshot() (tcpretransmit.Counters, error) {
+	r.counts.Grouped += r.groups[0].Count
+	r.counts.Unattributed += r.unattributed
+	return r.retransmissionTestReader.Snapshot()
 }
 
 func loadFunctionWireSchema(t *testing.T) *jsonschema.Schema {
