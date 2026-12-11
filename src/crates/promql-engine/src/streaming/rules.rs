@@ -106,8 +106,6 @@ pub(super) struct State {
     parameter: Option<f64>,
     summary: crate::topk::Parameters,
     summarized_literal: bool,
-    productive: bool,
-    any_productive: bool,
     positions: AccountedVec<usize>,
     pub(super) output: Option<TickVector>,
     fixed: bool,
@@ -166,7 +164,6 @@ impl State {
             }
         };
         let mut summary = crate::topk::Parameters::new(spec.literal.is_some());
-        let productive = true;
         if let Some(value) = spec.literal {
             summary.push(value, account);
         }
@@ -177,8 +174,6 @@ impl State {
             parameter: spec.literal,
             summary,
             summarized_literal: spec.literal.is_some(),
-            productive,
-            any_productive: productive,
             positions,
             output: Some(TickVector::with_capacity(0, count, account)),
             fixed,
@@ -333,14 +328,21 @@ impl State {
         }
         let control = run.control;
         let account = run.account;
-        if let Operator::Selection(operator) = self.operator {
-            let mut current = crate::topk::Parameters::new(true);
-            current.push(
+        if let Operator::Selection(operator) = self.operator
+            && !crate::topk::Parameters::productive_tick(
+                operator,
                 self.parameter.expect("evaluated selection parameter"),
-                account,
-            );
-            self.productive = current.validate(operator, control, account)?;
-            self.any_productive |= self.productive;
+            )
+        {
+            // Go validates the whole parameter series after the vector argument.
+            if self.fixed || run.plan.first == run.plan.last {
+                self.summary.validate(operator, control, account)?;
+            }
+            let output = self.output.as_mut().expect("rule output");
+            output.samples.clear();
+            output.set_computed_time(time);
+            self.fixed_complete = self.fixed;
+            return Ok(output);
         }
         self.positions.fill(usize::MAX);
         if let Some(input) = input {
@@ -500,15 +502,18 @@ impl State {
     pub(super) fn finish(&self, run: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
         let span = run.compiled.expression.arena[self.parameter_node].span;
         match self.operator {
-            Operator::Selection(operator) => self.summary.add_selection_annotations(
-                operator,
-                self.any_productive,
-                run.notes,
-                span,
-                &run.compiled.expression.source,
-                run.control,
-                run.account,
-            )?,
+            Operator::Selection(operator) => {
+                let productive = self.summary.validate(operator, run.control, run.account)?;
+                self.summary.add_selection_annotations(
+                    operator,
+                    productive,
+                    run.notes,
+                    span,
+                    &run.compiled.expression.source,
+                    run.control,
+                    run.account,
+                )?;
+            }
             Operator::Quantile => self.summary.add_quantile_annotations(
                 run.notes,
                 span,

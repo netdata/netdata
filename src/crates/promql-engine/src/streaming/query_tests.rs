@@ -4939,6 +4939,51 @@ fn general_aggregate_selection_quantile_and_generated_labels() {
 }
 
 #[test]
+fn ranking_validates_the_complete_parameter_series_after_required_body_reads() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let query = engine
+        .compile(
+            b"topk((2 - time()) / 0, counter_total)",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    // At 1s the rank is +Inf. At 2s it is NaN, which Go tests before overflow in rangeEvalAgg.
+    for (request, fault_page, error_text) in [
+        (
+            QueryRequest::Instant { time_ms: 1000 },
+            None,
+            "Scalar value +Inf overflows int64",
+        ),
+        (range(1000, 3000, 1000), None, "Parameter value is NaN"),
+        (range(1000, 3000, 1000), Some(2), "injected page failure"),
+    ] {
+        let mut provider = FixtureProvider::new(4, 1, 1);
+        // With a one-point page, page index 2 contains the required sample at 3s.
+        provider.series[0].source.fail_position = fault_page;
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
+        let message = match &report.result {
+            Err(ExecutionError::Evaluation(EvaluationError::Runtime(message)))
+                if fault_page.is_none() =>
+            {
+                message
+            }
+            Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(
+                message,
+            )))) if fault_page.is_some() => message,
+            result => panic!("unexpected ranking result: {result:?}"),
+        };
+        assert_eq!(&**message, error_text.as_bytes());
+        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        provider.assert_closed();
+    }
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn general_aggregate_selection_reads_body_before_parameter_errors() {
     let control = Control::default();
     let engine = Engine::default();

@@ -70,6 +70,40 @@ pub(crate) struct Parameters {
     present: bool,
     samples: Option<crate::statistics::OwnedSamples>,
 }
+
+enum SelectionParameter {
+    Empty,
+    Productive,
+    Nan,
+    RatioNan,
+    Underflow(f64),
+    Overflow(f64),
+}
+
+impl SelectionParameter {
+    fn classify(operator: TokenKind, minimum: f64, maximum: f64, nan: bool) -> Self {
+        if operator == TokenKind::LIMIT_RATIO {
+            if maximum == 0.0 && minimum == 0.0 {
+                Self::Empty
+            } else if nan {
+                Self::RatioNan
+            } else {
+                Self::Productive
+            }
+        } else if maximum < 1.0 {
+            Self::Empty
+        } else if nan {
+            Self::Nan
+        } else if minimum <= -9_223_372_036_854_775_808.0 {
+            Self::Underflow(minimum)
+        } else if maximum >= 9_223_372_036_854_774_784.0 {
+            Self::Overflow(maximum)
+        } else {
+            Self::Productive
+        }
+    }
+}
+
 impl Parameters {
     pub(crate) fn new(constant: bool) -> Self {
         Self {
@@ -147,6 +181,14 @@ impl Parameters {
         Ok(())
     }
 
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn productive_tick(operator: TokenKind, value: f64) -> bool {
+        matches!(
+            SelectionParameter::classify(operator, value, value, value.is_nan()),
+            SelectionParameter::Productive
+        )
+    }
+
     pub(crate) fn validate(
         &self,
         operator: TokenKind,
@@ -155,44 +197,31 @@ impl Parameters {
     ) -> Result<bool, EvaluationError> {
         let minimum = if self.present { self.minimum } else { 0.0 };
         let maximum = if self.present { self.maximum } else { 0.0 };
-        if operator == TokenKind::LIMIT_RATIO {
-            if maximum == 0.0 && minimum == 0.0 {
-                return Ok(false);
+        let message = match SelectionParameter::classify(operator, minimum, maximum, self.nan) {
+            SelectionParameter::Empty => return Ok(false),
+            SelectionParameter::Productive => return Ok(true),
+            SelectionParameter::Nan => {
+                binary_labels::formatted(format_args!("Parameter value is NaN"), control, account)?
             }
-            if self.nan {
-                return Err(EvaluationError::Runtime(binary_labels::formatted(
-                    format_args!("Ratio value is NaN"),
-                    control,
-                    account,
-                )?));
+            SelectionParameter::RatioNan => {
+                binary_labels::formatted(format_args!("Ratio value is NaN"), control, account)?
             }
-            return Ok(true);
-        }
-        if maximum < 1.0 {
-            return Ok(false);
-        }
-        let message = if self.nan {
-            binary_labels::formatted(format_args!("Parameter value is NaN"), control, account)?
-        } else if minimum <= -9_223_372_036_854_775_808.0 {
-            binary_labels::formatted(
+            SelectionParameter::Underflow(value) => binary_labels::formatted(
                 format_args!(
                     "Scalar value {} underflows int64",
-                    float_text(minimum, FloatTextStyle::Shortest)
+                    float_text(value, FloatTextStyle::Shortest)
                 ),
                 control,
                 account,
-            )?
-        } else if maximum >= 9_223_372_036_854_774_784.0 {
-            binary_labels::formatted(
+            )?,
+            SelectionParameter::Overflow(value) => binary_labels::formatted(
                 format_args!(
                     "Scalar value {} overflows int64",
-                    float_text(maximum, FloatTextStyle::Shortest)
+                    float_text(value, FloatTextStyle::Shortest)
                 ),
                 control,
                 account,
-            )?
-        } else {
-            return Ok(true);
+            )?,
         };
         Err(EvaluationError::Runtime(message))
     }
