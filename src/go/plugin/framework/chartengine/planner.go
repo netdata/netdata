@@ -271,7 +271,7 @@ func (e *Engine) buildPlan(
 	reader metrix.Reader,
 	retired map[string]*materializedChartState,
 	journal *planJournal,
-	buffer *updateBuffer,
+	buffer *emissionWork,
 ) (Plan, materializedState, bool, error) {
 	out := Plan{
 		Actions:            make([]EngineAction, 0, e.state.hints.actions),
@@ -322,11 +322,14 @@ func (e *Engine) buildPlan(
 	}
 	ctx.retired = retired
 	ctx.journal = journal
-	ctx.updateBuffer = buffer
 	var candidateChartCount int
 	// Chart scratch is not reachable from the plan or the staged state, so it goes back
 	// on every exit, a panic included.
 	defer func() {
+		if buffer != nil {
+			// PrepareEmission releases the block after the callback or a failed build.
+			buffer.values = ctx.values
+		}
 		e.state.scratch.releaseCharts(ctx.chartsByID, ctx.chartStates, ctx.chartIDs, candidateChartCount)
 	}()
 	phaseStartedAt = time.Now()
@@ -376,6 +379,15 @@ func (e *Engine) buildPlan(
 	}
 	for _, action := range removeByCapCharts {
 		out.Actions = append(out.Actions, action)
+	}
+	// A rejected scan never needs dimension storage. Leave the warm block for the retry.
+	if buffer != nil {
+		ctx.updateBuffer = buffer.updates
+		buffer.owner = e.state.scratch
+		ctx.values, buffer.owner.values = buffer.owner.values, nil
+	}
+	if buffer == nil || cap(ctx.values) < e.state.hints.values {
+		ctx.values = make([]UpdateDimensionValue, 0, e.state.hints.values)
 	}
 	phaseStartedAt = time.Now()
 	if err := e.materializePlanCharts(ctx); err != nil {
@@ -494,7 +506,6 @@ func (e *Engine) preparePlanBuildContext(
 		chartsByID:        chartsByID,
 		chartStates:       chartStates,
 		chartIDs:          chartIDs,
-		values:            make([]UpdateDimensionValue, 0, e.state.hints.values),
 		materialized:      materialized,
 		materializedByID:  materialized.charts,
 		variableHints:     [2]int{e.state.hints.variables, e.state.hints.variableValues},
