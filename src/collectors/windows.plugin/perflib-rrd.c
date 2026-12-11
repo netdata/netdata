@@ -798,10 +798,15 @@ void perflib_charts_collect(
         if (!perflib_chart_dims_fit(c, type))
             continue;
 
+        // missed[d]: the counter's previous read failed; .updated keeps each read's outcome, set here so that it
+        // does not depend on the read callback
         bool dim_set[PERFLIB_CHART_MAX_DIMS], missed[PERFLIB_CHART_MAX_DIMS];
         for (size_t d = 0; d < c->dim_count; d++) {
-            missed[d] = !c->dims[d].cd.updated; // the previous read's outcome, before this read replaces it
-            dim_set[d] = c->dims[d].cd.key && read(pDataBlock, pObjectType, &c->dims[d].cd);
+            COUNTER_DATA *counter = &c->dims[d].cd;
+            missed[d] = counter->key && !counter->updated;
+            dim_set[d] = counter->key && read(pDataBlock, pObjectType, counter);
+            if (counter->key)
+                counter->updated = dim_set[d];
         }
 
         bool all;
@@ -894,15 +899,18 @@ RRDSET *perflib_instance_chart_update(
         first += set->charts[i].dim_count;
     COUNTER_DATA *counters = &state->cd[first];
 
+    // as in perflib_charts_collect()
     bool dim_set[PERFLIB_CHART_MAX_DIMS], missed[PERFLIB_CHART_MAX_DIMS];
     for (size_t d = 0; d < c->dim_count; d++) {
-        missed[d] = !counters[d].updated; // the previous read's outcome, before this read replaces it
+        missed[d] = counters[d].key && !counters[d].updated;
         if (!counters[d].key)
             dim_set[d] = false;
         else if (set->read)
             dim_set[d] = set->read(inst, &counters[d]);
         else
             dim_set[d] = perflibGetInstanceCounter(inst->pDataBlock, inst->pObjectType, inst->pi, &counters[d]);
+        if (counters[d].key)
+            counters[d].updated = dim_set[d];
     }
 
     bool all;
@@ -1010,11 +1018,11 @@ static bool perflib_rrd_ut_read(
     PERF_OBJECT_TYPE *pObjectType __maybe_unused,
     COUNTER_DATA *cd)
 {
+    // like some custom readers, it leaves cd->updated alone: the helper keeps it
     cd->previous = cd->current;
     for (size_t i = 0; perflib_rrd_ut_missing[i]; i++) {
         if (strcmp(cd->key, perflib_rrd_ut_missing[i]) == 0) {
             cd->current = RAW_DATA_EMPTY;
-            cd->updated = false;
             return false;
         }
     }
@@ -1025,7 +1033,6 @@ static bool perflib_rrd_ut_read(
                                                            PERF_COUNTER_RAWCOUNT,
         .Data = perflib_rrd_ut_data,
     };
-    cd->updated = true;
     return true;
 }
 
