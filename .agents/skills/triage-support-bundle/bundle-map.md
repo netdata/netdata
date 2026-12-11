@@ -149,7 +149,7 @@ There is no updater log and no coredump metadata on Windows.
 
 | Path | Holds | Notes |
 |---|---|---|
-| `status-file.json` | The daemon status file: last exit reason and cause, signal, fault address, a fatal object with file/function/line/message/errno, stack traces, restart and crash counts, plus database, memory and disk state | The single most valuable crash artifact. POSIX picks the newest non-empty copy among several trusted locations and excludes shared temporary directories; Windows picks the newest non-empty copy of the state and cache directories |
+| `status-file.json` | The daemon status file: last exit reason and cause, signal, fault address, a fatal object with file/function/line/message/errno, stack traces, restart and crash counts, plus database, memory and disk state | The single most valuable crash artifact. Picks the newest non-empty copy of the state and cache directories. The agent's last-resort copy in `/tmp` (used when neither can be written) is not collected |
 | `status-progress.json` | The shutdown progress record: the status file format, saved without fsync at each shutdown step | Usable only under the rules below |
 | `state-tree.txt` | POSIX: aggregate file count and byte total only, because a state filename can itself be a live credential. Windows: a listing with bearer-token filenames withheld and counted | The POSIX form is strictly stricter |
 | `cloud-state.txt` / `claimed-id.txt` | The claim id only. POSIX captures a listing plus the id; Windows copies the id file | The claim token and private key are never collected |

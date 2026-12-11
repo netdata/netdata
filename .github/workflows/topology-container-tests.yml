@@ -15,6 +15,8 @@ on:
       - 'src/libnetdata/local-sockets/**'
       - 'src/libnetdata/netipc/**'
       - 'src/plugins.d/FUNCTION_UI_SCHEMA.json'
+      - 'src/daemon/status-file-io.*'
+      - 'src/daemon/tests/status-file-io-test.c'
   pull_request:
     paths:
       - '.github/workflows/topology-container-tests.yml'
@@ -27,6 +29,8 @@ on:
       - 'src/libnetdata/local-sockets/**'
       - 'src/libnetdata/netipc/**'
       - 'src/plugins.d/FUNCTION_UI_SCHEMA.json'
+      - 'src/daemon/status-file-io.*'
+      - 'src/daemon/tests/status-file-io-test.c'
 
 concurrency:
   group: topology-container-tests-${{ github.ref }}
@@ -60,6 +64,7 @@ env:
     network-viewer-apps-lookup-client-test
     network-viewer-topology-containers-test
     network-viewer-topology-actors-test
+    status-file-io-test
 
 jobs:
   unit-tests:
@@ -117,6 +122,14 @@ jobs:
             timeout 120 "$bin"
             echo "--- $t OK"
           done
+          # status-file-io-test also checks the hand-over of its /tmp copy from root to the agent's user when run as
+          # root; PR-controlled code must never run as root, so only on the trusted push event
+          if [ "${GITHUB_EVENT_NAME:-}" = "push" ]; then
+            bin="$(find build -name status-file-io-test -type f -executable | head -n 1)"
+            echo "--- running status-file-io-test as root"
+            sudo -n timeout 120 "$bin"
+            echo "--- status-file-io-test (root) OK"
+          fi
 
       - name: Validate live TCP queues
         run: python3 src/collectors/network-viewer.plugin/tests/validate_tcp_queues.py build/network-viewer.plugin

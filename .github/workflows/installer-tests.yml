@@ -194,7 +194,14 @@ jobs:
           test -s "$fixture_port_file"
           output=$(mktemp -d)
           extract=$(mktemp -d)
-          printf '{"cause":"UNTRUSTED-TMP-SENTINEL"}\n' > /tmp/status-netdata.json
+          # the bundle collects status files only from the lib and cache directories: copies in /tmp, /run and /var/run are not collected
+          for untrusted in /tmp /run /var/run; do
+            for name in status-netdata.json status-netdata-progress.json; do
+              printf '{"cause":"UNTRUSTED-STATUS-SENTINEL"}\n' | sudo tee "$untrusted/$name" >/dev/null
+              sudo touch -d '2099-01-01' "$untrusted/$name" # newer than the lib copy
+            done
+          done
+          printf '{"cause":"LIB-STATUS-SENTINEL"}\n' | sudo tee /var/lib/netdata/status-netdata.json >/dev/null
           sudo sh -c 'printf "fixture\n" > /var/lib/netdata/private-job-INVENTORY-SENTINEL'
           sh packaging/installer/netdata-support-bundle --timeout 3 --since 1 --include-snmp-diagnostics -o "$output"
           if ! kill -0 "$fixture_child_pid" 2>/dev/null; then
@@ -242,7 +249,8 @@ jobs:
           [ "$(head -c 3 "$sc" | od -An -tx1 | tr -d ' \n')" = efbbbf ] || { echo 'the UTF-8 BOM was not preserved' >&2; exit 1; }
           [ "$(tr -dc '\r' < "$sc" | wc -c)" -ge 4 ] || { echo 'CRLF line endings were not preserved' >&2; exit 1; }
 
-          if grep -R -qE 'UNTRUSTED-TMP-SENTINEL|INVENTORY-SENTINEL' "$root"; then
+          grep -qF 'LIB-STATUS-SENTINEL' "$root/06-state/status-file.json" || { echo 'the lib status file was not collected' >&2; exit 1; }
+          if grep -R -qE 'UNTRUSTED-STATUS-SENTINEL|INVENTORY-SENTINEL' "$root"; then
             echo 'unsafe crash or state filename evidence included' >&2
             exit 1
           fi

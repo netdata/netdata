@@ -135,6 +135,13 @@ if(OS_LINUX)
     target_link_libraries(apps-cgroups-lookup-client-abort-test libnetdata)
 endif()
 
+if(NOT OS_WINDOWS)
+    add_executable(status-file-io-test EXCLUDE_FROM_ALL
+            src/daemon/tests/status-file-io-test.c
+            src/daemon/status-file-io.c)
+    target_link_libraries(status-file-io-test libnetdata)
+endif()
+
 add_executable(stream-receiver-hops-test EXCLUDE_FROM_ALL
         src/streaming/tests/stream-handshake-hops-test.c)
 target_link_libraries(stream-receiver-hops-test libnetdata)

@@ -1122,14 +1122,12 @@ static bool daemon_status_file_refresh(DAEMON_STATUS status) {
 // --------------------------------------------------------------------------------------------------------------------
 // load a saved status
 
-static bool status_file_load_and_parse(const char *filename, void *data) {
+static bool status_file_load_and_parse(const char *contents, size_t len, void *data) {
     DAEMON_STATUS_FILE *status = data;
 
-    CLEAN_BUFFER *wb = buffer_create(0, NULL);
+    CLEAN_BUFFER *wb = buffer_create(len + 1, NULL);
     CLEAN_BUFFER *error = buffer_create(0, NULL);
-
-    if(!read_txt_file_to_buffer(filename, wb, 65536))
-        return false;
+    buffer_memcat(wb, contents, len);
 
     // Parse the JSON
     return json_parse_payload_or_error(wb, error, daemon_status_file_from_json, status) == HTTP_RESP_OK;
@@ -1368,9 +1366,10 @@ static bool status_file_progress_supersedes(const DAEMON_STATUS_FILE *status, co
     return status->status != DAEMON_STATUS_EXITED && !(status->exit_reason & EXIT_REASON_ABNORMAL);
 }
 
-void daemon_status_file_init(void) {
+void daemon_status_file_init(const char *user) {
     static_save_buffer_init();
     mallocz_register_out_of_memory_cb(daemon_status_file_out_of_memory);
+    status_file_io_init(user);
 
     bool loaded = status_file_io_load(STATUS_FILENAME, status_file_load_and_parse, &last_session_status, true);
 

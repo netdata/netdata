@@ -1245,7 +1245,7 @@ int netdata_main(int argc, char **argv) {
     // ----------------------------------------------------------------------------------------------------------------
     // this MUST be before anything else - to load the old status file before saving a new one
 
-    daemon_status_file_init(); // this loads the old file
+    daemon_status_file_init(user); // this loads the old file; user: the one become_daemon() switches to
     machine_guid_get(); // after loading the old daemon status file - we may need the machine guid from it
     nd_log_register_fatal_hook_cb(daemon_status_file_register_fatal);
     nd_log_register_fatal_final_cb(fatal_status_file_save);
