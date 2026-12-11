@@ -3419,7 +3419,6 @@ impl<'q> Graph<'q> {
         control: &Control,
         account: &'r QueryAccounting,
         resources: &mut AccountedVec<graph_run::ChainResources<'r>>,
-        selectors: &mut AccountedVec<NodeId>,
     ) -> Result<(), ExecutionError> {
         resources.push(graph_run::ChainResources::new(graph, account));
         let index = resources.len() - 1;
@@ -3432,7 +3431,6 @@ impl<'q> Graph<'q> {
                 control,
                 account,
                 resources,
-                selectors,
             )?;
             return Self::prepare_resources(
                 &mut binary.right,
@@ -3442,7 +3440,6 @@ impl<'q> Graph<'q> {
                 control,
                 account,
                 resources,
-                selectors,
             );
         }
         if let Some(subquery) = &mut graph.subquery {
@@ -3454,7 +3451,6 @@ impl<'q> Graph<'q> {
                 control,
                 account,
                 resources,
-                selectors,
             );
         }
         let Some(plan) = graph.nodes[0].operation.storage_input() else {
@@ -3468,7 +3464,6 @@ impl<'q> Graph<'q> {
             labels.calls =
                 OrderedLabels::prepare_calls(&labels.maps, compiled, prepared, account, control)?;
         }
-        selectors.push(plan.selector);
         match catalog.expand(plan.selector, control, account) {
             Ok(notes) => {
                 resources[index].notes = notes;
@@ -3509,7 +3504,6 @@ impl<'q> Graph<'q> {
         annotations: &mut Annotations,
     ) -> Result<(), ExecutionError> {
         let mut resources = AccountedVec::new(account, MemoryKind::Workspace);
-        let mut selectors = AccountedVec::new(account, MemoryKind::Workspace);
         let mut result = Self::prepare_resources(
             self,
             compiled,
@@ -3518,20 +3512,14 @@ impl<'q> Graph<'q> {
             control,
             account,
             &mut resources,
-            &mut selectors,
         );
-        let mut rosters = AccountedVec::new(account, MemoryKind::Workspace);
         let mut tables = AccountedVec::new(account, MemoryKind::Workspace);
         if result.is_ok() {
             for _ in 0..resources.len() {
                 tables.push(graph_run::ChainTables::new(account));
             }
-            for node in selectors {
-                rosters.push(catalog.roster_view(node));
-            }
             let mut resource_iter = resources.iter_mut();
             let mut table_iter = tables.iter_mut();
-            let mut roster_iter = rosters.iter();
             result = graph_run::GraphRun::new(
                 self,
                 compiled,
@@ -3541,13 +3529,11 @@ impl<'q> Graph<'q> {
                 account,
                 &mut resource_iter,
                 &mut table_iter,
-                &mut roster_iter,
                 false,
             )
             .and_then(|runtime| runtime.drive(sink));
             drop(resource_iter);
             drop(table_iter);
-            drop(roster_iter);
         }
         let annotation_result =
             Self::finish_annotations(&mut resources, compiled, control, account, annotations);

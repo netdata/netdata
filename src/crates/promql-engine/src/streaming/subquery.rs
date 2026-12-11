@@ -73,7 +73,6 @@ where
         account: &'r QueryAccounting,
         resources: &mut std::slice::IterMut<'r, graph_run::ChainResources<'a>>,
         tables: &mut std::slice::IterMut<'r, graph_run::ChainTables<'r>>,
-        rosters: &mut std::slice::Iter<'r, crate::query_catalog::RosterView<'r, 'q, Q>>,
     ) -> Result<Self, ExecutionError>
     where
         'a: 'r,
@@ -87,7 +86,6 @@ where
             account,
             resources,
             tables,
-            rosters,
             true,
         )?;
         child.set_progress_publish(spec.bare);

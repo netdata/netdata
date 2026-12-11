@@ -44,7 +44,6 @@ where
         account: &'r QueryAccounting,
         resources: &mut std::slice::IterMut<'r, graph_run::ChainResources<'a>>,
         tables: &mut std::slice::IterMut<'r, graph_run::ChainTables<'r>>,
-        rosters: &mut std::slice::Iter<'r, crate::query_catalog::RosterView<'r, 'q, Q>>,
     ) -> Result<Self, ExecutionError>
     where
         'a: 'r,
@@ -58,10 +57,10 @@ where
             return_bool,
         } = spec;
         let left = GraphRun::new(
-            left, compiled, catalog, scope, control, account, resources, tables, rosters, true,
+            left, compiled, catalog, scope, control, account, resources, tables, true,
         )?;
         let right = GraphRun::new(
-            right, compiled, catalog, scope, control, account, resources, tables, rosters, true,
+            right, compiled, catalog, scope, control, account, resources, tables, true,
         )?;
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
         let mut left = AccountedBox::new(left, &workspace);

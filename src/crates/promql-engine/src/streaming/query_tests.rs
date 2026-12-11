@@ -116,6 +116,80 @@ fn native_counter(index: usize) -> Sample {
 }
 
 #[test]
+fn expanded_operand_roster_survives_expansion_of_another_selector() {
+    let engine = Engine::default();
+    let control = Control::default();
+    let compiled = engine
+        .compile(
+            b"counter_total + missing",
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    let Expr::Binary { left, right, .. } =
+        compiled.expression.arena[compiled.expression.root].expression
+    else {
+        unreachable!()
+    };
+    let mut provider = FixtureProvider::new(1, 1, 2);
+    provider.filter_selectors = true;
+    let account = compiled.execution_accounting();
+    {
+        let header = compiled
+            .header(QueryRequest::Instant { time_ms: 1000 })
+            .unwrap();
+        let prepared = Prepared::new(
+            &compiled.expression,
+            &compiled.preprocessing,
+            header,
+            compiled.options.no_step_subquery_interval_ms,
+            &control,
+            &account,
+        )
+        .unwrap();
+        let options = compiled.evaluation_options(prepared.evaluator_header(), 1000, &prepared);
+        let bounds =
+            crate::query_bounds::find(&compiled.expression, options, &prepared, &control, &account)
+                .unwrap();
+        let query = provider.open(bounds, &control).unwrap();
+        let catalog = Catalog::new(
+            &query,
+            &compiled.expression,
+            &prepared,
+            options,
+            compiled.options.no_step_subquery_interval_ms,
+            &control,
+            &account,
+        )
+        .unwrap();
+        let expand = |node| {
+            catalog
+                .expand(node, &control, &account)
+                .unwrap_or_else(|failure| panic!("{:?}", failure.error));
+        };
+        expand(left);
+        let held = catalog.roster_view(left);
+        expand(right);
+        let empty = catalog.roster_view(right);
+        let calls = account.snapshot().provider_calls;
+        expand(right);
+        // The exhausted iterator still supplies its terminal status and diagnostics.
+        assert_eq!(account.snapshot().provider_calls, calls + 2);
+        expand(left);
+        assert_eq!(account.snapshot().provider_calls, calls + 2);
+        assert!(empty.is_empty());
+        assert_eq!(held.len(), 2);
+        assert!(std::ptr::eq(
+            held.as_ptr(),
+            catalog.roster_view(left).as_ptr()
+        ));
+    }
+    provider.assert_closed();
+    drop(compiled);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn interleaved_label_calls_observe_each_window_and_selector_map_projection() {
     let control = Control::default();
     for delayed in [false, true] {

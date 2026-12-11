@@ -152,7 +152,6 @@ where
         account: &'r QueryAccounting,
         resources: &mut std::slice::IterMut<'r, ChainResources<'a>>,
         tables: &mut std::slice::IterMut<'r, ChainTables<'r>>,
-        rosters: &mut std::slice::Iter<'r, crate::query_catalog::RosterView<'r, 'q, Q>>,
         nested: bool,
     ) -> Result<Self, ExecutionError>
     where
@@ -169,18 +168,15 @@ where
             selection_labels,
         } = graph;
         let has_binary = binary.is_some();
-        let has_storage = nodes[0].operation.storage_input().is_some();
+        let storage = nodes[0].operation.storage_input();
+        let has_storage = storage.is_some();
+        let roster = storage.map_or(&[][..], |input| catalog.roster_view(input.selector));
         let ChainResources { progress, notes } =
             resources.next().expect("one resource owner per graph");
         let ChainTables {
             descriptor_nodes,
             membership_nodes,
         } = tables.next().expect("one table owner per graph");
-        let roster: &'r [crate::query_catalog::OwnedSeries<'q, Q>] = if has_storage {
-            &**rosters.next().expect("one roster view per direct graph")
-        } else {
-            &[]
-        };
         scope
             .prepared
             .activate(scope.prepared.evaluator_header(), control, account)?;
@@ -520,7 +516,6 @@ where
                                 account,
                                 resources,
                                 tables,
-                                rosters,
                             )?)
                         }
                         Operation::Binary => RuntimeState::Binary(BinaryState::new(
@@ -532,7 +527,6 @@ where
                             account,
                             resources,
                             tables,
-                            rosters,
                         )?),
                         Operation::Absence => RuntimeState::Absence(AbsenceState::new(
                             plan.root.absence().expect("absence argument"),
