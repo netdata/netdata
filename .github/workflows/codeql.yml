@@ -200,6 +200,10 @@ jobs:
         uses: github/codeql-action/init@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
           languages: go
+      - name: Install CGO system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y unixodbc-dev
       - name: Autobuild
         uses: github/codeql-action/autobuild@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
         with:
