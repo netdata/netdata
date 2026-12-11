@@ -30,6 +30,7 @@ pub(crate) struct PrimaryProgress<'a> {
     account: &'a QueryAccounting,
     base: u64,
     publish: std::cell::Cell<bool>,
+    private: bool,
     units: std::cell::Cell<u64>,
     failure: std::cell::Cell<Option<u64>>,
 }
@@ -39,6 +40,7 @@ impl<'a> PrimaryProgress<'a> {
             account,
             base,
             publish: std::cell::Cell::new(publish),
+            private: false,
             units: std::cell::Cell::new(0),
             failure: std::cell::Cell::new(None),
         }
@@ -50,7 +52,7 @@ impl<'a> PrimaryProgress<'a> {
         if self.publish.get() {
             let mut total = self.base;
             add_units(&mut total, next, self.account);
-            self.account.queryable_samples(total);
+            self.publish_total(total);
         }
     }
     pub(crate) fn units(&self) -> u64 {
@@ -59,9 +61,17 @@ impl<'a> PrimaryProgress<'a> {
     pub(crate) fn set_publish(&self, publish: bool) {
         self.publish.set(publish);
     }
+    pub(crate) fn keep_private(&mut self) {
+        self.private = true;
+    }
+    pub(crate) fn publish_total(&self, units: u64) {
+        if !self.private {
+            self.account.queryable_samples(units);
+        }
+    }
     pub(crate) fn fail(&self, units: u64) {
         self.failure.set(Some(units));
-        self.account.queryable_samples(units);
+        self.publish_total(units);
     }
     pub(crate) fn failure(&self) -> Option<u64> {
         self.failure.get()

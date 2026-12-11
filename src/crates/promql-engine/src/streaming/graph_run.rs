@@ -91,6 +91,7 @@ impl Publication {
 
 pub(in crate::execution) struct ChainResources {
     pub(super) expanded: bool,
+    private_progress: bool,
     pub(super) notes: AnnotationBuilder,
 }
 
@@ -101,9 +102,10 @@ pub(in crate::execution) struct ChainTables<'r> {
 }
 
 impl ChainResources {
-    pub(in crate::execution) fn new(account: &QueryAccounting) -> Self {
+    pub(in crate::execution) fn new(account: &QueryAccounting, private_progress: bool) -> Self {
         Self {
             expanded: false,
+            private_progress,
             notes: AnnotationBuilder::new(account),
         }
     }
@@ -180,6 +182,9 @@ where
             descriptor_nodes,
             membership_nodes,
         } = tables.next().expect("one table owner per graph");
+        if resource.private_progress {
+            progress.keep_private();
+        }
         let mut arguments = arguments.as_mut().map(|specs| {
             AccountedBox::new(
                 Arguments::new(
@@ -960,11 +965,11 @@ where
     fn finish_work(&mut self, publish: bool) -> Result<(), ExecutionError> {
         if publish && (self.has_binary || self.arguments.is_some()) {
             let units = self.logical_units(self.run.plan.last);
-            self.run.account.queryable_samples(units);
+            self.run.progress.publish_total(units);
         } else if publish && self.fixed {
             self.run
-                .account
-                .queryable_samples(crate::statistics::repeated_units(
+                .progress
+                .publish_total(crate::statistics::repeated_units(
                     self.run.progress.units(),
                     self.run.plan.fixed.expect("fixed graph").copies,
                     self.run.account,
@@ -1296,7 +1301,7 @@ where
                     self.failure_units(time)
                 };
                 if let Some(units) = units {
-                    self.run.account.queryable_samples(units);
+                    self.run.progress.publish_total(units);
                 }
             }
             tick_result?;

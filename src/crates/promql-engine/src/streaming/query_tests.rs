@@ -9102,6 +9102,54 @@ fn binary_matching_failure_consumes_both_operand_matrices() {
 }
 
 #[test]
+fn subquery_producers_without_matched_rows_contribute_no_outer_memberships() {
+    let engine = Engine::default();
+    let control = Control::default();
+    for (expression, duplicate) in [
+        ("sum_over_time((lhs + on(instance) rhs)[2s:1s])", false),
+        ("count_over_time((lhs > on(job) rhs)[2s:1s])", true),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = binary_provider(2, 1, &[b"lhs", b"lhs", b"rhs"]);
+        provider.filter_selectors = true;
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            QueryRequest::Instant { time_ms: 2000 },
+            &control,
+            &mut sink,
+        );
+        if duplicate {
+            assert!(matches!(
+                report.result,
+                Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                    "multiple matches for labels: many-to-one matching must be explicit (group_left/group_right)"
+                )))
+            ));
+        } else {
+            report.result.unwrap();
+        }
+        // Instance keys are disjoint, or matching by job fails before a matrix member exists.
+        assert_eq!(
+            report
+                .observations
+                .statistics
+                .samples
+                .total_queryable_samples,
+            0
+        );
+        assert_eq!(
+            (sink.points, sink.commits, sink.aborts),
+            (0, usize::from(!duplicate), usize::from(duplicate))
+        );
+        provider.assert_closed();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn set_matching_uses_full_delayed_labels_and_the_first_productive_mark() {
     fn rising(index: usize) -> Sample {
         Sample {

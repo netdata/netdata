@@ -167,8 +167,8 @@ where
         right_notes?;
         if let Some(error) = self.matching_error.take() {
             parent
-                .account
-                .queryable_samples(self.logical_units(parent.plan.last));
+                .progress
+                .publish_total(self.logical_units(parent.plan.last));
             return Err(error.into_inner().into());
         }
         Ok(())

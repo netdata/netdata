@@ -546,7 +546,7 @@ impl ComputedWindowState {
         }
         output.set_computed_time(time);
         self.output = Some(output);
-        self.fixed_complete = fixed && spec.repeat;
+        self.fixed_complete = fixed;
         Ok(())
     }
 
@@ -649,7 +649,7 @@ impl ComputedWindowState {
         }
         output.set_computed_time(time);
         self.output = Some(output);
-        self.fixed_complete = plan.fixed.is_some() && spec.repeat;
+        self.fixed_complete = plan.fixed.is_some();
         Ok(())
     }
 

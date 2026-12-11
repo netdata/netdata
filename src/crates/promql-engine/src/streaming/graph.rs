@@ -504,7 +504,6 @@ pub(super) struct WindowSpec {
     pub(super) plan: Plan,
     pub(super) smooth: Option<SmoothSpec>,
     pub(super) computed: bool,
-    pub(super) repeat: bool,
     pub(super) operands: RangeOperands,
     pub(super) initial_matrix: Option<crate::streaming::MatrixInterval>,
 }
@@ -563,7 +562,6 @@ impl WindowSpec {
             plan,
             smooth: None,
             computed: false,
-            repeat: true,
             operands: AccountedVec::new(account, MemoryKind::Workspace),
             initial_matrix,
         }
@@ -2348,7 +2346,6 @@ impl<'q> Graph<'q> {
                     plan,
                     smooth: None,
                     computed: true,
-                    repeat: operands.is_empty(),
                     operands,
                     initial_matrix: None,
                 }),
@@ -3633,8 +3630,9 @@ impl<'q> Graph<'q> {
         account: &'r QueryAccounting,
         resources: &mut AccountedVec<graph_run::ChainResources>,
         deferred: bool,
+        private_progress: bool,
     ) -> Result<(), ExecutionError> {
-        resources.push(graph_run::ChainResources::new(account));
+        resources.push(graph_run::ChainResources::new(account, private_progress));
         let index = resources.len() - 1;
         let deferred = deferred || graph.arguments.is_some();
         if let Some(arguments) = &mut graph.arguments {
@@ -3649,6 +3647,7 @@ impl<'q> Graph<'q> {
                     account,
                     resources,
                     true,
+                    private_progress,
                 )?;
                 argument.resources = resources.len() - first;
             }
@@ -3663,6 +3662,7 @@ impl<'q> Graph<'q> {
                 account,
                 resources,
                 deferred,
+                private_progress,
             )?;
             return Self::prepare_resources(
                 &mut binary.right,
@@ -3673,9 +3673,12 @@ impl<'q> Graph<'q> {
                 account,
                 resources,
                 deferred,
+                private_progress,
             );
         }
         if let Some(subquery) = &mut graph.subquery {
+            // A consumed subquery credits the outer window's memberships, including on failure.
+            let private_progress = private_progress || !subquery.bare;
             return Self::prepare_resources(
                 &mut subquery.child,
                 compiled,
@@ -3685,6 +3688,7 @@ impl<'q> Graph<'q> {
                 account,
                 resources,
                 deferred,
+                private_progress,
             );
         }
         if !deferred {
@@ -3775,6 +3779,7 @@ impl<'q> Graph<'q> {
             control,
             account,
             &mut resources,
+            false,
             false,
         );
         let mut tables = AccountedVec::new(account, MemoryKind::Workspace);

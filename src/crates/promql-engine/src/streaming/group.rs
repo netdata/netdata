@@ -1420,7 +1420,7 @@ where
             )?),
             _ => None,
         };
-        let repeat = plan.fixed.is_some() && spec.repeat;
+        let repeat = plan.fixed.is_some();
         let last_read = repeat || time == plan.last;
         for ordinal in 0..self.members.len() {
             let source = Self::source_ordinal(ordinals, ordinal);
