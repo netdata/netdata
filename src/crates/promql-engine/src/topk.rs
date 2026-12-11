@@ -319,6 +319,11 @@ impl Plan {
         for row in rows {
             control.check()?;
             account.work(1);
+            if !row.available() {
+                self.inputs.push(row);
+                self.bindings.push(Binding { group: usize::MAX, canonical: None });
+                continue;
+            }
             let hash = group_hash(&row.labels, grouping.as_deref(), *without, control, account)?;
             let group = if let Some(group) = self.index.find(
                 hash,
@@ -967,6 +972,10 @@ impl<'a> Step<'a> {
                     return Ok(Action::Continue);
                 }
                 let candidate = ordinal(self.input);
+                if !self.plan.inputs[candidate].available() {
+                    self.input += 1;
+                    return Ok(Action::Continue);
+                }
                 if !self.waiting {
                     return Ok(self.request(candidate));
                 }

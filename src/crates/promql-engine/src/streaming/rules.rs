@@ -253,6 +253,10 @@ impl State {
         }
     }
 
+    pub(super) fn forwards_ordinals(&self) -> bool {
+        matches!(self.kind, Kind::Selection(_))
+    }
+
     pub(super) fn labels(
         &mut self,
         ordinal: usize,

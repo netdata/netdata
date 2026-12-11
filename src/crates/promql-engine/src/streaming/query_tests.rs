@@ -8098,6 +8098,63 @@ fn a_label_merge_applies_its_new_representative_to_the_current_subquery_tick() {
 }
 
 #[test]
+fn oversized_label_calls_preserve_the_other_members_dense_ordinals() {
+    fn stale(i: usize) -> Sample {
+        Sample { value: SampleValue::Float(f64::from_bits(STALE_NAN_BITS)), ..crate::test_storage::counter(i) }
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut provider = binary_provider(1, 1, &[b"m", b"m", b"r", b"bucket", b"bucket", b"bucket"]);
+    provider.filter_selectors = true;
+    for (i, series) in provider.series.iter_mut().enumerate() {
+        let bad = matches!(i, 0 | 3);
+        series.labels.retain(|(label, _)| label == b"__name__");
+        series.labels.push((b"job".to_vec(), if bad { b"a".to_vec() } else { b"z".to_vec() }));
+        if i >= 3 {
+            series.labels.push((b"le".to_vec(), if i == 5 { b"+Inf".to_vec() } else { b"1".to_vec() }));
+        }
+        if i != 2 {
+            series.labels.push((b"part".to_vec(), if bad { b"123456789".to_vec() } else { b"s".to_vec() }));
+        }
+    }
+    for (source, outer, value) in [
+        ("m", "sum by(job) ($)", 1.0f64),
+        ("last_over_time(m[500ms])", "sum by(job) ($)", 1.0),
+        ("m", "quantile by(job) (0.5, $)", 1.0),
+        ("m", "$ + on(job) r", 2.0),
+        // Both valid buckets have count one: rank 0.5 lands halfway to the first upper bound.
+        ("bucket", "histogram_quantile(0.5, $)", 0.5),
+    ] {
+        let mut child = source.to_owned();
+        // Nine bytes doubled 21 times exceed the pinned encoder's three-byte length.
+        for _ in 0..21 {
+            child = format!(r#"label_join({child}, "part", "", "part", "part")"#);
+        }
+        let query = outer.replace('$', &format!(r#"label_replace({child}, "part", "", "", "")"#));
+        let query = engine.compile(query.as_bytes(), EngineOptions::default(), &control).unwrap();
+        for live in [false, true] {
+            for i in [0, 3] {
+                provider.series[i].source.sample = if live { crate::test_storage::counter } else { stale };
+            }
+            let account = EngineAccounting::default().query();
+            let mut sink = Collector::new(&account);
+            let report = query.execute_streaming_reported(&provider, range(1000, 1000, 1000), &control, &mut sink);
+            if live {
+                assert!(matches!(report.result, Err(ExecutionError::Evaluation(ref error))
+                    if crate::label_encoding::is_too_long(error)), "{outer}: {:?}", report.result);
+            } else {
+                report.result.unwrap();
+                let answer = sink.take().unwrap();
+                assert_eq!(answer.series.len(), 1, "{outer}");
+                assert_eq!(floats(&answer.series[0]), [(1000, value.to_bits())], "{outer}");
+            }
+            provider.assert_closed();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn label_merge_checks_float_and_histogram_overlap_in_their_own_lanes() {
     let control = Control::default();
     let engine = Engine::default();

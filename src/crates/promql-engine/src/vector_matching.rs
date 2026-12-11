@@ -368,6 +368,10 @@ impl Plan {
                 (&right.rows, &mut right.signatures),
             ] {
                 for row in &**rows {
+                    if !row.available() {
+                        signatures.push(usize::MAX);
+                        continue;
+                    }
                     let (labels, hash) = binary_labels::MatchingLabels::new(
                         &row.labels,
                         matching,

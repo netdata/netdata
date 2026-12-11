@@ -23,7 +23,7 @@ mod group;
 #[path = "labels.rs"]
 mod labels;
 use crate::frontend::bytes::Bytes;
-use labels::{OrderedLabels, SeriesRoot};
+use labels::SeriesRoot;
 #[path = "maps.rs"]
 mod maps;
 #[path = "matrix.rs"]

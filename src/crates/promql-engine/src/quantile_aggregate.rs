@@ -64,6 +64,11 @@ impl Plan {
         for row in rows {
             control.check()?;
             account.work(1);
+            if !row.available() {
+                self.inputs.push(row);
+                self.bindings.push(usize::MAX);
+                continue;
+            }
             // The empty index cannot contain a hit, so its first key must be retained.
             let key = if groups.is_empty() {
                 PreparedGroupKey::copied(
@@ -428,6 +433,10 @@ impl<'a> Step<'a> {
                 }
                 if self.input == self.plan.inputs.len() {
                     self.stage = Stage::Sort;
+                    return Ok(Action::Continue);
+                }
+                if !self.plan.inputs[self.input].available() {
+                    self.input += 1;
                     return Ok(Action::Continue);
                 }
                 if !self.waiting {

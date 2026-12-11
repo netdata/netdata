@@ -496,6 +496,7 @@ pub(super) struct SelectionLabels<'q> {
     delayed: bool,
     root_cleanup: bool,
     selector_clock: Option<SelectorLabelClock>,
+    encoding_failures: Option<AccountedBox<AccountedVec<(usize, usize)>>>,
     pub(super) root: SeriesRoot,
 }
 
@@ -513,111 +514,72 @@ impl<'q> SelectionLabels<'q> {
 
     fn preflight<Q: QueryProvider>(
         &mut self,
-        query: &CompiledQuery,
         prepared: &Prepared<'_>,
         catalog: &Catalog<'_, Q>,
         selector: NodeId,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        let Some(clock) = &self.selector_clock else {
-            return catalog.with_roster(selector, |roster| {
-                for member in roster {
-                    match self.rewrite(0, &member.value, control, account) {
-                        Err(ExecutionError::Evaluation(EvaluationError::Runtime(_))) => {
-                            return Err(EvaluationError::Unsupported(
-                                "streaming label encoding requires a productive member",
-                            )
-                            .into());
+        if !self.calls.is_empty() {
+            let context = AllocationContext::new(account, MemoryKind::Workspace);
+            let mut failed = None;
+            let collision = catalog.with_roster(selector, |roster| -> Result<bool, ExecutionError> {
+                let mut hashes = AccountedVec::new(account, MemoryKind::Workspace);
+                for (ordinal, member) in roster.iter().enumerate() {
+                    let mut label_depth = 0;
+                    let mut check = 0;
+                    let result = labels::rewrite_prepared(
+                        &self.maps,
+                        &self.calls,
+                        self.child,
+                        self.delayed,
+                        self.root_cleanup,
+                        &member.value,
+                        |depth| label_depth = depth,
+                        control,
+                        account,
+                        |row| {
+                            if roster.len() > 1 {
+                                if hashes.len() == check {
+                                    hashes.push(AccountedVec::with_capacity_in(
+                                        roster.len(), Some(&context),
+                                    ));
+                                }
+                                hashes[check].push(crate::label_hash::full(row, control, account)?);
+                                check += 1;
+                            }
+                            Ok(())
+                        },
+                    );
+                    match result {
+                        Err(error) if crate::label_encoding::is_too_long(&error) => {
+                            let rows = failed.get_or_insert_with(|| {
+                                AccountedBox::new(AccountedVec::new_in(Some(&context)), &context)
+                            });
+                            rows.push((ordinal, label_depth));
                         }
-                        result => {
-                            result?;
+                        other => {
+                            other?;
                         }
                     }
                 }
-                Ok(())
-            });
+                for keys in hashes {
+                    if !MergeGuard::new(keys, control, account)?.is_empty() {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            })?;
+            self.encoding_failures = failed;
+            if let Some(clock) = &mut self.selector_clock {
+                clock.productive_collisions = collision && self.maps.len() != 1;
+                clock.merge_output = collision && self.root.absence().is_none();
+            }
+            return Ok(());
+        }
+        let Some(clock) = &self.selector_clock else {
+            return Ok(());
         };
-        // At a direct label call all inputs are unmarked. Unary minus marks every input.
-        // Equal rewritten labels therefore have a stable representative before the first point.
-        let root =
-            query
-                .expression
-                .arena
-                .unparenthesized(query.expression.root, control, account)?;
-        if self.nodes.first() == Some(&root)
-            && matches!(&self.maps[..], [Map::Labels(_) | Map::Negate])
-        {
-            if projected_keys_collide(catalog, selector, LabelProjection::All, control, account)? {
-                return Err(EvaluationError::Unsupported(
-                    "streaming selector output keys require a productive merger",
-                )
-                .into());
-            }
-            if matches!(&self.maps[..], [Map::Negate])
-                && !projected_keys_collide(
-                    catalog,
-                    selector,
-                    LabelProjection::DropReserved,
-                    control,
-                    account,
-                )?
-            {
-                return Ok(());
-            }
-            let merge =
-                catalog.with_roster(selector, |roster| -> Result<bool, ExecutionError> {
-                    let rewrite = |ordinal: usize| match self.rewrite(
-                        0,
-                        &roster[ordinal].value,
-                        control,
-                        account,
-                    ) {
-                        Err(ExecutionError::Evaluation(EvaluationError::Runtime(_))) => {
-                            Err(EvaluationError::Unsupported(
-                                "streaming label encoding requires a productive member",
-                            )
-                            .into())
-                        }
-                        result => result.map(|(row, _)| row),
-                    };
-                    let keys = CollisionState::new_with_growth(
-                        roster.len(),
-                        false,
-                        |ordinal| {
-                            Ok(crate::label_hash::full(
-                                &rewrite(ordinal)?,
-                                control,
-                                account,
-                            )?)
-                        },
-                        |left, right| Ok(rewrite(left)?.same(&rewrite(right)?)),
-                        control,
-                        account,
-                    )?;
-                    Ok(keys.has_collisions())
-                })?;
-            self.selector_clock
-                .as_mut()
-                .expect("direct selector")
-                .merge_output = merge;
-            return Ok(());
-        }
-        if let Some(labels) = OrderedLabels::prepare(
-            &self.maps,
-            query,
-            prepared,
-            LabelProjection::All,
-            self.root,
-            control,
-            account,
-        )? {
-            let collision = labels.potential_collisions(catalog, selector, control, account)?;
-            let clock = self.selector_clock.as_mut().expect("direct selector");
-            clock.productive_collisions = collision;
-            clock.merge_output = collision && self.root.absence().is_none();
-            return Ok(());
-        }
         if self.maps.is_empty() {
             return Ok(());
         }
@@ -642,6 +604,7 @@ impl<'q> SelectionLabels<'q> {
                     let classes = CollisionState::new_with_growth(
                         roster.len(),
                         false,
+                        |_| true,
                         |i| {
                             projected_hash(&roster[i].value, projection, control, account)
                                 .map_err(Into::into)
@@ -657,7 +620,8 @@ impl<'q> SelectionLabels<'q> {
         let clock = self.selector_clock.as_mut().expect("direct selector");
         // Projected keys can coincide even when every member is filtered out.
         // Each map checks its surviving rows at the depth where the labels change.
-        clock.productive_collisions = keys.intermediate || keys.output || keys.input;
+        clock.productive_collisions = (keys.intermediate || keys.output || keys.input)
+            && !matches!(&self.maps[..], [Map::Negate]);
         clock.merge_output = keys.output && self.root.absence().is_none();
         Ok(())
     }
@@ -680,14 +644,14 @@ impl<'q> SelectionLabels<'q> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(OwnedLabels, bool), ExecutionError> {
-        OrderedLabels::rewrite_prepared(
+        labels::rewrite_prepared(
             &self.maps[depth..],
             self.calls_from(depth),
             self.child,
             self.delayed,
             depth == 0 && self.root_cleanup,
             series,
-            None,
+            |_| {},
             control,
             account,
             |_| Ok(()),
@@ -1156,6 +1120,7 @@ impl CollisionState {
         Self::new_with_growth(
             count,
             false,
+            |_| true,
             hash,
             |a, b| same(a, b).map_err(Into::into),
             control,
@@ -1173,6 +1138,7 @@ impl CollisionState {
         Self::new_with_growth(
             count,
             true,
+            |_| true,
             hash,
             |a, b| same(a, b).map_err(Into::into),
             control,
@@ -1183,6 +1149,7 @@ impl CollisionState {
     fn new_with_growth(
         count: usize,
         appendable: bool,
+        available: impl Fn(usize) -> bool,
         mut hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
         mut same: impl FnMut(usize, usize) -> Result<bool, ExecutionError>,
         control: &Control,
@@ -1191,7 +1158,7 @@ impl CollisionState {
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
         let mut hashes = AccountedVec::with_capacity_in(count, Some(&workspace));
         for ordinal in 0..count {
-            hashes.push(hash(ordinal)?);
+            hashes.push(if available(ordinal) { hash(ordinal)? } else { 0 });
         }
         let mut by_ordinal = AccountedVec::new(account, MemoryKind::Workspace);
         if appendable {
@@ -1200,6 +1167,9 @@ impl CollisionState {
         let mut positions = crate::position_index::PositionIndex::new(account);
         let mut classes: usize = 0;
         for ordinal in 0..count {
+            if !available(ordinal) {
+                continue;
+            }
             let hash = hashes[ordinal];
             if let Some(prior) = positions.try_find(
                 hash,
@@ -1255,6 +1225,18 @@ impl CollisionState {
     pub(super) fn append(
         &mut self,
         count: usize,
+        hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
+        same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        self.append_available(count, |_| true, hash, same, control, account)
+    }
+
+    fn append_available(
+        &mut self,
+        count: usize,
+        available: impl Fn(usize) -> bool,
         mut hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
         mut same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
         control: &Control,
@@ -1270,6 +1252,10 @@ impl CollisionState {
         self.by_ordinal.resize(count, usize::MAX);
         let growth = self.growth.as_deref_mut().expect("appendable collisions");
         for ordinal in start..count {
+            if !available(ordinal) {
+                growth.hashes.push(0);
+                continue;
+            }
             let hash = hash(ordinal)?;
             growth.hashes.push(hash);
             if let Some(prior) =
@@ -1397,6 +1383,9 @@ struct MapState {
     fixed_complete: bool,
     deferred_duplicates: bool,
     duplicate: bool,
+    encoding_failed: bool,
+    may_have_unavailable: bool,
+    unavailable: Option<AccountedBox<AccountedVec<usize>>>,
     labels: Option<MapLabels>,
     scalar_values: AccountedVec<(NodeId, f64)>,
     input_names: AccountedVec<AccountedVec<u8>>,
@@ -1425,6 +1414,9 @@ impl MapState {
             fixed_complete: false,
             deferred_duplicates,
             duplicate: false,
+            encoding_failed: false,
+            may_have_unavailable: false,
+            unavailable: None,
             labels: None,
             scalar_values: AccountedVec::new(account, MemoryKind::Workspace),
             input_names: AccountedVec::new(account, MemoryKind::Workspace),
@@ -1432,6 +1424,19 @@ impl MapState {
             track_representative,
             output: None,
         }
+    }
+
+    fn exclude(&mut self, ordinal: usize, account: &QueryAccounting) {
+        self.may_have_unavailable = true;
+        let rows = self.unavailable.get_or_insert_with(|| {
+            let workspace = AllocationContext::new(account, MemoryKind::Workspace);
+            AccountedBox::new(AccountedVec::new_in(Some(&workspace)), &workspace)
+        });
+        rows.push(ordinal);
+    }
+
+    fn excludes(&self, ordinal: usize) -> bool {
+        self.unavailable.as_ref().is_some_and(|rows| rows.binary_search(&ordinal).is_ok())
     }
 
     fn names(&mut self, account: &QueryAccounting) -> &mut MapNames {
@@ -2611,7 +2616,7 @@ impl<'q> Graph<'q> {
                 let selection_roster = !graph_maps
                     .iter()
                     .any(|(_, map)| matches!(map, MapOperator::HistogramCall(_)));
-                let calls = OrderedLabels::prepare_calls(&maps, query, prepared, account, control)?;
+                let calls = labels::prepare_calls(&maps, query, prepared, account, control)?;
                 let root_cleanup = query.options.delayed_name_removal
                     && root.absence().is_none()
                     && graph_maps.first().map(|(ast, _)| ast) == map_nodes.first()
@@ -2625,6 +2630,7 @@ impl<'q> Graph<'q> {
                     calls,
                     delayed: query.options.delayed_name_removal,
                     root_cleanup,
+                    encoding_failures: None,
                     selector_clock: Some(SelectorLabelClock {
                         fixed,
                         request_maps,
@@ -2827,6 +2833,7 @@ impl<'q> Graph<'q> {
                 calls: AccountedVec::new(account, MemoryKind::Workspace),
                 delayed,
                 root_cleanup,
+                encoding_failures: None,
                 selector_clock: None,
                 root: plan.root,
             })
@@ -3659,6 +3666,21 @@ impl<'q> Graph<'q> {
                 let Produced::Vector(owner) = input.expect("map input") else {
                     unreachable!("map requires vector input")
                 };
+                if state.unavailable.is_some() && (state.encoding_failed
+                    || inputs[owner].output().samples.iter().any(|sample| state.excludes(sample.ordinal)))
+                {
+                    state.encoding_failed = true;
+                    // Keep the child running so a later storage failure retains precedence.
+                    let source = &mut inputs[owner];
+                    let mut vector = source.take_output();
+                    for sample in &mut vector.samples {
+                        if let Some((ordinal, point)) = sample.value.take_resume() {
+                            source.resume(ordinal, point)?;
+                        }
+                    }
+                    source.restore_output(vector);
+                    return Ok(Produced::Blocked);
+                }
                 if nodes[owner].fixed && !nodes[index].fixed {
                     // A dynamic map must not rewrite the fixed child's cached values for the next tick.
                     let mut output =
@@ -4062,6 +4084,28 @@ impl<'q> Graph<'q> {
         }
     }
 
+    // Metadata keeps its dense ordinal even when a label call cannot encode this member.
+    // Only the owning map can observe a productive row and raise its error.
+    fn available<Q: QueryProvider>(
+        nodes: &[Node<'_>],
+        states: &[RuntimeState<'_, '_, '_, Q>],
+        mut index: usize,
+        ordinal: usize,
+    ) -> bool {
+        loop {
+            match &states[index] {
+                RuntimeState::Map(state) if state.may_have_unavailable => {
+                    if state.excludes(ordinal) {
+                        return false;
+                    }
+                }
+                RuntimeState::Rule(state) if state.forwards_ordinals() => {}
+                _ => return true,
+            }
+            index = nodes[index].children[0];
+        }
+    }
+
     fn current_descriptors<Q>(
         nodes: &[Node<'_>],
         states: &mut [RuntimeState<'_, '_, '_, Q>],
@@ -4080,6 +4124,10 @@ impl<'q> Graph<'q> {
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
         let mut rows = AccountedVec::with_capacity_in(count - start, Some(&workspace));
         for ordinal in start..count {
+            if !Self::available(nodes, states, input, ordinal) {
+                rows.push(crate::evaluator_roster::Descriptor::unavailable(ordinal, account));
+                continue;
+            }
             let row_drop_name = drop_name
                 || matches!(&states[input], RuntimeState::Binary(state) if state.drop_name(ordinal));
             let labels = Self::labels(
@@ -4130,6 +4178,11 @@ impl<'q> Graph<'q> {
         let RuntimeState::Map(state) = current else {
             unreachable!("map runtime")
         };
+        state.may_have_unavailable |= match &inputs[input] {
+            RuntimeState::Map(child) => child.may_have_unavailable,
+            RuntimeState::Rule(child) => child.forwards_ordinals(),
+            _ => false,
+        };
         let label_operation = nodes[index].label_operation.as_deref();
         if matches!(
             nodes[index].operation,
@@ -4138,6 +4191,10 @@ impl<'q> Graph<'q> {
         {
             let count = Self::cardinality(nodes, inputs, input);
             for ordinal in state.input_names.len()..count {
+                if !Self::available(nodes, inputs, input, ordinal) {
+                    state.input_names.push(AccountedVec::new(account, MemoryKind::Workspace));
+                    continue;
+                }
                 let labels = Self::labels(
                     nodes, inputs, roster, selection, input, ordinal, control, account,
                 )?;
@@ -4157,12 +4214,19 @@ impl<'q> Graph<'q> {
                 _ => (OwnedLabels::new(account, MemoryKind::Workspace), 0),
             };
             let map = selection.maps[depth];
+            if let Some(failed) = &selection.encoding_failures {
+                for &(ordinal, failed_depth) in &**failed {
+                    if failed_depth == depth && ordinal >= previous && ordinal < len {
+                        state.exclude(ordinal, account);
+                    }
+                }
+            }
             if matches!(map, Map::Labels(_)) && selection.calls_from(depth)[0].targets_metric_name()
             {
                 for ordinal in previous..len {
-                    if selection
-                        .rewrite(depth, &roster[ordinal].value, control, account)?
-                        .1
+                    if !state.excludes(ordinal)
+                        && Self::available(nodes, inputs, input, ordinal)
+                        && selection.rewrite(depth, &roster[ordinal].value, control, account)?.1
                     {
                         state.record_name_write(ordinal, account);
                     }
@@ -4177,6 +4241,9 @@ impl<'q> Graph<'q> {
                     && !(depth == 0 && selection.delayed && clock.merge_output)
             });
             let collisions = if needs_check && checked && len > 1 {
+                let valid = |ordinal| {
+                    !state.excludes(ordinal) && Self::available(nodes, inputs, input, ordinal)
+                };
                 let rewrite = |ordinal: usize| {
                     selection
                         .rewrite(depth, &roster[ordinal].value, control, account)
@@ -4185,6 +4252,7 @@ impl<'q> Graph<'q> {
                 Some(CollisionState::new_with_growth(
                     len,
                     false,
+                    valid,
                     |ordinal| {
                         crate::label_hash::full(&rewrite(ordinal)?, control, account)
                             .map_err(Into::into)
@@ -4225,13 +4293,24 @@ impl<'q> Graph<'q> {
         };
         let start = labels.len();
         for ordinal in start..count {
+            if !Self::available(nodes, inputs, input, ordinal) {
+                labels.push(OwnedLabels::new(account, MemoryKind::Workspace));
+                continue;
+            }
             let child = Self::labels(
                 nodes, inputs, roster, selection, input, ordinal, control, account,
             )?;
             let mut output =
                 OwnedLabels::copy_from_checked(&child, account, MemoryKind::Workspace, control)?;
             if let Some(operation) = &label_operation {
-                let rewrote_name = operation.apply(&mut output, account, control)?;
+                let rewrote_name = match operation.apply(&mut output, account, control) {
+                    Err(error) if crate::label_encoding::is_too_long(&error) => {
+                        state.exclude(ordinal, account);
+                        labels.push(OwnedLabels::new(account, MemoryKind::Workspace));
+                        continue;
+                    }
+                    result => result?,
+                };
                 if rewrote_name {
                     state.record_name_write(ordinal, account);
                 }
@@ -4269,19 +4348,23 @@ impl<'q> Graph<'q> {
         let hash = |ordinal| {
             crate::label_hash::full(&labels[ordinal], control, account).map_err(Into::into)
         };
-        let same =
-            |left: usize, right: usize| Ok::<_, Interrupted>(labels[left].same(&labels[right]));
+        let available = |ordinal| !state.excludes(ordinal)
+            && Self::available(nodes, inputs, input, ordinal);
+        let same = |left: usize, right: usize| labels[left].same(&labels[right]);
         let collisions = if let Some(mut collisions) = previous_collisions {
             if start != count {
-                collisions.append(count, hash, same, control, account)?;
+                collisions.append_available(
+                    count, available, hash, |a, b| Ok(same(a, b)), control, account,
+                )?;
             }
             collisions
-        } else if nodes[input].dynamic
-            || matches!(inputs[input], RuntimeState::ComputedAggregate(_))
-        {
-            CollisionState::new_appendable(labels.len(), hash, same, control, account)?
         } else {
-            CollisionState::new(labels.len(), hash, same, control, account)?
+            let appendable = nodes[input].dynamic
+                || matches!(inputs[input], RuntimeState::ComputedAggregate(_));
+            CollisionState::new_with_growth(
+                labels.len(), appendable, available, hash,
+                |left, right| Ok(same(left, right)), control, account,
+            )?
         };
         state.labels = Some(MapLabels::Owned { labels, collisions });
         Ok(())
@@ -4412,18 +4495,7 @@ impl<'q> Graph<'q> {
                     run.control,
                     run.account,
                 )?;
-                let mut children = AccountedVec::with_capacity_in(
-                    rows.len(),
-                    Some(&AllocationContext::new(run.account, MemoryKind::Workspace)),
-                );
-                for row in rows {
-                    children.push(crate::evaluator_roster::GroupDescriptor {
-                        hash: row.hash,
-                        labels: row.labels,
-                        whole_drop_name: None,
-                    });
-                }
-                state.rebind(&children, run)?;
+                state.rebind(rows, run)?;
             }
             RuntimeState::Selector(_)
             | RuntimeState::AggregateSelector(_)
@@ -4553,7 +4625,7 @@ impl<'q> Graph<'q> {
             // Validate outer literals after Select and before expanding this window's input.
             prepared.activate(prepared.evaluator_header(), control, account)?;
             labels.calls =
-                OrderedLabels::prepare_calls(&labels.maps, compiled, prepared, account, control)?;
+                labels::prepare_calls(&labels.maps, compiled, prepared, account, control)?;
         }
         match catalog.expand(plan.selector, control, account) {
             Ok(notes) => {

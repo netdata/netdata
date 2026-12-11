@@ -24,6 +24,27 @@ pub(crate) struct Descriptor {
     pub(crate) heads: HeadSummary,
 }
 
+impl Descriptor {
+    // The low two bits are sample kinds. This metadata-only slot can produce neither kind.
+    const UNAVAILABLE: u8 = 4;
+    pub(crate) fn unavailable(ordinal: usize, account: &QueryAccounting) -> Self {
+        Self {
+            ordinal,
+            labels: OwnedLabels::new(account, MemoryKind::Workspace),
+            hash: 0,
+            drop_name: false,
+            first_order: ordinal,
+            sources: 0..0,
+            kinds: Self::UNAVAILABLE,
+            heads: HeadSummary::default(),
+        }
+    }
+
+    pub(crate) fn available(&self) -> bool {
+        self.kinds != Self::UNAVAILABLE
+    }
+}
+
 pub(crate) fn has_multiple(
     descriptors: &[Descriptor],
     control: &Control,

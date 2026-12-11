@@ -2152,16 +2152,21 @@ impl ComputedAggregateState {
 
     pub(super) fn rebind(
         &mut self,
-        children: &[GroupDescriptor],
+        children: AccountedVec<crate::evaluator_roster::Descriptor>,
         run: &mut FoldRun<'_>,
     ) -> Result<(), ExecutionError> {
         let Memberships::Owned(membership) = &mut self.membership else {
             unreachable!("computed names are owned");
         };
         for child in children {
+            if !child.available() {
+                membership.push(Membership { group: usize::MAX,
+                    name: AccountedVec::new(run.account, MemoryKind::Workspace) });
+                continue;
+            }
             Plan::append_computed_group_member(
                 self.root,
-                child,
+                &GroupDescriptor { hash: child.hash, labels: child.labels, whole_drop_name: None },
                 &mut self.descriptors,
                 membership,
                 &mut self.positions,

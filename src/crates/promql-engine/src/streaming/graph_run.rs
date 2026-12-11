@@ -262,7 +262,6 @@ where
             && run.range_failure.is_none()
         {
             selection.preflight(
-                compiled,
                 scope.prepared,
                 catalog,
                 plan.selector,
@@ -752,6 +751,10 @@ where
                 }
             }
         }
+        if let Some(selection) = selection_labels.as_mut() {
+            // Map binding transferred each failed ordinal to its owning node.
+            selection.encoding_failures = None;
+        }
         if plan.first > plan.last
             && let Some(args) = &mut arguments
         {
@@ -1105,6 +1108,9 @@ where
                         }
                     }
                     RuntimeState::Map(state) => {
+                        if state.encoding_failed {
+                            return Err(crate::label_encoding::too_long(self.run.control, self.run.account)?.into());
+                        }
                         if state.duplicate {
                             return Err(EvaluationError::Invalid(
                                 crate::histogram_call::DUPLICATE_LABELSET,
@@ -1609,21 +1615,14 @@ where
                     }
                     Ok::<_, ExecutionError>(())
                 })();
-                let clock_failure = if publish.is_ok() {
-                    self.states.iter_mut().find_map(|state| match state {
-                        RuntimeState::Clock(state) => state.take_failure(),
-                        _ => None,
-                    })
-                } else {
-                    None
-                };
                 self.states[owner].restore_output(vector);
-                publish?;
-                if let Some(error) = clock_failure {
-                    return Err(error);
-                }
-                Ok(())
-            })();
+                publish
+            })().and_then(|()| {
+                self.states.iter_mut().find_map(|state| match state {
+                    RuntimeState::Clock(state) => state.take_failure(),
+                    _ => None,
+                }).map_or(Ok(()), Err)
+            });
             self.sync_resources();
             row.end();
             if self.has_binary || self.arguments.is_some() {
