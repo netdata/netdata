@@ -1595,7 +1595,8 @@ fn direct_numeric_range_preparation_avoids_repeated_summary_scans() {
 fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
     struct Discard {
         count: usize,
-        labels: Vec<Vec<u8>>,
+        ids: Vec<Option<usize>>,
+        per_tick: Vec<usize>,
         next: usize,
         committed: bool,
         aborted: bool,
@@ -1609,12 +1610,17 @@ fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
             Ok(())
         }
         fn chunk(&mut self, chunk: OutputChunk<'_>) -> Result<(), AccountedVec<u8>> {
-            let OutputChunk::Series { labels, points, .. } = chunk else {
+            let OutputChunk::Series { series_id, labels, points } = chunk else {
                 panic!("series output");
             };
             assert_eq!(labels.len(), 1);
             assert_eq!(labels[0].name, b"instance");
-            assert_eq!(labels[0].value, self.labels[self.next % self.count]);
+            let instance: usize = std::str::from_utf8(labels[0].value).unwrap().parse().unwrap();
+            assert!(instance < self.count);
+            assert_eq!(labels[0].value, instance.to_string().as_bytes());
+            assert_eq!(self.ids[instance].get_or_insert(series_id), &series_id);
+            assert_eq!(self.per_tick[instance], self.next / self.count);
+            self.per_tick[instance] += 1;
             assert_eq!(points.len(), 1);
             assert_eq!(
                 points[0].time_ms,
@@ -1629,6 +1635,8 @@ fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
         }
         fn commit(&mut self, observations: &QueryObservations) -> Result<(), AccountedVec<u8>> {
             assert_eq!(self.next, 2 * self.count);
+            assert!(self.per_tick.iter().all(|&count| count == 2));
+            assert_eq!(self.ids.iter().collect::<std::collections::BTreeSet<_>>().len(), self.count);
             assert_eq!(observations.output_samples, (2 * self.count) as u64);
             assert_eq!(
                 observations.statistics.samples.total_queryable_samples,
@@ -1660,13 +1668,10 @@ fn label_heavy_join_discards_output_with_exact_series_and_statistics() {
                     &control,
                 )
                 .unwrap();
-            let mut labels: Vec<_> = (0..count)
-                .map(|index| index.to_string().into_bytes())
-                .collect();
-            labels.sort();
             let mut sink = Discard {
                 count,
-                labels,
+                ids: vec![None; count],
+                per_tick: vec![0; count],
                 next: 0,
                 committed: false,
                 aborted: false,
@@ -3051,7 +3056,7 @@ fn output_identity_callback_error_or_cancel_aborts_and_allows_fresh_reuse() {
 }
 
 #[test]
-fn output_identity_full_hash_alias_after_growth_keeps_first_labels() {
+fn output_identity_full_hash_alias_after_growth_keeps_distinct_labels() {
     use crate::value::{STALE_NAN_BITS, Sample, SampleValue};
     fn first(index: usize) -> Sample {
         Sample {
@@ -3118,7 +3123,8 @@ fn output_identity_full_hash_alias_after_growth_keeps_first_labels() {
                 &control,
             );
             let result = report.result.as_ref().unwrap();
-            assert_eq!(result.series.len(), 9);
+            // Eight ordinary members and two different full keys with the same hash.
+            assert_eq!(result.series.len(), 10);
             assert!(report.annotations.is_empty());
             assert_eq!(report.observations.output_samples, 35);
             for row in &*result.series {
@@ -3134,16 +3140,15 @@ fn output_identity_full_hash_alias_after_growth_keeps_first_labels() {
                     })
                     .collect();
                 if &*row.labels.0[0].name == b"a" {
-                    assert_eq!(&*row.labels.0[0].value, values[0]);
-                    assert_eq!(row.series_id, 8);
-                    assert_eq!(
-                        actual,
-                        [
-                            (2000, (-1.0f64).to_bits()),
-                            (3000, (-2.0f64).to_bits()),
-                            (4000, (-2.0f64).to_bits())
-                        ]
-                    );
+                    let label = &*row.labels.0[0].value;
+                    if label == values[0] {
+                        assert_eq!(row.series_id, 8);
+                        assert_eq!(actual, [(2000, (-1.0f64).to_bits())]);
+                    } else {
+                        assert_eq!(label, values[1]);
+                        assert_eq!(row.series_id, 9);
+                        assert_eq!(actual, [(3000, (-2.0f64).to_bits()), (4000, (-2.0f64).to_bits())]);
+                    }
                 } else {
                     assert_eq!(&*row.labels.0[0].name, b"instance");
                     let instance: usize = std::str::from_utf8(&row.labels.0[0].value)

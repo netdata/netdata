@@ -8834,7 +8834,8 @@ mod tests {
                     let result = report.result.as_ref().unwrap();
                     assert!(report.annotations.is_empty());
                     assert_eq!(result.series.len(), count);
-                    for (identity, row) in result.series.iter().enumerate() {
+                    // The fixture enumerates both operands in descending id order.
+                    for (identity, row) in (0..count).rev().zip(result.series.iter()) {
                         let id = format!("{identity:06}");
                         assert_eq!(
                             row.labels
@@ -15568,8 +15569,8 @@ mod tests {
     }
 
     #[test]
-    fn unequal_labels_with_the_same_full_hash_follow_source_merge_identity() {
-        // Go mergeSeriesWithSameLabelset uses Hash alone, not label equality.
+    fn unequal_labels_with_the_same_full_hash_keep_separate_timelines() {
+        // Go mergeSeriesWithSameLabelset keys only on Hash. The embedding preserves distinct labels on a true 64-bit alias.
         let [first_value, second_value] = crate::test_storage::FULL_LABEL_HASH_COLLISION_VALUES;
         fn first(index: usize) -> crate::value::Sample {
             crate::value::Sample {
@@ -15639,40 +15640,31 @@ mod tests {
                     },
                     &control,
                 );
-                if overlap {
-                    assert!(matches!(
-                        result,
-                        Err(ExecutionError::Evaluation(EvaluationError::Invalid(
-                            "vector cannot contain metrics with the same labelset"
-                        )))
-                    ));
-                } else {
-                    let (result, observed) = result.unwrap();
-                    assert_eq!(result.series.len(), 1);
-                    let series = &result.series[0];
+                let (result, observed) = result.unwrap();
+                assert_eq!(result.series.len(), 2);
+                for (series, label) in result.series.iter().zip([first_value, second_value]) {
                     assert_eq!(series.labels.0.len(), 1);
-                    assert_eq!(&series.labels.0[0].name[..], b"a");
-                    assert_eq!(&series.labels.0[0].value[..], first_value);
-                    assert_eq!(
-                        series
-                            .points
-                            .iter()
-                            .map(|point| (point.time_ms, float_bits(point)))
-                            .collect::<Vec<_>>(),
-                        [
-                            (1000, (-0.0f64).to_bits()),
-                            (3000, 0x7ff8_0000_0000_0073),
-                            (4000, 0x7ff8_0000_0000_0073),
-                        ]
-                    );
-                    assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
+                    assert_eq!(&*series.labels.0[0].name, b"a");
+                    assert_eq!(&*series.labels.0[0].value, label);
+                    let actual: Vec<_> = series.points.iter()
+                        .map(|point| (point.time_ms, float_bits(point))).collect();
+                    // A point at 2s remains in the 1.5s lookback at 3s. A stale marker ends the carry.
+                    let expected = if overlap {
+                        vec![(1000, 1.0f64.to_bits()), (2000, 2.0f64.to_bits()), (3000, 2.0f64.to_bits())]
+                    } else if label == first_value {
+                        vec![(1000, (-0.0f64).to_bits())]
+                    } else {
+                        vec![(3000, 0x7ff8_0000_0000_0073), (4000, 0x7ff8_0000_0000_0073)]
+                    };
+                    assert_eq!(actual, expected);
                 }
+                assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
                 provider.assert_closed();
             }
         }
     }
     #[test]
-    fn histogram_full_hash_collisions_keep_uncertified_merge_and_duplicate_behavior() {
+    fn histogram_hash_aliases_preserve_call_and_publication_boundaries() {
         fn native(index: usize) -> crate::value::Sample {
             crate::value::Sample {
                 time_ms: (index as i64 + 1) * 1000,
@@ -15745,33 +15737,33 @@ mod tests {
                             step_ms: 1000,
                         };
                         let result = compiled.collect(&input, request, &control);
-                        if overlap {
-                            assert!(matches!(
-                                result,
-                                Err(ExecutionError::Evaluation(EvaluationError::Invalid(
-                                    "vector cannot contain metrics with the same labelset"
-                                )))
-                            ));
-                        } else {
-                            let (result, observed) = result.unwrap();
-                            assert_eq!(result.series.len(), 1);
-                            let row = &result.series[0];
+                        // Upstream rangeEval compares the immediate per-tick hashes. Delayed
+                        // removal still has distinct metric names while the call is running.
+                        if overlap && !delayed {
+                            assert!(is_duplicate(&result.unwrap_err()));
+                            input.assert_closed();
+                            continue;
+                        }
+                        let (result, observed) = result.unwrap();
+                        assert_eq!(result.series.len(), 2);
+                        for (row, label) in result.series.iter().zip(values) {
                             assert_eq!(row.labels.0.len(), 1);
                             assert_eq!(&*row.labels.0[0].name, b"a");
-                            assert_eq!(&*row.labels.0[0].value, values[0]);
-                            assert_eq!(
-                                row.points
-                                    .iter()
-                                    .map(|point| (point.time_ms, float_bits(point)))
-                                    .collect::<Vec<_>>(),
-                                [
-                                    (1000, 1.0f64.to_bits()),
-                                    (3000, 1.0f64.to_bits()),
-                                    (4000, 1.0f64.to_bits())
-                                ]
-                            );
-                            assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
+                            assert_eq!(&*row.labels.0[0].value, label);
+                            // The histograms occupy only the zero bucket. Both maps yield 1.
+                            let times: &[i64] = if overlap {
+                                &[1000, 2000, 3000]
+                            } else if label == values[0] {
+                                &[1000]
+                            } else {
+                                &[3000, 4000]
+                            };
+                            let actual: Vec<_> = row.points.iter()
+                                .map(|point| (point.time_ms, float_bits(point))).collect();
+                            let expected: Vec<_> = times.iter().map(|&t| (t, 1.0f64.to_bits())).collect();
+                            assert_eq!(actual, expected);
                         }
+                        assert_eq!(observed.memory[MemoryKind::Workspace as usize].current, 0);
                         input.assert_closed();
                     }
                 }

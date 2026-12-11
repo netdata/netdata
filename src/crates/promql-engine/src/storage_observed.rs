@@ -1491,62 +1491,44 @@ mod tests {
             assert_eq!(held(&account), 0);
         }
     }
+    fn walk_observed_fixture(mode: Mode) -> (Result<std::ops::ControlFlow<()>, EvaluationError>, crate::accounting::QueryObservations) {
+        let engine = EngineAccounting::default();
+        let account = engine.query();
+        let control = Control::default();
+        let bounds = TimeBounds { start_ms: 0, end_ms: 0 };
+        let observed = {
+            let raw = SourceProvider(mode).open(bounds, &control).unwrap();
+            let query = ObservedQuery::new(raw, &account);
+            let mut selection = query.select(SelectionRequest {
+                matchers: &[], bounds, hints: Default::default(), accounting: Some(&account),
+            }, &control).unwrap();
+            let series = selection.next(&control).unwrap().unwrap();
+            crate::storage::walk(&series, bounds, crate::storage::WalkStart::Next, &control, &account,
+                |_| panic!("invalid or cancelled page must not be delivered"))
+        };
+        (observed, account.snapshot())
+    }
+
     #[test]
     fn observed_execution_rejects_inconsistent_page_snapshots_and_releases_owners() {
-        let engine = Engine::default();
-        let control = Control::default();
-        let query = engine
-            .compile(b"m[1s]", EngineOptions::default(), &control)
-            .unwrap();
-        let report = query.collect_reported(
-            &SourceProvider(Mode {
-                mismatched_page: true,
-                named: true,
-                ..Mode::default()
-            }),
-            QueryRequest::Instant { time_ms: 0 },
-            &control,
-        );
-        assert!(matches!(
-            report.result,
-            Err(ExecutionError::Evaluation(EvaluationError::Storage(
-                StorageError::Invalid("page resource snapshot differs from cursor")
-            )))
-        ));
-        assert_eq!(
-            report.observations.memory[MemoryKind::ProviderHeld as usize].peak,
-            16
-        );
-        report.observations.assert_memory_released();
-        assert_eq!(engine.accounting.snapshot().active_executions, 0);
+        let (result, observed) = walk_observed_fixture(Mode { mismatched_page: true, ..Mode::default() });
+        assert!(matches!(result, Err(EvaluationError::Storage(
+            StorageError::Invalid("page resource snapshot differs from cursor")
+        ))));
+        // Cursor::next claims a 16-byte allocation before reporting its inconsistent page.
+        assert_eq!(observed.memory[MemoryKind::ProviderHeld as usize].peak, 16);
+        observed.assert_memory_released();
     }
+
     #[test]
     fn cancellation_after_a_returned_page_keeps_exposure_and_received_counters() {
-        let engine = Engine::default();
-        let control = Control::default();
-        let query = engine
-            .compile(b"m[1s]", EngineOptions::default(), &control)
-            .unwrap();
-        let report = query.collect_reported(
-            &SourceProvider(Mode {
-                cancel_page: true,
-                named: true,
-                ..Mode::default()
-            }),
-            QueryRequest::Instant { time_ms: 0 },
-            &control,
-        );
-        assert!(matches!(
-            report.result,
-            Err(ExecutionError::Evaluation(EvaluationError::Interrupted(_)))
-        ));
-        assert_eq!(report.observations.samples_fetched, 1);
-        assert_eq!(
-            report.observations.memory[MemoryKind::BorrowedView as usize].peak,
-            size_of::<Sample>() as u64
-        );
-        assert_eq!(report.observations.output_samples, 0);
-        report.observations.assert_memory_released();
+        let (result, observed) = walk_observed_fixture(Mode { cancel_page: true, ..Mode::default() });
+        assert!(matches!(result, Err(EvaluationError::Interrupted(_))));
+        // The returned fixture page exposes one Sample before the cancellation is polled.
+        assert_eq!(observed.samples_fetched, 1);
+        assert_eq!(observed.memory[MemoryKind::BorrowedView as usize].peak, size_of::<Sample>() as u64);
+        assert_eq!(observed.output_samples, 0);
+        observed.assert_memory_released();
     }
     #[test]
     fn lazy_metadata_and_callback_or_release_transfers_are_one_observation() {
