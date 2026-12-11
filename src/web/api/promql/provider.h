@@ -20,7 +20,7 @@ typedef struct {
     const char *host;
     const char *backing_directory;
     bool absolute;
-    bool tier_forced;
+    bool tier_forced, decoded_replay;
     uint32_t forced_tier;
     // Only metric-name discovery with exclusively name predicates may project metadata.
     bool names_only;

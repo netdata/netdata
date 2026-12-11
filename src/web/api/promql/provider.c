@@ -79,6 +79,17 @@ typedef struct {
 } PROMQL_SPAN_STATE;
 
 typedef struct {
+    int64_t time_ms;
+    uint64_t bits;
+} PROMQL_DECODED_POINT;
+
+typedef struct {
+    netdata_promql_allocation_handle_t *lease;
+    size_t first, count;
+    PROMQL_DECODED_POINT points[];
+} PROMQL_DECODED_RING;
+
+typedef struct {
     PROMQL_PHYSICAL *physical;
     netdata_promql_bounds_t bounds;
     RRDENG_DEMAND_PAGE forward_page;
@@ -87,6 +98,10 @@ typedef struct {
     time_t last, pending_marker_next;
     bool replay_active, pending_marker, forward_page_retained;
     uint32_t error_status;
+    uint32_t decoded_cadence;
+    size_t decoded_capacity;
+    PROMQL_DECODED_RING *decoded;
+    bool decoded_replay;
 #ifdef NETDATA_PROMQL_QUALIFICATION
     uint64_t traced_positions;
     int64_t traced_first, traced_last;
@@ -170,6 +185,11 @@ static uint32_t selection_open(void *context, void *query, const netdata_promql_
     if(!selection) return promql_provider_error(context, "cannot account metadata selection", error);
     selection->query = query;
     selection->names_only = selection->query->context->names_only;
+    static const char average[] = "avg_over_time";
+    if(selection->query->context->decoded_replay && request->range_ms > 0 &&
+       request->function.len == sizeof(average) - 1 &&
+       !memcmp(request->function.data, average, sizeof(average) - 1))
+        selection->decoded_range_ms = request->range_ms;
     for(uint64_t i = 0; selection->names_only && i < request->matchers.len; i++) {
         if(!promql_read_poll(&frame)) { promql_selection_destroy(selection); return frame.interrupted; }
         netdata_promql_bytes_t name = request->matchers.data[i].name;
@@ -229,7 +249,8 @@ static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t
     PROMQL_READ_FRAME frame;
     promql_read_operation(&frame, control);
     if(!promql_read_poll(&frame)) return frame.interrupted;
-    PROMQL_PHYSICAL *physical = ((PROMQL_SERIES *)handle)->physical;
+    const PROMQL_SERIES *series = handle;
+    PROMQL_PHYSICAL *physical = series->physical;
     PROMQL_PROVIDER_CONTEXT *owner = context;
     size_t spans = physical->span_count;
     if(spans > (SIZE_MAX - sizeof(PROMQL_CURSOR)) / sizeof(PROMQL_SPAN_STATE))
@@ -239,6 +260,16 @@ static uint32_t cursor_open(void *context, void *handle, netdata_promql_bounds_t
     if(!cursor) return promql_provider_error(owner, "cannot account point cursor", error);
     cursor->physical = physical;
     cursor->bounds = bounds;
+    if(series->decoded_range_ms && !physical->incremental && spans == 1) {
+        uint32_t cadence = physical->promises[physical->spans[0].tier].cadence;
+        if(cadence) {
+            uint64_t slots = (uint64_t)series->decoded_range_ms / (1000 * (uint64_t)cadence) + 1;
+            if(slots <= (SIZE_MAX - sizeof(PROMQL_DECODED_RING)) / sizeof(PROMQL_DECODED_POINT)) {
+                cursor->decoded_capacity = (size_t)slots;
+                cursor->decoded_cadence = cadence;
+            }
+        }
+    }
     cursor->last = (time_t)MAX(INT64_C(0), MIN(promql_floor_seconds(bounds.end_ms), (int64_t)physical->query->last));
     cursor->from_ms = bounds.start_ms;
     cursor->to_ms = bounds.start_ms;
@@ -275,7 +306,16 @@ static void flush_span_work(PROMQL_CURSOR *cursor, PROMQL_SPAN_STATE *span) {
     span->flushed = current;
 }
 
+static void decoded_free(PROMQL_CURSOR *cursor) {
+    if(!cursor->decoded) return;
+    netdata_promql_allocation_handle_t *lease = cursor->decoded->lease;
+    free(cursor->decoded);
+    cursor->decoded = NULL;
+    netdata_promql_allocation_release(lease);
+}
+
 static void cursor_destroy(PROMQL_CURSOR *cursor) {
+    decoded_free(cursor);
 #ifdef NETDATA_PROMQL_QUALIFICATION
     PROMQL_PROVIDER_CONTEXT *owner = cursor->physical->query->context;
     if(owner->trace_transaction[0]) {
@@ -572,6 +612,69 @@ static uint32_t project_next(PROMQL_CURSOR *cursor, PROMQL_PROJECTION *projectio
     return NETDATA_PROMQL_END;
 }
 
+static const PROMQL_DECODED_POINT *decoded_at(const PROMQL_CURSOR *cursor, size_t offset) {
+    const PROMQL_DECODED_RING *ring = cursor->decoded;
+    size_t index = ring->first + offset;
+    if(index >= cursor->decoded_capacity) index -= cursor->decoded_capacity;
+    return &ring->points[index];
+}
+
+static void decoded_append(PROMQL_CURSOR *cursor, const netdata_promql_point_t *point,
+                           const netdata_promql_callback_control_t *control) {
+    // Synthesized gaps can replay with a different lower bound. Cache only real page slots.
+    if(!cursor->forward_page_retained || cursor->forward_page.cadence != cursor->decoded_cadence) {
+        decoded_free(cursor);
+        return;
+    }
+    PROMQL_DECODED_RING *ring = cursor->decoded;
+    if(!ring) {
+        PROMQL_READ_FRAME frame;
+        promql_read_operation(&frame, control);
+        size_t bytes = sizeof(*ring) + cursor->decoded_capacity * sizeof(*ring->points);
+        netdata_promql_allocation_handle_t *lease = NULL;
+        if(netdata_promql_allocation_acquire(frame.account, NETDATA_PROMQL_MEMORY_WORKSPACE, bytes, &lease) ==
+           NETDATA_PROMQL_OK) {
+            ring = malloc(bytes);
+            if(!ring) netdata_promql_allocation_release(lease);
+        }
+        if(!ring) {
+            // A refused reservation or optional allocation must not fail the query.
+            cursor->decoded_capacity = 0;
+            return;
+        }
+        *ring = (PROMQL_DECODED_RING){.lease = lease};
+        cursor->decoded = ring;
+    }
+    int64_t time_ms = point->sample.time_ms;
+    if(ring->count && time_ms - decoded_at(cursor, ring->count - 1)->time_ms !=
+                       (int64_t)cursor->decoded_cadence * 1000)
+        ring->count = 0;
+    if(ring->count == cursor->decoded_capacity) {
+        if(++ring->first == cursor->decoded_capacity) ring->first = 0;
+        ring->count--;
+    }
+    size_t index = ring->first + ring->count++;
+    if(index >= cursor->decoded_capacity) index -= cursor->decoded_capacity;
+    ring->points[index] = (PROMQL_DECODED_POINT){.time_ms = time_ms, .bits = point->sample.value.payload.float_bits};
+}
+
+static void decoded_discard(PROMQL_CURSOR *cursor, int64_t from_ms) {
+    PROMQL_DECODED_RING *ring = cursor->decoded;
+    if(!ring) return;
+    int64_t first_ms = decoded_at(cursor, 0)->time_ms;
+    if(from_ms <= first_ms) return;
+    uint64_t distance = (uint64_t)(from_ms - first_ms);
+    uint64_t interval = (uint64_t)cursor->decoded_cadence * 1000;
+    uint64_t discard = distance / interval + (distance % interval != 0);
+    if(discard >= ring->count) {
+        decoded_free(cursor);
+        return;
+    }
+    ring->first += (size_t)discard;
+    if(ring->first >= cursor->decoded_capacity) ring->first -= cursor->decoded_capacity;
+    ring->count -= (size_t)discard;
+}
+
 static uint32_t cursor_next(void *context __maybe_unused, void *handle, int64_t until_ms,
                             const netdata_promql_callback_control_t *control, netdata_promql_point_t *out,
                             netdata_promql_bytes_t *error) {
@@ -586,10 +689,14 @@ static uint32_t cursor_next(void *context __maybe_unused, void *handle, int64_t 
         cursor_advance(cursor, &cursor->forward, cursor->pending_marker_next, 1);
         *out = point_result((time_t)(cursor->pending_marker_ms / 1000), PROMQL_STALE_BITS);
         cursor->to_ms = cursor->pending_marker_ms;
+        decoded_free(cursor);
         return NETDATA_PROMQL_OK;
     }
     uint32_t status = project_next(cursor, &cursor->forward, until_ms, false, control, out, error);
-    if(status == NETDATA_PROMQL_OK) cursor->to_ms = out->sample.time_ms;
+    if(status == NETDATA_PROMQL_OK) {
+        cursor->to_ms = out->sample.time_ms;
+        if(cursor->decoded_capacity) decoded_append(cursor, out, control);
+    }
     else if(status == NETDATA_PROMQL_BEFORE_NEXT) cursor->to_ms = until_ms;
     else if(status == NETDATA_PROMQL_END) cursor->to_ms = cursor->bounds.end_ms;
     return status;
@@ -693,18 +800,15 @@ static uint32_t cursor_release(void *context __maybe_unused, void *handle, int64
         flush_span_work(cursor, span);
     }
     cursor->from_ms = from_ms;
+    decoded_discard(cursor, from_ms);
+    cursor->decoded_replay = false;
     cursor->replay_active = false;
     return NETDATA_PROMQL_OK;
 }
 
-static uint32_t cursor_window(void *context __maybe_unused, void *handle, int64_t first_ms,
-                              const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
-    PROMQL_CURSOR *cursor = handle;
-    if(cursor->error_status) return cursor->error_status;
-    if(first_ms < cursor->from_ms || first_ms > MAX(cursor->from_ms, cursor->to_ms))
-        return promql_provider_error(cursor->physical->query->context, "window outside retained input", error);
+static uint32_t position_replay(PROMQL_CURSOR *cursor, int64_t first_ms,
+                                const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
     start_replay(cursor);
-    cursor->replay_active = true;
     if(first_ms > cursor->to_ms) {
         // The new lower anchor is still unread after a release past to.
         cursor->replay.ended = true;
@@ -724,12 +828,63 @@ static uint32_t cursor_window(void *context __maybe_unused, void *handle, int64_
     return NETDATA_PROMQL_OK;
 }
 
+static bool decoded_covers(const PROMQL_CURSOR *cursor, int64_t first_ms, int64_t last_ms) {
+    const PROMQL_DECODED_RING *ring = cursor->decoded;
+    return ring && ring->count &&
+        promql_ceil_seconds(first_ms) >= decoded_at(cursor, 0)->time_ms / 1000 &&
+        promql_floor_seconds(last_ms) <= decoded_at(cursor, ring->count - 1)->time_ms / 1000;
+}
+
+static uint32_t cursor_window(void *context __maybe_unused, void *handle, int64_t first_ms,
+                              const netdata_promql_callback_control_t *control, netdata_promql_bytes_t *error) {
+    PROMQL_CURSOR *cursor = handle;
+    if(cursor->error_status) return cursor->error_status;
+    if(first_ms < cursor->from_ms || first_ms > MAX(cursor->from_ms, cursor->to_ms))
+        return promql_provider_error(cursor->physical->query->context, "window outside retained input", error);
+    cursor->replay_active = true;
+    cursor->decoded_replay = first_ms <= cursor->to_ms && decoded_covers(cursor, first_ms, cursor->to_ms);
+    if(!cursor->decoded_replay) return position_replay(cursor, first_ms, control, error);
+
+    PROMQL_READ_FRAME frame;
+    promql_read_operation(&frame, control);
+    if(!promql_read_poll(&frame)) return frame.interrupted;
+    cursor->replay.next = promql_ceil_seconds(first_ms);
+    return NETDATA_PROMQL_OK;
+}
+
 static uint32_t cursor_window_next(void *context __maybe_unused, void *handle, int64_t until_ms,
                                    const netdata_promql_callback_control_t *control,
                                    netdata_promql_point_t *out, netdata_promql_bytes_t *error) {
     PROMQL_CURSOR *cursor = handle;
+    if(cursor->error_status) return cursor->error_status;
     if(!cursor->replay_active)
         return promql_provider_error(cursor->physical->query->context, "window replay was not started", error);
+    if(cursor->decoded_replay) {
+        int64_t last_ms = MIN(until_ms, cursor->to_ms);
+        if(cursor->replay.next > promql_floor_seconds(last_ms)) return NETDATA_PROMQL_END;
+        int64_t first_ms = (int64_t)cursor->replay.next * 1000;
+        if(decoded_covers(cursor, first_ms, last_ms)) {
+            int64_t interval_ms = (int64_t)cursor->decoded_cadence * 1000;
+            int64_t offset_ms = first_ms - decoded_at(cursor, 0)->time_ms;
+            size_t offset = (size_t)(offset_ms / interval_ms + (offset_ms % interval_ms != 0));
+            if(offset >= cursor->decoded->count) return NETDATA_PROMQL_END;
+            const PROMQL_DECODED_POINT *point = decoded_at(cursor, offset);
+            if(point->time_ms > last_ms) return NETDATA_PROMQL_END;
+            const PROMQL_PHYSICAL *physical = cursor->physical;
+            if(!rrdeng_read_promise_valid(&physical->promises[physical->spans[0].tier])) {
+                PROMQL_READ_FRAME frame;
+                promql_read_operation(&frame, control);
+                return reader_error(cursor, &frame, (RRDENG_READ_ERROR){.code = RRDENG_READ_EXPIRED}, error);
+            }
+            cursor->replay.next = point->time_ms / 1000 + 1;
+            *out = point_result(point->time_ms / 1000, point->bits);
+            return NETDATA_PROMQL_OK;
+        }
+        // A caller can advance forward while replay reads an older bounded suffix.
+        cursor->decoded_replay = false;
+        uint32_t positioned = position_replay(cursor, first_ms, control, error);
+        if(positioned != NETDATA_PROMQL_OK) return positioned;
+    }
     uint32_t status = project_next(cursor, &cursor->replay, MIN(until_ms, cursor->to_ms), true, control, out, error);
     return status == NETDATA_PROMQL_BEFORE_NEXT ? NETDATA_PROMQL_END : status;
 }

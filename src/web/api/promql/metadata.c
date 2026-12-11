@@ -555,7 +555,7 @@ static const char *physical_name(const PROMQL_PHYSICAL *physical) {
     return string2str(physical->chart_labels->sources[0].value);
 }
 
-static PROMQL_SERIES *series_create(PROMQL_PHYSICAL *physical, bool alias,
+static PROMQL_SERIES *series_create(PROMQL_PHYSICAL *physical, bool alias, int64_t decoded_range_ms,
                                     const netdata_promql_accounting_context_t *account) {
     PROMQL_LABEL_SET *chart = physical->chart_labels, *host = physical->host_labels;
     size_t count = chart->count + 1 + (host ? host->count + 2 : 0);
@@ -565,6 +565,7 @@ static PROMQL_SERIES *series_create(PROMQL_PHYSICAL *physical, bool alias,
     if(!series) return NULL;
     series->physical = physical;
     series->label_count = count;
+    series->decoded_range_ms = decoded_range_ms;
     netdata_promql_label_t *next = series->labels;
     memcpy(next, chart->labels, chart->count * sizeof(*next));
     next += chart->count;
@@ -665,7 +666,7 @@ uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *fr
     if(selection->pending_alias) {
         PROMQL_PHYSICAL *physical = selection->pending_alias;
         selection->pending_alias = NULL;
-        PROMQL_SERIES *series = series_create(physical, true, frame->account);
+        PROMQL_SERIES *series = series_create(physical, true, selection->decoded_range_ms, frame->account);
         if(!series) {
             promql_physical_release(physical);
             return promql_provider_error(selection->query->context, "cannot account series alias", error);
@@ -719,7 +720,7 @@ uint32_t promql_metadata_next(PROMQL_SELECTION *selection, PROMQL_READ_FRAME *fr
         if(status != NETDATA_PROMQL_OK) return status;
         if(!physical) continue;
         selection->context_represented = selection->names_only;
-        PROMQL_SERIES *series = series_create(physical, false, frame->account);
+        PROMQL_SERIES *series = series_create(physical, false, selection->decoded_range_ms, frame->account);
         if(!series) {
             promql_physical_release(physical);
             return promql_provider_error(selection->query->context, "cannot account series labels", error);

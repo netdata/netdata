@@ -117,8 +117,12 @@ static int discovery_case(netdata_promql_engine_t *engine, netdata_promql_select
 
 static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *test, const char *directory,
                          netdata_promql_query_observations_t *observed) {
+    bool decoded = !strcmp(test->name, "average-decoded");
+    bool average = decoded || !strcmp(test->name, "average-replay");
+    PROMQL_SELECTION_STATS stats = {0};
     PROMQL_PROVIDER_CONTEXT context = {.scope = PROMQL_HOST_GUID, .host = localhost->machine_guid,
-        .backing_directory = directory, .absolute = test->absolute};
+        .backing_directory = directory, .absolute = test->absolute, .decoded_replay = decoded,
+        .selection_stats = average ? &stats : NULL};
     netdata_promql_provider_t provider = promql_provider(&context);
     PROVIDER_CURSOR_TRACE trace = {.from_ms = INT64_MIN};
     bool tracing = !strcmp(test->name, "checkpoint-long-no-backing");
@@ -145,6 +149,12 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
     if(tracing) errors += trace.below_bound;
     netdata_promql_query_observations_t observations = {0};
     if(report) netdata_promql_report_observations(report, &observations);
+    if(average) {
+        // Four consecutive gauge positions fill (0s, 4s]. Only the uncached pass decodes them twice.
+        errors += context.storage_points[0] != 4 || observations.samples_fetched != 8 ||
+            observations.statistics.samples.total_queryable_samples != 4 ||
+            stats.replay_points != (decoded ? 0 : 4);
+    }
     if(observed) *observed = observations;
     if(status == NETDATA_PROMQL_OK) {
         netdata_promql_result_info_t info = {0};
@@ -172,6 +182,7 @@ static int provider_case(netdata_promql_engine_t *engine, const PROVIDER_CASE *t
     netdata_promql_engine_observations_t remaining = {0};
     errors += netdata_promql_engine_observations(engine, &remaining) != NETDATA_PROMQL_OK;
     errors += remaining.memory[NETDATA_PROMQL_MEMORY_PROVIDER_HELD].current != 0;
+    if(average) errors += remaining.memory[NETDATA_PROMQL_MEMORY_WORKSPACE].current != 0;
     printf("{\"provider_case\":\"%s\",\"status\":%u,\"errors\":%d"
            ",\"logical_samples\":%"PRIu64",\"cursor_points\":%"PRIu64",\"provider_folds\":%"PRIu64
            ",\"provider_peak\":%"PRIu64",\"remaining_provider\":%"PRIu64
@@ -1126,6 +1137,8 @@ int promql_live_provider_fixture(void) {
         {"positive-counter", "fixture_provider{netdata_dimension_id=\"negative\"}", 4, 30, false, 8, 1, 0},
         {"legacy-negative", "fixture_provider{netdata_dimension_id=\"legacy\"}", 4, 30, false, -8, 1, 0},
         {"legacy-absolute", "fixture_provider{netdata_dimension_id=\"legacy\"}", 4, 30, true, 8, 1, 0},
+        {"average-replay", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 4, 30, false, 5, 1, 0},
+        {"average-decoded", "avg_over_time(fixture_provider{netdata_dimension_id=\"gauge\"}[4s])", 4, 30, false, 5, 1, 0},
         {"gauge", "fixture_provider{netdata_dimension_id=\"gauge\"}", 4, 30, false, 5, 1, 0},
         {"fine-coarse-fine", "fixture_provider{netdata_dimension_id=\"seam\"}", 20, 30, false, 40, 1, 0},
         {"fine-coarse-first", "fixture_provider{netdata_dimension_id=\"seam\"}", 30, 40, false, 50, 1, 0},
