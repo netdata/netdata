@@ -7,6 +7,12 @@ Agents and Parents use the same API; a Parent can query the hosts whose data it 
 For branch installation and example queries over collected Linux data, see
 [Install and try the PromQL branch](../../../../tests/promql-integration/GETTING_STARTED.md).
 
+## Before upgrading or downgrading
+
+**Back up the DBengine data directory before upgrading. An in-place downgrade can permanently lose metric history.** This version writes counter pages in formats 3, 4 and 5 even when the PromQL API is disabled. Older Agents can open the directory and silently skip those counters. Gauges stored alongside them can also disappear from queries.
+
+An older Agent can rebuild the index with gaps and later delete the underlying files during retention. Upgrading again may leave those gaps in place. To downgrade, restore a consistent pre-upgrade backup into a separate data directory and point the older Agent at that copy. Keep the upgraded directory for history collected since the backup.
+
 ## Endpoints
 
 | Endpoint | Methods | Result |
