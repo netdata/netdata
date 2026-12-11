@@ -329,7 +329,6 @@ mod tests {
             parameter_nodes: [None; 2],
             aggregate: None,
             fixed: None,
-            subquery: None,
             map_grid: Grid {
                 start_ms: first,
                 end_ms: last,

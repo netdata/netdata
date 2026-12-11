@@ -2809,6 +2809,50 @@ fn dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings() {
 }
 
 #[test]
+fn nested_subqueries_use_each_producers_aligned_grid() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for (expression, expected) in [
+        (
+            "sum_over_time(sum_over_time(counter_total[2s:1s])[2s:1s])",
+            8.,
+        ),
+        (
+            "sum_over_time(sum_over_time((counter_total + counter_total)[2s:1s])[2s:1s])",
+            16.,
+        ),
+        (
+            "sum_over_time(sum_over_time(counter_total[2s:1s] @ 2)[2s:1s])",
+            6.,
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let provider = FixtureProvider::new(4, 1, 1);
+        let (answer, cost) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 3000 },
+            true,
+        );
+        // The outer window sees 3 and 5, twice those values, or two copies of the fixed sum 3.
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(3000, f64::to_bits(expected))],
+            "{expression}"
+        );
+        assert_eq!(
+            cost.statistics.samples.total_queryable_samples, 2,
+            "{expression}"
+        );
+        assert!(answer.annotations.is_empty());
+        drop((answer, query));
+        cost.assert_memory_released();
+    }
+}
+
+#[test]
 fn parent_maps_consume_the_value_emitted_by_the_computed_range() {
     let control = Control::default();
     let engine = Engine::default();

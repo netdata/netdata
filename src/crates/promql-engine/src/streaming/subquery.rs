@@ -28,7 +28,7 @@ impl Clock {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct Average {
+pub(super) struct ComputedRange {
     pub(super) node: NodeId,
     pub(super) root: SeriesRoot,
     pub(super) function: RangeFunction,
@@ -41,7 +41,7 @@ pub(super) struct Average {
     pub(super) last: i64,
 }
 
-impl Average {
+impl ComputedRange {
     pub(super) fn prepare(
         query: &CompiledQuery,
         prepared: &Prepared<'_>,

@@ -1841,7 +1841,6 @@ impl<'q> Graph<'q> {
                         lookup_ms: schedule.start_ms,
                         copies,
                     }),
-                    subquery: None,
                     map_grid: grid,
                     schedule: WindowSchedule {
                         step_ms: schedule.step_ms,
@@ -2464,44 +2463,9 @@ impl<'q> Graph<'q> {
         self.root_plan.map_grid = output;
     }
 
-    pub(super) fn subquery(
-        mut child_plan: Plan,
-        maps: AccountedVec<(NodeId, MapOperator)>,
-        map_grid: Grid,
-        query: &'q CompiledQuery,
-        prepared: &Prepared<'_>,
-        control: &Control,
-        root_ast: NodeId,
-        account: &'q QueryAccounting,
-    ) -> Result<Self, ExecutionError> {
-        let average = child_plan.subquery.take().expect("outer average subquery");
-        let child = Self::raw(
-            child_plan,
-            maps,
-            map_grid,
-            query.options.delayed_name_removal,
-            query,
-            prepared,
-            control,
-            root_ast,
-            account,
-            GraphInput::Storage,
-        )?;
-        Self::subquery_graph(
-            child,
-            average,
-            AccountedVec::new(account, MemoryKind::Workspace),
-            query,
-            prepared,
-            control,
-            root_ast,
-            account,
-        )
-    }
-
     pub(super) fn subquery_graph(
         child: Graph<'q>,
-        average: subquery::Average,
+        average: subquery::ComputedRange,
         maps: AccountedVec<(NodeId, MapOperator)>,
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
@@ -2535,7 +2499,6 @@ impl<'q> Graph<'q> {
                     copies: grid.steps().expect("validated parent grid"),
                 },
             ),
-            subquery: None,
             map_grid: grid,
             schedule: average.schedule,
             first: grid.start_ms,
@@ -2643,7 +2606,6 @@ impl<'q> Graph<'q> {
         plan.parameter_nodes = [None; 2];
         plan.aggregate = aggregate;
         plan.fixed = if fixed { left.root_plan.fixed } else { None };
-        plan.subquery = None;
         plan.map_grid = map_grid;
         Self::raw(
             plan,

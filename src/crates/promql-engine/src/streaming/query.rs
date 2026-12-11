@@ -230,7 +230,6 @@ pub(super) struct Plan {
     parameter_nodes: [Option<NodeId>; 2],
     aggregate: Option<NodeId>,
     fixed: Option<FixedRaw>,
-    subquery: Option<subquery::Average>,
     map_grid: Grid,
     schedule: WindowSchedule,
     first: i64,
@@ -418,7 +417,6 @@ impl Plan {
             parameter_nodes: [None; 2],
             aggregate: None,
             fixed: None,
-            subquery: None,
             map_grid: grid,
             schedule: WindowSchedule {
                 step_ms: grid.interval_ms,
@@ -466,102 +464,6 @@ impl Plan {
         let root = input;
         let mut node = input;
         let mut inner_grid = grid;
-        let mut outer = None;
-        if let Expr::Call {
-            function: Some(function),
-            arguments,
-        } = &arena[root].expression
-            && let Some(range_function) = RangeFunction::parse(function.name)
-        {
-            let (matrix, parameters) =
-                if range_function == RangeFunction::Numeric(NumericRangeFunction::Quantile) {
-                    arguments.split_last()
-                } else {
-                    arguments.split_first()
-                }
-                .ok_or_else(unsupported)?;
-            let arg = arena.unparenthesized(*matrix, control, account)?;
-            if let Expr::Subquery { expression, .. } = &arena[arg].expression {
-                let count = match range_function {
-                    RangeFunction::Numeric(kind) => kind.parameters(),
-                    _ => 0,
-                };
-                if parameters.len() != count {
-                    return Err(unsupported().into());
-                }
-                let mut values = [0.0; 2];
-                let mut parameter_nodes = [None; 2];
-                for (index, (slot, parameter)) in values.iter_mut().zip(parameters).enumerate() {
-                    let id = arena.unparenthesized(*parameter, control, account)?;
-                    if let Some(value) =
-                        streaming_scalar::parameter(query, prepared, id, control, account)?
-                    {
-                        *slot = value;
-                        continue;
-                    }
-                    if !matches!(
-                        range_function,
-                        RangeFunction::Numeric(
-                            NumericRangeFunction::PredictLinear | NumericRangeFunction::Quantile
-                        )
-                    ) || streaming_scalar::graph_operand(query, prepared, id, control, account)?
-                        .is_none()
-                    {
-                        return Err(unsupported().into());
-                    }
-                    parameter_nodes[index] = Some(id);
-                }
-                let range_root = if function.name == "absent_over_time" {
-                    SeriesRoot::AbsentOverTime(arg)
-                } else {
-                    series_root
-                };
-                let window = subquery::Average::prepare(
-                    query,
-                    prepared,
-                    grid,
-                    root,
-                    range_root,
-                    arg,
-                    range_function,
-                    values,
-                    parameter_nodes,
-                    control,
-                    account,
-                )?;
-                inner_grid = window.inner;
-                outer = Some(window);
-                node = arena.unparenthesized(*expression, control, account)?;
-                if let Some((_, matrix)) = crate::evaluator::matrix_argument(
-                    &query.expression,
-                    prepared,
-                    node,
-                    control,
-                    account,
-                )? && matches!(arena[matrix].expression, Expr::Matrix { .. })
-                {
-                    let child = prepare_binary_graph(
-                        query,
-                        prepared,
-                        node,
-                        Some(inner_grid),
-                        control,
-                        account,
-                    )?;
-                    return graph::Graph::subquery_graph(
-                        child,
-                        outer.expect("bound subquery"),
-                        AccountedVec::new(account, MemoryKind::Workspace),
-                        query,
-                        prepared,
-                        control,
-                        root_ast,
-                        account,
-                    )
-                    .map(PreparedQuery::Graph);
-                }
-            }
-        }
         let map_grid = inner_grid;
         let mut graph_maps =
             AccountedVec::<(NodeId, graph::MapOperator)>::new(account, MemoryKind::Workspace);
@@ -599,7 +501,6 @@ impl Plan {
             return Err(unsupported().into());
         }
         let (mut node, graph_leaf) = if vector_vector_binary(query, node)
-            || outer.is_some()
             || force_graph
             || aggregate.is_some()
             || !graph_maps.is_empty()
@@ -609,13 +510,6 @@ impl Plan {
             (node, None)
         };
         if let Some(node) = graph_leaf {
-            if outer.is_some()
-                && series_root.absence().is_some()
-                && (number_leaf(query, node) || vector_vector_binary(query, node))
-            {
-                // This absence belongs above the computed window.
-                return Err(unsupported().into());
-            }
             if number_leaf(query, node) {
                 let number = streaming_scalar::OperandPlan::prepare(
                     query, prepared, node, control, account,
@@ -629,7 +523,7 @@ impl Plan {
                 plan.last = map_grid.last_or_end();
                 plan.aggregate = aggregate;
                 plan.root = series_root;
-                let mut graph = graph::Graph::raw(
+                let graph = graph::Graph::raw(
                     plan,
                     graph_maps,
                     map_grid,
@@ -641,18 +535,6 @@ impl Plan {
                     account,
                     graph::GraphInput::Number(number),
                 )?;
-                if let Some(outer) = outer {
-                    graph = graph::Graph::subquery_graph(
-                        graph,
-                        outer,
-                        AccountedVec::new(account, MemoryKind::Workspace),
-                        query,
-                        prepared,
-                        control,
-                        root_ast,
-                        account,
-                    )?;
-                }
                 return Ok(PreparedQuery::Graph(graph));
             }
             if vector_vector_binary(query, node) {
@@ -666,11 +548,10 @@ impl Plan {
                 else {
                     unreachable!("vector binary graph leaf")
                 };
-                let operand_grid = outer.is_some().then_some(inner_grid).or(grid_override);
                 let left =
-                    prepare_binary_graph(query, prepared, *left, operand_grid, control, account)?;
+                    prepare_binary_graph(query, prepared, *left, grid_override, control, account)?;
                 let right =
-                    prepare_binary_graph(query, prepared, *right, operand_grid, control, account)?;
+                    prepare_binary_graph(query, prepared, *right, grid_override, control, account)?;
                 let graph = graph::Graph::binary_with_parents(
                     left,
                     right,
@@ -688,18 +569,6 @@ impl Plan {
                     root_ast,
                     account,
                 )?;
-                if let Some(outer) = outer {
-                    return Ok(PreparedQuery::Graph(graph::Graph::subquery_graph(
-                        graph,
-                        outer,
-                        AccountedVec::new(account, MemoryKind::Workspace),
-                        query,
-                        prepared,
-                        control,
-                        root_ast,
-                        account,
-                    )?));
-                }
                 return Ok(PreparedQuery::Graph(graph));
             }
             let Expr::Selector(selector) = &arena[node].expression else {
@@ -773,7 +642,6 @@ impl Plan {
                 parameter_nodes: [None; 2],
                 aggregate,
                 fixed,
-                subquery: outer,
                 map_grid,
                 schedule: WindowSchedule {
                     step_ms: graph_grid.interval_ms,
@@ -784,11 +652,6 @@ impl Plan {
                 first: graph_grid.start_ms,
                 last,
             };
-            if plan.subquery.is_some() {
-                return Ok(PreparedQuery::Graph(graph::Graph::subquery(
-                    plan, graph_maps, map_grid, query, prepared, control, root_ast, account,
-                )?));
-            }
             return Ok(PreparedQuery::Graph(graph::Graph::raw(
                 plan,
                 graph_maps,
@@ -910,10 +773,9 @@ impl Plan {
             return Err(unsupported().into());
         }
         if let Expr::Subquery { expression, .. } = arena[argument].expression
-            && outer.is_none()
             && aggregate.is_none()
         {
-            let window = subquery::Average::prepare(
+            let window = subquery::ComputedRange::prepare(
                 query,
                 prepared,
                 grid,
@@ -974,7 +836,6 @@ impl Plan {
             && !instant
             && !fixed
             && aggregate.is_none()
-            && outer.is_none()
             && range_ns > 0
             && range_ns % 1_000_000 == 0;
         let moving_anchor =
@@ -1046,7 +907,6 @@ impl Plan {
             };
             let invariant = fixed && !dynamic_range && (root_invariant || request_maps != 0);
             if aggregate.is_some()
-                || outer.is_some()
                 || offset_ns % 1_000_000 != 0
                 || range_ns <= 0
                 || range_ns % 1_000_000 != 0
@@ -1177,18 +1037,12 @@ impl Plan {
                 lookup_ms,
                 copies: inner_grid.steps().expect("checked grouped window grid"),
             }),
-            subquery: outer,
             map_grid,
             schedule,
             first: inner_grid.start_ms,
             last,
         };
         if plan.aggregate.is_some() && matches!(plan.operator, Operator::Window(_)) {
-            if plan.subquery.is_some() {
-                return Ok(PreparedQuery::Graph(graph::Graph::subquery(
-                    plan, graph_maps, map_grid, query, prepared, control, root_ast, account,
-                )?));
-            }
             return Ok(PreparedQuery::Graph(graph::Graph::raw(
                 plan,
                 graph_maps,
@@ -1237,9 +1091,7 @@ impl Plan {
             graph.request_output(output);
             return Ok(PreparedQuery::Graph(graph));
         }
-        if plan.subquery.is_none()
-            && matches!(plan.operator, Operator::Window(_) | Operator::Numeric(_))
-        {
+        if matches!(plan.operator, Operator::Window(_) | Operator::Numeric(_)) {
             if plan.aggregate.is_none() {
                 if matches!(plan.root, SeriesRoot::AbsentOverTime(_)) {
                     plan.operator = Operator::Window(WindowOperator::Present);
@@ -1362,27 +1214,7 @@ fn prepare_bare_subquery<'q>(
         .expression
         .arena
         .unparenthesized(*expression, control, account)?;
-    let (series_root, input) =
-        SeriesRoot::from_expression(query, prepared, expression, control, account)?;
-    let child = match Plan::prepare(
-        query,
-        prepared,
-        series_root,
-        input,
-        expression,
-        true,
-        Some(inner),
-        control,
-        account,
-    )? {
-        PreparedQuery::Graph(graph) => graph,
-        _ => {
-            return Err(EvaluationError::Unsupported(
-                "streaming evaluator does not cover this subquery child",
-            )
-            .into());
-        }
-    };
+    let child = prepare_binary_graph(query, prepared, expression, Some(inner), control, account)?;
     graph::Graph::bare_subquery(child, inner, query, prepared, control, node, account)
 }
 
