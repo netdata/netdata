@@ -220,7 +220,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 		commitHostScopes[staged.hostScopeKey] = staged.hostScope
 		series := getOrCreateCommitSeries(oldSnap, next, key, staged.name, staged.hostScopeKey, staged.hostScope, staged.labels, staged.labelsKey, staged.desc)
 		series.ownAggregates()
-		series.stateSetValues = cloneStateMap(staged.states)
+		series.stateSetValues = staged.states
 		markSeriesSeen(series, successSeq)
 	}
 

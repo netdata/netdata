@@ -190,6 +190,48 @@ func TestStateSetStoreScenarios(t *testing.T) {
 	}
 }
 
+func TestStateSetSnapshotOwnership(t *testing.T) {
+	for name, tc := range map[string]struct{ runtime bool }{
+		"collector": {},
+		"runtime":   {runtime: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var meter StatefulMeter
+			var read func(...ReadOption) Reader
+			var cc CycleController
+			if tc.runtime {
+				s := NewRuntimeStore()
+				meter, read = s.Write().StatefulMeter("svc"), s.Read
+			} else {
+				s := NewCollectorStore()
+				meter, read = s.Write().StatefulMeter("svc"), s.Read
+				cc = cycleController(t, s)
+			}
+			mode := meter.StateSet("mode", WithStateSetStates("a", "b"))
+			write := func(state string) {
+				if cc != nil {
+					cc.BeginCycle()
+				}
+				input := map[string]bool{state: true}
+				mode.ObserveStateSet(StateSetPoint{States: input})
+				clear(input)
+				if cc != nil {
+					require.NoError(t, cc.CommitCycleSuccess())
+				}
+			}
+			write("a")
+			first := read()
+			point, ok := first.StateSet("svc.mode", nil)
+			require.True(t, ok)
+			clear(point.States)
+			write("b")
+			mustStateSet(t, first, "svc.mode", nil, map[string]bool{"a": true, "b": false})
+			mustStateSet(t, read(), "svc.mode", nil, map[string]bool{"a": false, "b": true})
+			mustValue(t, read(ReadFlatten()), "svc.mode", Labels{"svc.mode": "b"}, 1)
+		})
+	}
+}
+
 func mustStateSet(t *testing.T, r Reader, name string, labels Labels, want map[string]bool) {
 	t.Helper()
 	got, ok := r.StateSet(name, labels)

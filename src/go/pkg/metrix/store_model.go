@@ -36,9 +36,9 @@ type committedSeries struct {
 	// Counter two-sample state (used by Delta()).
 	counterCurrent     SampleValue
 	counterPrevious    SampleValue
-	counterHasPrev     bool
 	counterCurrentSeq  uint64
 	counterPreviousSeq uint64
+	counterHasPrev     bool
 	// counterNoResetFallback makes Delta() unavailable on decreases for
 	// counter-shaped series where a decrease can be a valid signed observation,
 	// not necessarily a reset.

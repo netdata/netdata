@@ -1106,15 +1106,13 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 		}
 		ctx.journal.setChartSeen(matChart, ctx.collectMeta.LastSuccessSeq)
 
-		observedNames := observedDimensionNames(ctx.journal, cs, matChart)
-		for _, name := range observedNames {
+		seq := ctx.collectMeta.LastSuccessSeq
+		for _, name := range dimensionsToReconcile(ctx.journal, cs, matChart, seq, dimensionExpiry) {
 			entry := cs.entries[name]
 			if entry == nil || entry.seenSeq != cs.currentBuildSeq {
 				continue
 			}
-			if dim := matChart.dimensions[name]; dim != nil &&
-				expiredBeforeCycle(dim.lastSeenSuccessSeq, ctx.collectMeta.LastSuccessSeq, dimensionExpiry) &&
-				dimensionDefinitionChanged(dim, entry.dimensionState) {
+			if needsDimensionRevival(matChart.dimensions[name], entry.dimensionState, seq, dimensionExpiry) {
 				matChart.removeDimension(ctx.journal, name)
 			}
 			matDim, dimCreated := matChart.ensureDimension(ctx.journal, name, entry.dimensionState)
@@ -1130,7 +1128,7 @@ func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 					Divisor:    entry.divisor,
 				})
 			}
-			ctx.journal.setDimSeen(matDim, ctx.collectMeta.LastSuccessSeq)
+			ctx.journal.setDimSeen(matDim, seq)
 		}
 
 		updateNames := matChart.orderedDimensionNames(ctx.journal)
@@ -1333,7 +1331,11 @@ func (e *Engine) reconcileChangedChartLabels(ctx *planBuildContext) error {
 	return e.forEachPlanSeriesRoute(ctx, true)
 }
 
-func observedDimensionNames(j *planJournal, cs *chartState, matChart *materializedChartState) []string {
+// dimensionsToReconcile stamps unchanged dimensions while checking the cached order.
+// On a mismatch the normal pass handles the whole chart. Repeated stamps are idempotent.
+func dimensionsToReconcile(
+	j *planJournal, cs *chartState, matChart *materializedChartState, seq uint64, expiry int,
+) []string {
 	if cs == nil {
 		return nil
 	}
@@ -1353,11 +1355,13 @@ func observedDimensionNames(j *planJournal, cs *chartState, matChart *materializ
 			return orderedObservedDimensionNames(cs.entries, cs.currentBuildSeq)
 		}
 		existing := matChart.dimensions[name]
-		if existing == nil || existing.static != entry.static || existing.order != entry.order || existing.sortKey != entry.sortKey {
+		if existing == nil || existing.static != entry.static || existing.order != entry.order || existing.sortKey != entry.sortKey ||
+			needsDimensionRevival(existing, entry.dimensionState, seq, expiry) {
 			return orderedObservedDimensionNames(cs.entries, cs.currentBuildSeq)
 		}
+		j.setDimSeen(existing, seq)
 	}
-	return prev
+	return nil
 }
 
 func histogramBucketDimensionSortKey(route routeBinding, meta metrix.SeriesMeta, labels metrix.LabelView) dimensionSortKey {

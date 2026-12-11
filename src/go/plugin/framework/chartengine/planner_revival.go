@@ -52,6 +52,10 @@ func (s *materializedState) recordEmittedChartDefinitions(j *planJournal, action
 	}
 }
 
+func needsDimensionRevival(dim *materializedDimensionState, current dimensionState, seq uint64, expiry int) bool {
+	return dim != nil && expiredBeforeCycle(dim.lastSeenSuccessSeq, seq, expiry) && dimensionDefinitionChanged(dim, current)
+}
+
 func expiredBeforeCycle(lastSeen, current uint64, expiry int) bool {
 	// Returning at the boundary is still ordinary observation-before-expiry.
 	return current > 0 && shouldExpire(lastSeen, current-1, expiry)
