@@ -270,8 +270,10 @@ The `Reader` interface exposes typed getters (`Value/Delta/Histogram/Summary/Sta
   come from the descriptor. A projection therefore allocates O(1) per structured family, not per synthetic series.
 - Text is per family, not per snapshot: consumers keep series IDs and label values across snapshots (chartengine route
   caches, dimension names), so a retained ID pins only its own family's text.
-- Raw and flattened readers use immutable per-scope name indexes, built by one sort of the scalar series by scope, name
-  and labels key. Scoped lookup and iteration therefore depend on that scope's series, not on peer-scope cardinality.
+- Raw and flattened readers use immutable per-scope name indexes ordered by scope, name and labels key.
+  A structured projection holds a weak reference to the previous order through the collector snapshot. If it is
+  available at the same size, the builder checks every key and sort position against the new projection. It sorts
+  on a mismatch or a missing hint. The hint keeps no projected series alive.
 
 `RuntimeStore` deliberately keeps per-read flattening because its immediate-write overlay snapshots have a different
 lifetime and reuse profile. It still uses the same deterministic reader indexes within each read.
