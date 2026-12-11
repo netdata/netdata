@@ -490,8 +490,9 @@ static int dispatch(struct web_client *client, PROMQL_API_KIND kind) {
         if(client->promql_operation_hook)
             client->promql_operation_hook(client->promql_operation_hook_data, request.operation.id);
         request.gzip = client->response.zoutput;
-        request.context = (PROMQL_PROVIDER_CONTEXT){.scope = client->promql_scoped ? PROMQL_HOST_GUID : PROMQL_FLEET,
-            .host = client->promql_scoped ? client->promql_host_guid : NULL, .backing_directory = request.directory};
+        request.context.scope = client->promql_scoped ? PROMQL_HOST_GUID : PROMQL_FLEET;
+        request.context.host = client->promql_scoped ? client->promql_host_guid : NULL;
+        request.context.backing_directory = request.directory;
 #ifdef NETDATA_PROMQL_QUALIFICATION
         if(trace_plan && view) uuid_unparse_lower_compact(client->transaction, request.context.trace_transaction);
 #endif
