@@ -666,8 +666,8 @@ impl<'q> SelectionLabels<'q> {
     }
 }
 
-pub(super) struct SubquerySpec<'q> {
-    pub(super) child: Graph<'q>,
+pub(super) struct SubquerySpec {
+    pub(super) child: usize,
     pub(super) inner: Grid,
     pub(super) ring_capacity: Option<usize>,
     pub(super) outer_width_ms: i64,
@@ -791,20 +791,20 @@ impl WindowSpec {
     }
 }
 
-pub(super) struct BinarySpec<'q> {
+pub(super) struct BinarySpec {
     ast: NodeId,
-    left: Graph<'q>,
-    right: Graph<'q>,
+    left: usize,
+    right: usize,
     operator: TokenKind,
     matching: VectorMatching,
     return_bool: bool,
 }
 
-impl<'q> BinarySpec<'q> {
+impl BinarySpec {
     pub(super) fn new(
         ast: NodeId,
-        left: Graph<'q>,
-        right: Graph<'q>,
+        left: usize,
+        right: usize,
         operator: TokenKind,
         matching: VectorMatching,
         return_bool: bool,
@@ -860,32 +860,32 @@ impl Operation {
     }
 }
 
-pub(super) enum GraphInput<'q> {
+pub(super) enum GraphInput {
     Storage,
     Number(streaming_scalar::OperandPlan),
-    Binary(BinarySpec<'q>),
-    Subquery(SubquerySpec<'q>),
+    Binary(BinarySpec, bool),
+    Subquery(SubquerySpec),
 }
 
 pub(in crate::execution) struct Graph<'q> {
+    subtree_start: usize,
     nodes: AccountedVec<Node<'q>>,
     root: usize,
     map_grid: Grid,
     fixed: bool,
     root_plan: Plan,
-    binary: Option<AccountedBox<BinarySpec<'q>>>,
-    subquery: Option<AccountedBox<SubquerySpec<'q>>>,
-    arguments: Option<AccountedBox<AccountedVec<ArgumentGraph<'q>>>>,
+    binary: Option<AccountedBox<BinarySpec>>,
+    subquery: Option<AccountedBox<SubquerySpec>>,
+    arguments: Option<AccountedBox<AccountedVec<ArgumentGraph>>>,
     selection_labels: Option<SelectionLabels<'q>>,
 }
 
-struct ArgumentGraph<'q> {
+struct ArgumentGraph {
     owner: usize,
     node: NodeId,
     before_input: bool,
     evaluation_time: Option<i64>,
-    resources: usize,
-    graph: Graph<'q>,
+    graph: usize,
 }
 
 enum RuntimeState<'d, 'r, 'q, Q>
@@ -906,8 +906,8 @@ where
     Rule(rules::State),
     Map(MapState),
     Info(info::State<<crate::query_catalog::SelectedSeries<'q, Q> as Series>::Vector<'r>>),
-    Binary(graph_run::BinaryState<'r, 'q, Q>),
-    Subquery(subquery::SubqueryState<'r, 'q, Q>),
+    Binary(graph_run::BinaryState),
+    Subquery(subquery::SubqueryState),
     ComputedWindow(subquery::ComputedWindowState),
     Absence(AbsenceState),
     Scalar(streaming_scalar::OperandPlan),
@@ -953,7 +953,7 @@ where
             Self::Window(state) => state.sync_resources(),
             Self::Stored(state) => state.sync_resources(),
             Self::Info(state) => state.sync_resources(),
-            Self::Binary(state) => state.sync_resources(),
+
             Self::Subquery(state) => state.sync_resources(),
             _ => {}
         }
@@ -978,7 +978,7 @@ where
             Self::Map(state) => state.output.as_ref().expect("map output"),
             Self::Info(state) => state.output.as_ref().expect("info output"),
             Self::Binary(state) => state.output(),
-            Self::Subquery(state) => subquery::SubqueryState::<'_, '_, Q>::output(state),
+            Self::Subquery(state) => state.output(),
             Self::ComputedWindow(state) => state.output(),
             Self::AggregateSelector(_) | Self::Scalar(_) => {
                 unreachable!("node has no separate vector output")
@@ -2030,26 +2030,6 @@ impl<'q> Graph<'q> {
         nested: bool,
         account: &QueryAccounting,
     ) {
-        if let Some(binary) = self.binary.as_mut() {
-            binary
-                .left
-                .bind_matrix_order(prepared, query, true, account);
-            binary
-                .right
-                .bind_matrix_order(prepared, query, true, account);
-        }
-        if let Some(arguments) = self.arguments.as_mut() {
-            for argument in arguments.iter_mut() {
-                argument
-                    .graph
-                    .bind_matrix_order(prepared, query, true, account);
-            }
-        }
-        if let Some(subquery) = self.subquery.as_mut() {
-            subquery
-                .child
-                .bind_matrix_order(prepared, query, true, account);
-        }
         let workspace = AllocationContext::new(account, MemoryKind::Workspace);
         for (index, node) in self.nodes.iter_mut().enumerate() {
             // HTTP range output is label-sorted. Only intermediate matrices need insertion ranks.
@@ -2107,17 +2087,16 @@ impl<'q> Graph<'q> {
 
     // A series' labels are available before its final DropName bit. Binding a parent
     // uses the current labels; the final public projection consumes the bit.
-    fn bind_name_policies(&mut self, query: &CompiledQuery, nested: bool) {
+    fn bind_name_policies(&mut self, children: &[Self], query: &CompiledQuery, nested: bool) {
         use NamePolicy::*;
         let delayed = query.options.delayed_name_removal;
         if !delayed {
             return;
         }
-        let binary = self.binary.as_mut().map(|binary| {
-            binary.left.bind_name_policies(query, true);
-            binary.right.bind_name_policies(query, true);
-            let left = binary.left.nodes[binary.left.root].name_policy;
-            let right = binary.right.nodes[binary.right.root].name_policy;
+        let binary = self.binary.as_ref().map(|binary| {
+            let policy = |id: usize| children[id].nodes[children[id].root].name_policy;
+            let left = policy(binary.left);
+            let right = policy(binary.right);
             if binary.operator == TokenKind::LOR {
                 left.choice(right)
             } else if binary.operator.is_set() {
@@ -2128,15 +2107,10 @@ impl<'q> Graph<'q> {
                 Keep
             }
         });
-        let subquery = self.subquery.as_mut().map(|subquery| {
-            subquery.child.bind_name_policies(query, true);
-            subquery.child.nodes[subquery.child.root].name_policy
+        let subquery = self.subquery.as_ref().map(|spec| {
+            let child = &children[spec.child];
+            child.nodes[child.root].name_policy
         });
-        if let Some(arguments) = &mut self.arguments {
-            for argument in arguments.iter_mut() {
-                argument.graph.bind_name_policies(query, true);
-            }
-        }
         for index in 0..self.nodes.len() {
             let child = self.nodes[index]
                 .children
@@ -2711,47 +2685,29 @@ impl<'q> Graph<'q> {
 
     fn argument_graphs(
         nodes: &[Node<'q>],
-        grid: Grid,
-        query: &'q CompiledQuery,
-        prepared: &Prepared<'_>,
-        control: &Control,
-        account: &'q QueryAccounting,
-    ) -> Result<Option<AccountedBox<AccountedVec<ArgumentGraph<'q>>>>, ExecutionError> {
+        account: &QueryAccounting,
+    ) -> Option<AccountedBox<AccountedVec<ArgumentGraph>>> {
         let mut arguments = AccountedVec::new(account, MemoryKind::Workspace);
         for (index, node) in nodes.iter().enumerate().rev() {
-            let mut add = |operand: &streaming_scalar::OperandPlan| -> Result<(), ExecutionError> {
+            let mut add = |operand: &streaming_scalar::OperandPlan| {
                 for ast in operand.sources() {
-                    let child_grid = node.evaluation_time_ms.map_or(grid, |time| Grid {
-                        start_ms: time,
-                        end_ms: time,
-                        ..grid
-                    });
                     arguments.push(ArgumentGraph {
                         owner: index,
                         node: ast,
                         before_input: node.operation.parameters_first(),
                         evaluation_time: node.evaluation_time_ms,
-                        resources: 0,
-                        graph: prepare_binary_graph(
-                            query,
-                            prepared,
-                            ast,
-                            Some(child_grid),
-                            control,
-                            account,
-                        )?,
+                        graph: usize::MAX,
                     });
                 }
-                Ok(())
             };
             if index == 0
                 && let Operation::Scalar(operand) = &node.operation
             {
-                add(operand)?;
+                add(operand);
             }
             for &child in node.children.iter().skip(1) {
                 if let Operation::Scalar(operand) = &nodes[child].operation {
-                    add(operand)?;
+                    add(operand);
                 }
             }
             let operands = match &node.operation {
@@ -2760,15 +2716,47 @@ impl<'q> Graph<'q> {
                 _ => continue,
             };
             for (_, operand) in operands {
-                add(operand)?;
+                add(operand);
             }
         }
-        Ok((!arguments.is_empty()).then(|| {
+        (!arguments.is_empty()).then(|| {
             AccountedBox::new(
                 arguments,
                 &AllocationContext::new(account, MemoryKind::Workspace),
             )
-        }))
+        })
+    }
+
+    pub(super) fn finish_operand(&mut self, earlier: &[Self]) {
+        // Children were emitted consecutively before this chain. A failed activation
+        // releases just this subtree, including children opened before the fault.
+        let first = self
+            .binary
+            .as_ref()
+            .map(|b| b.left)
+            .or_else(|| self.subquery.as_ref().map(|s| s.child))
+            .or_else(|| {
+                self.arguments
+                    .as_ref()
+                    .and_then(|a| a.first())
+                    .map(|a| a.graph)
+            });
+        self.subtree_start = first.map_or(earlier.len(), |id| earlier[id].subtree_start);
+    }
+
+    pub(super) fn argument_request(&self, index: usize) -> Option<(NodeId, Grid)> {
+        let argument = self.arguments.as_ref()?.get(index)?;
+        let grid = argument.evaluation_time.map_or(self.map_grid, |time| Grid {
+            start_ms: time,
+            end_ms: time,
+            ..self.map_grid
+        });
+        Some((argument.node, grid))
+    }
+
+    pub(super) fn bind_argument(&mut self, index: usize, child: usize) {
+        let argument = &mut self.arguments.as_mut().expect("scalar source")[index];
+        argument.graph = child;
     }
 
     pub(super) fn raw(
@@ -2781,14 +2769,14 @@ impl<'q> Graph<'q> {
         control: &Control,
         root_ast: NodeId,
         account: &'q QueryAccounting,
-        input: GraphInput<'q>,
+        input: GraphInput,
     ) -> Result<Self, ExecutionError> {
         let storage_input = matches!(input, GraphInput::Storage);
-        let (number_leaf, binary_leaf, subquery_leaf) = match input {
-            GraphInput::Number(number) => (Some(number), None, None),
-            GraphInput::Binary(binary) => (None, Some(binary), None),
-            GraphInput::Subquery(subquery) => (None, None, Some(subquery)),
-            GraphInput::Storage => (None, None, None),
+        let (number_leaf, binary_leaf, subquery_leaf, binary_fixed) = match input {
+            GraphInput::Number(number) => (Some(number), None, None, false),
+            GraphInput::Binary(binary, fixed) => (None, Some(binary), None, fixed),
+            GraphInput::Subquery(subquery) => (None, None, Some(subquery), false),
+            GraphInput::Storage => (None, None, None, false),
         };
         let window_maps = plan.aggregate.is_none()
             && matches!(
@@ -2870,7 +2858,7 @@ impl<'q> Graph<'q> {
             // A subquery plan marks the whole range call fixed only after checking its arguments.
             plan.fixed.is_some()
                 && (subquery_leaf.is_some() || plan.parameter_nodes.iter().all(Option::is_none)),
-            |spec| spec.left.fixed && spec.right.fixed,
+            |_| binary_fixed,
         );
         if binary_leaf.is_some() {
             root_plan.fixed = if fixed { plan.fixed } else { None };
@@ -3200,8 +3188,9 @@ impl<'q> Graph<'q> {
                 }
             }
         }
-        let arguments = Self::argument_graphs(&nodes, map_grid, query, prepared, control, account)?;
+        let arguments = Self::argument_graphs(&nodes, account);
         Ok(Self {
+            subtree_start: 0,
             nodes,
             root: parent,
             arguments,
@@ -3225,7 +3214,8 @@ impl<'q> Graph<'q> {
     }
 
     pub(super) fn bare_subquery(
-        child: Graph<'q>,
+        child: usize,
+        chains: &[Self],
         inner: Grid,
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
@@ -3233,7 +3223,8 @@ impl<'q> Graph<'q> {
         root_ast: NodeId,
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
-        let parent = Plan::computed_clock(child.root_plan.selector, root_ast, inner, account);
+        let parent =
+            Plan::computed_clock(chains[child].root_plan.selector, root_ast, inner, account);
         Self::raw(
             parent,
             AccountedVec::new(account, MemoryKind::Workspace),
@@ -3271,7 +3262,8 @@ impl<'q> Graph<'q> {
     }
 
     pub(super) fn subquery_graph(
-        child: Graph<'q>,
+        child: usize,
+        chains: &[Self],
         average: subquery::ComputedRange,
         aggregate: Option<NodeId>,
         maps: AccountedVec<(NodeId, MapOperator)>,
@@ -3291,7 +3283,7 @@ impl<'q> Graph<'q> {
         );
         let grid = average.clock.parent;
         let parent = Plan {
-            selector: child.root_plan.selector,
+            selector: chains[child].root_plan.selector,
             argument: average.node,
             root: average.root,
             fold: average.node,
@@ -3334,8 +3326,9 @@ impl<'q> Graph<'q> {
     }
 
     pub(super) fn binary(
-        left: Graph<'q>,
-        right: Graph<'q>,
+        left: usize,
+        right: usize,
+        chains: &[Self],
         operator: TokenKind,
         matching: VectorMatching,
         return_bool: bool,
@@ -3344,9 +3337,13 @@ impl<'q> Graph<'q> {
         prepared: &Prepared<'_>,
         account: &'q QueryAccounting,
     ) -> Self {
-        let fixed = left.fixed && right.fixed;
-        let mut root_plan = left.root_plan.clone();
-        root_plan.fixed = if fixed { left.root_plan.fixed } else { None };
+        let fixed = chains[left].fixed && chains[right].fixed;
+        let mut root_plan = chains[left].root_plan.clone();
+        root_plan.fixed = if fixed {
+            chains[left].root_plan.fixed
+        } else {
+            None
+        };
         let mut nodes = AccountedVec::new(account, MemoryKind::Workspace);
         nodes.push(Node {
             name_policy: NamePolicy::Keep,
@@ -3364,6 +3361,7 @@ impl<'q> Graph<'q> {
             evaluation_time_ms: None,
         });
         Self {
+            subtree_start: 0,
             nodes,
             root: 0,
             map_grid,
@@ -3388,8 +3386,9 @@ impl<'q> Graph<'q> {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn binary_with_parents(
-        left: Graph<'q>,
-        right: Graph<'q>,
+        left: usize,
+        right: usize,
+        chains: &[Self],
         operator: TokenKind,
         matching: VectorMatching,
         return_bool: bool,
@@ -3404,8 +3403,8 @@ impl<'q> Graph<'q> {
         root_ast: NodeId,
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
-        let fixed = left.fixed && right.fixed;
-        let mut plan = left.root_plan.clone();
+        let fixed = chains[left].fixed && chains[right].fixed;
+        let mut plan = chains[left].root_plan.clone();
         plan.argument = binary_ast;
         plan.root = series_root;
         plan.fold = aggregate.unwrap_or(binary_ast);
@@ -3415,7 +3414,11 @@ impl<'q> Graph<'q> {
         plan.maps = AccountedVec::new(account, MemoryKind::Workspace);
         plan.parameter_nodes = [None; 2];
         plan.aggregate = aggregate;
-        plan.fixed = if fixed { left.root_plan.fixed } else { None };
+        plan.fixed = if fixed {
+            chains[left].root_plan.fixed
+        } else {
+            None
+        };
         plan.map_grid = map_grid;
         Self::raw(
             plan,
@@ -3427,19 +3430,16 @@ impl<'q> Graph<'q> {
             control,
             root_ast,
             account,
-            GraphInput::Binary(BinarySpec::new(
-                binary_ast,
-                left,
-                right,
-                operator,
-                matching,
-                return_bool,
-            )),
+            GraphInput::Binary(
+                BinarySpec::new(binary_ast, left, right, operator, matching, return_bool),
+                fixed,
+            ),
         )
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn evaluate<'r, Q>(
+    fn evaluate_operator<'r, Q>(
+        runs: &mut graph_run::Runs<'r, 'q, Q>,
         nodes: &[Node<'_>],
         states: &mut [RuntimeState<'_, 'r, 'q, Q>],
         roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
@@ -3448,10 +3448,11 @@ impl<'q> Graph<'q> {
         effects: &mut [Option<MapEffects<'_>>],
         bound: &mut [usize],
         group_marks: &mut [GroupMarkSlot],
-        mut arguments: Option<&mut graph_run::Arguments<'_, '_, Q>>,
+        arguments: Option<&graph_run::Arguments>,
         catalog: &'r Catalog<'q, Q>,
         index: usize,
         time: i64,
+        input: Option<Produced>,
         run: &mut FoldRun<'r>,
         row: &mut Row,
     ) -> Result<Produced, ExecutionError>
@@ -3461,75 +3462,7 @@ impl<'q> Graph<'q> {
     {
         let (inputs, current) = states.split_at_mut(index);
         let current = &mut current[0];
-        if let RuntimeState::Map(state) = current {
-            state.scalar_values.clear();
-        }
-        let children = &nodes[index].children;
-        let scalar_first = nodes[index].operation.parameters_first();
-        let mut input = None;
-        let (vector, parameters) = children.split_at(children.len().min(1));
-        let (first, last) = if scalar_first {
-            (parameters, vector)
-        } else {
-            (vector, parameters)
-        };
-        for &child in first.iter().chain(last) {
-            let is_input = vector.first() == Some(&child);
-            let at_time = if is_input {
-                time
-            } else {
-                nodes[index].evaluation_time_ms.unwrap_or(time)
-            };
-            let produced = Self::evaluate(
-                nodes,
-                inputs,
-                roster,
-                selection,
-                memberships,
-                effects,
-                bound,
-                group_marks,
-                arguments.as_deref_mut(),
-                catalog,
-                child,
-                at_time,
-                run,
-                row,
-            )?;
-            if matches!(produced, Produced::Blocked) {
-                return Ok(Produced::Blocked);
-            }
-            if is_input {
-                Self::order_matrix(&nodes[child], produced, inputs, run.control, run.account)?;
-                input = Some(produced);
-                continue;
-            }
-            let Produced::Scalar(value) = produced else {
-                unreachable!("map parameter produces a scalar")
-            };
-            match current {
-                RuntimeState::Map(state) => state.scalar_values.push((nodes[child].ast, value)),
-                RuntimeState::Histogram(state) => state.set_scalar(nodes[child].ast, value),
-                RuntimeState::Rule(state) => state.set_parameter(value, run.control, run.account),
-                _ => unreachable!("operator with scalar arguments"),
-            }
-        }
-        if let Some(args) = arguments.as_deref_mut() {
-            let operands = match current {
-                RuntimeState::Window(state) => Some(&mut state.operands),
-                RuntimeState::Stored(state) => Some(&mut state.operands),
-                RuntimeState::ComputedWindow(state) => Some(&mut state.operands),
-                _ => None,
-            };
-            if let Some(operands) = operands {
-                for (_, operand) in operands {
-                    operand.bind(time, run.control, run.account, |ast| {
-                        args.value(ast, time, row, run.plan.dynamic_smoothing())
-                    })?;
-                }
-            }
-        }
-        if arguments.as_deref().is_some_and(|args| args.blocked(index)) {
+        if arguments.is_some_and(|args| args.blocked(index)) {
             return Ok(Produced::Blocked);
         }
         if matches!(input, Some(Produced::Vector(_))) {
@@ -3800,16 +3733,6 @@ impl<'q> Graph<'q> {
                 state.fixed_done = nodes[index].fixed;
                 Ok(Produced::Vector(if independent { index } else { owner }))
             }
-            (Operation::Subquery, RuntimeState::Subquery(state)) => {
-                if let Err(error) = state.evaluate(time, run, row) {
-                    state.blocked = true;
-                    return Err(error);
-                }
-                if state.blocked {
-                    return Ok(Produced::Blocked);
-                }
-                Ok(Produced::Vector(index))
-            }
             (Operation::Window(spec), RuntimeState::ComputedWindow(state)) => {
                 let Produced::Vector(owner) = input.expect("computed window input") else {
                     unreachable!("computed window requires vector input")
@@ -3817,14 +3740,11 @@ impl<'q> Graph<'q> {
                 let RuntimeState::Subquery(source) = &mut inputs[owner] else {
                     unreachable!("computed window requires subquery input")
                 };
-                state.evaluate(source, spec, time, run, row)?;
+                state.evaluate(source, runs, spec, time, run, row)?;
                 if run.range_failure.is_some() {
                     return Ok(Produced::Blocked);
                 }
                 Ok(Produced::Vector(index))
-            }
-            (Operation::Binary, RuntimeState::Binary(state)) => {
-                state.evaluate(nodes[index].ast, time, run, row)
             }
             (Operation::Absence(_), RuntimeState::Absence(state)) => {
                 let Produced::Vector(owner) = input.expect("absence input") else {
@@ -3847,14 +3767,6 @@ impl<'q> Graph<'q> {
                 Ok(Produced::Vector(index))
             }
             (Operation::Scalar(_), RuntimeState::Scalar(state)) => {
-                if let Some(args) = arguments {
-                    state.bind(time, run.control, run.account, |ast| {
-                        args.value(ast, time, row, false)
-                    })?;
-                    if args.blocked(index) {
-                        return Ok(Produced::Blocked);
-                    }
-                }
                 let value = state.evaluate(time, run.control, run.account)?;
                 Ok(Produced::Scalar(value))
             }
@@ -3918,6 +3830,19 @@ impl<'q> Graph<'q> {
         Ok(produced)
     }
 
+    fn label_owner<Q: QueryProvider>(
+        nodes: &[Node<'_>],
+        states: &[RuntimeState<'_, '_, '_, Q>],
+        mut index: usize,
+    ) -> usize {
+        while let RuntimeState::Map(state) = &states[index]
+            && matches!(state.labels.as_ref(), Some(MapLabels::Forward))
+        {
+            index = nodes[index].children[0];
+        }
+        index
+    }
+
     fn cardinality<Q>(
         nodes: &[Node<'_>],
         states: &[RuntimeState<'_, '_, '_, Q>],
@@ -3926,6 +3851,7 @@ impl<'q> Graph<'q> {
     where
         Q: QueryProvider,
     {
+        let index = Self::label_owner(nodes, states, index);
         match &states[index] {
             RuntimeState::Selector(state) => state.len(),
             RuntimeState::AggregateSelector(state) => state.len(),
@@ -3938,7 +3864,7 @@ impl<'q> Graph<'q> {
             RuntimeState::ComputedAggregate(state) => state.len(),
             RuntimeState::Rule(state) => state.cardinality(),
             RuntimeState::Binary(state) => state.cardinality(),
-            RuntimeState::Subquery(state) => subquery::SubqueryState::<'_, '_, Q>::len(state),
+            RuntimeState::Subquery(state) => state.len(),
             RuntimeState::ComputedWindow(_) => {
                 let RuntimeState::Subquery(source) = &states[nodes[index].children[0]] else {
                     unreachable!("computed window requires subquery input")
@@ -3959,9 +3885,7 @@ impl<'q> Graph<'q> {
                     "map labels must initialize before cardinality"
                 );
                 match state.labels.as_ref().expect("initialized map labels") {
-                    MapLabels::Forward => {
-                        Self::cardinality(nodes, states, nodes[index].children[0])
-                    }
+                    MapLabels::Forward => unreachable!("forward labels resolved above"),
                     MapLabels::Selection { len, .. } => *len,
                     MapLabels::Owned { labels, .. } => labels.len(),
                 }
@@ -4016,20 +3940,7 @@ impl<'q> Graph<'q> {
     where
         Q: QueryProvider,
     {
-        if let RuntimeState::Map(state) = &states[index]
-            && matches!(state.labels.as_ref(), Some(MapLabels::Forward))
-        {
-            return Self::labels(
-                nodes,
-                states,
-                roster,
-                selection,
-                nodes[index].children[0],
-                ordinal,
-                control,
-                account,
-            );
-        }
+        let index = Self::label_owner(nodes, states, index);
         if matches!(states[index], RuntimeState::ComputedWindow(_)) {
             let input = nodes[index].children[0];
             let RuntimeState::Subquery(source) = &mut states[input] else {
@@ -4554,86 +4465,55 @@ impl<'q> Graph<'q> {
     }
 
     fn prepare_resources<'r, Q: QueryProvider>(
-        graph: &mut Graph<'q>,
+        chains: &mut [Self],
         compiled: &'q CompiledQuery,
         prepared: &Prepared<'_>,
         catalog: &Catalog<'q, Q>,
         control: &Control,
         account: &'r QueryAccounting,
         resources: &mut AccountedVec<graph_run::ChainResources>,
-        deferred: bool,
-        private_progress: bool,
+        sync_order: &mut AccountedVec<usize>,
     ) -> Result<(), ExecutionError> {
-        resources.push(graph_run::ChainResources::new(account, private_progress));
-        let index = resources.len() - 1;
-        let deferred = deferred || graph.arguments.is_some();
-        if let Some(arguments) = &mut graph.arguments {
-            for argument in arguments.iter_mut() {
-                let first = resources.len();
-                Self::prepare_resources(
-                    &mut argument.graph,
+        let mut pending = AccountedVec::new(account, MemoryKind::Workspace);
+        // The arena normally has provider accounting order. A scalar source above
+        // a structural child must report its provider deltas before that child.
+        let reordered = chains
+            .iter()
+            .any(|g| g.arguments.is_some() && (g.binary.is_some() || g.subquery.is_some()));
+        pending.push((chains.len() - 1, false, false, false));
+        while let Some((id, deferred, private, visited)) = pending.pop() {
+            if visited {
+                sync_order.push(id);
+                continue;
+            }
+            if reordered {
+                pending.push((id, deferred, private, true));
+            }
+            let graph = &mut chains[id];
+            resources.push(graph_run::ChainResources::new(account, private, id));
+            let deferred = deferred || graph.arguments.is_some();
+            if let Some(binary) = &graph.binary {
+                pending.push((binary.right, deferred, private, false));
+                pending.push((binary.left, deferred, private, false));
+            } else if let Some(subquery) = &graph.subquery {
+                pending.push((subquery.child, deferred, private || !subquery.bare, false));
+            } else if !deferred {
+                Self::expand_input(
+                    graph.nodes[0].operation.storage_input(),
+                    &mut graph.selection_labels,
+                    resources.last_mut().expect("chain resource"),
                     compiled,
                     prepared,
                     catalog,
                     control,
                     account,
-                    resources,
-                    true,
-                    private_progress,
                 )?;
-                argument.resources = resources.len() - first;
             }
-        }
-        if let Some(binary) = &mut graph.binary {
-            Self::prepare_resources(
-                &mut binary.left,
-                compiled,
-                prepared,
-                catalog,
-                control,
-                account,
-                resources,
-                deferred,
-                private_progress,
-            )?;
-            return Self::prepare_resources(
-                &mut binary.right,
-                compiled,
-                prepared,
-                catalog,
-                control,
-                account,
-                resources,
-                deferred,
-                private_progress,
-            );
-        }
-        if let Some(subquery) = &mut graph.subquery {
-            // A consumed subquery credits the outer window's memberships, including on failure.
-            let private_progress = private_progress || !subquery.bare;
-            return Self::prepare_resources(
-                &mut subquery.child,
-                compiled,
-                prepared,
-                catalog,
-                control,
-                account,
-                resources,
-                deferred,
-                private_progress,
-            );
-        }
-        if !deferred {
-            Self::expand_input(
-                graph.nodes[0].operation.storage_input(),
-                &mut graph.selection_labels,
-                &mut resources[index],
-                compiled,
-                prepared,
-                catalog,
-                control,
-                account,
-            )?;
+            if let Some(arguments) = &graph.arguments {
+                for arg in arguments.iter().rev() {
+                    pending.push((arg.graph, true, private, false));
+                }
+            }
         }
         Ok(())
     }
@@ -4693,7 +4573,7 @@ impl<'q> Graph<'q> {
 
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run<Q: QueryProvider + 'q, S: OutputSink>(
-        &mut self,
+        chains: &mut [Self],
         compiled: &'q CompiledQuery,
         catalog: &Catalog<'q, Q>,
         scope: EvaluationScope<'_>,
@@ -4703,40 +4583,42 @@ impl<'q> Graph<'q> {
         annotations: &mut Annotations,
     ) -> Result<(), ExecutionError> {
         let mut resources = AccountedVec::new(account, MemoryKind::Workspace);
-        self.bind_name_policies(compiled, false);
-        self.bind_matrix_order(scope.prepared, compiled, false, account);
+        let count = chains.len();
+        for index in 0..count {
+            let (children, rest) = chains.split_at_mut(index);
+            let chain = &mut rest[0];
+            let nested = index + 1 < count;
+            chain.bind_name_policies(children, compiled, nested);
+            chain.bind_matrix_order(scope.prepared, compiled, nested, account);
+        }
+        let mut sync_order = AccountedVec::new(account, MemoryKind::Workspace);
         let mut result = Self::prepare_resources(
-            self,
+            chains,
             compiled,
             scope.prepared,
             catalog,
             control,
             account,
             &mut resources,
-            false,
-            false,
+            &mut sync_order,
         );
         let mut tables = AccountedVec::new(account, MemoryKind::Workspace);
         if result.is_ok() {
             for _ in 0..resources.len() {
                 tables.push(graph_run::ChainTables::new(account));
             }
-            let mut resource_iter = resources.iter_mut();
-            let mut table_iter = tables.iter_mut();
-            result = graph_run::GraphRun::new(
-                self,
+            result = graph_run::GraphRun::execute(
+                chains,
                 compiled,
                 catalog,
                 scope,
                 control,
                 account,
-                &mut resource_iter,
-                &mut table_iter,
-                false,
-            )
-            .and_then(|runtime| runtime.drive(sink));
-            drop(resource_iter);
-            drop(table_iter);
+                &mut resources,
+                &mut tables,
+                &sync_order,
+                sink,
+            );
         }
         let annotation_result =
             Self::finish_annotations(&mut resources, compiled, control, account, annotations);

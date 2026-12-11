@@ -42,12 +42,16 @@ mod subquery;
 #[path = "window.rs"]
 mod window;
 
+#[path = "graph_compile.rs"]
+mod graph_compile;
+use graph_compile::{BinaryParents, Fragment, compile_operands};
+
 #[cfg(test)]
 #[path = "query_tests.rs"]
 mod tests;
 
 pub(super) enum PreparedQuery<'q> {
-    Graph(graph::Graph<'q>),
+    Graph(AccountedVec<graph::Graph<'q>>),
     Scalar(streaming_scalar::ScalarPlan<'q>),
     Matrix(matrix::MatrixPlan),
     InactiveGrid,
@@ -76,37 +80,49 @@ impl<'q> PreparedQuery<'q> {
                 .expression
                 .arena
                 .unparenthesized(query.expression.root, control, account)?;
-        if matches!(
+        let fragment = if matches!(
             query.expression.arena[root].expression,
             Expr::Subquery { .. }
         ) {
-            return prepare_bare_subquery(query, prepared, root, control, account).map(Self::Graph);
+            Fragment::BareSubquery {
+                ast: root,
+                inner: prepared.subquery_scope(root, control, account)?,
+            }
+        } else {
+            let (series_root, input) =
+                SeriesRoot::from_expression(query, prepared, root, control, account)?;
+            if vector_vector_binary(query, root) {
+                Fragment::Binary {
+                    ast: root,
+                    grid: None,
+                    parents: None,
+                }
+            } else if let Some(graph) =
+                graph::Graph::selection(query, prepared, series_root, input, control, account)?
+            {
+                Fragment::Ready(graph)
+            } else if let Some(plan) =
+                matrix::MatrixPlan::prepare(query, prepared, control, account)?
+            {
+                return Ok(Self::Matrix(plan));
+            } else {
+                Plan::prepare(
+                    query,
+                    prepared,
+                    series_root,
+                    input,
+                    query.expression.root,
+                    false,
+                    None,
+                    control,
+                    account,
+                )?
+            }
+        };
+        match fragment {
+            Fragment::InvalidModifier(error) => Ok(Self::InvalidModifier(error)),
+            root => compile_operands(root, query, prepared, control, account).map(Self::Graph),
         }
-        let (series_root, input) =
-            SeriesRoot::from_expression(query, prepared, root, control, account)?;
-        if vector_vector_binary(query, root) {
-            return prepare_binary_graph(query, prepared, root, None, control, account)
-                .map(Self::Graph);
-        }
-        if let Some(graph) =
-            graph::Graph::selection(query, prepared, series_root, input, control, account)?
-        {
-            return Ok(Self::Graph(graph));
-        }
-        if let Some(plan) = matrix::MatrixPlan::prepare(query, prepared, control, account)? {
-            return Ok(Self::Matrix(plan));
-        }
-        Plan::prepare(
-            query,
-            prepared,
-            series_root,
-            input,
-            query.expression.root,
-            false,
-            None,
-            control,
-            account,
-        )
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -121,11 +137,15 @@ impl<'q> PreparedQuery<'q> {
         notes: &mut Annotations,
     ) -> Result<(), ExecutionError> {
         let result = match &mut self {
-            Self::Graph(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
+            Self::Graph(plan) => {
+                graph::Graph::run(plan, query, catalog, scope, control, account, sink, notes)
+            }
             Self::Scalar(plan) => plan.run(scope, control, account, sink),
             Self::Matrix(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::InactiveGrid => {
-                scope.prepared.activate(scope.prepared.evaluator_header(), control, account)?;
+                scope
+                    .prepared
+                    .activate(scope.prepared.evaluator_header(), control, account)?;
                 Ok(())
             }
             Self::InvalidModifier(error) => {
@@ -476,7 +496,7 @@ impl Plan {
         grid_override: Option<Grid>,
         control: &Control,
         account: &'q QueryAccounting,
-    ) -> Result<PreparedQuery<'q>, ExecutionError> {
+    ) -> Result<Fragment<'q>, ExecutionError> {
         let unsupported =
             || EvaluationError::Unsupported("streaming evaluator does not cover this expression");
         let grid = grid_override.unwrap_or_else(|| Grid::from(prepared.evaluator_header()));
@@ -570,41 +590,19 @@ impl Plan {
                     account,
                     graph::GraphInput::Number(number),
                 )?;
-                return Ok(PreparedQuery::Graph(graph));
+                return Ok(Fragment::Ready(graph));
             }
             if vector_vector_binary(query, node) {
-                let Expr::Binary {
-                    left,
-                    right,
-                    operator,
-                    matching,
-                    return_bool,
-                } = &arena[node].expression
-                else {
-                    unreachable!("vector binary graph leaf")
-                };
-                let left =
-                    prepare_binary_graph(query, prepared, *left, grid_override, control, account)?;
-                let right =
-                    prepare_binary_graph(query, prepared, *right, grid_override, control, account)?;
-                let graph = graph::Graph::binary_with_parents(
-                    left,
-                    right,
-                    *operator,
-                    matching.clone().expect("typed vector matching"),
-                    *return_bool,
-                    node,
-                    series_root,
-                    aggregate,
-                    graph_maps,
-                    map_grid,
-                    query,
-                    prepared,
-                    control,
-                    root_ast,
-                    account,
-                )?;
-                return Ok(PreparedQuery::Graph(graph));
+                return Ok(Fragment::Binary {
+                    ast: node,
+                    grid: grid_override,
+                    parents: Some(BinaryParents {
+                        series_root,
+                        aggregate,
+                        maps: graph_maps,
+                        root_ast,
+                    }),
+                });
             }
             let Expr::Selector(selector) = &arena[node].expression else {
                 unreachable!("raw graph leaf")
@@ -687,7 +685,7 @@ impl Plan {
                 first: graph_grid.start_ms,
                 last,
             };
-            return Ok(PreparedQuery::Graph(graph::Graph::raw(
+            return Ok(Fragment::Ready(graph::Graph::raw(
                 plan,
                 graph_maps,
                 map_grid,
@@ -794,8 +792,7 @@ impl Plan {
                 arena.unparenthesized(*matrix, control, account)?,
             );
         };
-        if let Expr::Subquery { expression, .. } = arena[argument].expression
-        {
+        if let Expr::Subquery { expression, .. } = arena[argument].expression {
             let window = subquery::ComputedRange::prepare(
                 query,
                 prepared,
@@ -809,30 +806,17 @@ impl Plan {
                 control,
                 account,
             )?;
-            let child = prepare_binary_graph(
-                query,
-                prepared,
+            return Ok(Fragment::Subquery {
                 expression,
-                Some(window.inner),
-                control,
-                account,
-            )?;
-            return graph::Graph::subquery_graph(
-                child,
                 window,
                 aggregate,
-                if aggregate.is_some() {
+                maps: if aggregate.is_some() {
                     graph_maps
                 } else {
                     window_maps
                 },
-                query,
-                prepared,
-                control,
                 root_ast,
-                account,
-            )
-            .map(PreparedQuery::Graph);
+            });
         }
         let Expr::Matrix {
             selector, range, ..
@@ -858,11 +842,8 @@ impl Plan {
                 function,
                 RangeFunction::Fold(FoldKind::Changes | FoldKind::Resets)
             );
-        let moving_extension = extended
-            && !instant
-            && !fixed
-            && aggregate.is_none()
-            && range_ns > 0;
+        let moving_extension =
+            extended && !instant && !fixed && aggregate.is_none() && range_ns > 0;
         let moving_anchor =
             moving_extension && anchored_transition && !s.smoothed && !s.skip_histogram_buckets;
         let moving_rate = extended_rate.filter(|_| moving_extension);
@@ -882,7 +863,7 @@ impl Plan {
                     account,
                 )?
             {
-                return Ok(PreparedQuery::InvalidModifier(error));
+                return Ok(Fragment::InvalidModifier(error));
             }
             return Err(unsupported().into());
         }
@@ -1052,7 +1033,7 @@ impl Plan {
         if plan.aggregate.is_some()
             && matches!(plan.operator, Operator::Window(_) | Operator::Numeric(_))
         {
-            return Ok(PreparedQuery::Graph(graph::Graph::raw(
+            return Ok(Fragment::Ready(graph::Graph::raw(
                 plan,
                 graph_maps,
                 map_grid,
@@ -1102,7 +1083,7 @@ impl Plan {
                 graph::GraphInput::Storage,
             )?;
             graph.request_output(output);
-            return Ok(PreparedQuery::Graph(graph));
+            return Ok(Fragment::Ready(graph));
         }
         if matches!(plan.operator, Operator::Window(_) | Operator::Numeric(_)) {
             if plan.aggregate.is_none() {
@@ -1126,7 +1107,7 @@ impl Plan {
                 account,
                 graph::GraphInput::Storage,
             )?;
-            return Ok(PreparedQuery::Graph(graph));
+            return Ok(Fragment::Ready(graph));
         }
         Err(unsupported().into())
     }
@@ -1193,83 +1174,6 @@ fn vector_vector_binary(query: &CompiledQuery, node: NodeId) -> bool {
     };
     query.expression.arena[*left].value_type == ValueType::Vector
         && query.expression.arena[*right].value_type == ValueType::Vector
-}
-
-fn prepare_bare_subquery<'q>(
-    query: &'q CompiledQuery,
-    prepared: &Prepared<'_>,
-    node: NodeId,
-    control: &Control,
-    account: &'q QueryAccounting,
-) -> Result<graph::Graph<'q>, ExecutionError> {
-    let Expr::Subquery { expression, .. } = &query.expression.arena[node].expression else {
-        unreachable!("bare subquery")
-    };
-    let inner = prepared.subquery_scope(node, control, account)?;
-    let expression = query
-        .expression
-        .arena
-        .unparenthesized(*expression, control, account)?;
-    let child = prepare_binary_graph(query, prepared, expression, Some(inner), control, account)?;
-    graph::Graph::bare_subquery(child, inner, query, prepared, control, node, account)
-}
-
-fn prepare_binary_graph<'q>(
-    query: &'q CompiledQuery,
-    prepared: &Prepared<'_>,
-    node: NodeId,
-    grid: Option<Grid>,
-    control: &Control,
-    account: &'q QueryAccounting,
-) -> Result<graph::Graph<'q>, ExecutionError> {
-    let node = query
-        .expression
-        .arena
-        .unparenthesized(node, control, account)?;
-    if vector_vector_binary(query, node) {
-        let Expr::Binary {
-            left,
-            right,
-            operator,
-            matching,
-            return_bool,
-        } = &query.expression.arena[node].expression
-        else {
-            unreachable!("vector binary expression")
-        };
-        let left = prepare_binary_graph(query, prepared, *left, grid, control, account)?;
-        let right = prepare_binary_graph(query, prepared, *right, grid, control, account)?;
-        return Ok(graph::Graph::binary(
-            left,
-            right,
-            *operator,
-            matching.clone().expect("typed vector matching"),
-            *return_bool,
-            grid.unwrap_or_else(|| Grid::from(prepared.evaluator_header())),
-            node,
-            prepared,
-            account,
-        ));
-    }
-    let (series_root, input) =
-        SeriesRoot::from_expression(query, prepared, node, control, account)?;
-    match Plan::prepare(
-        query,
-        prepared,
-        series_root,
-        input,
-        node,
-        true,
-        grid,
-        control,
-        account,
-    )? {
-        PreparedQuery::Graph(graph) => Ok(graph),
-        _ => Err(EvaluationError::Unsupported(
-            "streaming evaluator does not cover this binary operand",
-        )
-        .into()),
-    }
 }
 
 fn graph_aggregate(expression: &Expr) -> bool {
@@ -1434,18 +1338,17 @@ fn window_schedule(grid: Grid, range_ns: i64, lookback_ms: i64) -> Option<(Windo
     let interior_width = range_ns / 1_000_000;
     let width = interior_width.checked_add(lookback_ms)?;
     grid.end_ms.checked_sub(grid.start_ms)?;
-    if !grid.forward_without_wrap()
-        || range_ns <= 0
-        || grid.start_ms.checked_sub(width).is_none()
-    {
+    if !grid.forward_without_wrap() || range_ns <= 0 || grid.start_ms.checked_sub(width).is_none() {
         return None;
     }
     let schedule = WindowSchedule {
         step_ms: grid.interval_ms,
         width,
         range_ns,
-        max_windows: usize::try_from(width.div_euclid(grid.interval_ms)
-            + i64::from(width % grid.interval_ms != 0)).ok()?,
+        max_windows: usize::try_from(
+            width.div_euclid(grid.interval_ms) + i64::from(width % grid.interval_ms != 0),
+        )
+        .ok()?,
     };
     Some((schedule, grid.last_or_end()))
 }

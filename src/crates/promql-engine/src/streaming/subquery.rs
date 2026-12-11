@@ -147,13 +147,8 @@ enum InnerValue {
     Member(i64, ValueParts),
 }
 
-pub(super) struct SubqueryState<'r, 'q, Q>
-where
-    Q: QueryProvider + 'q,
-    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
-    'q: 'r,
-{
-    child: AccountedBox<GraphRun<'r, 'q, Q>>,
+pub(super) struct SubqueryState {
+    pub(super) child: usize,
     inner: Grid,
     next_inner: i64,
     pub(super) blocked: bool,
@@ -171,34 +166,17 @@ where
     output: Option<super::graph::TickVector>,
 }
 
-impl<'r, 'q, Q> SubqueryState<'r, 'q, Q>
-where
-    Q: QueryProvider + 'q,
-    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
-    'q: 'r,
-{
-    pub(super) fn new(
-        spec: &'r mut super::graph::SubquerySpec<'q>,
-        compiled: &'q CompiledQuery,
-        catalog: &'r Catalog<'q, Q>,
-        scope: EvaluationScope<'r>,
-        control: &'r Control,
-        account: &'r QueryAccounting,
-        resources: &mut std::slice::IterMut<'r, graph_run::ChainResources>,
-        tables: &mut std::slice::IterMut<'r, graph_run::ChainTables<'r>>,
+impl SubqueryState {
+    pub(super) fn new<'r, 'q, Q: QueryProvider>(
+        spec: &'r mut super::graph::SubquerySpec,
+        runs: &mut graph_run::Runs<'r, 'q, Q>,
+        compiled: &CompiledQuery,
+        account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
-        let child = GraphRun::new(
-            &mut spec.child,
-            compiled,
-            catalog,
-            scope,
-            control,
-            account,
-            resources,
-            tables,
-            true,
-        )?;
-        child.set_progress_publish(spec.bare);
+        runs[spec.child]
+            .as_ref()
+            .expect("subquery producer")
+            .set_progress_publish(spec.bare);
         Ok(Self {
             inner: spec.inner,
             blocked: false,
@@ -208,10 +186,7 @@ where
             clock: spec.clock,
             bare: spec.bare,
             delayed: compiled.options.delayed_name_removal,
-            child: AccountedBox::new(
-                child,
-                &AllocationContext::new(account, MemoryKind::Workspace),
-            ),
+            child: spec.child,
             rows: AccountedVec::new(account, MemoryKind::Workspace),
             window_names: None,
             bindings: AccountedVec::new(account, MemoryKind::Workspace),
@@ -222,45 +197,39 @@ where
         })
     }
 
+    pub(super) fn bare_child(&self) -> Option<usize> {
+        self.bare.then_some(self.child)
+    }
+
     pub(super) fn len(&self) -> usize {
-        if self.bare {
-            self.child.cardinality()
-        } else {
-            self.rows.len()
-        }
+        debug_assert!(!self.bare);
+        self.rows.len()
     }
 
     pub(super) fn labels(
-        &mut self,
+        &self,
         ordinal: usize,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
+        debug_assert!(!self.bare);
+        self.rows[ordinal]
+            .labels
+            .views_checked(account, control)
+            .map_err(Into::into)
+    }
+
+    pub(super) fn representative(&self, ordinal: usize) -> usize {
         if self.bare {
-            self.child.labels(ordinal, control, account)
-        } else {
-            self.rows[ordinal]
-                .labels
-                .views_checked(account, control)
-                .map_err(Into::into)
-        }
-    }
-
-    pub(super) fn child_mark_may_change(&self) -> bool {
-        self.child.mark_may_change()
-    }
-
-    pub(super) fn final_drop_name(&self, ordinal: usize, fallback: bool) -> bool {
-        let source = if self.bare {
             ordinal
         } else {
             self.rows[ordinal].representative
-        };
-        self.child.final_drop_name(source, fallback)
+        }
     }
 
-    fn bind(
+    fn bind<Q: QueryProvider>(
         &mut self,
+        child: &mut GraphRun<'_, '_, Q>,
         ordinal: usize,
         drop_name: bool,
         control: &Control,
@@ -274,7 +243,7 @@ where
             self.observe_name(ring, ordinal, drop_name, account);
             return Ok(ring);
         }
-        let source = self.child.labels(ordinal, control, account)?;
+        let source = child.local_labels(ordinal, control, account)?;
         let labels =
             OwnedLabels::copy_from_checked(&source, account, MemoryKind::Workspace, control)?;
         let metric_index = source
@@ -368,8 +337,9 @@ where
         }
     }
 
-    fn stage(
+    fn stage<Q: QueryProvider>(
         &mut self,
+        child: &mut GraphRun<'_, '_, Q>,
         inner_time: i64,
         outer_time: i64,
         retain: bool,
@@ -378,7 +348,13 @@ where
         row: &mut crate::streaming::Row,
     ) -> Result<(), ExecutionError> {
         for sample in &vector.samples {
-            let binding = self.bind(sample.ordinal, sample.drop_name, run.control, run.account)?;
+            let binding = self.bind(
+                child,
+                sample.ordinal,
+                sample.drop_name,
+                run.control,
+                run.account,
+            )?;
             if self.values[binding].is_some() {
                 run.control.check()?;
                 return Err(EvaluationError::Invalid(
@@ -432,12 +408,7 @@ where
         Ok(())
     }
 
-    pub(super) fn evaluate(
-        &mut self,
-        outer_time: i64,
-        run: &mut FoldRun<'_>,
-        row: &mut crate::streaming::Row,
-    ) -> Result<(), ExecutionError> {
+    pub(super) fn next_time(&self, outer_time: i64) -> Option<i64> {
         let edge = self.clock.end(outer_time);
         // Go finishes the producer even when a fixed window consumes only its prefix.
         // Later child errors and annotations still belong to this matrix argument.
@@ -446,37 +417,50 @@ where
         } else {
             edge.min(self.inner.end_ms)
         };
-        while self.next_inner <= through {
-            let inner_time = self.next_inner;
-            let result = self.child.evaluate_tick(inner_time, row);
-            let notes = self.child.merge_notes(run);
-            let produced = result?;
-            notes?;
-            self.next_inner = inner_time
-                .checked_add(self.inner.interval_ms)
-                .ok_or(ExecutionError::Internal)?;
-            if matches!(produced, super::graph::Produced::Blocked) {
-                self.blocked = true;
-                continue;
-            }
-            let super::graph::Produced::Vector(owner) = produced else {
-                return Err(ExecutionError::Internal);
-            };
-            let vector = self.child.take_output(owner);
-            let result = if self.bare {
-                self.output = Some(super::graph::TickVector::copy_checked(
-                    &vector,
-                    run.control,
-                    run.account,
-                )?);
-                Ok(())
-            } else {
-                self.stage(inner_time, edge, inner_time <= edge, &vector, run, row)
-            };
-            self.child.restore_output(owner, vector);
-            result?;
+        (self.next_inner <= through).then_some(self.next_inner)
+    }
+
+    pub(super) fn receive<Q: QueryProvider>(
+        &mut self,
+        child: &mut GraphRun<'_, '_, Q>,
+        produced: super::graph::Produced,
+        outer_time: i64,
+        run: &mut FoldRun<'_>,
+        row: &mut crate::streaming::Row,
+    ) -> Result<(), ExecutionError> {
+        let inner_time = self.next_inner;
+        let edge = self.clock.end(outer_time);
+        self.next_inner = inner_time
+            .checked_add(self.inner.interval_ms)
+            .ok_or(ExecutionError::Internal)?;
+        if matches!(produced, super::graph::Produced::Blocked) {
+            self.blocked = true;
+            return Ok(());
         }
-        Ok(())
+        let super::graph::Produced::Vector(owner) = produced else {
+            return Err(ExecutionError::Internal);
+        };
+        let vector = child.take_output(owner);
+        let result = if self.bare {
+            self.output = Some(super::graph::TickVector::copy_checked(
+                &vector,
+                run.control,
+                run.account,
+            )?);
+            Ok(())
+        } else {
+            self.stage(
+                child,
+                inner_time,
+                edge,
+                inner_time <= edge,
+                &vector,
+                run,
+                row,
+            )
+        };
+        child.restore_output(owner, vector);
+        result
     }
 
     pub(super) fn rows(&mut self) -> &mut [TypedRow] {
@@ -522,17 +506,9 @@ where
         self.output = Some(output);
     }
     pub(super) fn sync_resources(&mut self) {
-        self.child.sync_resources();
         for row in &mut *self.rows {
             row.input.sync_resources();
         }
-    }
-    pub(super) fn finish(&mut self, parent: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
-        let bare = self.bare;
-        let result = self.child.finish_evaluation(bare);
-        let notes = self.child.merge_notes(parent);
-        result?;
-        notes
     }
 }
 
@@ -553,7 +529,8 @@ impl ComputedWindowState {
 
     pub(super) fn evaluate<Q: QueryProvider>(
         &mut self,
-        source: &mut SubqueryState<'_, '_, Q>,
+        source: &mut SubqueryState,
+        runs: &graph_run::Runs<'_, '_, Q>,
         spec: &super::graph::WindowSpec,
         time: i64,
         run: &mut FoldRun<'_>,
@@ -569,7 +546,7 @@ impl ComputedWindowState {
             return Ok(());
         }
         if matches!(plan.operator, Operator::Numeric(_)) {
-            return self.evaluate_numeric(source, spec, time, run, row);
+            return self.evaluate_numeric(source, runs, spec, time, run, row);
         }
         let Operator::Window(operator) = plan.operator else {
             return Err(EvaluationError::Unsupported(
@@ -678,7 +655,8 @@ impl ComputedWindowState {
 
     fn evaluate_numeric<Q: QueryProvider>(
         &mut self,
-        source: &mut SubqueryState<'_, '_, Q>,
+        source: &mut SubqueryState,
+        runs: &graph_run::Runs<'_, '_, Q>,
         spec: &super::graph::WindowSpec,
         time: i64,
         run: &mut FoldRun<'_>,
@@ -694,7 +672,10 @@ impl ComputedWindowState {
         let mut output = self.output.take().expect("computed numeric output");
         output.samples.clear();
         for (ordinal, typed) in source.rows.iter_mut().enumerate() {
-            let order = source.child.matrix_ordinal(typed.representative);
+            let order = runs[source.child]
+                .as_ref()
+                .expect("subquery producer")
+                .matrix_ordinal(typed.representative);
             if !run.visit_range_member(order) {
                 continue;
             }

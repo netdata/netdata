@@ -35,14 +35,9 @@ impl OutputNames {
     }
 }
 
-pub(crate) struct BinaryState<'r, 'q, Q>
-where
-    Q: QueryProvider + 'q,
-    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
-    'q: 'r,
-{
-    left: AccountedBox<GraphRun<'r, 'q, Q>>,
-    right: AccountedBox<GraphRun<'r, 'q, Q>>,
+pub(crate) struct BinaryState {
+    pub(super) left: usize,
+    pub(super) right: usize,
     matching: VectorMatching,
     operator: TokenKind,
     return_bool: bool,
@@ -61,49 +56,34 @@ where
     fixed_complete: bool,
 }
 
-impl<'r, 'q, Q> BinaryState<'r, 'q, Q>
-where
-    Q: QueryProvider + 'q,
-    crate::query_catalog::SelectedSeries<'q, Q>: 'r,
-    'q: 'r,
-{
-    pub(crate) fn new(
-        spec: &'r mut BinarySpec<'q>,
-        compiled: &'q CompiledQuery,
-        catalog: &'r Catalog<'q, Q>,
-        scope: EvaluationScope<'r>,
-        control: &'r Control,
-        account: &'r QueryAccounting,
-        resources: &mut std::slice::IterMut<'r, graph_run::ChainResources>,
-        tables: &mut std::slice::IterMut<'r, graph_run::ChainTables<'r>>,
+impl BinaryState {
+    pub(crate) fn new<'r, 'q, Q: QueryProvider>(
+        spec: &'r mut BinarySpec,
+        runs: &mut Runs<'r, 'q, Q>,
+        control: &Control,
+        account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
         let BinarySpec {
-            ast: _,
             left,
             right,
             operator,
             matching,
             return_bool,
+            ..
         } = spec;
-        let left = GraphRun::new(
-            left, compiled, catalog, scope, control, account, resources, tables, true,
-        )?;
-        let right = GraphRun::new(
-            right, compiled, catalog, scope, control, account, resources, tables, true,
-        )?;
-        let inherit = operator.is_set()
-            && (left.mark_may_change() || (*operator == TokenKind::LOR && right.mark_may_change()));
-        let workspace = AllocationContext::new(account, MemoryKind::Workspace);
-        let mut left = AccountedBox::new(left, &workspace);
-        let mut right = AccountedBox::new(right, &workspace);
-        let left_rows = left.current_descriptors(control, account)?;
-        let right_rows = right.current_descriptors(control, account)?;
+        let (child, children) = child_run(runs, *left);
+        let inherit_left = operator.is_set() && child.mark_may_change(children);
+        let left_rows = child.current_descriptors(control, account)?;
+        let (child, children) = child_run(runs, *right);
+        let inherit =
+            inherit_left || *operator == TokenKind::LOR && child.mark_may_change(children);
+        let right_rows = child.current_descriptors(control, account)?;
         let bounds = [left_rows.len(), right_rows.len()];
         let plan =
             crate::vector_matching::Plan::new(left_rows, right_rows, matching, control, account)?;
         Ok(Self {
-            left,
-            right,
+            left: *left,
+            right: *right,
             matching: std::mem::replace(matching, VectorMatching::default()),
             operator: *operator,
             return_bool: *return_bool,
@@ -169,48 +149,26 @@ where
         self.output = Some(output);
     }
 
-    pub(crate) fn logical_units(&self, time: i64) -> u64 {
-        let mut total = self.left.logical_units(time);
-        crate::statistics::add_units(
-            &mut total,
-            self.right.logical_units(time),
-            self.left.run.account,
-        );
-        total
-    }
-
-    pub(crate) fn failure_units(&self, time: i64) -> Option<u64> {
-        if let Some(units) = self.left.failure_units(time) {
-            return Some(units);
-        }
-        let right = self.right.failure_units(time)?;
-        let mut total = self.left.logical_units(time);
-        crate::statistics::add_units(&mut total, right, self.left.run.account);
-        Some(total)
-    }
-
-    pub(crate) fn sync_resources(&mut self) {
-        self.left.sync_resources();
-        self.right.sync_resources();
-    }
-
     pub(crate) fn fixed_complete(&self) -> bool {
         self.fixed_complete && self.complete
     }
 
-    pub(crate) fn finish(&mut self, parent: &mut FoldRun<'_>) -> Result<(), ExecutionError> {
-        let left_result = self.left.finish_evaluation(true);
-        let left_notes = self.left.merge_notes(parent);
-        left_result?;
-        left_notes?;
-        let right_result = self.right.finish_evaluation(true);
-        let right_notes = self.right.merge_notes(parent);
-        right_result?;
-        right_notes?;
+    pub(crate) fn finish<Q: QueryProvider>(
+        &mut self,
+        runs: &Runs<'_, '_, Q>,
+        parent: &mut FoldRun<'_>,
+    ) -> Result<(), ExecutionError> {
         if let Some(error) = self.matching_error.take() {
-            parent
-                .progress
-                .publish_total(self.logical_units(parent.plan.last));
+            let mut total = runs[self.left]
+                .as_ref()
+                .unwrap()
+                .logical_units(runs, parent.plan.last);
+            let right = runs[self.right]
+                .as_ref()
+                .unwrap()
+                .logical_units(runs, parent.plan.last);
+            crate::statistics::add_units(&mut total, right, parent.account);
+            parent.progress.publish_total(total);
             return Err(error.into_inner().into());
         }
         if let OutputNames::Operands(entries) = &mut self.output_names {
@@ -221,7 +179,8 @@ where
                 } else {
                     &self.right
                 };
-                let dropped = child.final_drop_name(*entry >> 2, *entry & 1 != 0);
+                let child = runs[*child].as_ref().expect("set operand");
+                let dropped = child.final_drop_name(runs, *entry >> 2, *entry & 1 != 0);
                 *entry = (*entry & !1) | usize::from(dropped);
             }
         }
@@ -260,21 +219,28 @@ where
         Ok(rows)
     }
 
-    pub(crate) fn rebind(
+    pub(crate) fn rebind<Q: QueryProvider>(
         &mut self,
+        runs: &mut Runs<'_, '_, Q>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
-        let left_count = self.left.cardinality();
-        let right_count = self.right.cardinality();
+        let left_count = runs[self.left].as_ref().unwrap().cardinality();
+        let right_count = runs[self.right].as_ref().unwrap().cardinality();
         if left_count == self.bounds[0] && right_count == self.bounds[1] {
             return Ok(());
         }
         if left_count < self.bounds[0] || right_count < self.bounds[1] {
             return Err(ExecutionError::Internal);
         }
-        let left_rows = self.left.current_descriptors(control, account)?;
-        let right_rows = self.right.current_descriptors(control, account)?;
+        let left_rows = runs[self.left]
+            .as_mut()
+            .unwrap()
+            .current_descriptors(control, account)?;
+        let right_rows = runs[self.right]
+            .as_mut()
+            .unwrap()
+            .current_descriptors(control, account)?;
         self.plan = crate::vector_matching::Plan::new(
             left_rows,
             right_rows,
@@ -321,52 +287,34 @@ where
         Ok(())
     }
 
-    pub(crate) fn evaluate(
+    pub(crate) fn evaluate<Q: QueryProvider>(
         &mut self,
+        runs: &mut Runs<'_, '_, Q>,
         node: NodeId,
         time: i64,
         run: &mut FoldRun<'_>,
-        row: &mut Row,
+        left_owner: usize,
+        right_owner: usize,
     ) -> Result<Produced, ExecutionError> {
-        let left_result = self.left.evaluate_tick(time, row);
-        let left_notes = self.left.merge_notes(run);
-        let left = left_result?;
-        left_notes?;
-        if matches!(left, Produced::Blocked) {
-            return Ok(Produced::Blocked);
-        }
-        let right_result = self.right.evaluate_tick(time, row);
-        let right_notes = self.right.merge_notes(run);
-        let right = right_result?;
-        right_notes?;
-        if matches!(right, Produced::Blocked) {
-            return Ok(Produced::Blocked);
-        }
-        let Produced::Vector(left_owner) = left else {
-            return Err(ExecutionError::Internal);
-        };
-        let Produced::Vector(right_owner) = right else {
-            return Err(ExecutionError::Internal);
-        };
         if self.matching_error.is_some() {
             return Ok(Produced::Vector(0));
         }
-        self.rebind(run.control, run.account)?;
+        self.rebind(runs, run.control, run.account)?;
         if self.fixed_complete && self.complete {
             self.output_mut().set_computed_time(time);
             return Ok(Produced::Vector(0));
         }
         self.positions[0].clear();
         self.positions[1].clear();
-        self.positions[0].resize(self.left.cardinality(), usize::MAX);
+        self.positions[0].resize(runs[self.left].as_ref().unwrap().cardinality(), usize::MAX);
         self.positions[0].fill(usize::MAX);
-        self.positions[1].resize(self.right.cardinality(), usize::MAX);
+        self.positions[1].resize(runs[self.right].as_ref().unwrap().cardinality(), usize::MAX);
         self.positions[1].fill(usize::MAX);
-        let left_output = self.left.output(left_owner);
+        let left_output = runs[self.left].as_ref().unwrap().output(left_owner);
         for (position, sample) in left_output.samples.iter().enumerate() {
             self.positions[0][sample.ordinal] = position;
         }
-        let right_output = self.right.output(right_owner);
+        let right_output = runs[self.right].as_ref().unwrap().output(right_owner);
         for (position, sample) in right_output.samples.iter().enumerate() {
             self.positions[1][sample.ordinal] = position;
         }
@@ -396,7 +344,8 @@ where
                 Ok(action) => action,
                 // Go finishes both operand matrices before matching. The root clock keeps reading them.
                 Err(error @ (EvaluationError::Invalid(_) | EvaluationError::Runtime(_)))
-                    if !(self.left.fixed && self.right.fixed) =>
+                    if !(runs[self.left].as_ref().unwrap().fixed
+                        && runs[self.right].as_ref().unwrap().fixed) =>
                 {
                     self.matching_error = Some(AccountedBox::new(
                         error,
@@ -510,7 +459,8 @@ where
         output.set_computed_time(time);
         self.output = Some(output);
         self.complete = true;
-        self.fixed_complete = self.left.fixed_complete() && self.right.fixed_complete();
+        self.fixed_complete = runs[self.left].as_ref().unwrap().fixed_complete()
+            && runs[self.right].as_ref().unwrap().fixed_complete();
         Ok(Produced::Vector(0))
     }
 }

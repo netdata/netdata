@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Per-chain runtime shared by the root graph and recursive Binary children.
+//! Runtime state for an operand chain on the root evaluation clock.
 use super::*;
 #[path = "binary.rs"]
 pub(crate) mod binary;
@@ -7,6 +7,13 @@ pub(crate) use binary::BinaryState;
 #[path = "arguments.rs"]
 mod arguments;
 pub(super) use arguments::Arguments;
+
+#[path = "graph_credits.rs"]
+mod credits;
+use credits::Credit;
+#[path = "graph_dispatch.rs"]
+mod dispatch;
+use dispatch::TickFrame;
 
 // Root cleanup can join disjoint bindings. The operator already owns each binding's labels.
 struct PublicationKey {
@@ -90,6 +97,7 @@ impl Publication {
 }
 
 pub(in crate::execution) struct ChainResources {
+    operand: usize,
     pub(super) expanded: bool,
     private_progress: bool,
     pub(super) notes: AnnotationBuilder,
@@ -102,8 +110,13 @@ pub(in crate::execution) struct ChainTables<'r> {
 }
 
 impl ChainResources {
-    pub(in crate::execution) fn new(account: &QueryAccounting, private_progress: bool) -> Self {
+    pub(in crate::execution) fn new(
+        account: &QueryAccounting,
+        private_progress: bool,
+        operand: usize,
+    ) -> Self {
         Self {
+            operand,
             expanded: false,
             private_progress,
             notes: AnnotationBuilder::new(account),
@@ -119,6 +132,69 @@ impl<'r> ChainTables<'r> {
             membership_nodes: AccountedVec::new(account, MemoryKind::Workspace),
         }
     }
+}
+
+struct Initial<'r, 'q> {
+    graph: &'r mut Graph<'q>,
+    resource: &'r mut ChainResources,
+    table: &'r mut ChainTables<'r>,
+}
+
+// A chain releases its structural children, then its own cursors, then its scalar sources.
+// Chains without sourced scalars already have that order in the postorder arena.
+struct CloseOrder(AccountedVec<usize>);
+
+impl CloseOrder {
+    fn new(chains: &[Graph<'_>], account: &QueryAccounting) -> Self {
+        let mut order = AccountedVec::new(account, MemoryKind::Workspace);
+        if chains.iter().any(|chain| chain.arguments.is_some()) {
+            order.extend(0..chains.len());
+            order.sort_unstable_by_key(|&id| {
+                let first_scalar = chains[id]
+                    .arguments
+                    .as_ref()
+                    .and_then(|sources| sources.first())
+                    .map_or(id, |source| chains[source.graph].subtree_start);
+                (first_scalar, std::cmp::Reverse(id))
+            });
+        }
+        Self(order)
+    }
+
+    fn release<T>(&self, slots: &mut [Option<T>], first: usize, last: usize) {
+        if self.0.is_empty() {
+            for slot in &mut slots[first..=last] {
+                *slot = None;
+            }
+        } else {
+            for &id in &self.0 {
+                if (first..=last).contains(&id) {
+                    slots[id] = None;
+                }
+            }
+        }
+    }
+}
+
+struct Context<'r, 'q, Q: QueryProvider> {
+    close_order: CloseOrder,
+    compiled: &'q CompiledQuery,
+    catalog: &'r Catalog<'q, Q>,
+    scope: EvaluationScope<'r>,
+    control: &'r Control,
+    account: &'r QueryAccounting,
+}
+
+type Inputs<'r, 'q> = [Option<Initial<'r, 'q>>];
+
+pub(in crate::execution) type Runs<'r, 'q, Q> = [Option<GraphRun<'r, 'q, Q>>];
+
+pub(in crate::execution) fn child_run<'a, 'r, 'q, Q: QueryProvider>(
+    runs: &'a mut Runs<'r, 'q, Q>,
+    id: usize,
+) -> (&'a mut GraphRun<'r, 'q, Q>, &'a mut Runs<'r, 'q, Q>) {
+    let (children, owner) = runs.split_at_mut(id);
+    (owner[0].as_mut().expect("reached operand"), children)
 }
 
 pub(in crate::execution) struct GraphRun<'r, 'q, Q>
@@ -137,6 +213,7 @@ where
     map_grid: Grid,
     fixed: bool,
     states: AccountedVec<RuntimeState<'r, 'r, 'q, Q>>,
+    evaluation_stack: AccountedVec<TickFrame>,
     effects: AccountedVec<Option<MapEffects<'r>>>,
     group_marks: Option<AccountedBox<AccountedVec<GroupMarkSlot>>>,
     bound: AccountedVec<usize>,
@@ -144,7 +221,7 @@ where
     complete: Option<i64>,
     has_binary: bool,
     has_info: bool,
-    arguments: Option<AccountedBox<Arguments<'r, 'q, Q>>>,
+    arguments: Option<AccountedBox<Arguments>>,
 }
 
 impl<'r, 'q, Q> GraphRun<'r, 'q, Q>
@@ -153,17 +230,88 @@ where
     crate::query_catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    pub(in crate::execution) fn new(
-        graph: &'r mut Graph<'q>,
+    pub(super) fn execute<S: OutputSink>(
+        chains: &'r mut [Graph<'q>],
         compiled: &'q CompiledQuery,
         catalog: &'r Catalog<'q, Q>,
         scope: EvaluationScope<'r>,
         control: &'r Control,
         account: &'r QueryAccounting,
-        resources: &mut std::slice::IterMut<'r, ChainResources>,
-        tables: &mut std::slice::IterMut<'r, ChainTables<'r>>,
+        resources: &'r mut [ChainResources],
+        tables: &'r mut [ChainTables<'r>],
+        sync_order: &[usize],
+        sink: &mut S,
+    ) -> Result<(), ExecutionError> {
+        let ctx = Context {
+            close_order: CloseOrder::new(chains, account),
+            compiled,
+            catalog,
+            scope,
+            control,
+            account,
+        };
+        if let [graph] = chains {
+            let input = Initial {
+                graph,
+                resource: &mut resources[0],
+                table: &mut tables[0],
+            };
+            let mut runtime = Self::enter(input, &ctx, None, false)?(&mut [])?;
+            return runtime.drive(&ctx, &mut [], &mut [], &[], sink);
+        }
+        let root = chains.len() - 1;
+        let mut initial = AccountedVec::new(account, MemoryKind::Workspace);
+        initial.extend((0..=root).map(|_| None));
+        {
+            let mut graphs = AccountedVec::new(account, MemoryKind::Workspace);
+            graphs.extend(chains.iter_mut().map(Some));
+            for (resource, table) in resources.iter_mut().zip(tables) {
+                let id = resource.operand;
+                initial[id] = Some(Initial {
+                    graph: graphs[id].take().expect("unique operand"),
+                    resource,
+                    table,
+                });
+            }
+        }
+        let mut runs = AccountedVec::new(account, MemoryKind::Workspace);
+        runs.extend((0..=root).map(|_| None));
+        let mut row = Row::new(control, account);
+        Self::dispatch(&ctx, &mut initial, &mut runs, None, root, None, &mut row)?;
+        let (slot, children) = runs.split_last_mut().expect("root slot");
+        let result = slot.as_mut().expect("initialized root").drive(
+            &ctx,
+            &mut initial,
+            children,
+            sync_order,
+            sink,
+        );
+        ctx.close_order.release(&mut runs, 0, root);
+        result
+    }
+
+    fn enter(
+        input: Initial<'r, 'q>,
+        ctx: &Context<'r, 'q, Q>,
+        arguments: Option<AccountedBox<Arguments>>,
         nested: bool,
-    ) -> Result<Self, ExecutionError> {
+    ) -> Result<
+        impl FnOnce(&mut Runs<'r, 'q, Q>) -> Result<Self, ExecutionError> + use<'r, 'q, Q>,
+        ExecutionError,
+    > {
+        let Initial {
+            graph,
+            resource,
+            table,
+        } = input;
+        let Context {
+            compiled,
+            catalog,
+            scope,
+            control,
+            account,
+            ..
+        } = *ctx;
         let Graph {
             nodes,
             root,
@@ -172,37 +320,24 @@ where
             root_plan: plan,
             binary,
             subquery,
-            arguments,
+            arguments: _,
+            subtree_start: _,
             selection_labels,
         } = graph;
+        let plan: &'r Plan = plan;
         let has_binary = binary.is_some();
         let has_info = nodes
             .iter()
             .any(|node| matches!(node.operation, Operation::Info));
         let storage = nodes[0].operation.storage_input();
         let has_storage = storage.is_some();
-        let resource = resources.next().expect("one resource owner per graph");
         let ChainTables {
             progress,
             descriptor_nodes,
             membership_nodes,
-        } = tables.next().expect("one table owner per graph");
+        } = table;
         if resource.private_progress {
             progress.keep_private();
-        }
-        let mut arguments = arguments.as_mut().map(|specs| {
-            AccountedBox::new(
-                Arguments::new(
-                    specs, compiled, catalog, scope, control, account, resources, tables,
-                ),
-                &AllocationContext::new(account, MemoryKind::Workspace),
-            )
-        });
-        if let Some(args) = &mut arguments {
-            args.before_open(
-                (plan.first <= plan.last).then_some(plan.first),
-                plan.dynamic_smoothing(),
-            )?;
         }
         let expansion = Graph::expand_input(
             storage,
@@ -266,172 +401,178 @@ where
         let mut states = AccountedVec::new(account, MemoryKind::Workspace);
         let mut effects = AccountedVec::new(account, MemoryKind::Workspace);
         let mut bound = AccountedVec::new(account, MemoryKind::Workspace);
-        let mut skip = false;
-        {
-            let produces_on_empty = nodes.iter().any(|node| {
-                matches!(
-                    node.operation,
-                    Operation::Absence(_)
-                        | Operation::ToScalar
-                        | Operation::Rule
-                        | Operation::Map(MapOperator::HistogramCall(_))
-                )
+
+        let produces_on_empty = nodes.iter().any(|node| {
+            matches!(
+                node.operation,
+                Operation::Absence(_)
+                    | Operation::ToScalar
+                    | Operation::Rule
+                    | Operation::Map(MapOperator::HistogramCall(_))
+            )
+        });
+        let skip = has_storage
+            && !nested
+            && roster.is_empty()
+            && !produces_on_empty
+            && run.range_failure.is_none()
+            && arguments.is_none();
+        let mut members = None;
+        let mut fold_members = None;
+        let mut window_members = None;
+        if !skip {
+            let grouped_leaf = nodes.iter().any(|parent| {
+                matches!(parent.operation, Operation::Aggregate | Operation::Rule)
+                    && parent.children.first() == Some(&0)
             });
-            if has_storage
-                && !nested
-                && roster.is_empty()
-                && !produces_on_empty
-                && run.range_failure.is_none()
-                && arguments.is_none()
-            {
-                skip = true;
-            } else {
-                let mut members = None;
-                let mut fold_members = None;
-                let mut window_members = None;
-                let grouped_leaf = nodes.iter().any(|parent| {
-                    matches!(parent.operation, Operation::Aggregate | Operation::Rule)
-                        && parent.children.first() == Some(&0)
-                });
-                for index in 0..nodes.len() {
-                    match &nodes[index].operation {
-                        Operation::Selector(spec) if spec.direct.is_none() && !grouped_leaf => {
-                            debug_assert!(
-                                nodes[index].children.is_empty(),
-                                "selector must remain a leaf"
+            for index in 0..nodes.len() {
+                match &nodes[index].operation {
+                    Operation::Selector(spec) if spec.direct.is_none() && !grouped_leaf => {
+                        debug_assert!(
+                            nodes[index].children.is_empty(),
+                            "selector must remain a leaf"
+                        );
+                        let (selected, membership) =
+                            plan.prepare_selector_members::<Q>(&roster, &mut run)?;
+                        members = Some(selected);
+                        nodes[index].metadata = Some(0);
+                        descriptor_nodes.push(None);
+                        membership_nodes.push(Some(membership));
+                    }
+                    Operation::Window(spec)
+                        if !spec.computed && spec.smooth.is_none() && !grouped_leaf =>
+                    {
+                        let operator = spec.member_operator();
+                        let (selected, membership) =
+                            plan.prepare_window_members::<Q>(&roster, &mut run, operator)?;
+                        window_members = Some(selected);
+                        nodes[index].metadata = Some(0);
+                        descriptor_nodes.push(None);
+                        membership_nodes.push(Some(membership));
+                    }
+                    Operation::Selector(_) | Operation::Window(_) | Operation::Stored(_) => {
+                        descriptor_nodes.push(None);
+                        membership_nodes.push(None);
+                    }
+                    Operation::Rule
+                        if nodes[nodes[index].children[0]]
+                            .operation
+                            .storage_input()
+                            .is_some()
+                            && matches!(
+                                nodes[nodes[index].children[0]].operation,
+                                Operation::Selector(_) | Operation::Window(_)
+                            ) =>
+                    {
+                        let input = nodes[index].children[0];
+                        let membership = match &nodes[input].operation {
+                            Operation::Selector(_) => {
+                                let (selected, membership) =
+                                    plan.prepare_selector_members::<Q>(&roster, &mut run)?;
+                                members = Some(selected);
+                                membership
+                            }
+                            Operation::Window(leaf) => {
+                                let operator = leaf.member_operator();
+                                let (selected, membership) =
+                                    plan.prepare_window_members::<Q>(&roster, &mut run, operator)?;
+                                window_members = Some(selected);
+                                membership
+                            }
+                            _ => unreachable!("direct rule leaf"),
+                        };
+                        nodes[input].metadata = Some(index);
+                        descriptor_nodes.push(None);
+                        membership_nodes.push(Some(membership));
+                    }
+                    Operation::Aggregate => {
+                        let input = nodes[index].children[0];
+                        let direct = nodes[input].operation.storage_input().is_some()
+                            && matches!(
+                                nodes[input].operation,
+                                Operation::Selector(_) | Operation::Window(_)
                             );
-                            let (selected, membership) =
-                                plan.prepare_selector_members::<Q>(&roster, &mut run)?;
-                            members = Some(selected);
-                            nodes[index].metadata = Some(0);
-                            descriptor_nodes.push(None);
-                            membership_nodes.push(Some(membership));
-                        }
-                        Operation::Window(spec)
-                            if !spec.computed && spec.smooth.is_none() && !grouped_leaf =>
-                        {
-                            let operator = spec.member_operator();
-                            let (selected, membership) =
-                                plan.prepare_window_members::<Q>(&roster, &mut run, operator)?;
-                            window_members = Some(selected);
-                            nodes[index].metadata = Some(0);
-                            descriptor_nodes.push(None);
-                            membership_nodes.push(Some(membership));
-                        }
-                        Operation::Selector(_) | Operation::Window(_) | Operation::Stored(_) => {
-                            descriptor_nodes.push(None);
-                            membership_nodes.push(None);
-                        }
-                        Operation::Rule
-                            if nodes[nodes[index].children[0]]
-                                .operation
-                                .storage_input()
-                                .is_some()
-                                && matches!(
-                                    nodes[nodes[index].children[0]].operation,
-                                    Operation::Selector(_) | Operation::Window(_)
-                                ) =>
-                        {
-                            let input = nodes[index].children[0];
-                            let membership = match &nodes[input].operation {
+                        let (mut descriptors, membership) = if direct {
+                            match &nodes[input].operation {
+                                Operation::Selector(spec)
+                                    if spec.direct.is_none()
+                                        && !spec.plan.statistics_only
+                                        && !plan.statistics_only
+                                        && run.map_effects.is_empty()
+                                        && nodes
+                                            .iter()
+                                            .filter(|parent| parent.children.contains(&input))
+                                            .count()
+                                            == 1 =>
+                                {
+                                    let (descriptors, selected, membership) = plan
+                                        .prepare_group_members::<group::RawSelector<
+                                        group::FoldSeed,
+                                    >, Q>(
+                                        nodes[index].ast,
+                                        &roster,
+                                        &mut run,
+                                        (),
+                                    )?;
+                                    fold_members = Some(selected);
+                                    (descriptors, membership)
+                                }
                                 Operation::Selector(_) => {
-                                    let (selected, membership) =
-                                        plan.prepare_selector_members::<Q>(&roster, &mut run)?;
+                                    let (descriptors, selected, membership) = plan
+                                        .prepare_group_members::<group::RawSelector, Q>(
+                                        nodes[index].ast,
+                                        &roster,
+                                        &mut run,
+                                        (),
+                                    )?;
                                     members = Some(selected);
-                                    membership
+                                    (descriptors, membership)
                                 }
                                 Operation::Window(leaf) => {
                                     let operator = leaf.member_operator();
-                                    let (selected, membership) = plan
-                                        .prepare_window_members::<Q>(&roster, &mut run, operator)?;
+                                    let (descriptors, selected, membership) = plan
+                                        .prepare_group_members::<group::WindowInput, Q>(
+                                        nodes[index].ast,
+                                        &roster,
+                                        &mut run,
+                                        operator,
+                                    )?;
                                     window_members = Some(selected);
-                                    membership
+                                    (descriptors, membership)
                                 }
-                                _ => unreachable!("direct rule leaf"),
-                            };
-                            nodes[input].metadata = Some(index);
-                            descriptor_nodes.push(None);
-                            membership_nodes.push(Some(membership));
-                        }
-                        Operation::Aggregate => {
-                            let input = nodes[index].children[0];
-                            let direct = nodes[input].operation.storage_input().is_some()
-                                && matches!(
-                                    nodes[input].operation,
-                                    Operation::Selector(_) | Operation::Window(_)
-                                );
-                            let (mut descriptors, membership) = if direct {
-                                match &nodes[input].operation {
-                                    Operation::Selector(spec)
-                                        if spec.direct.is_none()
-                                            && !spec.plan.statistics_only
-                                            && !plan.statistics_only
-                                            && run.map_effects.is_empty()
-                                            && nodes
-                                                .iter()
-                                                .filter(|parent| parent.children.contains(&input))
-                                                .count()
-                                                == 1 =>
-                                    {
-                                        let (descriptors, selected, membership) = plan.prepare_group_members::<group::RawSelector<group::FoldSeed>, Q>(
-                                            nodes[index].ast, &roster, &mut run, (),
-                                        )?;
-                                        fold_members = Some(selected);
-                                        (descriptors, membership)
-                                    }
-                                    Operation::Selector(_) => {
-                                        let (descriptors, selected, membership) =
-                                            plan.prepare_group_members::<group::RawSelector, Q>(
-                                                nodes[index].ast,
-                                                &roster,
-                                                &mut run,
-                                                (),
-                                            )?;
-                                        members = Some(selected);
-                                        (descriptors, membership)
-                                    }
-                                    Operation::Window(leaf) => {
-                                        let operator = leaf.member_operator();
-                                        let (descriptors, selected, membership) =
-                                            plan.prepare_group_members::<group::WindowInput, Q>(
-                                                nodes[index].ast,
-                                                &roster,
-                                                &mut run,
-                                                operator,
-                                            )?;
-                                        window_members = Some(selected);
-                                        (descriptors, membership)
-                                    }
-                                    _ => unreachable!("direct aggregate leaf"),
-                                }
-                            } else if let Some(children) = descriptor_nodes[input].as_deref() {
-                                plan.prepare_computed_group_members(
-                                    nodes[index].ast,
-                                    children,
-                                    &mut run,
-                                )?
-                            } else {
-                                nodes[index].metadata = None;
-                                descriptor_nodes.push(None);
-                                membership_nodes.push(None);
-                                continue;
-                            };
-                            if direct {
-                                for descriptor in &mut *descriptors {
-                                    descriptor.labels.reset_checked(account, control)?;
-                                }
-                                nodes[input].metadata = Some(index);
+                                _ => unreachable!("direct aggregate leaf"),
                             }
-                            nodes[index].metadata = Some(index);
-                            descriptor_nodes.push(Some(descriptors));
-                            membership_nodes.push(Some(membership));
-                        }
-                        _ => {
+                        } else if let Some(children) = descriptor_nodes[input].as_deref() {
+                            plan.prepare_computed_group_members(
+                                nodes[index].ast,
+                                children,
+                                &mut run,
+                            )?
+                        } else {
+                            nodes[index].metadata = None;
                             descriptor_nodes.push(None);
                             membership_nodes.push(None);
+                            continue;
+                        };
+                        if direct {
+                            for descriptor in &mut *descriptors {
+                                descriptor.labels.reset_checked(account, control)?;
+                            }
+                            nodes[input].metadata = Some(index);
                         }
+                        nodes[index].metadata = Some(index);
+                        descriptor_nodes.push(Some(descriptors));
+                        membership_nodes.push(Some(membership));
+                    }
+                    _ => {
+                        descriptor_nodes.push(None);
+                        membership_nodes.push(None);
                     }
                 }
+            }
+        }
+        Ok(move |runs: &mut Runs<'r, 'q, Q>| {
+            if !skip {
                 let mut rule_specs = AccountedVec::new(account, MemoryKind::Workspace);
                 for node in nodes.iter_mut() {
                     rule_specs.push(node.rule.take());
@@ -584,24 +725,16 @@ where
                         Operation::Subquery => {
                             RuntimeState::Subquery(subquery::SubqueryState::new(
                                 subquery.take().expect("subquery specification"),
+                                runs,
                                 compiled,
-                                catalog,
-                                scope,
-                                control,
                                 account,
-                                resources,
-                                tables,
                             )?)
                         }
                         Operation::Binary => RuntimeState::Binary(BinaryState::new(
                             binary.take().expect("binary specification"),
-                            compiled,
-                            catalog,
-                            scope,
+                            runs,
                             control,
                             account,
-                            resources,
-                            tables,
                         )?),
                         Operation::Absence(argument) => RuntimeState::Absence(AbsenceState::new(
                             *argument, compiled, control, account,
@@ -763,58 +896,54 @@ where
                     }
                 }
             }
-        }
-        if let Some(selection) = selection_labels.as_mut() {
-            // Map binding transferred each failed ordinal to its owning node.
-            selection.encoding_failures = None;
-        }
-        if plan.first > plan.last
-            && let Some(args) = &mut arguments
-        {
-            args.open_empty(false)?;
-        }
-        let group_marks = nodes
-            .iter()
-            .any(|node| {
-                node.name_policy == NamePolicy::LastProductive
-                    && (matches!(node.operation, Operation::Aggregate)
-                        || matches!(
-                            compiled.expression.arena[node.ast].expression,
-                            Expr::Aggregate {
-                                operator: TokenKind::QUANTILE,
-                                ..
-                            }
-                        ))
+            if let Some(selection) = selection_labels.as_mut() {
+                // Map binding transferred each failed ordinal to its owning node.
+                selection.encoding_failures = None;
+            }
+            let group_marks = nodes
+                .iter()
+                .any(|node| {
+                    node.name_policy == NamePolicy::LastProductive
+                        && (matches!(node.operation, Operation::Aggregate)
+                            || matches!(
+                                compiled.expression.arena[node.ast].expression,
+                                Expr::Aggregate {
+                                    operator: TokenKind::QUANTILE,
+                                    ..
+                                }
+                            ))
+                })
+                .then(|| {
+                    let mut marks = AccountedVec::new(account, MemoryKind::Workspace);
+                    for _ in 0..nodes.len() {
+                        marks.push(None);
+                    }
+                    AccountedBox::new(
+                        marks,
+                        &AllocationContext::new(account, MemoryKind::Workspace),
+                    )
+                });
+            Ok(Self {
+                run,
+                catalog,
+                roster,
+                nodes: &**nodes,
+                selection: selection_labels.as_ref(),
+                root: *root,
+                map_grid: *map_grid,
+                fixed: *fixed,
+                states,
+                membership_nodes: &*membership_nodes,
+                effects,
+                group_marks,
+                evaluation_stack: AccountedVec::new(account, MemoryKind::Workspace),
+                bound,
+                skip,
+                complete: None,
+                has_binary,
+                has_info,
+                arguments,
             })
-            .then(|| {
-                let mut marks = AccountedVec::new(account, MemoryKind::Workspace);
-                for _ in 0..nodes.len() {
-                    marks.push(None);
-                }
-                AccountedBox::new(
-                    marks,
-                    &AllocationContext::new(account, MemoryKind::Workspace),
-                )
-            });
-        Ok(Self {
-            run,
-            catalog,
-            roster,
-            nodes: &**nodes,
-            selection: selection_labels.as_ref(),
-            root: *root,
-            map_grid: *map_grid,
-            fixed: *fixed,
-            states,
-            membership_nodes: &*membership_nodes,
-            effects,
-            group_marks,
-            bound,
-            skip,
-            complete: None,
-            has_binary,
-            has_info,
-            arguments,
         })
     }
 
@@ -841,7 +970,7 @@ where
         self.run.progress.set_publish(publish);
     }
 
-    pub(in crate::execution) fn labels(
+    pub(in crate::execution) fn local_labels(
         &mut self,
         ordinal: usize,
         control: &Control,
@@ -857,6 +986,24 @@ where
             control,
             account,
         )
+    }
+
+    fn labels<'a>(
+        &'a mut self,
+        runs: &'a mut Runs<'r, 'q, Q>,
+        ordinal: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<AccountedVec<LabelRef<'a>>, ExecutionError> {
+        if let Some(RuntimeState::Subquery(state)) = self.states.get(self.root)
+            && let Some(id) = state.bare_child()
+        {
+            return runs[id]
+                .as_mut()
+                .expect("bare subquery producer")
+                .local_labels(ordinal, control, account);
+        }
+        self.local_labels(ordinal, control, account)
     }
 
     pub(in crate::execution) fn matrix_ordinal(&self, ordinal: usize) -> usize {
@@ -875,89 +1022,6 @@ where
 
     pub(in crate::execution) fn output(&self, owner: usize) -> &TickVector {
         self.states[owner].output()
-    }
-
-    fn logical_units(&self, time: i64) -> u64 {
-        let copies = self.run.plan.fixed.map_or(0, |fixed| {
-            let elapsed = time.saturating_sub(self.run.plan.first);
-            if elapsed < 0 {
-                return 0;
-            }
-            let step = self.run.plan.schedule.step_ms;
-            let prior = if step > 0 { elapsed / step } else { 0 };
-            prior
-                .saturating_add(i64::from(self.complete == Some(time)))
-                .min(fixed.copies)
-        });
-        let own = if self.fixed {
-            crate::statistics::repeated_units(self.run.progress.units(), copies, self.run.account)
-        } else {
-            self.run.progress.units()
-        };
-        let mut total = own;
-        if self.has_info {
-            for state in &self.states {
-                let RuntimeState::Info(info) = state else {
-                    continue;
-                };
-                let units = if self.fixed && info.fixed_done {
-                    crate::statistics::repeated_units(info.units, copies, self.run.account)
-                } else {
-                    info.units
-                };
-                crate::statistics::add_units(&mut total, units, self.run.account);
-            }
-        }
-        if let Some(arguments) = &self.arguments {
-            crate::statistics::add_units(
-                &mut total,
-                arguments.units(time, false),
-                self.run.account,
-            );
-        }
-        if self.has_binary {
-            let RuntimeState::Binary(state) = &self.states[0] else {
-                unreachable!("binary graph leaf")
-            };
-            crate::statistics::add_units(&mut total, state.logical_units(time), self.run.account);
-        }
-        total
-    }
-
-    fn failure_units(&self, time: i64) -> Option<u64> {
-        if self.run.plan.dynamic_smoothing() {
-            if matches!(self.states.first(), Some(RuntimeState::Subquery(state)) if state.blocked) {
-                // evalSubquery only merges the producer's credits after it completes.
-                return Some(0);
-            }
-            if let Some(args) = &self.arguments
-                && args.failed()
-            {
-                return Some(args.units(time, true));
-            }
-        }
-        let mut failed = self.run.progress.failure();
-        if self.has_binary {
-            let RuntimeState::Binary(state) = &self.states[0] else {
-                unreachable!("binary graph leaf")
-            };
-            failed = failed.or_else(|| state.failure_units(time));
-        }
-        if let Some(arguments) = &self.arguments {
-            let mut total = failed.unwrap_or_else(|| {
-                if self.has_binary {
-                    let RuntimeState::Binary(state) = &self.states[0] else {
-                        unreachable!()
-                    };
-                    state.logical_units(time)
-                } else {
-                    self.run.progress.units()
-                }
-            });
-            crate::statistics::add_units(&mut total, arguments.units(time, true), self.run.account);
-            return Some(total);
-        }
-        failed
     }
 
     pub(in crate::execution) fn take_output(&mut self, owner: usize) -> TickVector {
@@ -993,190 +1057,148 @@ where
     }
 
     pub(in crate::execution) fn sync_resources(&mut self) {
-        if let Some(arguments) = &mut self.arguments {
-            arguments.sync_resources();
-        }
         for state in &mut *self.states {
             state.sync_resources();
         }
     }
 
-    pub(in crate::execution) fn evaluate_tick(
-        &mut self,
-        time: i64,
-        row: &mut Row,
-    ) -> Result<Produced, ExecutionError> {
-        let produced = Graph::evaluate(
-            self.nodes,
-            &mut self.states,
-            self.roster,
-            self.selection,
-            self.membership_nodes,
-            &mut self.effects,
-            &mut self.bound,
-            self.group_marks
-                .as_deref_mut()
-                .map_or(&mut [][..], |marks| &mut marks[..]),
-            self.arguments.as_deref_mut(),
-            self.catalog,
-            self.root,
-            time,
-            &mut self.run,
-            row,
-        )?;
-        Graph::order_matrix(
-            &self.nodes[self.root],
-            produced,
-            &mut self.states,
-            self.run.control,
-            self.run.account,
-        )?;
-        if self.nodes[self.root].fixed {
-            let index = (time - self.run.plan.first) / self.run.plan.schedule.step_ms;
-            self.run.scope.prepared.statistics_index(
-                self.nodes[self.root].ast,
-                index,
-                self.run.control,
-                self.run.account,
-            )?;
-        }
-        self.complete = Some(time);
-        Ok(produced)
-    }
-
-    fn name_at(&self, index: usize, ordinal: usize, fallback: bool) -> bool {
-        let node = &self.nodes[index];
-        match node.name_policy {
-            NamePolicy::Keep => return false,
-            NamePolicy::Drop => return true,
-            _ => {}
-        }
-        if let Some(marks) = self
-            .group_marks
-            .as_ref()
-            .and_then(|nodes| nodes[index].as_ref())
-        {
-            return marks.dropped(ordinal);
-        }
-        match &self.states[index] {
-            RuntimeState::Binary(state) => state.drop_name(ordinal),
-            RuntimeState::Subquery(state) => state.final_drop_name(ordinal, fallback),
-            RuntimeState::Info(state) => {
-                let (source, mark) = state.labels.source(ordinal);
-                self.name_at(node.children[0], source, mark)
+    fn name_at(
+        &self,
+        runs: &Runs<'r, 'q, Q>,
+        mut index: usize,
+        mut ordinal: usize,
+        mut fallback: bool,
+    ) -> bool {
+        let mut owner = self;
+        loop {
+            let node = &owner.nodes[index];
+            match node.name_policy {
+                NamePolicy::Keep => return false,
+                NamePolicy::Drop => return true,
+                _ => {}
             }
-            RuntimeState::Map(state) => {
-                let (source, mark) = state.name_source(ordinal, fallback);
-                !state.wrote_name(source) && self.name_at(node.children[0], source, mark)
-            }
-            _ => node
-                .children
-                .first()
-                .map_or(fallback, |&child| self.name_at(child, ordinal, fallback)),
-        }
-    }
-
-    pub(in crate::execution) fn final_drop_name(&self, ordinal: usize, fallback: bool) -> bool {
-        self.name_at(self.root, ordinal, fallback)
-    }
-
-    fn finish_operators(&mut self) -> Result<(), ExecutionError> {
-        for (index, node) in self.nodes.iter().enumerate() {
-            if let Some(arguments) = &mut self.arguments {
-                if let Err(error) = arguments.finish_at(index, &mut self.run) {
-                    if self.run.plan.dynamic_smoothing() {
-                        self.run
-                            .progress
-                            .publish_total(arguments.units(self.run.plan.last, true));
-                    }
-                    return Err(error);
-                }
-            }
-            if matches!(node.operation, Operation::Window(_) | Operation::Stored(_))
-                && let Some(failure) = self.run.range_failure.take()
+            if let Some(marks) = owner
+                .group_marks
+                .as_ref()
+                .and_then(|nodes| nodes[index].as_ref())
             {
-                let mut units = self.run.progress.failure().unwrap_or(0);
-                if let Some(args) = &self.arguments {
-                    crate::statistics::add_units(
-                        &mut units,
-                        args.units(self.run.plan.last, false),
-                        self.run.account,
-                    );
-                }
-                self.run.progress.publish_total(units);
-                return Err(failure.into_inner().error);
+                return marks.dropped(ordinal);
             }
-            // An empty roster can omit runtime state and still owe a call-site warning.
-            if let Some(state) = self.states.get_mut(index) {
-                match state {
-                    RuntimeState::Rule(state) => state.finish(&mut self.run)?,
-                    RuntimeState::Binary(state) => state.finish(&mut self.run)?,
-                    RuntimeState::Subquery(state) => {
-                        if let Err(error) = state.finish(&mut self.run) {
-                            state.blocked = true;
-                            if self.run.plan.dynamic_smoothing() {
-                                self.run.progress.fail(0);
-                            }
-                            return Err(error);
-                        }
+            match &owner.states[index] {
+                RuntimeState::Binary(state) => return state.drop_name(ordinal),
+                RuntimeState::Subquery(state) => {
+                    ordinal = state.representative(ordinal);
+                    owner = runs[state.child].as_ref().unwrap();
+                    index = owner.root;
+                    continue;
+                }
+                RuntimeState::Info(state) => (ordinal, fallback) = state.labels.source(ordinal),
+                RuntimeState::Map(state) => {
+                    (ordinal, fallback) = state.name_source(ordinal, fallback);
+                    if state.wrote_name(ordinal) {
+                        return false;
                     }
-                    RuntimeState::Map(state) => {
-                        if state.encoding_failed {
-                            return Err(crate::label_encoding::too_long(
-                                self.run.control,
-                                self.run.account,
-                            )?
-                            .into());
-                        }
-                        if state.duplicate {
-                            return Err(EvaluationError::Invalid(
-                                crate::histogram_call::DUPLICATE_LABELSET,
-                            )
-                            .into());
-                        }
-                        state.finish_names(self.run.control)?;
+                }
+                _ => {}
+            }
+            let Some(&child) = node.children.first() else {
+                return fallback;
+            };
+            index = child;
+        }
+    }
+
+    pub(in crate::execution) fn final_drop_name(
+        &self,
+        runs: &Runs<'r, 'q, Q>,
+        ordinal: usize,
+        fallback: bool,
+    ) -> bool {
+        self.name_at(runs, self.root, ordinal, fallback)
+    }
+
+    fn finish_node(&mut self, runs: &Runs<'r, 'q, Q>, index: usize) -> Result<(), ExecutionError> {
+        let node = &self.nodes[index];
+        if matches!(node.operation, Operation::Window(_) | Operation::Stored(_))
+            && let Some(failure) = self.run.range_failure.take()
+        {
+            let mut units = self.run.progress.failure().unwrap_or(0);
+            if self.arguments.is_some() {
+                crate::statistics::add_units(
+                    &mut units,
+                    self.count_units(runs, self.run.plan.last, Credit::Arguments(false))
+                        .expect("argument credits"),
+                    self.run.account,
+                );
+            }
+            self.run.progress.publish_total(units);
+            return Err(failure.into_inner().error);
+        }
+        // An empty roster can omit runtime state and still owe a call-site warning.
+        if let Some(state) = self.states.get_mut(index) {
+            match state {
+                RuntimeState::Rule(state) => state.finish(&mut self.run)?,
+                RuntimeState::Binary(state) => state.finish(runs, &mut self.run)?,
+                RuntimeState::Map(state) => {
+                    if state.encoding_failed {
+                        return Err(crate::label_encoding::too_long(
+                            self.run.control,
+                            self.run.account,
+                        )?
+                        .into());
                     }
-                    RuntimeState::Info(state) => {
-                        if let Err(error) = state.finish(&mut self.run) {
-                            let total = self.logical_units(self.run.plan.last);
-                            self.run.progress.fail(total);
-                            return Err(error);
-                        }
-                    }
-                    RuntimeState::Histogram(state) if state.duplicate => {
+                    if state.duplicate {
                         return Err(EvaluationError::Invalid(
                             crate::histogram_call::DUPLICATE_LABELSET,
                         )
                         .into());
                     }
-                    RuntimeState::Histogram(state) => state.cache.get_mut().callbacks.publish(
-                        self.run.notes,
-                        &self.run.compiled.expression.source,
-                        self.run.control,
-                        self.run.account,
-                    )?,
-                    _ => {}
+                    state.finish_names(self.run.control)?;
                 }
-                // Go merges child annotations before those of the consuming call.
-                if let Some(effect) = self.effects[index].take() {
-                    effect.finish(self.run.notes)?;
+                RuntimeState::Info(state) => {
+                    if let Err(error) = state.finish(&mut self.run) {
+                        let total = self.logical_units(runs, self.run.plan.last);
+                        self.run.progress.fail(total);
+                        return Err(error);
+                    }
                 }
+                RuntimeState::Histogram(state) if state.duplicate => {
+                    return Err(EvaluationError::Invalid(
+                        crate::histogram_call::DUPLICATE_LABELSET,
+                    )
+                    .into());
+                }
+                RuntimeState::Histogram(state) => state.cache.get_mut().callbacks.publish(
+                    self.run.notes,
+                    &self.run.compiled.expression.source,
+                    self.run.control,
+                    self.run.account,
+                )?,
+                _ => {}
             }
-            if matches!(node.operation, Operation::Map(MapOperator::Sort(_))) {
-                let prepared = self.run.scope.prepared;
-                let header = prepared.scope_header(node.ast, prepared.evaluator_header());
-                if header.start_ms != header.end_ms {
-                    self.run.notes.add(
-                        AnnotationKind::SortInRangeQuery,
-                        b"",
-                        self.run.compiled.expression.arena[node.ast].span,
-                        &self.run.compiled.expression.source,
-                        self.run.control,
-                        self.run.account,
-                    )?;
-                }
+            // Go merges child annotations before those of the consuming call.
+            if let Some(effect) = self.effects[index].take() {
+                effect.finish(self.run.notes)?;
             }
         }
+        if matches!(node.operation, Operation::Map(MapOperator::Sort(_))) {
+            let prepared = self.run.scope.prepared;
+            let header = prepared.scope_header(node.ast, prepared.evaluator_header());
+            if header.start_ms != header.end_ms {
+                self.run.notes.add(
+                    AnnotationKind::SortInRangeQuery,
+                    b"",
+                    self.run.compiled.expression.arena[node.ast].span,
+                    &self.run.compiled.expression.source,
+                    self.run.control,
+                    self.run.account,
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_marks(&mut self, runs: &Runs<'r, 'q, Q>) -> Result<(), ExecutionError> {
         if self.group_marks.is_some() {
             for index in 0..self.states.len() {
                 let Some(mut marks) = self.group_marks.as_mut().expect("group marks")[index].take()
@@ -1186,7 +1208,7 @@ where
                 let child = self.nodes[index].children[0];
                 marks.finish(
                     |id| self.states[index].group_of(id),
-                    |id, old| self.name_at(child, id, old),
+                    |id, old| self.name_at(runs, child, id, old),
                     self.run.control,
                 )?;
                 self.group_marks.as_mut().expect("group marks")[index] = Some(marks);
@@ -1195,9 +1217,13 @@ where
         Ok(())
     }
 
-    fn finish_work(&mut self, publish: bool) -> Result<(), ExecutionError> {
+    fn finish_work(
+        &mut self,
+        runs: &mut Runs<'r, 'q, Q>,
+        publish: bool,
+    ) -> Result<(), ExecutionError> {
         if publish && (self.has_binary || self.arguments.is_some() || self.has_info) {
-            let units = self.logical_units(self.run.plan.last);
+            let units = self.logical_units(runs, self.run.plan.last);
             self.run.progress.publish_total(units);
         } else if publish && self.fixed {
             self.run
@@ -1227,37 +1253,163 @@ where
         effects.finish(self.run.notes)
     }
 
-    pub(in crate::execution) fn finish_evaluation(
+    pub(in crate::execution) fn finish_operators(
         &mut self,
-        publish: bool,
+        runs: &mut Runs<'r, 'q, Q>,
     ) -> Result<(), ExecutionError> {
-        self.finish_operators()?;
-        self.finish_work(publish)
+        enum Phase {
+            Begin,
+            Arguments(usize, Option<AnnotationBuilder>),
+            Operands(usize),
+            Local,
+        }
+        struct Frame {
+            chain: usize,
+            publish: bool,
+            node: usize,
+            phase: Phase,
+        }
+        impl Frame {
+            fn new(chain: usize, publish: bool) -> Self {
+                Self {
+                    chain,
+                    publish,
+                    node: 0,
+                    phase: Phase::Begin,
+                }
+            }
+        }
+        let root = runs.len();
+        let mut stack = AccountedVec::new(self.run.account, MemoryKind::Workspace);
+        let mut current = Frame::new(root, false);
+        let mut child_result: Option<(usize, Result<(), ExecutionError>)> = None;
+        loop {
+            let (owner, children) = if current.chain == root {
+                (&mut *self, &mut *runs)
+            } else {
+                child_run(runs, current.chain)
+            };
+            let result = (|| -> Result<Option<(usize, bool)>, ExecutionError> {
+                if let Some((id, result)) = child_result.take() {
+                    let notes = children[id]
+                        .as_mut()
+                        .expect("completed operand")
+                        .merge_notes(&mut owner.run);
+                    if matches!(current.phase, Phase::Arguments(..)) {
+                        notes.and(result)?;
+                    } else if let Err(error) = result.and(notes) {
+                        if let RuntimeState::Subquery(state) = &mut owner.states[current.node] {
+                            state.blocked = true;
+                            if owner.run.plan.dynamic_smoothing() {
+                                owner.run.progress.fail(0);
+                            }
+                        }
+                        return Err(error);
+                    }
+                }
+                while current.node < owner.nodes.len() {
+                    match &mut current.phase {
+                        Phase::Begin => {
+                            current.phase = if let Some(args) = &owner.arguments {
+                                Phase::Arguments(
+                                    0,
+                                    args.before_finish(current.node, &mut owner.run),
+                                )
+                            } else {
+                                Phase::Operands(0)
+                            };
+                        }
+                        Phase::Arguments(index, input) => {
+                            if let Some(id) = owner.arguments.as_mut().unwrap().next_finish(
+                                current.node,
+                                index,
+                                input,
+                                &mut owner.run,
+                            )? {
+                                return Ok(Some((id, false)));
+                            }
+                            current.phase = Phase::Operands(0);
+                        }
+                        Phase::Operands(next) => {
+                            let child = match (owner.states.get(current.node), *next) {
+                                (Some(RuntimeState::Binary(state)), 0) => Some((state.left, true)),
+                                (Some(RuntimeState::Binary(state)), 1) => Some((state.right, true)),
+                                (Some(RuntimeState::Subquery(state)), 0) => {
+                                    Some((state.child, state.bare_child().is_some()))
+                                }
+                                _ => None,
+                            };
+                            if child.is_some() {
+                                *next += 1;
+                                return Ok(child);
+                            }
+                            current.phase = Phase::Local;
+                        }
+                        Phase::Local => {
+                            owner.finish_node(children, current.node)?;
+                            current.node += 1;
+                            current.phase = Phase::Begin;
+                        }
+                    }
+                }
+                owner.finish_marks(children)?;
+                if current.chain != root {
+                    owner.finish_work(children, current.publish)?;
+                }
+                Ok(None)
+            })();
+            let result = match result {
+                Ok(Some((id, publish))) => {
+                    stack.push(current);
+                    current = Frame::new(id, publish);
+                    continue;
+                }
+                Ok(None) => Ok(()),
+                Err(error) => {
+                    if matches!(current.phase, Phase::Arguments(..))
+                        && owner.run.plan.dynamic_smoothing()
+                    {
+                        let units = owner
+                            .count_units(children, owner.run.plan.last, Credit::Arguments(true))
+                            .expect("argument credits");
+                        owner.run.progress.publish_total(units);
+                    }
+                    Err(error)
+                }
+            };
+            let Some(parent) = stack.pop() else {
+                return result;
+            };
+            child_result = Some((current.chain, result));
+            current = parent;
+        }
     }
 
-    fn publication_views(
-        &mut self,
+    fn publication_views<'a>(
+        &'a mut self,
+        runs: &'a mut Runs<'r, 'q, Q>,
         ordinal: usize,
         drop_reserved: bool,
-    ) -> Result<AccountedVec<LabelRef<'_>>, ExecutionError> {
+    ) -> Result<AccountedVec<LabelRef<'a>>, ExecutionError> {
         let (control, account) = (self.run.control, self.run.account);
         labels::publication_views(
-            self.labels(ordinal, control, account)?,
+            self.labels(runs, ordinal, control, account)?,
             drop_reserved,
             control,
             account,
         )
     }
 
-    fn final_key(
-        &mut self,
+    fn final_key<'a>(
+        &'a mut self,
+        runs: &'a mut Runs<'r, 'q, Q>,
         publication: &mut Publication,
         ordinal: usize,
         drop_reserved: bool,
     ) -> Result<usize, ExecutionError> {
         let (control, account) = (self.run.control, self.run.account);
         let hash = crate::label_hash::full_views(
-            self.publication_views(ordinal, drop_reserved)?
+            self.publication_views(runs, ordinal, drop_reserved)?
                 .iter()
                 .copied(),
             control,
@@ -1270,12 +1422,12 @@ where
             |key| {
                 // Label-rewrite views borrow one scratch row. Copy only to compare equal hashes.
                 let row = OwnedLabels::copy_from_checked(
-                    &self.publication_views(ordinal, drop_reserved)?,
+                    &self.publication_views(runs, ordinal, drop_reserved)?,
                     account,
                     MemoryKind::Workspace,
                     control,
                 )?;
-                let prior = self.publication_views(key.ordinal, key.drop_reserved)?;
+                let prior = self.publication_views(runs, key.ordinal, key.drop_reserved)?;
                 Ok(row.views_checked(account, control)?[..] == prior[..])
             },
             control,
@@ -1285,6 +1437,7 @@ where
 
     fn publication_binding<'a>(
         &'a mut self,
+        runs: &'a mut Runs<'r, 'q, Q>,
         publication: &mut Publication,
         sample: &TickSample,
     ) -> Result<(usize, AccountedVec<LabelRef<'a>>), ExecutionError> {
@@ -1308,48 +1461,58 @@ where
                 RuntimeState::Binary(state) => state.drop_name(ordinal),
                 _ => sample.drop_name,
             };
-            self.final_key(publication, ordinal, drop_reserved)?
+            self.final_key(runs, publication, ordinal, drop_reserved)?
         };
         let key = &publication.keys[id];
-        Ok((id, self.publication_views(key.ordinal, key.drop_reserved)?))
+        Ok((
+            id,
+            self.publication_views(runs, key.ordinal, key.drop_reserved)?,
+        ))
     }
 
-    pub(in crate::execution) fn mark_may_change(&self) -> bool {
-        self.mark_at_may_change(self.root)
+    pub(in crate::execution) fn mark_may_change(&self, runs: &Runs<'r, 'q, Q>) -> bool {
+        self.mark_at_may_change(runs, self.root)
     }
 
-    fn mark_at_may_change(&self, index: usize) -> bool {
-        let node = &self.nodes[index];
-        if self.skip || node.name_policy != NamePolicy::LastProductive {
-            return false;
-        }
-        // A label call can adopt another input's mark only if their full keys can merge.
-        // On a distinct roster its per-input writes are already determined.
-        match &self.states[index] {
-            RuntimeState::Map(state) => {
-                state.may_choose_representative() || self.mark_at_may_change(node.children[0])
+    fn mark_at_may_change(&self, runs: &Runs<'r, 'q, Q>, mut index: usize) -> bool {
+        let mut owner = self;
+        loop {
+            let node = &owner.nodes[index];
+            if owner.skip || node.name_policy != NamePolicy::LastProductive {
+                return false;
             }
-            RuntimeState::Binary(state) => state.inherits_late_mark(),
-            RuntimeState::Subquery(state) => state.child_mark_may_change(),
-            RuntimeState::ComputedWindow(_) => self.mark_at_may_change(node.children[0]),
-            RuntimeState::Rule(_)
-                if !matches!(
-                    self.run.compiled.expression.arena[node.ast].expression,
-                    Expr::Aggregate {
-                        operator: TokenKind::QUANTILE,
-                        ..
+            // A label call can adopt another input's mark only if their full keys can merge.
+            // On a distinct roster its per-input writes are already determined.
+            match &owner.states[index] {
+                RuntimeState::Map(state) => {
+                    if state.may_choose_representative() {
+                        return true;
                     }
-                ) =>
-            {
-                self.mark_at_may_change(node.children[0])
+                }
+                RuntimeState::Binary(state) => return state.inherits_late_mark(),
+                RuntimeState::Subquery(state) => {
+                    owner = runs[state.child].as_ref().unwrap();
+                    index = owner.root;
+                    continue;
+                }
+                RuntimeState::ComputedWindow(_) => {}
+                RuntimeState::Rule(_)
+                    if !matches!(
+                        owner.run.compiled.expression.arena[node.ast].expression,
+                        Expr::Aggregate {
+                            operator: TokenKind::QUANTILE,
+                            ..
+                        }
+                    ) => {}
+                _ => return true,
             }
-            _ => true,
+            index = node.children[0];
         }
     }
 
-    fn can_publish_reserved(&self, index: usize) -> Result<bool, ExecutionError> {
-        let node = &self.nodes[index];
-        Ok(
+    fn can_publish_reserved(&self, mut index: usize) -> Result<bool, ExecutionError> {
+        loop {
+            let node = &self.nodes[index];
             match (
                 &node.operation,
                 &self.run.compiled.expression.arena[node.ast].expression,
@@ -1370,29 +1533,34 @@ where
                         | TokenKind::LIMIT_RATIO
                 ) =>
                 {
-                    !CompiledQuery::grouping_drops_metadata(
+                    return Ok(!CompiledQuery::grouping_drops_metadata(
                         grouping.as_deref(),
                         *without,
                         self.run.control,
                         self.run.account,
-                    )?
+                    )?);
                 }
-                (Operation::Map(MapOperator::Value(Map::Labels(_))), _) => true,
+                (Operation::Map(MapOperator::Value(Map::Labels(_))), _) => return Ok(true),
                 (Operation::Map(_) | Operation::Rule, _) => {
-                    self.can_publish_reserved(node.children[0])?
+                    index = node.children[0];
                 }
-                _ => true,
-            },
-        )
+                _ => return Ok(true),
+            }
+        }
     }
 
     pub(in crate::execution) fn drive<S: OutputSink>(
-        mut self,
+        &mut self,
+        ctx: &Context<'r, 'q, Q>,
+        initial: &mut Inputs<'r, 'q>,
+        runs: &mut Runs<'r, 'q, Q>,
+        sync_order: &[usize],
         sink: &mut S,
     ) -> Result<(), ExecutionError> {
         // An empty selection can omit runtime states but still owes operator annotations.
         if self.skip || self.run.plan.first > self.run.plan.last {
-            return self.finish_evaluation(true);
+            self.finish_operators(runs)?;
+            return self.finish_work(runs, true);
         }
         let delayed = self.run.compiled.options.delayed_name_removal;
         let histogram_root = matches!(self.states[self.root], RuntimeState::Histogram(_));
@@ -1460,7 +1628,7 @@ where
             || delayed_publication)
             .then(|| Publication::new(self.run.account));
         let late = delayed
-            && self.mark_may_change()
+            && self.mark_may_change(runs)
             && self.run.plan.first < self.run.plan.last
             && !self.nodes[self.root].fixed
             && self.can_publish_reserved(self.root)?;
@@ -1490,7 +1658,10 @@ where
             let mut row = Row::new(self.run.control, self.run.account);
             row.begin()?;
             let tick_result = (|| {
-                let produced = self.evaluate_tick(time, &mut row)?;
+                let id = runs.len();
+                let produced =
+                    Self::dispatch(ctx, initial, runs, Some(self), id, Some(time), &mut row)?
+                        .expect("completed tick");
                 let owner = match produced {
                     Produced::Blocked => return Ok(()),
                     Produced::Scalar(value) => {
@@ -1546,7 +1717,7 @@ where
                             .any(|s| !matches!(s.value.as_ref(), SampleValueRef::Float(_)));
                     if let Some(index) = publication.as_mut().filter(|_| mixed_instant) {
                         for sample in &vector.samples {
-                            let (id, _) = self.publication_binding(index, sample)?;
+                            let (id, _) = self.publication_binding(runs, index, sample)?;
                             cleanup_duplicate |=
                                 index.observe(id, time, sample.value.as_ref().kind_bit());
                             invariant_mixed |= invariant_merge && index.keys[id].kinds == 3;
@@ -1568,9 +1739,10 @@ where
                                 marks.resize(ordinal + 1, None);
                             }
                             marks[ordinal] = Some(sample.drop_name);
-                            (ordinal, self.publication_views(ordinal, false)?)
+                            (ordinal, self.publication_views(runs, ordinal, false)?)
                         } else if let Some(publication) = &mut publication {
-                            let (id, labels) = self.publication_binding(publication, sample)?;
+                            let (id, labels) =
+                                self.publication_binding(runs, publication, sample)?;
                             let duplicate = if mixed_instant {
                                 if sample.value.as_ref().kind_bit() == 1
                                     && publication.keys[id].kinds & 2 != 0
@@ -1604,12 +1776,8 @@ where
                         } else {
                             (
                                 sample.ordinal,
-                                Graph::labels(
-                                    self.nodes,
-                                    &mut self.states,
-                                    &self.roster,
-                                    self.selection,
-                                    self.root,
+                                self.labels(
+                                    runs,
                                     sample.ordinal,
                                     self.run.control,
                                     self.run.account,
@@ -1644,13 +1812,24 @@ where
                     })
                     .map_or(Ok(()), Err)
             });
+            if let Some((_root, children)) = sync_order.split_last() {
+                for &id in children {
+                    if let Some(child) = &mut runs[id] {
+                        child.sync_resources();
+                    }
+                }
+            } else {
+                for child in runs.iter_mut().flatten() {
+                    child.sync_resources();
+                }
+            }
             self.sync_resources();
             row.end();
             if self.has_binary || self.arguments.is_some() {
                 let units = if tick_result.is_ok() {
-                    Some(self.logical_units(time))
+                    Some(self.logical_units(runs, time))
                 } else {
-                    self.failure_units(time)
+                    self.failure_units(runs, time)
                 };
                 if let Some(units) = units {
                     self.run.progress.publish_total(units);
@@ -1662,21 +1841,13 @@ where
                 .filter(|next| *next <= self.run.plan.last);
         }
         if let Some(owner) = ordinal_owner {
+            let (control, account) = (self.run.control, self.run.account);
             let mut vector = self.states[owner].take_output();
             let publish = (|| {
                 for sample in &vector.samples {
                     let mut time = self.run.plan.first;
                     while time <= self.run.plan.last {
-                        let labels = Graph::labels(
-                            self.nodes,
-                            &mut self.states,
-                            &self.roster,
-                            self.selection,
-                            self.root,
-                            sample.ordinal,
-                            self.run.control,
-                            self.run.account,
-                        )?;
+                        let labels = self.labels(runs, sample.ordinal, control, account)?;
                         emit_series_point(
                             sink,
                             sample.ordinal,
@@ -1686,8 +1857,8 @@ where
                                 start_time_ms: 0,
                                 value: sample.value.as_ref(),
                             },
-                            self.run.control,
-                            self.run.account,
+                            control,
+                            account,
                         )?;
                         self.run.account.output(1);
                         time = time
@@ -1701,8 +1872,8 @@ where
             publish?;
         }
         // A failure inside the invariant expression precedes replication and its logical credits.
-        self.finish_operators()?;
-        self.finish_work(!(invariant_merge && cleanup_duplicate))?;
+        self.finish_operators(runs)?;
+        self.finish_work(runs, !(invariant_merge && cleanup_duplicate))?;
         if cleanup_duplicate {
             return Err(EvaluationError::Invalid(crate::histogram_call::DUPLICATE_LABELSET).into());
         }
@@ -1717,12 +1888,12 @@ where
                     continue;
                 };
                 control.check()?;
-                let mark = self.final_drop_name(ordinal, mark);
-                let id = self.final_key(&mut final_keys, ordinal, mark)?;
+                let mark = self.final_drop_name(runs, ordinal, mark);
+                let id = self.final_key(runs, &mut final_keys, ordinal, mark)?;
                 sink.final_identity(
                     ordinal,
                     final_keys.keys[id].ordinal,
-                    &self.publication_views(ordinal, mark)?,
+                    &self.publication_views(runs, ordinal, mark)?,
                     control,
                     account,
                 )

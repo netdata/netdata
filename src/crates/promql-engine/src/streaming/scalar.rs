@@ -104,11 +104,10 @@ impl Instruction {
         time_ms: i64,
         control: &Control,
         account: &QueryAccounting,
-        resolve: &mut impl FnMut(NodeId) -> Result<f64, ExecutionError>,
     ) -> Result<Option<f64>, ExecutionError> {
         Ok(match self {
             Self::Literal(value) => Some(value),
-            Self::Source(node) => Some(resolve(node)?),
+            Self::Source(_) => unreachable!("source instructions suspend the scalar program"),
             Self::Time => Some(time_ms as f64 / 1000.0),
             Self::Calendar(function) => Some(function.at_time(time_ms).expect("calendar function")),
             Self::Negate => values.pop().map(crate::numerical::source_neg),
@@ -171,13 +170,13 @@ impl Instruction {
 // Each value is either a scalar or the optional float of a single empty-label vector.
 struct Values<'a> {
     stack: &'a mut AccountedVec<Option<f64>>,
-    samples: OwnedSamples,
+    samples: Option<OwnedSamples>,
 }
 
 impl Values<'_> {
     fn push(&mut self, value: Option<f64>) {
         if value.is_some() {
-            self.samples.add(1);
+            self.samples.as_mut().expect("active value stack").add(1);
         }
         self.stack.push(value);
     }
@@ -185,7 +184,8 @@ impl Values<'_> {
     fn pop(&mut self) -> Option<f64> {
         let value = self.stack.pop().expect("prepared operand");
         if value.is_some() {
-            self.samples.resize(self.samples.units() - 1);
+            let samples = self.samples.as_mut().expect("active value stack");
+            samples.resize(samples.units() - 1);
         }
         value
     }
@@ -197,7 +197,9 @@ impl Values<'_> {
 
 impl Drop for Values<'_> {
     fn drop(&mut self) {
-        self.stack.clear();
+        if self.samples.is_some() {
+            self.stack.clear();
+        }
     }
 }
 
@@ -452,29 +454,44 @@ impl NumericPlan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Values<'_>, ExecutionError> {
-        self.evaluate_with(time_ms, control, account, |_| Err(ExecutionError::Internal))
-    }
-
-    fn evaluate_with(
-        &mut self,
-        time_ms: i64,
-        control: &Control,
-        account: &QueryAccounting,
-        mut resolve: impl FnMut(NodeId) -> Result<f64, ExecutionError>,
-    ) -> Result<Values<'_>, ExecutionError> {
         let mut values = Values {
             stack: &mut self.values,
-            samples: OwnedSamples::new(account, 0),
+            samples: Some(OwnedSamples::new(account, 0)),
         };
         control.check()?;
-        for instruction in &*self.instructions {
-            control.check()?;
-            account.work(1);
-            let value =
-                instruction.evaluate(&mut values, time_ms, control, account, &mut resolve)?;
-            values.push(value);
+        if Self::segment(
+            &self.instructions,
+            0,
+            &mut values,
+            time_ms,
+            control,
+            account,
+        )?
+        .is_some()
+        {
+            return Err(ExecutionError::Internal);
         }
         Ok(values)
+    }
+
+    fn segment(
+        instructions: &[Instruction],
+        start: usize,
+        values: &mut Values<'_>,
+        time: i64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<(NodeId, usize)>, ExecutionError> {
+        for (index, &instruction) in instructions.iter().enumerate().skip(start) {
+            control.check()?;
+            account.work(1);
+            if let Instruction::Source(ast) = instruction {
+                return Ok(Some((ast, index + 1)));
+            }
+            let value = instruction.evaluate(values, time, control, account)?;
+            values.push(value);
+        }
+        Ok(None)
     }
 }
 
@@ -499,6 +516,14 @@ pub(super) fn operand(
     )
 }
 
+pub(super) enum BindingCursor {
+    Single,
+    Program {
+        instruction: usize,
+        samples: OwnedSamples,
+    },
+}
+
 impl OperandPlan {
     pub(super) fn sourced(&self) -> bool {
         !matches!(self.0, Operand::Program(_))
@@ -518,27 +543,69 @@ impl OperandPlan {
             }))
     }
 
-    pub(super) fn bind(
+    pub(super) fn advance_binding(
         &mut self,
-        time_ms: i64,
+        time: i64,
+        resume: Option<(BindingCursor, f64)>,
         control: &Control,
         account: &QueryAccounting,
-        mut resolve: impl FnMut(NodeId) -> Result<f64, ExecutionError>,
-    ) -> Result<(), ExecutionError> {
+    ) -> Result<Option<(NodeId, BindingCursor)>, ExecutionError> {
         match &mut self.0 {
-            Operand::Program(_) => {}
-            Operand::Child { node, current } => *current = Some(resolve(*node)?),
+            Operand::Program(_) => Ok(None),
+            Operand::Child { node, current } => {
+                if let Some((BindingCursor::Single, value)) = resume {
+                    *current = Some(value);
+                    Ok(None)
+                } else {
+                    Ok(Some((*node, BindingCursor::Single)))
+                }
+            }
             Operand::Sourced(program) => {
-                // The range kernel consumes one scalar for every member on this tick.
-                // Keep it in the already allocated expression stack until the next bind.
-                program.values.clear();
-                let result = program
-                    .evaluate_with(time_ms, control, account, resolve)?
-                    .stack[0];
+                let (start, samples, value) = match resume {
+                    Some((
+                        BindingCursor::Program {
+                            instruction,
+                            samples,
+                        },
+                        value,
+                    )) => (instruction, samples, Some(value)),
+                    None => {
+                        program.values.clear();
+                        control.check()?;
+                        (0, OwnedSamples::new(account, 0), None)
+                    }
+                    _ => unreachable!("sourced scalar program"),
+                };
+                let mut values = Values {
+                    stack: &mut program.values,
+                    samples: Some(samples),
+                };
+                if let Some(value) = value {
+                    values.push(Some(value));
+                }
+                if let Some((ast, instruction)) = NumericPlan::segment(
+                    &program.instructions,
+                    start,
+                    &mut values,
+                    time,
+                    control,
+                    account,
+                )? {
+                    let samples = values.samples.take().expect("suspended value stack");
+                    return Ok(Some((
+                        ast,
+                        BindingCursor::Program {
+                            instruction,
+                            samples,
+                        },
+                    )));
+                }
+                let result = values.stack[0];
+                drop(values);
                 program.values.push(result);
+                Ok(None)
             }
         }
-        Ok(())
     }
 
     pub(super) fn prepare(
