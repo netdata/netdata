@@ -32,6 +32,8 @@ on:
       - 'tests/system-info-windows-test.py'
 env:
   DISABLE_TELEMETRY: 1
+  # Pull requests build the Rust plugins without LTO (packaging/cmake/Modules/NetdataRust.cmake); nothing they build ships.
+  NETDATA_RUST_LTO: ${{ github.event_name == 'pull_request' && 'Off' || '' }}
 concurrency:
   group: tests-${{ github.ref }}
   cancel-in-progress: true

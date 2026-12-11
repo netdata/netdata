@@ -30,6 +30,8 @@ on:
         type: string
 env:
   DISABLE_TELEMETRY: 1
+  # Pull requests build the Rust plugins without LTO (packaging/cmake/Modules/NetdataRust.cmake); nothing they build ships.
+  NETDATA_RUST_LTO: ${{ github.event_name == 'pull_request' && 'Off' || '' }}
   NIGHTLY_COUNT: 4
 concurrency:
   group: docker-${{ github.ref }}-${{ github.event_name }}
@@ -502,6 +504,7 @@ jobs:
             echo "RELEASE_SOURCE=${NETDATA_RELEASE_SOURCE:-}"
             echo "BUILD_VERSION=${NETDATA_BUILD_VERSION:-test}"
             echo "BUILD_DATE=$BUILD_DATE"
+            echo "NETDATA_RUST_LTO=${NETDATA_RUST_LTO:-}"
             echo EOF
           } >> "$GITHUB_OUTPUT"
       - name: Setup QEMU
