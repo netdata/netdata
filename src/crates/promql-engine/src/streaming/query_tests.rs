@@ -3058,7 +3058,7 @@ fn moving_scalar_left_trim_keeps_the_winning_input_kind_at_each_tick() {
             .collect();
         kinds.sort_unstable();
         assert_eq!(kinds, expected, "{expression}");
-        drop(query);
+        drop((answer, query));
         engine.accounting.snapshot().assert_memory_released();
     }
 }
@@ -3134,7 +3134,7 @@ fn nested_scalar_maps_keep_the_diagnostic_from_each_productive_input_type() {
                 ),
             ]
         );
-        drop(q);
+        drop((answer, q));
         engine.accounting.snapshot().assert_memory_released();
     }
 }
