@@ -1041,6 +1041,9 @@ impl SampleCursor for GeneratedCursor<'_> {
             }
         }
         if self.values.is_empty() {
+            if self.source.fail_terminal {
+                return Err(StorageError::Provider(self.source.failure_message().to_vec().into()));
+            }
             return Ok(None);
         }
         self.pages += 1;

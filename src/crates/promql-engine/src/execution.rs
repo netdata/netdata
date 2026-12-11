@@ -1264,17 +1264,18 @@ mod tests {
                             .counters
                             .opened
                             .load(Ordering::Relaxed);
-                        assert!(acquisitions >= 2);
+                        // Each roster member owns one forward handle for this instant.
+                        assert_eq!(acquisitions, 1);
                         provider.assert_closed();
                         drop(report);
-                        for acquisition in 1..=acquisitions {
+                        for position in [Some(0), (page == 1).then_some(2)].into_iter().flatten() {
                             let mut failed = FixtureProvider::new(4, page, 4);
                             for series in &mut failed.series {
                                 series.source.counters = Default::default();
                             }
                             failed.series[0].source.count = 1;
                             failed.series[2].source.count = 0;
-                            failed.series[3].source.fail_acquisition = Some(acquisition);
+                            failed.series[3].source.fail_position = Some(position);
                             let report = query.collect_reported(
                                 &failed,
                                 QueryRequest::Instant { time_ms: 4000 },
@@ -1287,7 +1288,7 @@ mod tests {
                                         StorageError::Provider(_)
                                     )))
                                 ),
-                                "{expression}: acquisition {acquisition}"
+                                "{expression}: page position {position}"
                             );
                             failed.assert_closed();
                         }
@@ -1541,8 +1542,8 @@ mod tests {
                             assert!(is_duplicate(error));
                         }
                         assert!(sink.aborted && !sink.committed);
-                        // Delayed duplicate cleanup can abort after the first provisional point.
-                        assert_eq!(sink.chunks, usize::from(delayed && !failed));
+                        // Delayed cleanup has published the first equal-key member and the independent third member.
+                        assert_eq!(sink.chunks, 2 * usize::from(delayed && !failed));
                         provider.assert_closed();
                         drop((report, query, sink));
                         engine.accounting.snapshot().assert_memory_released();
@@ -1580,10 +1581,11 @@ mod tests {
                         let control = Control::default();
                         let mut provider = FixtureProvider::new(3, page, 1);
                         provider.series[0].source.sample = reset_error_sample;
-                        provider.series[0].source.fail_acquisition = failed;
+                        provider.series[0].source.fail_position = (failed == Some(1)).then_some(0);
+                        provider.series[0].source.fail_terminal = failed == Some(2);
                         let query = engine
                             .compile(
-                                format!("resets(counter_total[3s]) {suffix}").as_bytes(),
+                                format!("resets(counter_total[4s]) {suffix}").as_bytes(),
                                 options(delayed),
                                 &control,
                             )
@@ -1591,7 +1593,7 @@ mod tests {
                         let mut sink = RecordingSink::default();
                         let report = query.execute_reported(
                             &provider,
-                            QueryRequest::Instant { time_ms: 3000 },
+                            QueryRequest::Instant { time_ms: 4000 },
                             &control,
                             &mut sink,
                         );
@@ -1616,7 +1618,8 @@ mod tests {
                                 .counters
                                 .opened
                                 .load(Ordering::Relaxed),
-                            failed.unwrap_or(2)
+                            // The initial scan and any retained replay share one cursor.
+                            1
                         );
                         assert!(sink.aborted && !sink.committed && sink.chunks == 0);
                         provider.assert_closed();
@@ -2053,19 +2056,6 @@ mod tests {
 
     #[test]
     fn cancelled_statistics_preserve_completed_source_contributions() {
-        thread_local! {
-            static CANCEL: std::cell::RefCell<Option<crate::storage::Cancellation>> = const { std::cell::RefCell::new(None) };
-        }
-        fn sample(index: usize) -> crate::value::Sample {
-            CANCEL.with_borrow(|cancel| cancel.as_ref().unwrap().cancel());
-            crate::test_storage::counter(index)
-        }
-        struct Restore;
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                CANCEL.with_borrow_mut(|cancel| *cancel = None);
-            }
-        }
         let instant = QueryRequest::Instant { time_ms: 3000 };
         let cases = [
             ("counter_total", instant, 1),
@@ -2076,7 +2066,9 @@ mod tests {
                     end_ms: 5000,
                     step_ms: 1000,
                 },
-                3,
+                // Member A has contributed at 3s when B cancels. The 4s and 5s
+                // ticks have not run, and cancellation must not read them.
+                1,
             ),
             ("sum_over_time(counter_total[3s])", instant, 3),
             ("counter_total[3s]", instant, 3),
@@ -2086,12 +2078,13 @@ mod tests {
                 let engine = Engine::default();
                 let control = Control::default();
                 let mut provider = FixtureProvider::new(6, page, 2);
-                provider.series[1].source.sample = sample;
+                for member in &mut provider.series {
+                    member.source.counters = Default::default();
+                }
+                provider.series[1].source.cancel_position = Some(0);
                 let query = engine
                     .compile(source.as_bytes(), EngineOptions::default(), &control)
                     .unwrap();
-                CANCEL.with_borrow_mut(|cancel| *cancel = Some(control.cancellation.clone()));
-                let _restore = Restore;
                 let report = query.collect_reported(&provider, request, &control);
                 assert!(matches!(
                     &report.result,
@@ -2110,6 +2103,12 @@ mod tests {
                     expected,
                     "{source}, {request:?}, page {page}"
                 );
+                // B's first page stopped before delivering any point.
+                assert_eq!(provider.series[1].source.counters.samples_returned.load(Ordering::Relaxed), 0);
+                if page == 1 && matches!(request, QueryRequest::Range { .. }) {
+                    // Single-point pages expose exactly A's 1s, 2s and 3s predecessors.
+                    assert_eq!(provider.series[0].source.counters.samples_returned.load(Ordering::Relaxed), 3);
+                }
                 provider.assert_closed();
                 drop((report, query));
                 engine.accounting.snapshot().assert_memory_released();
@@ -4362,6 +4361,7 @@ mod tests {
         provider: &'a FixtureProvider,
         marks: Vec<Vec<usize>>,
         identities: Vec<(u8, usize)>,
+        first_in_tick: Option<u8>,
         cancel_after_first: bool,
         control: &'a Control,
     }
@@ -4385,14 +4385,22 @@ mod tests {
                 panic!("subset series")
             };
             let expected = [
-                (2, 1000, 30.0_f64),
-                (5, 1000, 60.0),
-                (1, 2000, 21.0),
+                (5, 1000, 60.0_f64),
+                (2, 1000, 30.0),
                 (5, 2000, 61.0),
-                (1, 3000, 22.0),
+                (1, 2000, 21.0),
                 (3, 3000, 42.0),
+                (1, 3000, 22.0),
             ];
-            let (identity, time, value) = expected[self.output.chunks];
+            let tick = self.output.chunks / 2;
+            let identity = labels[0].value[0] - b'0';
+            let &(_, time, value) = expected[2 * tick..2 * tick + 2].iter()
+                .find(|(member, _, _)| *member == identity).expect("winner for this tick");
+            if self.output.chunks % 2 == 0 {
+                self.first_in_tick = Some(identity);
+            } else {
+                assert_ne!(self.first_in_tick.take(), Some(identity));
+            }
             if let Some((_, prior)) = self.identities.iter().find(|(label, _)| *label == identity) {
                 assert_eq!(*series_id, *prior);
             } else {
@@ -4464,6 +4472,7 @@ mod tests {
                         provider: &healthy,
                         marks: Vec::new(),
                         identities: Vec::new(),
+                        first_in_tick: None,
                         cancel_after_first: false,
                         control: &control,
                     };
@@ -4472,7 +4481,6 @@ mod tests {
                     assert!(report.annotations.is_empty());
                     assert!(sink.output.committed && !sink.output.aborted);
                     assert_eq!(sink.marks.len(), 6);
-                    let marks = std::mem::take(&mut sink.marks);
                     let position = |identity: u8| {
                         healthy
                             .series
@@ -4490,16 +4498,20 @@ mod tests {
                     healthy.assert_closed();
                     drop((report, sink));
                     for (phase, target, acquisition, outputs) in [
-                        ("cold-loser", loser, marks[0][loser], 0),
-                        ("cold-suffix", suffix, marks[0][suffix], 0),
-                        ("warm-selected", selected, marks[0][selected], 0),
-                        ("new-clock-loser", loser, marks[1][loser] + 1, 2),
+                        ("cold-loser", loser, 1, 0),
+                        ("cold-suffix", suffix, 1, 0),
+                        ("selected", selected, 1, 0),
+                        ("new-clock-loser", loser, 1, 2),
                         ("output", loser, 0, 1),
                         ("cancel", loser, 0, 1),
                     ] {
                         let mut input = ranking_winner_subset_provider(bottom, page);
-                        if acquisition != 0 {
-                            input.series[target].source.fail_acquisition = Some(acquisition);
+                        if phase == "new-clock-loser" {
+                            // The exact 1s sample satisfies tick one. Tick two requires terminal Next.
+                            input.series[target].source.count = 1;
+                            input.series[target].source.fail_terminal = true;
+                        } else if acquisition != 0 {
+                            input.series[target].source.fail_position = Some(0);
                         }
                         let control = Control::default();
                         let account = compiled.execution_accounting();
@@ -4511,6 +4523,7 @@ mod tests {
                             provider: &input,
                             marks: Vec::new(),
                             identities: Vec::new(),
+                        first_in_tick: None,
                             cancel_after_first: phase == "cancel",
                             control: &control,
                         };
@@ -4748,19 +4761,22 @@ mod tests {
                     report.result.as_ref().unwrap();
                     assert!(sink.output.committed && !sink.output.aborted);
                     assert_eq!(sink.marks.len(), 6);
-                    let marks = std::mem::take(&mut sink.marks);
                     calibration.assert_closed();
                     drop((report, sink));
                     for (phase, target, acquisition, outputs) in [
-                        ("cold-suffix", 0, marks[0][0] + 1, 1),
-                        ("warm-selected", 1, marks[0][1] + 2, 1),
-                        ("next-clock", 0, marks[2][0] + 1, 3),
+                        ("cold-suffix", 0, 1, 0),
+                        ("cold-selected", 1, 1, 0),
+                        ("next-clock", 0, 1, 3),
                         ("output", 0, 0, 1),
                         ("cancel", 0, 0, 1),
                     ] {
                         let mut input = provider(page);
-                        if acquisition != 0 {
-                            input.series[target].source.fail_acquisition = Some(acquisition);
+                        if phase == "next-clock" {
+                            // All three 1s points precede the required 2s EOF on this member.
+                            input.series[target].source.count = 1;
+                            input.series[target].source.fail_terminal = true;
+                        } else if acquisition != 0 {
+                            input.series[target].source.fail_position = Some(0);
                         }
                         let control = Control::default();
                         let account = compiled.execution_accounting();
@@ -11872,12 +11888,11 @@ mod tests {
                     let engine = Engine::default();
                     let control = Control::default();
                     let mut provider = FixtureProvider::new(5, page, 2);
-                    let counters = provider.series[0].source.counters.clone();
                     for (series, name) in
                         provider.series.iter_mut().zip([b"m".as_slice(), b"other"])
                     {
                         series.labels = vec![(b"__name__".to_vec(), name.to_vec())];
-                        series.source.counters = counters.clone();
+                        series.source.counters = Default::default();
                     }
                     let query = engine
                         .compile(
@@ -11915,7 +11930,8 @@ mod tests {
                     } else if mode == 3 {
                         assert!(matches!(report.result, Err(ExecutionError::Internal)));
                     }
-                    assert_eq!(counters.peak.load(Ordering::Relaxed), 1);
+                    // The window and scalar operand each keep one cursor for their own series.
+                    assert!(provider.series.iter().all(|s| s.source.counters.peak.load(Ordering::Relaxed) == 1));
                     provider.assert_closed();
                     assert_eq!(engine.accounting.snapshot().active_executions, 0);
                     drop((report, query, provider, sink));
@@ -18069,22 +18085,8 @@ mod tests {
     }
 
     #[test]
-    fn selection_comparison_cancellation_and_partial_output_release_all_owners() {
-        use crate::storage::{Cancellation, Interrupted};
-        thread_local! {
-            static GATE: std::cell::RefCell<Option<(Cancellation, usize)>> = const { std::cell::RefCell::new(None) };
-        }
-        fn sample(index: usize) -> crate::value::Sample {
-            GATE.with_borrow_mut(|gate| {
-                if let Some((cancellation, reads)) = gate {
-                    *reads += 1;
-                    if *reads == 30 {
-                        cancellation.cancel();
-                    }
-                }
-            });
-            crate::test_storage::counter(index)
-        }
+    fn selection_input_cancellation_and_partial_output_release_all_owners() {
+        use crate::test_storage::counter as sample;
         fn native_sample(index: usize) -> crate::value::Sample {
             let mut point = sample(index);
             point.value =
@@ -18126,7 +18128,8 @@ mod tests {
                     ..RecordingSink::default()
                 };
                 if cancel {
-                    GATE.with_borrow_mut(|gate| *gate = Some((control.cancellation.clone(), 0)));
+                    // All eight inputs have one sample. Interrupt the last input before ranking.
+                    provider.series[7].source.cancel_position = Some(0);
                 }
                 let error = query
                     .execute(
@@ -18137,7 +18140,7 @@ mod tests {
                     )
                     .unwrap_err();
                 if cancel {
-                    assert_eq!(GATE.with_borrow_mut(|gate| gate.take().unwrap().1), 30);
+                    assert_eq!(sink.chunks, 0);
                     assert!(matches!(
                         error,
                         ExecutionError::Evaluation(EvaluationError::Interrupted(
