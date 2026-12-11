@@ -1659,7 +1659,12 @@ fn moving_windows_check_productive_output_labels_across_metric_names() {
             }
             let request = range(2000, 4000, 1000);
             if colliding {
-                assert_overlapping_window_rows(&query, &provider, request, 0);
+                // At 2, 3 and 4s the first member sums to 3, 5 and 7. Immediate
+                // mode rejects the matrix (engine.go:2512-2515). Delayed cleanup
+                // runs after the body (1249-1252), so those three points have
+                // reached the sink. Abort discards them (netdata-promql.h:648-652).
+                let provisional = if delayed { 3 } else { 0 };
+                assert_overlapping_window_rows(&query, &provider, request, provisional);
             } else {
                 let (answer, cost) = collect(&query, &provider, request);
                 assert!(answer.annotations.is_empty());
