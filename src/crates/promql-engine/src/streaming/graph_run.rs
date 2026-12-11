@@ -1021,32 +1021,34 @@ where
         if let Some(arguments) = &mut self.arguments {
             arguments.finish(&mut self.run)?;
         }
-        for (index, state) in self.states.iter_mut().enumerate() {
-            match state {
-                RuntimeState::Rule(state) => state.finish(&mut self.run)?,
-                RuntimeState::Binary(state) => state.finish(&mut self.run)?,
-                RuntimeState::Subquery(state) => state.finish(&mut self.run)?,
-                RuntimeState::Map(state) => state.finish_names(self.run.control)?,
-                RuntimeState::Info(state) => {
-                    if let Err(error) = state.finish(&mut self.run) {
-                        let total = self.logical_units(self.run.plan.last);
-                        self.run.progress.fail(total);
-                        return Err(error);
+        for (index, node) in self.nodes.iter().enumerate() {
+            // An empty roster can omit runtime state and still owe a call-site warning.
+            if let Some(state) = self.states.get_mut(index) {
+                match state {
+                    RuntimeState::Rule(state) => state.finish(&mut self.run)?,
+                    RuntimeState::Binary(state) => state.finish(&mut self.run)?,
+                    RuntimeState::Subquery(state) => state.finish(&mut self.run)?,
+                    RuntimeState::Map(state) => state.finish_names(self.run.control)?,
+                    RuntimeState::Info(state) => {
+                        if let Err(error) = state.finish(&mut self.run) {
+                            let total = self.logical_units(self.run.plan.last);
+                            self.run.progress.fail(total);
+                            return Err(error);
+                        }
                     }
+                    RuntimeState::Histogram(state) if state.duplicate => {
+                        return Err(EvaluationError::Invalid(
+                            crate::histogram_call::DUPLICATE_LABELSET,
+                        )
+                        .into());
+                    }
+                    _ => {}
                 }
-                RuntimeState::Histogram(state) if state.duplicate => {
-                    return Err(EvaluationError::Invalid(
-                        crate::histogram_call::DUPLICATE_LABELSET,
-                    )
-                    .into());
+                // Go merges child annotations before those of the consuming call.
+                if let Some(effect) = self.effects[index].take() {
+                    effect.finish(self.run.notes)?;
                 }
-                _ => {}
             }
-            // Go merges child annotations before those of the consuming call.
-            if let Some(effect) = self.effects[index].take() {
-                effect.finish(self.run.notes)?;
-            }
-            let node = &self.nodes[index];
             if matches!(node.operation, Operation::Map(MapOperator::Sort(_))) {
                 let prepared = self.run.scope.prepared;
                 let header = prepared.scope_header(node.ast, prepared.evaluator_header());

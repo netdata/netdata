@@ -9127,6 +9127,54 @@ fn label_sort_orders_the_current_vector_by_effective_labels_and_keeps_histograms
 }
 
 #[test]
+fn empty_range_sort_warns_at_each_call_site() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let provider = FixtureProvider::new(0, 1, 0);
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    // Prometheus range_queries.test:109–122 places the warning on the sort call.
+    for (expression, call_start) in [
+        ("sort(series)", 0),
+        ("sort_desc(series)", 0),
+        ("sort_by_label(series)", 0),
+        ("sort_by_label_desc(series)", 0),
+        ("sum(sort(series))", 4),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), options, &control)
+            .unwrap();
+        let span = crate::frontend::Span {
+            start: call_start,
+            end: expression.find(')').unwrap() + 1,
+        };
+        for request in [
+            QueryRequest::Instant { time_ms: 1000 },
+            range(1000, 2000, 1000),
+        ] {
+            let (answer, cost, account) = collect_with_account(&query, &provider, request);
+            assert!(answer.series.is_empty(), "{expression}");
+            let expected = matches!(request, QueryRequest::Range { .. }).then_some((
+                AnnotationKind::SortInRangeQuery,
+                crate::annotations::Severity::Warning,
+                Some(span),
+            ));
+            let first = answer
+                .annotations
+                .get(0)
+                .map(|n| (n.kind, n.severity, n.span));
+            assert_eq!(first, expected, "{expression}");
+            assert!(answer.annotations.get(1).is_none(), "{expression}");
+            let stats = cost.statistics.samples;
+            assert_eq!((stats.total_queryable_samples, stats.samples_read), (0, 0));
+            drop(answer);
+            account.snapshot().assert_memory_released();
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn vector_sort_warns_on_its_local_clock() {
     let engine = Engine::default();
     let control = Control::default();
