@@ -130,7 +130,7 @@ Each MCP request has a 45-second timeout, and each tool result is truncated to 6
 
 No. There is no per-call or per-response charge.
 
-An investigation or scheduled report counts as **one AI Investigation when it completes**, no matter how many tools it calls. AI conversations are included in the Business plan for every user, subject to fair use. See [Conversations](/docs/netdata-ai/conversations.md#cost), [Investigations](/docs/netdata-ai/investigations/index.md#availability-and-cost) and the [pricing page](https://www.netdata.cloud/pricing/).
+An investigation or scheduled report counts as **one AI Investigation when it completes**, no matter how many tools it calls. AI conversations are included in the Business plan for every user, subject to fair use. See [Conversations](/docs/netdata-ai/conversations.md#cost), [Investigations](/docs/netdata-ai/investigations/index.md#plans) and the [pricing page](https://www.netdata.cloud/pricing/).
 
 ### Does connecting a server cost anything?
 
