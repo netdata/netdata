@@ -162,6 +162,7 @@ struct Node<'q> {
     histogram: Option<HistogramSpec<'q>>,
     rule: Option<rules::Spec>,
     dynamic: bool,
+    evaluation_time_ms: Option<i64>,
 }
 
 pub(super) enum MapOperator {
@@ -230,22 +231,24 @@ fn child_nodes(indices: &[usize], account: &QueryAccounting) -> AccountedVec<usi
 
 pub(super) struct SelectionLabels<'q> {
     pub(super) maps: AccountedVec<Map>,
-    depths: AccountedVec<(NodeId, usize)>,
+    child: LabelProjection,
+    nodes: AccountedVec<NodeId>,
     calls: AccountedVec<AccountedBox<crate::label_functions::LabelOperation<'q>>>,
     delayed: bool,
     root_cleanup: bool,
-    schedule: crate::streaming::selector::SelectorSchedule,
+    selector_clock: Option<SelectorLabelClock>,
+    pub(super) root: SeriesRoot,
+}
+
+struct SelectorLabelClock {
     fixed: bool,
     request_maps: usize,
-    pub(super) root: SeriesRoot,
+    moving: bool,
 }
 
 impl SelectionLabels<'_> {
     fn depth(&self, ast: NodeId) -> Option<usize> {
-        self.depths
-            .iter()
-            .find(|(candidate, _)| *candidate == ast)
-            .map(|(_, depth)| *depth)
+        self.nodes.iter().position(|node| *node == ast)
     }
 
     fn preflight<Q: QueryProvider>(
@@ -257,6 +260,24 @@ impl SelectionLabels<'_> {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(), ExecutionError> {
+        let Some(clock) = &self.selector_clock else {
+            return catalog.with_roster(selector, |roster| {
+                for member in roster {
+                    match self.rewrite(0, &member.value, control, account) {
+                        Err(ExecutionError::Evaluation(EvaluationError::Runtime(_))) => {
+                            return Err(EvaluationError::Unsupported(
+                                "streaming label encoding requires a productive member",
+                            )
+                            .into());
+                        }
+                        result => {
+                            result?;
+                        }
+                    }
+                }
+                Ok(())
+            });
+        };
         if let Some(labels) = OrderedLabels::prepare(
             &self.maps,
             query,
@@ -272,7 +293,7 @@ impl SelectionLabels<'_> {
             return Ok(());
         }
         let header = prepared.evaluator_header();
-        let check_raw = (!self.fixed || self.request_maps != 0)
+        let check_raw = (!clock.fixed || clock.request_maps != 0)
             && self.delayed
             && header.start_ms != header.end_ms;
         let projection = map_labels(&self.maps, LabelProjection::All, self.delayed);
@@ -291,9 +312,9 @@ impl SelectionLabels<'_> {
         if keys.intermediate
             || (keys.output || keys.input)
                 && (self.root.absence().is_some()
-                    || self.fixed
+                    || clock.fixed
                     || has_scalar
-                    || self.schedule.start_ms != self.schedule.end_ms
+                    || clock.moving
                     || !matches!(&*self.maps, [Map::Function(_)]))
         {
             return Err(EvaluationError::Unsupported(
@@ -318,7 +339,7 @@ impl SelectionLabels<'_> {
         OrderedLabels::rewrite_prepared(
             &self.maps[depth..],
             &self.calls[skip..],
-            LabelProjection::All,
+            self.child,
             self.delayed,
             depth == 0 && self.root_cleanup,
             series,
@@ -677,28 +698,42 @@ impl CollisionState {
     pub(super) fn new(
         count: usize,
         hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
-        same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
+        mut same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
-        Self::new_with_growth(count, false, hash, same, control, account)
+        Self::new_with_growth(
+            count,
+            false,
+            hash,
+            |a, b| same(a, b).map_err(Into::into),
+            control,
+            account,
+        )
     }
 
     pub(super) fn new_appendable(
         count: usize,
         hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
-        same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
+        mut same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
-        Self::new_with_growth(count, true, hash, same, control, account)
+        Self::new_with_growth(
+            count,
+            true,
+            hash,
+            |a, b| same(a, b).map_err(Into::into),
+            control,
+            account,
+        )
     }
 
     fn new_with_growth(
         count: usize,
         appendable: bool,
         mut hash: impl FnMut(usize) -> Result<u64, ExecutionError>,
-        mut same: impl FnMut(usize, usize) -> Result<bool, Interrupted>,
+        mut same: impl FnMut(usize, usize) -> Result<bool, ExecutionError>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, ExecutionError> {
@@ -715,9 +750,18 @@ impl CollisionState {
         let mut classes: usize = 0;
         for ordinal in 0..count {
             let hash = hashes[ordinal];
-            if let Some(prior) =
-                positions.find(hash, |prior| same(ordinal, prior), control, account)?
-            {
+            if let Some(prior) = positions.try_find(
+                hash,
+                |prior| {
+                    if hashes[prior] == hash {
+                        same(ordinal, prior)
+                    } else {
+                        Ok(false)
+                    }
+                },
+                control,
+                account,
+            )? {
                 let class = if by_ordinal[prior] == usize::MAX {
                     let class = classes;
                     classes = classes.checked_add(1).expect("collision class overflow");
@@ -853,6 +897,7 @@ enum MapLabels {
     Selection {
         len: usize,
         labels: OwnedLabels,
+        collisions: Option<CollisionState>,
     },
     Owned {
         labels: AccountedVec<OwnedLabels>,
@@ -883,9 +928,17 @@ impl MapState {
         }
     }
 
+    fn collisions(&mut self) -> Option<&mut CollisionState> {
+        match self.labels.as_mut()? {
+            MapLabels::Owned { collisions, .. } => Some(collisions),
+            MapLabels::Selection { collisions, .. } => collisions.as_mut(),
+            MapLabels::Forward => None,
+        }
+    }
+
     fn begin_deferred_duplicates(&mut self) {
         if self.deferred_duplicates
-            && let Some(MapLabels::Owned { collisions, .. }) = &mut self.labels
+            && let Some(collisions) = self.collisions()
         {
             collisions.begin();
         }
@@ -897,7 +950,7 @@ impl MapState {
         control: &Control,
     ) -> Result<(), ExecutionError> {
         if self.deferred_duplicates
-            && let Some(MapLabels::Owned { collisions, .. }) = &mut self.labels
+            && let Some(collisions) = self.collisions()
         {
             collisions.check_one(ordinal, control)?;
         }
@@ -910,6 +963,7 @@ impl MapState {
         projection: LabelProjection,
         input: &mut TickVector,
         time: i64,
+        evaluation_time_ms: Option<i64>,
         effects: &mut MapEffects<'_>,
         control: &Control,
         account: &QueryAccounting,
@@ -966,7 +1020,7 @@ impl MapState {
             let sample = &mut input.samples[index];
             let ordinal = sample.ordinal;
             let point = SelectorPoint {
-                time_ms: sample.source_time_ms,
+                time_ms: evaluation_time_ms.unwrap_or(sample.source_time_ms),
                 start_time_ms: sample.source_start_time_ms,
                 value: SelectorValue::Borrowed(sample.value.as_ref()),
             };
@@ -974,7 +1028,7 @@ impl MapState {
             let names = &self.input_names;
             let mapped = effects.apply_resolving(
                 point,
-                time,
+                evaluation_time_ms.unwrap_or(time),
                 ordinal,
                 |_| {
                     Ok(Bytes::Borrowed(
@@ -1017,7 +1071,7 @@ impl MapState {
         input.samples.truncate(retained);
         input.set_computed_time(time);
         if !self.deferred_duplicates
-            && let Some(MapLabels::Owned { collisions, .. }) = &mut self.labels
+            && let Some(collisions) = self.collisions()
         {
             collisions.check(input, control)?;
         }
@@ -1319,6 +1373,7 @@ impl<'q> Graph<'q> {
         parent: usize,
         nodes: &mut AccountedVec<Node<'q>>,
         fixed: bool,
+        ordered_labels: bool,
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
         control: &Control,
@@ -1382,6 +1437,7 @@ impl<'q> Graph<'q> {
                 histogram: None,
                 rule: None,
                 dynamic: false,
+                evaluation_time_ms: None,
             });
             parameter_nodes.push(nodes.len() - 1);
         }
@@ -1409,6 +1465,7 @@ impl<'q> Graph<'q> {
                     histogram: None,
                     rule: None,
                     dynamic: false,
+                    evaluation_time_ms: None,
                 });
                 parameter_nodes.push(nodes.len() - 1);
             }
@@ -1421,7 +1478,7 @@ impl<'q> Graph<'q> {
             }
         };
         let label_operation = match &map {
-            MapOperator::Value(Map::Labels(node)) => {
+            MapOperator::Value(Map::Labels(node)) if !ordered_labels => {
                 Some(crate::label_functions::LabelOperation::prepare(
                     &query.expression,
                     *node,
@@ -1464,6 +1521,7 @@ impl<'q> Graph<'q> {
             histogram,
             rule: None,
             dynamic: false,
+            evaluation_time_ms: None,
         });
         Ok(nodes.len() - 1)
     }
@@ -1690,37 +1748,24 @@ impl<'q> Graph<'q> {
                     lookback_ns,
                     moving: moving_smooth,
                 });
-                let mut calls = AccountedVec::new(account, MemoryKind::Workspace);
-                for map in &maps {
-                    if let Map::Labels(node) = map {
-                        calls.push(crate::label_functions::LabelOperation::prepare(
-                            &query.expression,
-                            *node,
-                            prepared,
-                            account,
-                            control,
-                        )?);
-                    }
-                }
+                let calls = OrderedLabels::prepare_calls(&maps, query, prepared, account, control)?;
                 let root_cleanup = query.options.delayed_name_removal
                     && root.absence().is_none()
                     && maps
                         .iter()
                         .any(|map| map.projects(LabelProjection::All) != LabelProjection::All);
-                let depths = map_nodes
-                    .iter()
-                    .enumerate()
-                    .map(|(depth, ast)| (*ast, depth))
-                    .collect();
                 let selection_labels = SelectionLabels {
                     maps,
-                    depths,
+                    child: LabelProjection::All,
+                    nodes: map_nodes,
                     calls,
                     delayed: query.options.delayed_name_removal,
                     root_cleanup,
-                    schedule,
-                    fixed,
-                    request_maps,
+                    selector_clock: Some(SelectorLabelClock {
+                        fixed,
+                        request_maps,
+                        moving: schedule.start_ms != schedule.end_ms,
+                    }),
                     root,
                 };
                 let mut graph = Self::raw(
@@ -1776,7 +1821,7 @@ impl<'q> Graph<'q> {
 
     pub(super) fn raw(
         mut plan: Plan,
-        maps: AccountedVec<(NodeId, MapOperator)>,
+        mut maps: AccountedVec<(NodeId, MapOperator)>,
         map_grid: Grid,
         delayed: bool,
         query: &'q CompiledQuery,
@@ -1787,6 +1832,59 @@ impl<'q> Graph<'q> {
         binary_leaf: Option<BinarySpec<'q>>,
         subquery_leaf: Option<SubquerySpec<'q>>,
     ) -> Result<Self, ExecutionError> {
+        let ordered = plan.aggregate.is_none()
+            && matches!(
+                plan.operator,
+                Operator::Window(_) | Operator::Single(_) | Operator::Numeric(_)
+            )
+            && plan.maps.iter().any(|map| matches!(map, Map::Labels(_)));
+        let selection_labels = if ordered {
+            let child = plan.operator.labels();
+            let values = std::mem::replace(
+                &mut plan.maps,
+                AccountedVec::new(account, MemoryKind::Workspace),
+            );
+            if values.len() != maps.len() {
+                return Err(ExecutionError::Internal);
+            }
+            let mut ids = AccountedVec::new(account, MemoryKind::Workspace);
+            for ((ast, operator), value) in maps.iter_mut().zip(&values) {
+                ids.push(*ast);
+                // These maps preserve the window's member ordinals, including native distributions.
+                *operator = MapOperator::Value(*value);
+            }
+            plan.projection = if delayed { LabelProjection::All } else { child };
+            let query_root =
+                query
+                    .expression
+                    .arena
+                    .unparenthesized(query.expression.root, control, account)?;
+            let root_cleanup = delayed
+                && ids.first() == Some(&query_root)
+                && plan.root.absence().is_none()
+                && (child != LabelProjection::All
+                    || values
+                        .iter()
+                        .any(|map| map.projects(LabelProjection::All) != LabelProjection::All));
+            Some(SelectionLabels {
+                maps: values,
+                child,
+                nodes: ids,
+                calls: AccountedVec::new(account, MemoryKind::Workspace),
+                delayed,
+                root_cleanup,
+                selector_clock: None,
+                root: plan.root,
+            })
+        } else {
+            None
+        };
+        let stored_clock = match plan.operator {
+            Operator::Single(window) if plan.fixed.is_some() => {
+                Some((window.request_maps, window.value_time_ms))
+            }
+            _ => None,
+        };
         let mut root_plan = plan.clone();
         let fixed = binary_leaf.as_ref().map_or(plan.fixed.is_some(), |spec| {
             spec.left.fixed && spec.right.fixed
@@ -1909,6 +2007,7 @@ impl<'q> Graph<'q> {
             }
         };
         let projection = match &leaf {
+            Operation::Window(spec) => spec.plan.projection,
             Operation::Stored(spec) => spec.plan.projection,
             _ => LabelProjection::All,
         };
@@ -1924,6 +2023,7 @@ impl<'q> Graph<'q> {
             histogram: None,
             rule: None,
             dynamic: false,
+            evaluation_time_ms: None,
         });
         if outer_window {
             let plan = outer_plan.expect("outer subquery plan");
@@ -1949,13 +2049,14 @@ impl<'q> Graph<'q> {
                 histogram: None,
                 rule: None,
                 dynamic: false,
+                evaluation_time_ms: None,
             });
         }
         let mut parent = usize::from(outer_window);
         for (aggregate, rule, inner_maps) in aggregates.into_iter().rev() {
             for (ast, map) in inner_maps.into_iter().rev() {
                 parent = Self::append_map(
-                    ast, map, parent, &mut nodes, fixed, query, prepared, control, account,
+                    ast, map, parent, &mut nodes, fixed, false, query, prepared, control, account,
                 )?;
             }
             let mut children = child_nodes(&[parent], account);
@@ -1975,6 +2076,7 @@ impl<'q> Graph<'q> {
                     histogram: None,
                     rule: None,
                     dynamic: false,
+                    evaluation_time_ms: None,
                 });
                 children.push(nodes.len() - 1);
             }
@@ -1994,13 +2096,18 @@ impl<'q> Graph<'q> {
                 histogram: None,
                 rule,
                 dynamic: false,
+                evaluation_time_ms: None,
             });
             parent = nodes.len() - 1;
         }
-        for (ast, map) in maps.into_iter().rev() {
+        for (depth, (ast, map)) in maps.into_iter().enumerate().rev() {
             parent = Self::append_map(
-                ast, map, parent, &mut nodes, fixed, query, prepared, control, account,
+                ast, map, parent, &mut nodes, fixed, ordered, query, prepared, control, account,
             )?;
+            if let Some((request_maps, value_time)) = stored_clock {
+                nodes[parent].fixed = ordered && depth >= request_maps;
+                nodes[parent].evaluation_time_ms = nodes[parent].fixed.then_some(value_time);
+            }
         }
         if absence.is_some() {
             nodes.push(Node {
@@ -2014,6 +2121,7 @@ impl<'q> Graph<'q> {
                 histogram: None,
                 rule: None,
                 dynamic: false,
+                evaluation_time_ms: None,
             });
             parent = nodes.len() - 1;
         }
@@ -2063,7 +2171,7 @@ impl<'q> Graph<'q> {
                     &AllocationContext::new(account, MemoryKind::Workspace),
                 )
             }),
-            selection_labels: None,
+            selection_labels,
         })
     }
 
@@ -2246,6 +2354,7 @@ impl<'q> Graph<'q> {
             histogram: None,
             rule: None,
             dynamic: true,
+            evaluation_time_ms: None,
         });
         Self {
             nodes,
@@ -2358,7 +2467,7 @@ impl<'q> Graph<'q> {
                     effects,
                     bound,
                     *parameter,
-                    time,
+                    nodes[index].evaluation_time_ms.unwrap_or(time),
                     run,
                     row,
                 )?;
@@ -2496,6 +2605,7 @@ impl<'q> Graph<'q> {
                         nodes[index].projection,
                         &mut output,
                         time,
+                        nodes[index].evaluation_time_ms,
                         effects[index].as_mut().expect("prepared map effects"),
                         run.control,
                         run.account,
@@ -2527,6 +2637,7 @@ impl<'q> Graph<'q> {
                     nodes[index].projection,
                     input,
                     time,
+                    nodes[index].evaluation_time_ms,
                     effects[index].as_mut().expect("prepared map effects"),
                     run.control,
                     run.account,
@@ -2826,14 +2937,41 @@ impl<'q> Graph<'q> {
             }
         }
         if let Some(selection) = selection
-            && selection.depth(nodes[index].ast).is_some()
+            && let Some(depth) = selection.depth(nodes[index].ast)
         {
             let len = Self::cardinality(nodes, inputs, input);
             let labels = match state.labels.take() {
                 Some(MapLabels::Selection { labels, .. }) => labels,
                 _ => OwnedLabels::new(account, MemoryKind::Workspace),
             };
-            state.labels = Some(MapLabels::Selection { len, labels });
+            let map = selection.maps[depth];
+            let checked = matches!(map, Map::Labels(_))
+                || (!selection.delayed
+                    && map.projects(LabelProjection::All) != LabelProjection::All)
+                || (depth == 0 && selection.root_cleanup);
+            let collisions = if selection.selector_clock.is_none() && checked && len > 1 {
+                let rewrite = |ordinal: usize| {
+                    selection.rewrite(depth, &roster[ordinal].value, control, account)
+                };
+                Some(CollisionState::new_with_growth(
+                    len,
+                    false,
+                    |ordinal| {
+                        crate::label_hash::full(&rewrite(ordinal)?, control, account)
+                            .map_err(Into::into)
+                    },
+                    |left, right| Ok(rewrite(left)?.same(&rewrite(right)?)),
+                    control,
+                    account,
+                )?)
+            } else {
+                None
+            };
+            state.labels = Some(MapLabels::Selection {
+                len,
+                labels,
+                collisions,
+            });
             return Ok(());
         }
         if label_operation.is_none() && nodes[index].projection == nodes[input].projection {
@@ -3068,7 +3206,9 @@ impl<'q> Graph<'q> {
     }
 
     fn prepare_resources<'r, Q: QueryProvider>(
-        graph: &Graph<'q>,
+        graph: &mut Graph<'q>,
+        compiled: &'q CompiledQuery,
+        prepared: &Prepared<'_>,
         catalog: &Catalog<'q, Q>,
         control: &Control,
         account: &'r QueryAccounting,
@@ -3077,9 +3217,11 @@ impl<'q> Graph<'q> {
     ) -> Result<(), ExecutionError> {
         resources.push(graph_run::ChainResources::new(graph, account));
         let index = resources.len() - 1;
-        if let Some(binary) = &graph.binary {
+        if let Some(binary) = &mut graph.binary {
             Self::prepare_resources(
-                &binary.left,
+                &mut binary.left,
+                compiled,
+                prepared,
                 catalog,
                 control,
                 account,
@@ -3087,7 +3229,9 @@ impl<'q> Graph<'q> {
                 selectors,
             )?;
             return Self::prepare_resources(
-                &binary.right,
+                &mut binary.right,
+                compiled,
+                prepared,
                 catalog,
                 control,
                 account,
@@ -3095,9 +3239,11 @@ impl<'q> Graph<'q> {
                 selectors,
             );
         }
-        if let Some(subquery) = &graph.subquery {
+        if let Some(subquery) = &mut graph.subquery {
             return Self::prepare_resources(
-                &subquery.child,
+                &mut subquery.child,
+                compiled,
+                prepared,
                 catalog,
                 control,
                 account,
@@ -3111,6 +3257,14 @@ impl<'q> Graph<'q> {
             Operation::Stored(spec) => &spec.plan,
             _ => unreachable!("graph vector leaf"),
         };
+        if let Some(labels) = &mut graph.selection_labels
+            && labels.selector_clock.is_none()
+        {
+            // Validate outer literals after Select and before expanding this window's input.
+            prepared.activate(prepared.evaluator_header(), control, account)?;
+            labels.calls =
+                OrderedLabels::prepare_calls(&labels.maps, compiled, prepared, account, control)?;
+        }
         selectors.push(plan.selector);
         match catalog.expand(plan.selector, control, account) {
             Ok(notes) => {
@@ -3143,7 +3297,7 @@ impl<'q> Graph<'q> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run<Q: QueryProvider + 'q, S: OutputSink>(
         &mut self,
-        compiled: &CompiledQuery,
+        compiled: &'q CompiledQuery,
         catalog: &Catalog<'q, Q>,
         scope: EvaluationScope<'_>,
         control: &Control,
@@ -3155,6 +3309,8 @@ impl<'q> Graph<'q> {
         let mut selectors = AccountedVec::new(account, MemoryKind::Workspace);
         let mut result = Self::prepare_resources(
             self,
+            compiled,
+            scope.prepared,
             catalog,
             control,
             account,

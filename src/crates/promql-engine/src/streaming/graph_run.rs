@@ -122,6 +122,11 @@ where
             work: WindowWork::default(),
             rank_bits: AccountedVec::new(account, MemoryKind::Workspace),
         };
+        if plan.aggregate.is_none()
+            && matches!(plan.operator, Operator::Window(_) | Operator::Numeric(_))
+        {
+            run.map_effects.prepare_moving_trim(roster.len(), false)?;
+        }
         if let Some(selection) = selection_labels.as_ref() {
             selection.preflight(
                 compiled,
@@ -410,7 +415,11 @@ where
                         Operation::Map(_) => RuntimeState::Map(MapState::new(
                             node.fixed,
                             compiled.options.delayed_name_removal
-                                && map_grid.start_ms == map_grid.end_ms,
+                                && map_grid.start_ms == map_grid.end_ms
+                                && (selection_labels
+                                    .as_ref()
+                                    .is_none_or(|labels| labels.selector_clock.is_some())
+                                    || index == *root),
                             account,
                         )),
                         Operation::Subquery => {
@@ -470,12 +479,16 @@ where
                                 account,
                             );
                             let members = Graph::cardinality(&nodes, &states, node.children[0]);
+                            let ordered_window = selection_labels.as_ref().is_some_and(|labels| {
+                                labels.selector_clock.is_none() && labels.depth(node.ast).is_some()
+                            });
                             if !node.fixed
                                 && members == 1
-                                && matches!(
-                                    nodes[node.children[0]].operation,
-                                    Operation::Selector(_)
-                                )
+                                && (ordered_window
+                                    || matches!(
+                                        nodes[node.children[0]].operation,
+                                        Operation::Selector(_)
+                                    ))
                             {
                                 effect.prepare_moving_trim(members, false)?;
                             }
@@ -494,7 +507,11 @@ where
                     effects.push(effect);
                 }
                 for node in nodes.iter() {
-                    if let Operation::Map(MapOperator::Value(map)) = &node.operation {
+                    if let Operation::Map(MapOperator::Value(map)) = &node.operation
+                        && !selection_labels.as_ref().is_some_and(|labels| {
+                            labels.selector_clock.is_none() && labels.depth(node.ast).is_some()
+                        })
+                    {
                         maps::check_histogram_roster(
                             std::slice::from_ref(map),
                             catalog,
@@ -817,7 +834,9 @@ where
     ) -> Result<(), ExecutionError> {
         let ordinal_major = self.fixed
             && self.nodes[self.root].fixed
-            && self.selection.is_some()
+            && self
+                .selection
+                .is_some_and(|labels| labels.selector_clock.is_some())
             && !matches!(&self.nodes[self.root].operation, Operation::Stored(_));
         let mut ordinal_owner = None;
         let mut tick = Some(self.run.plan.first);

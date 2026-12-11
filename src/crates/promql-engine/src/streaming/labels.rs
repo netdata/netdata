@@ -68,19 +68,7 @@ impl<'a> OrderedLabels<'a> {
         if !maps.iter().any(|map| matches!(map, Map::Labels(_))) {
             return Ok(None);
         }
-        let mut calls = AccountedVec::new(account, MemoryKind::Workspace);
-        // Go validates outer literals before evaluating their input or expanding its series.
-        for map in maps {
-            if let Map::Labels(node) = map {
-                calls.push(LabelOperation::prepare(
-                    &query.expression,
-                    *node,
-                    prepared,
-                    account,
-                    control,
-                )?);
-            }
-        }
+        let calls = Self::prepare_calls(maps, query, prepared, account, control)?;
         let delayed = query.options.delayed_name_removal;
         let root_cleanup = delayed
             && root.absence().is_none()
@@ -95,6 +83,29 @@ impl<'a> OrderedLabels<'a> {
             delayed,
             root_cleanup,
         }))
+    }
+
+    pub(super) fn prepare_calls(
+        maps: &[Map],
+        query: &'a CompiledQuery,
+        prepared: &Prepared<'_>,
+        account: &QueryAccounting,
+        control: &Control,
+    ) -> Result<AccountedVec<AccountedBox<LabelOperation<'a>>>, EvaluationError> {
+        let mut calls = AccountedVec::new(account, MemoryKind::Workspace);
+        // Go validates outer literals before evaluating their input or expanding its series.
+        for map in maps {
+            if let Map::Labels(node) = map {
+                calls.push(LabelOperation::prepare(
+                    &query.expression,
+                    *node,
+                    prepared,
+                    account,
+                    control,
+                )?);
+            }
+        }
+        Ok(calls)
     }
 
     fn rewrite(

@@ -166,6 +166,56 @@ fn interleaved_label_calls_observe_each_window_and_selector_map_projection() {
 }
 
 #[test]
+fn label_maps_around_a_fixed_window_timestamp_keep_the_request_clock() {
+    let control = Control::default();
+    let expression = br#"label_join(timestamp(label_replace(last_over_time(counter_total[2s] @ 3),"source","$1","__name__","(.+)")),"row","/","source","instance")"#;
+    for delayed in [false, true] {
+        let query = Engine::default()
+            .compile(
+                expression,
+                EngineOptions {
+                    delayed_name_removal: delayed,
+                    ..Default::default()
+                },
+                &control,
+            )
+            .unwrap();
+        let provider = FixtureProvider::new(4, 1, 1);
+        let (answer, cost) = collect(&query, &provider, range(1500, 3500, 1000), true);
+        let [row] = &answer.series[..] else {
+            panic!("expected one row");
+        };
+        assert_eq!(
+            floats(row),
+            [1500, 2500, 3500].map(|t| (t, (t as f64 / 1000.).to_bits()))
+        );
+        assert!(
+            row.labels
+                .0
+                .iter()
+                .any(|label| &*label.name == b"row" && &*label.value == b"counter_total/0")
+        );
+        assert!(row.labels.0.iter().all(|label| &*label.name != b"__name__"));
+        assert!(answer.annotations.is_empty());
+        let samples = cost.statistics.samples;
+        assert_eq!(
+            (samples.total_queryable_samples, samples.samples_read),
+            (6, 2)
+        );
+        assert_eq!(
+            provider.series[0]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            1
+        );
+        drop(answer);
+        cost.assert_memory_released();
+    }
+}
+
+#[test]
 fn moving_source_timestamps_publish_the_complete_rewritten_row_on_every_callback() {
     #[derive(Default)]
     struct Sink {

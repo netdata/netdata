@@ -59,10 +59,20 @@ impl PositionIndex {
     pub(crate) fn find(
         &self,
         hash: u64,
-        mut matches: impl FnMut(usize) -> Result<bool, Interrupted>,
+        matches: impl FnMut(usize) -> Result<bool, Interrupted>,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<usize>, Interrupted> {
+        self.try_find(hash, matches, control, account)
+    }
+
+    pub(crate) fn try_find<E: From<Interrupted>>(
+        &self,
+        hash: u64,
+        mut matches: impl FnMut(usize) -> Result<bool, E>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<usize>, E> {
         control.check()?;
         if self.slots.is_empty() {
             if self.state == 0 {
@@ -73,9 +83,9 @@ impl PositionIndex {
             return Ok(matches(position)?.then_some(position));
         }
         if self.wide() {
-            find::<true>(&self.slots, hash, matches, control, account)
+            find::<true, E>(&self.slots, hash, matches, control, account)
         } else {
-            find::<false>(&self.slots, hash, matches, control, account)
+            find::<false, E>(&self.slots, hash, matches, control, account)
         }
     }
 
@@ -228,13 +238,13 @@ fn visit_slots<const WIDE_SLOTS: bool>(
     Ok(())
 }
 
-fn find<const WIDE_SLOTS: bool>(
+fn find<const WIDE_SLOTS: bool, E: From<Interrupted>>(
     slots: &[u32],
     hash: u64,
-    mut matches: impl FnMut(usize) -> Result<bool, Interrupted>,
+    mut matches: impl FnMut(usize) -> Result<bool, E>,
     control: &Control,
     account: &QueryAccounting,
-) -> Result<Option<usize>, Interrupted> {
+) -> Result<Option<usize>, E> {
     let mask = (slots.len() >> usize::from(WIDE_SLOTS)) - 1;
     let mut slot = label_hash::avalanche(hash) as usize & mask;
     loop {

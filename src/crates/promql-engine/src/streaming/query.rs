@@ -106,7 +106,7 @@ impl<'q> PreparedQuery<'q> {
     #[allow(clippy::too_many_arguments)]
     pub(super) fn run<Q: QueryProvider, S: OutputSink>(
         mut self,
-        query: &CompiledQuery,
+        query: &'q CompiledQuery,
         catalog: &Catalog<'q, Q>,
         scope: EvaluationScope<'_>,
         control: &Control,
@@ -1048,11 +1048,14 @@ impl Plan {
             if request_maps > plan.maps.len() || request_maps > window_maps.len() {
                 return Err(ExecutionError::Internal);
             }
-            plan.maps = plan.maps.split_off(request_maps);
-            window_maps.truncate(request_maps);
-            let request_graph_maps = window_maps;
-            if !request_graph_maps.is_empty() {
-                plan.projection = stored.labels();
+            if !plan.maps.iter().any(|map| matches!(map, Map::Labels(_))) {
+                plan.maps = plan.maps.split_off(request_maps);
+                window_maps.truncate(request_maps);
+                plan.projection = map_labels(
+                    &plan.maps,
+                    stored.labels(),
+                    query.options.delayed_name_removal,
+                );
             }
             plan.fixed = (fixed && !stored.changing()).then(|| FixedRaw {
                 lookup_ms: stored.source_end_ms,
@@ -1060,7 +1063,7 @@ impl Plan {
             });
             let mut graph = graph::Graph::raw(
                 plan,
-                request_graph_maps,
+                window_maps,
                 output,
                 query.options.delayed_name_removal,
                 query,
@@ -1081,6 +1084,10 @@ impl Plan {
                 if matches!(plan.root, SeriesRoot::AbsentOverTime(_)) {
                     plan.operator = Operator::Window(WindowOperator::Present);
                 }
+            }
+            if plan.maps.iter().any(|map| matches!(map, Map::Labels(_))) {
+                debug_assert!(graph_maps.is_empty());
+                graph_maps = window_maps;
             }
             let mut graph = graph::Graph::raw(
                 plan,
