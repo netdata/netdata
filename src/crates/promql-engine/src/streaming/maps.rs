@@ -43,6 +43,7 @@ pub(super) struct MapEffects<'a> {
 pub(super) enum ScalarParameter {
     Literal(f64),
     Tick(NodeId),
+    Vector(NodeId),
 }
 
 impl<'a> MapEffects<'a> {
@@ -90,8 +91,15 @@ impl<'a> MapEffects<'a> {
                 _ => continue,
             };
             for parameter in parameters {
-                if let ScalarParameter::Tick(node) = *parameter {
-                    result.prepare_operand(node, prepared)?;
+                match *parameter {
+                    ScalarParameter::Tick(node) => result.prepare_operand(node, prepared)?,
+                    ScalarParameter::Vector(_) => {
+                        return Err(EvaluationError::Unsupported(
+                            "vector-sourced scalar requires a graph operand",
+                        )
+                        .into());
+                    }
+                    ScalarParameter::Literal(_) => {}
                 }
             }
         }
@@ -139,7 +147,7 @@ impl<'a> MapEffects<'a> {
     ) -> Result<f64, ExecutionError> {
         match parameter {
             ScalarParameter::Literal(value) => Ok(value),
-            ScalarParameter::Tick(node) => {
+            ScalarParameter::Tick(node) | ScalarParameter::Vector(node) => {
                 if let Some(value) = resolve(node, time_ms)? {
                     return Ok(value);
                 }
@@ -257,7 +265,7 @@ impl<'a> MapEffects<'a> {
                             clock.advance();
                         }
                     }
-                    ScalarParameter::Tick(_) => {}
+                    ScalarParameter::Tick(_) | ScalarParameter::Vector(_) => {}
                 }
             }
             let scalar = match children.next().flatten() {
@@ -527,8 +535,13 @@ fn scalar_parameter(
         return Ok(Some(ScalarParameter::Literal(value)));
     }
     Ok(
-        streaming_scalar::operand(query, prepared, node, control, account)?
-            .map(|_| ScalarParameter::Tick(node)),
+        streaming_scalar::graph_operand(query, prepared, node, control, account)?.map(|operand| {
+            if operand.source().is_some() {
+                ScalarParameter::Vector(node)
+            } else {
+                ScalarParameter::Tick(node)
+            }
+        }),
     )
 }
 
@@ -563,7 +576,7 @@ fn pointwise_call(
         };
         let literal = |parameter| match parameter {
             ScalarParameter::Literal(value) => value,
-            ScalarParameter::Tick(_) => 0.0,
+            ScalarParameter::Tick(_) | ScalarParameter::Vector(_) => 0.0,
         };
         let mut values = [first, ScalarParameter::Literal(0.0)];
         let operation = if function.name == "histogram_quantile" {
@@ -619,7 +632,7 @@ fn pointwise_call(
                 };
                 match value {
                     ScalarParameter::Literal(value) => *slot = value,
-                    ScalarParameter::Tick(_) => dynamic = true,
+                    ScalarParameter::Tick(_) | ScalarParameter::Vector(_) => dynamic = true,
                 }
                 operand_parameters[index] = value;
             }
@@ -683,13 +696,26 @@ pub(super) fn classic_buckets() -> EvaluationError {
 }
 
 impl Map {
+    pub(super) fn sourced(self) -> bool {
+        let parameters = match &self {
+            Self::Scalar { parameter, .. } => std::slice::from_ref(parameter),
+            Self::Histogram { parameters, .. } | Self::FunctionParameters { parameters, .. } => {
+                parameters
+            }
+            _ => return false,
+        };
+        parameters
+            .iter()
+            .any(|operand| matches!(operand, ScalarParameter::Vector(_)))
+    }
+
     pub(super) fn dynamic(self) -> bool {
         match self {
             Self::FunctionParameters { .. } => true,
             Self::Histogram { parameters, .. } => parameters
                 .iter()
-                .any(|parameter| matches!(parameter, ScalarParameter::Tick(_))),
-            Self::Scalar { parameter, .. } => matches!(parameter, ScalarParameter::Tick(_)),
+                .any(|parameter| !matches!(parameter, ScalarParameter::Literal(_))),
+            Self::Scalar { parameter, .. } => !matches!(parameter, ScalarParameter::Literal(_)),
             _ => false,
         }
     }
@@ -884,7 +910,7 @@ impl Map {
                     unreachable!("only float functions have dynamic parameters")
                 };
                 for (slot, parameter) in values.iter_mut().zip(parameters) {
-                    if let ScalarParameter::Tick(_) = parameter {
+                    if !matches!(parameter, ScalarParameter::Literal(_)) {
                         *slot = effects.scalar_resolving(parameter, request_time_ms, resolve)?;
                     }
                 }

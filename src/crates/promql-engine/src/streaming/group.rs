@@ -1279,7 +1279,7 @@ where
     members: AccountedVec<Member<'r, WindowInput>>,
     readers: AccountedVec<RawReader<'r, 'q, Q>>,
     collisions: super::graph::CollisionState,
-    operands: RangeOperands,
+    pub(super) operands: RangeOperands,
     fixed_complete: bool,
     ordinals: Option<AccountedVec<usize>>,
     len: usize,

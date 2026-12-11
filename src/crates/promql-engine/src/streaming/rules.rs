@@ -68,7 +68,7 @@ impl Spec {
         let operand = if literal.is_some() {
             None
         } else {
-            streaming_scalar::operand(query, prepared, *parameter, control, account)?
+            streaming_scalar::graph_operand(query, prepared, *parameter, control, account)?
         };
         if literal.is_none() && operand.is_none() {
             return Err(EvaluationError::Unsupported(

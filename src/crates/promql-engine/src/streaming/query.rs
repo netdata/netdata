@@ -434,6 +434,7 @@ impl Plan {
     fn graph_window_maps(&self) -> bool {
         self.maps.iter().any(|map| {
             matches!(map, Map::Labels(_))
+                || map.sourced()
                 || (self.aggregate.is_none() && matches!(map, Map::Histogram { .. }))
         })
     }
@@ -518,7 +519,7 @@ impl Plan {
                         RangeFunction::Numeric(
                             NumericRangeFunction::PredictLinear | NumericRangeFunction::Quantile
                         )
-                    ) || streaming_scalar::operand(query, prepared, id, control, account)?
+                    ) || streaming_scalar::graph_operand(query, prepared, id, control, account)?
                         .is_none()
                     {
                         return Err(unsupported().into());
@@ -868,7 +869,8 @@ impl Plan {
                 {
                     return Err(unsupported().into());
                 }
-                if streaming_scalar::operand(query, prepared, id, control, account)?.is_none() {
+                if streaming_scalar::graph_operand(query, prepared, id, control, account)?.is_none()
+                {
                     return Err(unsupported().into());
                 }
                 nodes[index] = Some(id);
@@ -1215,7 +1217,7 @@ impl Plan {
             let Some(node) = *node else {
                 continue;
             };
-            let plan = streaming_scalar::operand(query, prepared, node, control, account)?
+            let plan = streaming_scalar::graph_operand(query, prepared, node, control, account)?
                 .expect("admitted range scalar operand");
             operands.push((slot, plan));
         }

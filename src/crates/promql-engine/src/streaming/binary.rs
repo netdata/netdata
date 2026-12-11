@@ -35,19 +35,16 @@ where
     crate::query_catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    pub(crate) fn new<'a>(
+    pub(crate) fn new(
         spec: &'r mut BinarySpec<'q>,
-        compiled: &'r CompiledQuery,
+        compiled: &'q CompiledQuery,
         catalog: &'r Catalog<'q, Q>,
         scope: EvaluationScope<'r>,
         control: &'r Control,
         account: &'r QueryAccounting,
-        resources: &mut std::slice::IterMut<'r, graph_run::ChainResources<'a>>,
+        resources: &mut std::slice::IterMut<'r, graph_run::ChainResources>,
         tables: &mut std::slice::IterMut<'r, graph_run::ChainTables<'r>>,
-    ) -> Result<Self, ExecutionError>
-    where
-        'a: 'r,
-    {
+    ) -> Result<Self, ExecutionError> {
         let BinarySpec {
             ast: _,
             left,

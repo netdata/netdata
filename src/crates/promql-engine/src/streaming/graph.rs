@@ -527,6 +527,19 @@ enum Operation {
 }
 
 impl Operation {
+    // Go evaluates scalar arguments in AST order, except that it materializes a
+    // subquery matrix before evaluating the parameters of its range function.
+    fn parameters_first(&self) -> bool {
+        match self {
+            Self::Rule | Self::Stored(_) => true,
+            Self::Window(spec) => !spec.computed,
+            Self::Map(MapOperator::Value(Map::Scalar { scalar_left, .. })) => *scalar_left,
+            Self::Map(MapOperator::HistogramCall(function)) => function.vector_argument() != 0,
+            Self::Map(MapOperator::Value(Map::Histogram { .. })) => true,
+            _ => false,
+        }
+    }
+
     fn storage_input(&self) -> Option<&Plan> {
         match self {
             Self::Selector(spec) => Some(&spec.plan),
@@ -552,7 +565,16 @@ pub(in crate::execution) struct Graph<'q> {
     root_plan: Plan,
     binary: Option<AccountedBox<BinarySpec<'q>>>,
     subquery: Option<AccountedBox<SubquerySpec<'q>>>,
+    arguments: Option<AccountedBox<AccountedVec<ArgumentGraph<'q>>>>,
     selection_labels: Option<SelectionLabels<'q>>,
+}
+
+struct ArgumentGraph<'q> {
+    node: NodeId,
+    before_input: bool,
+    evaluation_time: Option<i64>,
+    resources: usize,
+    graph: Graph<'q>,
 }
 
 enum RuntimeState<'d, 'r, 'q, Q>
@@ -1506,11 +1528,13 @@ impl<'q> Graph<'q> {
         };
         let mut parameter_nodes = AccountedVec::new(account, MemoryKind::Workspace);
         for parameter in parameters {
-            let maps::ScalarParameter::Tick(parameter) = *parameter else {
+            let (maps::ScalarParameter::Tick(parameter) | maps::ScalarParameter::Vector(parameter)) =
+                *parameter
+            else {
                 continue;
             };
             let Some(operand) =
-                streaming_scalar::operand(query, prepared, parameter, control, account)?
+                streaming_scalar::graph_operand(query, prepared, parameter, control, account)?
             else {
                 return Err(EvaluationError::Unsupported(
                     "streaming evaluator does not cover this expression",
@@ -1538,7 +1562,7 @@ impl<'q> Graph<'q> {
                     continue;
                 }
                 let Some(operand) =
-                    streaming_scalar::operand(query, prepared, *parameter, control, account)?
+                    streaming_scalar::graph_operand(query, prepared, *parameter, control, account)?
                 else {
                     return Err(EvaluationError::Unsupported(
                         "streaming evaluator does not cover this expression",
@@ -1924,6 +1948,62 @@ impl<'q> Graph<'q> {
         }
     }
 
+    fn argument_graphs(
+        nodes: &[Node<'q>],
+        grid: Grid,
+        query: &'q CompiledQuery,
+        prepared: &Prepared<'_>,
+        control: &Control,
+        account: &'q QueryAccounting,
+    ) -> Result<Option<AccountedBox<AccountedVec<ArgumentGraph<'q>>>>, ExecutionError> {
+        let mut arguments = AccountedVec::new(account, MemoryKind::Workspace);
+        for node in nodes.iter().rev() {
+            let mut add = |operand: &streaming_scalar::OperandPlan| -> Result<(), ExecutionError> {
+                if let Some(ast) = operand.source() {
+                    let child_grid = node.evaluation_time_ms.map_or(grid, |time| Grid {
+                        start_ms: time,
+                        end_ms: time,
+                        ..grid
+                    });
+                    arguments.push(ArgumentGraph {
+                        node: ast,
+                        before_input: node.operation.parameters_first(),
+                        evaluation_time: node.evaluation_time_ms,
+                        resources: 0,
+                        graph: prepare_binary_graph(
+                            query,
+                            prepared,
+                            ast,
+                            Some(child_grid),
+                            control,
+                            account,
+                        )?,
+                    });
+                }
+                Ok(())
+            };
+            for &child in node.children.iter().skip(1) {
+                if let Operation::Scalar(operand) = &nodes[child].operation {
+                    add(operand)?;
+                }
+            }
+            let operands = match &node.operation {
+                Operation::Window(spec) => &spec.operands,
+                Operation::Stored(spec) => &spec.operands,
+                _ => continue,
+            };
+            for (_, operand) in operands {
+                add(operand)?;
+            }
+        }
+        Ok((!arguments.is_empty()).then(|| {
+            AccountedBox::new(
+                arguments,
+                &AllocationContext::new(account, MemoryKind::Workspace),
+            )
+        }))
+    }
+
     pub(super) fn raw(
         mut plan: Plan,
         mut maps: AccountedVec<(NodeId, MapOperator)>,
@@ -2167,6 +2247,7 @@ impl<'q> Graph<'q> {
             let plan = outer_plan.expect("outer subquery plan");
             let projection = plan.projection;
             let ast = plan.argument;
+            let operands = plan.range_operands(query, prepared, control, account)?;
             let fixed_node = fixed && prepared.flags().invariants[ast.0];
             nodes.push(Node {
                 ast,
@@ -2176,8 +2257,8 @@ impl<'q> Graph<'q> {
                     plan,
                     smooth: None,
                     computed: true,
-                    repeat: true,
-                    operands: AccountedVec::new(account, MemoryKind::Workspace),
+                    repeat: operands.is_empty(),
+                    operands,
                     initial_matrix: None,
                 }),
                 projection,
@@ -2312,9 +2393,11 @@ impl<'q> Graph<'q> {
                 }
             }
         }
+        let arguments = Self::argument_graphs(&nodes, map_grid, query, prepared, control, account)?;
         Ok(Self {
             nodes,
             root: parent,
+            arguments,
             map_grid,
             fixed,
             root_plan,
@@ -2508,6 +2591,7 @@ impl<'q> Graph<'q> {
                 &AllocationContext::new(account, MemoryKind::Workspace),
             )),
             subquery: None,
+            arguments: None,
             selection_labels: None,
         }
     }
@@ -2574,6 +2658,7 @@ impl<'q> Graph<'q> {
         memberships: &[Option<AccountedVec<group::Membership<'_>>>],
         effects: &mut [Option<MapEffects<'_>>],
         bound: &mut [usize],
+        mut arguments: Option<&mut graph_run::Arguments<'_, '_, Q>>,
         index: usize,
         time: i64,
         run: &mut FoldRun<'_>,
@@ -2584,46 +2669,26 @@ impl<'q> Graph<'q> {
     {
         let (inputs, current) = states.split_at_mut(index);
         let current = &mut current[0];
-        if matches!(
-            current,
-            RuntimeState::Map(_) | RuntimeState::Histogram(_) | RuntimeState::Rule(_)
-        ) {
-            if let RuntimeState::Map(state) = current {
-                state.scalar_values.clear();
-            }
-            for parameter in nodes[index].children.iter().skip(1) {
-                let produced = Self::evaluate(
-                    nodes,
-                    inputs,
-                    roster,
-                    selection,
-                    memberships,
-                    effects,
-                    bound,
-                    *parameter,
-                    nodes[index].evaluation_time_ms.unwrap_or(time),
-                    run,
-                    row,
-                )?;
-                let Produced::Scalar(value) = produced else {
-                    unreachable!("map parameter produces a scalar")
-                };
-                match current {
-                    RuntimeState::Map(state) => {
-                        state.scalar_values.push((nodes[*parameter].ast, value));
-                    }
-                    RuntimeState::Histogram(state) => {
-                        state.set_scalar(nodes[*parameter].ast, value);
-                    }
-                    RuntimeState::Rule(state) => {
-                        state.set_parameter(value, run.control, run.account);
-                    }
-                    _ => unreachable!(),
-                }
-            }
+        if let RuntimeState::Map(state) = current {
+            state.scalar_values.clear();
         }
-        let input = nodes[index].children.first().copied().map(|input| {
-            Self::evaluate(
+        let children = &nodes[index].children;
+        let scalar_first = nodes[index].operation.parameters_first();
+        let mut input = None;
+        let (vector, parameters) = children.split_at(children.len().min(1));
+        let (first, last) = if scalar_first {
+            (parameters, vector)
+        } else {
+            (vector, parameters)
+        };
+        for &child in first.iter().chain(last) {
+            let is_input = vector.first() == Some(&child);
+            let at_time = if is_input {
+                time
+            } else {
+                nodes[index].evaluation_time_ms.unwrap_or(time)
+            };
+            let produced = Self::evaluate(
                 nodes,
                 inputs,
                 roster,
@@ -2631,13 +2696,41 @@ impl<'q> Graph<'q> {
                 memberships,
                 effects,
                 bound,
-                input,
-                time,
+                arguments.as_deref_mut(),
+                child,
+                at_time,
                 run,
                 row,
-            )
-        });
-        let input = input.transpose()?;
+            )?;
+            if is_input {
+                input = Some(produced);
+                continue;
+            }
+            let Produced::Scalar(value) = produced else {
+                unreachable!("map parameter produces a scalar")
+            };
+            match current {
+                RuntimeState::Map(state) => state.scalar_values.push((nodes[child].ast, value)),
+                RuntimeState::Histogram(state) => state.set_scalar(nodes[child].ast, value),
+                RuntimeState::Rule(state) => state.set_parameter(value, run.control, run.account),
+                _ => unreachable!("operator with scalar arguments"),
+            }
+        }
+        if let Some(args) = arguments.as_deref_mut() {
+            let operands = match current {
+                RuntimeState::Window(state) => Some(&mut state.operands),
+                RuntimeState::Stored(state) => Some(&mut state.operands),
+                RuntimeState::ComputedWindow(state) => Some(&mut state.operands),
+                _ => None,
+            };
+            if let Some(operands) = operands {
+                for (_, operand) in operands {
+                    if let Some(ast) = operand.source() {
+                        operand.bind_value(args.value(ast, time, row)?);
+                    }
+                }
+            }
+        }
         if matches!(input, Some(Produced::Vector(_))) {
             Self::bind_input(
                 nodes,
@@ -2857,9 +2950,15 @@ impl<'q> Graph<'q> {
                 state.to_vector(value, time, nodes[index].fixed, run.account);
                 Ok(Produced::Vector(index))
             }
-            (Operation::Scalar(_), RuntimeState::Scalar(state)) => Ok(Produced::Scalar(
-                state.evaluate(time, run.control, run.account)?,
-            )),
+            (Operation::Scalar(_), RuntimeState::Scalar(state)) => {
+                let value = match state.source() {
+                    Some(ast) => arguments
+                        .ok_or(ExecutionError::Internal)?
+                        .value(ast, time, row)?,
+                    None => state.evaluate(time, run.control, run.account)?,
+                };
+                Ok(Produced::Scalar(value))
+            }
             _ => unreachable!("graph operation and runtime node differ"),
         }
     }
@@ -3418,10 +3517,28 @@ impl<'q> Graph<'q> {
         catalog: &Catalog<'q, Q>,
         control: &Control,
         account: &'r QueryAccounting,
-        resources: &mut AccountedVec<graph_run::ChainResources<'r>>,
+        resources: &mut AccountedVec<graph_run::ChainResources>,
+        deferred: bool,
     ) -> Result<(), ExecutionError> {
-        resources.push(graph_run::ChainResources::new(graph, account));
+        resources.push(graph_run::ChainResources::new(account));
         let index = resources.len() - 1;
+        let deferred = deferred || graph.arguments.is_some();
+        if let Some(arguments) = &mut graph.arguments {
+            for argument in arguments.iter_mut() {
+                let first = resources.len();
+                Self::prepare_resources(
+                    &mut argument.graph,
+                    compiled,
+                    prepared,
+                    catalog,
+                    control,
+                    account,
+                    resources,
+                    true,
+                )?;
+                argument.resources = resources.len() - first;
+            }
+        }
         if let Some(binary) = &mut graph.binary {
             Self::prepare_resources(
                 &mut binary.left,
@@ -3431,6 +3548,7 @@ impl<'q> Graph<'q> {
                 control,
                 account,
                 resources,
+                deferred,
             )?;
             return Self::prepare_resources(
                 &mut binary.right,
@@ -3440,6 +3558,7 @@ impl<'q> Graph<'q> {
                 control,
                 account,
                 resources,
+                deferred,
             );
         }
         if let Some(subquery) = &mut graph.subquery {
@@ -3451,12 +3570,42 @@ impl<'q> Graph<'q> {
                 control,
                 account,
                 resources,
+                deferred,
             );
         }
-        let Some(plan) = graph.nodes[0].operation.storage_input() else {
+        if !deferred {
+            Self::expand_input(
+                graph.nodes[0].operation.storage_input(),
+                &mut graph.selection_labels,
+                &mut resources[index],
+                compiled,
+                prepared,
+                catalog,
+                control,
+                account,
+            )?;
+        }
+        Ok(())
+    }
+
+    fn expand_input<Q: QueryProvider>(
+        plan: Option<&Plan>,
+        labels: &mut Option<SelectionLabels<'q>>,
+        resource: &mut graph_run::ChainResources,
+        compiled: &'q CompiledQuery,
+        prepared: &Prepared<'_>,
+        catalog: &Catalog<'q, Q>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), ExecutionError> {
+        if resource.expanded {
+            return Ok(());
+        }
+        resource.expanded = true;
+        let Some(plan) = plan else {
             return Ok(());
         };
-        if let Some(labels) = &mut graph.selection_labels
+        if let Some(labels) = labels
             && labels.selector_clock.is_none()
         {
             // Validate outer literals after Select and before expanding this window's input.
@@ -3466,18 +3615,18 @@ impl<'q> Graph<'q> {
         }
         match catalog.expand(plan.selector, control, account) {
             Ok(notes) => {
-                resources[index].notes = notes;
+                resource.notes = notes;
                 Ok(())
             }
             Err(failure) => {
-                resources[index].notes = failure.annotations;
+                resource.notes = failure.annotations;
                 Err(failure.error.into())
             }
         }
     }
 
     fn finish_annotations(
-        resources: &mut AccountedVec<graph_run::ChainResources<'_>>,
+        resources: &mut AccountedVec<graph_run::ChainResources>,
         compiled: &CompiledQuery,
         control: &Control,
         account: &QueryAccounting,
@@ -3512,6 +3661,7 @@ impl<'q> Graph<'q> {
             control,
             account,
             &mut resources,
+            false,
         );
         let mut tables = AccountedVec::new(account, MemoryKind::Workspace);
         if result.is_ok() {

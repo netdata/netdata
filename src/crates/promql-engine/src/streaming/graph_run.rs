@@ -4,6 +4,9 @@ use super::*;
 #[path = "binary.rs"]
 pub(crate) mod binary;
 pub(crate) use binary::BinaryState;
+#[path = "arguments.rs"]
+mod arguments;
+pub(super) use arguments::Arguments;
 
 // Root cleanup can join disjoint bindings. The operator already owns each binding's labels.
 struct PublicationKey {
@@ -86,28 +89,30 @@ impl Publication {
     }
 }
 
-pub(in crate::execution) struct ChainResources<'r> {
-    progress: PrimaryProgress<'r>,
+pub(in crate::execution) struct ChainResources {
+    pub(super) expanded: bool,
     pub(super) notes: AnnotationBuilder,
 }
 
 pub(in crate::execution) struct ChainTables<'r> {
+    progress: PrimaryProgress<'r>,
     descriptor_nodes: AccountedVec<Option<AccountedVec<crate::evaluator_roster::GroupDescriptor>>>,
     membership_nodes: AccountedVec<Option<AccountedVec<group::Membership<'r>>>>,
 }
 
-impl<'r> ChainResources<'r> {
-    pub(in crate::execution) fn new(graph: &Graph<'_>, account: &'r QueryAccounting) -> Self {
+impl ChainResources {
+    pub(in crate::execution) fn new(account: &QueryAccounting) -> Self {
         Self {
-            progress: PrimaryProgress::new(account, 0, !graph.fixed),
+            expanded: false,
             notes: AnnotationBuilder::new(account),
         }
     }
 }
 
 impl<'r> ChainTables<'r> {
-    pub(in crate::execution) fn new(account: &QueryAccounting) -> Self {
+    pub(in crate::execution) fn new(account: &'r QueryAccounting) -> Self {
         Self {
+            progress: PrimaryProgress::new(account, 0, false),
             descriptor_nodes: AccountedVec::new(account, MemoryKind::Workspace),
             membership_nodes: AccountedVec::new(account, MemoryKind::Workspace),
         }
@@ -135,6 +140,7 @@ where
     skip: bool,
     complete: Option<i64>,
     has_binary: bool,
+    arguments: Option<AccountedBox<Arguments<'r, 'q, Q>>>,
 }
 
 impl<'r, 'q, Q> GraphRun<'r, 'q, Q>
@@ -143,20 +149,17 @@ where
     crate::query_catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    pub(in crate::execution) fn new<'a>(
+    pub(in crate::execution) fn new(
         graph: &'r mut Graph<'q>,
-        compiled: &'r CompiledQuery,
+        compiled: &'q CompiledQuery,
         catalog: &'r Catalog<'q, Q>,
         scope: EvaluationScope<'r>,
         control: &'r Control,
         account: &'r QueryAccounting,
-        resources: &mut std::slice::IterMut<'r, ChainResources<'a>>,
+        resources: &mut std::slice::IterMut<'r, ChainResources>,
         tables: &mut std::slice::IterMut<'r, ChainTables<'r>>,
         nested: bool,
-    ) -> Result<Self, ExecutionError>
-    where
-        'a: 'r,
-    {
+    ) -> Result<Self, ExecutionError> {
         let Graph {
             nodes,
             root,
@@ -165,18 +168,42 @@ where
             root_plan: plan,
             binary,
             subquery,
+            arguments,
             selection_labels,
         } = graph;
         let has_binary = binary.is_some();
         let storage = nodes[0].operation.storage_input();
         let has_storage = storage.is_some();
-        let roster = storage.map_or(&[][..], |input| catalog.roster_view(input.selector));
-        let ChainResources { progress, notes } =
-            resources.next().expect("one resource owner per graph");
+        let resource = resources.next().expect("one resource owner per graph");
         let ChainTables {
+            progress,
             descriptor_nodes,
             membership_nodes,
         } = tables.next().expect("one table owner per graph");
+        let mut arguments = arguments.as_mut().map(|specs| {
+            AccountedBox::new(
+                Arguments::new(
+                    specs, compiled, catalog, scope, control, account, resources, tables,
+                ),
+                &AllocationContext::new(account, MemoryKind::Workspace),
+            )
+        });
+        if let Some(args) = &mut arguments {
+            args.before_open(plan.first)?;
+        }
+        Graph::expand_input(
+            storage,
+            selection_labels,
+            resource,
+            compiled,
+            scope.prepared,
+            catalog,
+            control,
+            account,
+        )?;
+        let roster = storage.map_or(&[][..], |input| catalog.roster_view(input.selector));
+        let notes = &mut resource.notes;
+        progress.set_publish(!*fixed);
         scope
             .prepared
             .activate(scope.prepared.evaluator_header(), control, account)?;
@@ -229,7 +256,12 @@ where
                         | Operation::Map(MapOperator::HistogramCall(_))
                 )
             });
-            if has_storage && !nested && roster.is_empty() && !produces_on_empty {
+            if has_storage
+                && !nested
+                && roster.is_empty()
+                && !produces_on_empty
+                && arguments.is_none()
+            {
                 skip = true;
             } else {
                 let mut members = None;
@@ -689,6 +721,7 @@ where
             skip,
             complete: None,
             has_binary,
+            arguments,
         })
     }
 
@@ -757,28 +790,46 @@ where
         } else {
             self.run.progress.units()
         };
-        if !self.has_binary {
-            return own;
-        }
-        let RuntimeState::Binary(state) = &self.states[0] else {
-            unreachable!("binary graph leaf")
-        };
         let mut total = own;
-        crate::statistics::add_units(&mut total, state.logical_units(time), self.run.account);
+        if let Some(arguments) = &self.arguments {
+            crate::statistics::add_units(
+                &mut total,
+                arguments.units(time, false),
+                self.run.account,
+            );
+        }
+        if self.has_binary {
+            let RuntimeState::Binary(state) = &self.states[0] else {
+                unreachable!("binary graph leaf")
+            };
+            crate::statistics::add_units(&mut total, state.logical_units(time), self.run.account);
+        }
         total
     }
 
     fn failure_units(&self, time: i64) -> Option<u64> {
-        if let Some(units) = self.run.progress.failure() {
-            return Some(units);
+        let mut failed = self.run.progress.failure();
+        if self.has_binary {
+            let RuntimeState::Binary(state) = &self.states[0] else {
+                unreachable!("binary graph leaf")
+            };
+            failed = failed.or_else(|| state.failure_units(time));
         }
-        if !self.has_binary {
-            return None;
+        if let Some(arguments) = &self.arguments {
+            let mut total = failed.unwrap_or_else(|| {
+                if self.has_binary {
+                    let RuntimeState::Binary(state) = &self.states[0] else {
+                        unreachable!()
+                    };
+                    state.logical_units(time)
+                } else {
+                    self.run.progress.units()
+                }
+            });
+            crate::statistics::add_units(&mut total, arguments.units(time, true), self.run.account);
+            return Some(total);
         }
-        let RuntimeState::Binary(state) = &self.states[0] else {
-            unreachable!("binary graph leaf")
-        };
-        state.failure_units(time)
+        failed
     }
 
     pub(in crate::execution) fn take_output(&mut self, owner: usize) -> TickVector {
@@ -814,6 +865,9 @@ where
     }
 
     pub(in crate::execution) fn sync_resources(&mut self) {
+        if let Some(arguments) = &mut self.arguments {
+            arguments.sync_resources();
+        }
         for state in &mut *self.states {
             state.sync_resources();
         }
@@ -832,6 +886,7 @@ where
             self.membership_nodes,
             &mut self.effects,
             &mut self.bound,
+            self.arguments.as_deref_mut(),
             self.root,
             time,
             &mut self.run,
@@ -851,6 +906,9 @@ where
     }
 
     fn finish_operators(&mut self) -> Result<(), ExecutionError> {
+        if let Some(arguments) = &mut self.arguments {
+            arguments.finish(&mut self.run)?;
+        }
         for state in &mut *self.states {
             match state {
                 RuntimeState::Rule(state) => state.finish(&mut self.run)?,
@@ -891,7 +949,7 @@ where
     }
 
     fn finish_work(&mut self, publish: bool) -> Result<(), ExecutionError> {
-        if publish && self.has_binary {
+        if publish && (self.has_binary || self.arguments.is_some()) {
             let units = self.logical_units(self.run.plan.last);
             self.run.account.queryable_samples(units);
         } else if publish && self.fixed {
@@ -1199,11 +1257,9 @@ where
                 }
                 Ok(())
             })();
-            for state in &mut *self.states {
-                state.sync_resources();
-            }
+            self.sync_resources();
             row.end();
-            if self.has_binary {
+            if self.has_binary || self.arguments.is_some() {
                 let units = if tick_result.is_ok() {
                     Some(self.logical_units(time))
                 } else {

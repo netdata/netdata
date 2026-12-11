@@ -2835,6 +2835,101 @@ fn subquery_quantile_warnings_use_the_inner_request_clock() {
 }
 
 #[test]
+fn vector_sourced_scalar_uses_one_value_per_tick_for_maps_rules_and_windows() {
+    fn parameter(index: usize) -> Sample {
+        Sample {
+            time_ms: (index as i64 + 1) * 1000,
+            start_time_ms: 0,
+            value: SampleValue::Float(index as f64 / 2.0),
+        }
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    for (expression, values, units) in [
+        ("counter_total * scalar(arg)", [0., 1., 3.], 6),
+        ("scalar(arg) * counter_total", [0., 1., 3.], 6),
+        ("topk(scalar(counter_total), arg)", [0., 0.5, 1.], 6),
+        (
+            "quantile_over_time(scalar(arg), counter_total[3s] @ 3)",
+            [1., 2., 3.],
+            12,
+        ),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(3, 1, 2);
+        provider.filter_selectors = true;
+        provider.series[1].labels[0].1 = b"arg".to_vec();
+        provider.series[1].source.sample = parameter;
+        let (answer, cost) = collect(&query, &provider, range(1000, 3000, 1000), true);
+        assert_eq!(answer.series.len(), 1, "{expression}");
+        let expected: Vec<_> = (1..=3)
+            .zip(values)
+            .map(|(s, v): (i64, f64)| (s * 1000, v.to_bits()))
+            .collect();
+        assert_eq!(floats(&answer.series[0]), expected, "{expression}");
+        // Each selector contributes three ticks. The fixed three-point window contributes nine memberships.
+        assert_eq!(
+            cost.statistics.samples.total_queryable_samples, units,
+            "{expression}"
+        );
+        assert!(answer.annotations.is_empty());
+        drop((answer, query));
+        cost.assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn scalar_argument_faults_follow_the_written_operand_order() {
+    let control = Control::default();
+    for (expression, first) in [
+        ("topk(scalar(arg), counter_total)", 1),
+        ("quantile_over_time(scalar(arg), counter_total[2s])", 1),
+        ("scalar(arg) * counter_total", 1),
+        ("counter_total * scalar(arg)", 0),
+        ("quantile_over_time(scalar(arg), counter_total[2s:1s])", 0),
+    ] {
+        let mut provider = FixtureProvider::new(3, 1, 2);
+        provider.filter_selectors = true;
+        provider.series[1].labels[0].1 = b"arg".to_vec();
+        for (index, member) in provider.series.iter_mut().enumerate() {
+            member.source.counters = Default::default();
+            member.source.fail_acquisition = Some(1);
+            member.source.failure_message = Some(if index == 0 { b"body" } else { b"parameter" });
+        }
+        let query = Engine::default()
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            QueryRequest::Instant { time_ms: 2000 },
+            &control,
+            &mut sink,
+        );
+        let expected: &[u8] = if first == 0 { b"body" } else { b"parameter" };
+        assert!(
+            matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(message)))) if &**message == expected),
+            "{expression}: {:?}",
+            report.result
+        );
+        assert_eq!(
+            provider.series[1 - first]
+                .source
+                .counters
+                .opened
+                .load(Ordering::Relaxed),
+            0,
+            "{expression}"
+        );
+        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        provider.assert_closed();
+    }
+}
+
+#[test]
 fn effectful_scalar_operands_stay_unsupported_before_source_reads() {
     let control = Control::default();
     for expression in [

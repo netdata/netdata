@@ -33,7 +33,13 @@ struct NumericPlan {
 }
 
 #[derive(Clone)]
-pub(super) struct OperandPlan(NumericPlan);
+pub(super) struct OperandPlan(Operand);
+
+#[derive(Clone)]
+enum Operand {
+    Program(NumericPlan),
+    Vector { node: NodeId, current: Option<f64> },
+}
 
 #[derive(Clone, Copy)]
 enum Instruction {
@@ -452,17 +458,27 @@ pub(super) fn operand(
     }
     Ok(
         OperandPlan::prepare(query, prepared, node, control, account)?.filter(|operand| {
-            operand
-                .0
-                .instructions
-                .iter()
-                .copied()
-                .all(Instruction::operand_safe)
+            matches!(&operand.0, Operand::Program(program)
+                if program.instructions.iter().copied().all(Instruction::operand_safe))
         }),
     )
 }
 
 impl OperandPlan {
+    pub(super) fn source(&self) -> Option<NodeId> {
+        match self.0 {
+            Operand::Vector { node, .. } => Some(node),
+            Operand::Program(_) => None,
+        }
+    }
+
+    pub(super) fn bind_value(&mut self, value: f64) {
+        let Operand::Vector { current, .. } = &mut self.0 else {
+            unreachable!("only a vector-sourced operand receives a value");
+        };
+        *current = Some(value);
+    }
+
     pub(super) fn prepare(
         query: &CompiledQuery,
         prepared: &Prepared<'_>,
@@ -472,7 +488,7 @@ impl OperandPlan {
     ) -> Result<Option<Self>, ExecutionError> {
         Ok(
             match ScalarPlan::prepare_node(query, prepared, node, false, control, account)? {
-                Some(ScalarPlan(Program::Numeric(plan))) => Some(Self(plan)),
+                Some(ScalarPlan(Program::Numeric(plan))) => Some(Self(Operand::Program(plan))),
                 _ => None,
             },
         )
@@ -484,9 +500,56 @@ impl OperandPlan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<f64, ExecutionError> {
-        let values = self.0.evaluate(time_ms, control, account)?;
-        Ok(values.stack[0].expect("total scalar operand"))
+        match &mut self.0 {
+            Operand::Vector { current, .. } => current.ok_or(ExecutionError::Internal),
+            Operand::Program(program) => {
+                let values = program.evaluate(time_ms, control, account)?;
+                Ok(values.stack[0].expect("total scalar operand"))
+            }
+        }
     }
+}
+
+/// Only graph consumers can request an independent vector on the current tick.
+pub(super) fn graph_operand(
+    query: &CompiledQuery,
+    prepared: &Prepared<'_>,
+    node: NodeId,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<Option<OperandPlan>, ExecutionError> {
+    if let Some(program) = operand(query, prepared, node, control, account)? {
+        return Ok(Some(program));
+    }
+    let arena = &query.expression.arena;
+    let node = arena.unparenthesized(node, control, account)?;
+    let Expr::Call {
+        function: Some(function),
+        arguments,
+    } = &arena[node].expression
+    else {
+        return Ok(None);
+    };
+    if function.name != "scalar" {
+        return Ok(None);
+    }
+    let mut pending = AccountedVec::new(account, MemoryKind::Workspace);
+    pending.push(arguments[0]);
+    while let Some(child) = pending.pop() {
+        control.check()?;
+        account.work(1);
+        let expression = &arena[child].expression;
+        if matches!(expression, Expr::Selector(_)) {
+            return Ok(Some(OperandPlan(Operand::Vector {
+                node,
+                current: None,
+            })));
+        }
+        for child in expression.children().rev() {
+            pending.push(child);
+        }
+    }
+    Ok(None)
 }
 
 /// Read a scalar argument whose value is independent of every series and evaluation tick.

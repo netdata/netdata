@@ -64,19 +64,16 @@ where
     crate::query_catalog::SelectedSeries<'q, Q>: 'r,
     'q: 'r,
 {
-    pub(super) fn new<'a>(
+    pub(super) fn new(
         spec: &'r mut super::graph::SubquerySpec<'q>,
-        compiled: &'r CompiledQuery,
+        compiled: &'q CompiledQuery,
         catalog: &'r Catalog<'q, Q>,
         scope: EvaluationScope<'r>,
         control: &'r Control,
         account: &'r QueryAccounting,
-        resources: &mut std::slice::IterMut<'r, graph_run::ChainResources<'a>>,
+        resources: &mut std::slice::IterMut<'r, graph_run::ChainResources>,
         tables: &mut std::slice::IterMut<'r, graph_run::ChainTables<'r>>,
-    ) -> Result<Self, ExecutionError>
-    where
-        'a: 'r,
-    {
+    ) -> Result<Self, ExecutionError> {
         let child = GraphRun::new(
             &mut spec.child,
             compiled,
@@ -324,7 +321,7 @@ where
 
 pub(super) struct ComputedWindowState {
     fixed_complete: bool,
-    operands: RangeOperands,
+    pub(super) operands: RangeOperands,
     output: Option<super::graph::TickVector>,
 }
 

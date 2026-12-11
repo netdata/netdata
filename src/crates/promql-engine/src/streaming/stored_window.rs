@@ -92,7 +92,7 @@ where
     members: AccountedVec<StoredMember<'r, 'q, Q>>,
     collisions: super::graph::CollisionState,
     defer_duplicates: bool,
-    operands: RangeOperands,
+    pub(super) operands: RangeOperands,
     pub(super) output: Option<super::graph::TickVector>,
     len: usize,
     changing: bool,
@@ -215,7 +215,7 @@ where
         row: &mut crate::streaming::Row,
     ) -> Result<super::graph::TickVector, ExecutionError> {
         let physical = Self::physical(spec, run);
-        let window = spec.window;
+        let window = at_time(spec.window, &mut self.operands, run.control, run.account)?;
         let mut output = super::graph::TickVector::with_capacity(
             window.value_time_ms,
             roster.len(),
@@ -238,7 +238,6 @@ where
                 window,
                 physical,
                 series,
-                &mut self.operands,
                 reader.with_statistics(spec.plan.statistics_only),
                 row,
             )?
@@ -369,11 +368,9 @@ impl FoldRun<'_> {
         window: StoredWindow,
         physical: RateWindow,
         series: &impl Series,
-        range_operands: &mut RangeOperands,
         reader: MatrixStream<impl SeriesSource>,
         row: &mut crate::streaming::Row,
     ) -> Result<Option<ValueParts>, ExecutionError> {
-        let window = at_time(window, range_operands, self.control, self.account)?;
         let mut reader = reader;
         let (result, units) =
             self.reduce_stored(window, physical, &mut reader, Read::Forward, row)?;
