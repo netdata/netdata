@@ -56,6 +56,143 @@ were denied. The native sampler regression also verified that a matching
 chart read is reused even when the file changes before the Function sample
 is published, and that each IP family uses its own read interval.
 
+## Outbound TCP retransmissions
+
+Use the [socket job's recent table](README.md#outbound-tcp-retransmissions)
+to find connecting workloads and peers while a problem is happening. In
+a preliminary comparison, live and close-time observation both accounted for
+988 segments on 315 affected IPv4 connections. Waiting for close hid retries
+for almost 12 seconds on connections held for 12 seconds. Neither measurement
+indicates how many application requests failed.
+
+### What the observer counts
+
+The December 2026 replay used the development plugin at `cea201abf3`,
+the installed Agent at `838ddd97b4` and a Debian 13.8 amd64 guest running
+`6.12.111+deb13-amd64` with four vCPUs and 2 GiB of RAM. Only synthetic
+loopback traffic ran in the guest. The Agent API used a Unix socket.
+We compared each sender's change in `TCP_INFO.tcpi_total_retrans` with
+the unfiltered Function rows, raw cumulative chart values and integrated
+Agent rates after an idle baseline and drain. We checked namespace
+`RetransSegs` only where we could account for excluded traffic separately.
+
+| Check | Result |
+| --- | --- |
+| One-second polls | 57 segments across 15 groups. The stored rates integrated to 57.000001. The table included retries before a long connection closed and after three short connections opened and closed between polls. |
+| Default ten-second polls | 10 segments across four groups. The table showed activity on a socket held open for 40 seconds. |
+| Origin identity | The connecting cgroup remained stable through a move, descriptor transfer, process exit and FIN retransmission. Two cgroups with the same leaf name stayed distinct. Recreating a namespace with the same workload and peer produced a separate row. |
+| Socket identity | Reconnecting the same descriptor to another port and reusing a tuple on a different CPU both started fresh. IPv4, native IPv6, mapped IPv6 and link-local IPv6 with an interface scope matched the sender. |
+| Handshake and recovery | Simultaneous open excluded two handshake retries and included four data retries. Fast Open fallback excluded one SYN and included one payload replay. Selective ACK recovery counted one fast retransmission with zero timeouts. |
+| Local send errors | Linux advanced the counter while the local queue rejected packets. The retry was visible before recovery. All three attempts matched after drain. |
+| Exclusions | Passive sends, pre-attach sockets, handshake-only loss, TCP repair and a negotiated Multipath TCP first subflow contributed no rows or chart increments. |
+
+The two live bursts first appeared 0.53–0.60 seconds after the sender
+finished its check at one-second cadence and 9.55–9.58 seconds later
+at ten-second cadence. Those waits depend on the position of a burst
+within the poll interval.
+
+The [kernel replay](tests/kernelcoverage/README.md#check-outbound-tcp-retransmissions)
+matched 12 sender segments on each of amd64 and emulated arm64
+(`6.12.117+deb13-cloud-arm64`). The initial return probe on
+`__tcp_retransmit_skb` alone missed the arm64 retries even though it attached.
+That kernel also had a compiler-generated split symbol. The final probe uses
+the retransmission tracepoint and checks both ordinary and Tail Loss Probe
+returns. Reading a segment total twice contributes zero the second time.
+
+In separate test builds we suppressed callbacks to simulate nested events.
+Omitting the retransmission tracepoint initially lost one of four segments.
+The return hooks recovered all four. Omitting establishment had silently
+hidden four retries. The corrected observer reported one untracked open
+and no guessed segment count. These tests injected the omission directly.
+They do not measure the frequency of nested callbacks.
+
+### Capacity, interruption and recovery
+
+- **Group pressure.** 1,100 destinations with two retries each produced
+  2,048 grouped and 152 unattributed segments in a single sample. Two fresh
+  retries on the same previously excluded socket appeared in the next
+  sample. The window then held 1,025 groups and still showed 152 unattributed.
+- **Socket pressure.** With 32,768 slots occupied, one pending and one
+  established connection raised tracking loss by two. Retries on the missed
+  socket did not affect either segment counter. Freeing one slot admitted
+  a fresh connection and counted its two retries.
+- **Paused reader.** Eight waves on 768 sockets sharing 24 destinations
+  produced 6,144 Tail Loss Probes and 6,144 timeouts. After a four-second
+  plugin pause, the raw counters and all 24 rows agreed on 12,288 segments.
+  Two one-second Agent rate buckets were empty. Summing the remaining buckets
+  undercounts the burst. A delayed raw sample cannot recreate the missing
+  time series.
+- **Map errors.** A failed switch preserved the next complete interval.
+  A scan error, partial delete or failed overflow-slot reset each discarded
+  the damaged batch. The next clean batch contained only new retries.
+  In a separate timed run, 99 consecutive amd64 and 107 arm64 switches
+  each accounted for all nine retries during continuous rotation. Switch
+  p95/max was 27.8/31.8 ms on amd64 and 16.0/18.8 ms on emulated arm64. Injecting
+  a 250 ms delay in the switch kept the reader alive through cancellation.
+  Physical shutdown took 980 ms and 827 ms respectively, including detach.
+- **Retention and access.** The installed Agent exercised all eight switch
+  combinations, reload, idle expiry and anonymous HTTP denial. A controlled
+  plugin transport exercised the sensitive permission mask. An offline
+  dashboard replay displayed coverage for empty, partial and 4,096-row
+  responses. No live Cloud authorization was tested.
+
+### Cost and limits of the comparison
+
+The earlier single-port prototype compared tracing off, ring delivery and
+in-kernel aggregation in all six orders. With 1,024 connections and repeated
+loss to four destinations, median whole-guest CPU was 278, 370 and 293 ms
+per 1,000 connections respectively. With 1,024 destinations it was 273, 381
+and 303 ms. In a four-second pause the ring missed 7,607 of 12,288 segments.
+The maps kept all of them. Those figures explain the choice of aggregation.
+The prototype excluded the installed Agent and Function.
+
+For the installed job we left PID collection and TCP outcomes on at one
+second. We ran four fresh jobs in order with retransmissions off, on, on
+and off. A client requested the table every 530 ms, including when it was
+disabled. Kernel program timing was off. Ranges below span the two trials
+per setting. CPU is milliseconds per 1,000 opens and includes both ends
+of the synthetic workload in the worker figure.
+
+| Traffic | Worker off / on | Plugin off / on | Whole guest off / on |
+| --- | ---: | ---: | ---: |
+| Healthy connect, request and reply | 135–138 / 139–143 | 1.06–1.29 / 1.50–1.75 | 141–144 / 145–150 |
+| 768 sockets, 24 peers | 605–635 / 605–616 | 117 / 156–169 | 1,289–1,523 / 1,224–1,380 |
+| 768 sockets, 768 peers | 595–661 / 642–652 | 91–117 / 286–313 | 1,341–1,393 / 1,823–1,862 |
+
+- Healthy throughput fell from 7,219 to 7,127 opens/s and from 7,379 to
+  6,945 opens/s in the two pairs (1.3% and 5.9%). Connect and accept p95
+  was 92–111 microseconds off and 89–91 on. Including a request and reply
+  gave 150–167 microseconds off and 148 on.
+- Each loss phase used 14 waves and counted 21,504 retries. Recovery p95
+  was 448–458 ms across modes. High fan-out increased the cost of building
+  and serving the table. With 768 peers, Function p95 reached 14 ms and
+  plugin CPU reached 250 ms over 10.49 seconds. With 24 peers it used
+  120–130 ms over a similar period. Idle plugin CPU rose from 6.7 to
+  11.7–12.5 ms per second. CPU ticks were 10 ms.
+- The five maps reported 6,428,624 bytes of locked memory, including
+  6,031,040 for connection tracking. Peak sampled plugin RSS was 29.3 MiB
+  with the option enabled and 27.1 MiB with it disabled. Across 96 distinct
+  observed samples the native scan p95/max was 28.1/29.1 ms. Sample
+  spacing p95/max was 1.001/1.147 seconds. No observed interval exceeded
+  1.5 seconds.
+
+A separate check put all retries on the accepted sockets of 768 local
+connections. Each trial excluded all 10,752 of those segments. A refused
+connect loop reached 28,847–30,260 attempts/s with the option off and
+28,928–30,700 with it enabled. The corresponding p95 times were 48–50 and
+44–48 microseconds. These two pairs used build `6d8ad9736c`.
+Neither case generated a grouped or unattributed retry.
+
+Healthy churn varied enough to warrant a second experiment. Eight
+alternating trials on `6d8ad9736c` gave median throughput of 6,945 opens/s
+with the option off and 6,566 with it on. Median request p95, including
+connect, changed from 160.5 to 170.5 microseconds. Enabling kernel program
+timing separately measured 2.76 microseconds per open in the new programs.
+Connect and state processing accounted for 1.89 microseconds. A healthy
+connection still pays to record its origin, follow state and clean up.
+Program time overlaps application CPU. These virtual-machine measurements
+do not predict a fixed slowdown on other systems.
+
 ## Outbound TCP connection outcomes
 
 On December 10, 2026 a private validation build of `2831336c44`, based on
@@ -670,7 +807,7 @@ The next publication arrived after 6.001 s and 6.000 s in the normal trials and 
 
 A later reader change at `8424cb059a` measures age during snapshot refresh and uses that age for every PID row in the poll. If the snapshot is at least as old as a PID row’s socket interval, that row contributes zero sent and received bytes, even if the PID first appears in the cgroup after expiry. A fresh publication with identical byte counts starts a new interval. The C regression failed on the parent reader and passed with the fix. [Cgroup reader regression](../../../collectors/cgroups.plugin/tests/test_cgroup_ebpfgo_socket_bandwidth.c)
 
-The shipped Go writer can publish nonzero per-PID retransmit deltas. The development writer counts retransmits at host scope and writes zero to the PID row. The cgroup reader aggregates TCP close deltas from both writers. The same expiry applies to both the retransmit and TCP close fields. [Shipped Go socket rows](../../../collectors/ebpf.plugin/ebpfgo.plugin/socket_shared_memory.go) · [Development socket rows](internal/pidshm/writer_linux.go)
+The shipped Go writer can publish nonzero per-PID retransmit deltas. The development writer keeps the PID retransmit field at zero. The [outbound observer](#outbound-tcp-retransmissions) groups retries by connecting cgroup and peer separately. The cgroup reader aggregates TCP close deltas from both writers. The same expiry applies to both the retransmit and TCP close fields. [Shipped Go socket rows](../../../collectors/ebpf.plugin/ebpfgo.plugin/socket_shared_memory.go) · [Development socket rows](internal/pidshm/writer_linux.go)
 
 The v6 timestamp belongs to the whole publication. When another module republishes a cached socket row, the reader sees the same bytes and interval it would see for a new socket sample with identical traffic. Such a publication can still extend the old rate. The Debian comparison used the socket collector as the sole publisher. [v6 socket row and snapshot header](../../../collectors/ebpf.plugin/ebpfgo.plugin/apps_ebpf_shared_pid_row.h) · [Development publisher’s retained samples](pidpublish/service.go)
 
@@ -1578,7 +1715,7 @@ These tests used disposable guests during the port. The linked coverage guide gi
 
 - **FD and dcstat probe selection.** The shipped fd base object missed all four failed open calls in an amd64 Linux 7.3.4 control. On arm64 Linux 7.0.14 it reported four opens and zero errors when two calls returned `ENOENT`. The shipped buffer object counted the errors in the amd64 control. For dcstat, 1,024 guaranteed negative `d_lookup` returns on Debian yielded zero host misses with PID monitoring disabled in the released base object and 1,024 with the buffer object. These controls distinguish a probe returning the wrong value from a PID record lost in transit. [FD workload](https://github.com/netdata/netdata/pull/25109) · [dcstat workload](https://github.com/netdata/netdata/pull/25104)
 - **Concurrent mount failures.** In a four-vCPU Debian 6.12 amd64 guest, 64 mounts blocked while one more mount failed. All 65 ultimately returned `ENOENT`. The kretprobe counted 65 entries and 10 errors. The fexit probe counted all 65 entries and all 65 errors. This is the workload behind the choice of fexit for mount error accounting. [Mount workload](tests/kernelcoverage/README.md#check-mount-and-sync-syscall-accounting)
-- **Socket completion and retransmits.** On a two-vCPU Debian 6.12 guest, two blocked TCP reads yielded 256/256 bytes in the original dev PID path. With 32 blocked reads it reported only 1,280/4,096 bytes. The socket completion tracepoint observed all 32. The corrected collector passed exact 32-way read and splice checks on amd64 and arm64. Kernel TLS, zero-copy reads and error results have dedicated controls. In a separate induced-loss test with a descriptor held by another process, `TCP_INFO` and the host counter each recorded a retransmit. Retransmits remain host-only because a shared descriptor does not identify a unique process owner. [Socket workload](tests/kernelcoverage/README.md#check-per-process-socket-accounting) · [Concurrent receive fix](https://github.com/netdata/netdata/pull/25176)
+- **Socket completion and retransmits.** On a two-vCPU Debian 6.12 guest, two blocked TCP reads yielded 256/256 bytes in the original dev PID path. With 32 blocked reads it reported only 1,280/4,096 bytes. The socket completion tracepoint observed all 32. The corrected collector passed exact 32-way read and splice checks on amd64 and arm64. Kernel TLS, zero-copy reads and error results have dedicated controls. In a separate induced-loss test with a descriptor held by another process, `TCP_INFO` and the host counter each recorded a retransmit. A shared descriptor does not identify a unique process owner. The [outbound observer](#outbound-tcp-retransmissions) retains the original connecting cgroup instead. [Socket workload](tests/kernelcoverage/README.md#check-per-process-socket-accounting) · [Concurrent receive fix](https://github.com/netdata/netdata/pull/25176)
 - **DNS queue pressure.** The shipped parser reported a timeout after 712 µs in a 513-query burst with a five-second timeout. The native bounded tracker test reported 512 genuine expirations in its 513-query case. The segmented-response workload above tests a different source of false timeouts. [DNS collector tests](https://github.com/netdata/netdata/pull/25178)
 - **Process lifecycle.** In Debian 6.12 amd64 and arm64 guests, two exiting tasks with delayed group-leader cleanup triggered one `release_task` entry and two `sched_process_free` events. A separate io_uring worker generated a `sched_wakeup_new` event and no `sched_process_fork` event. These observations informed the native task-creation and release hooks. [Process workload](tests/kernelcoverage/README.md#process-lifecycle)
 - **Swap, System V shared memory and VFS.** With reclaim driven by another cgroup, all 3,072 refaulted swap reads kept their original memory charge after worker migration on amd64 and arm64. System V calls from a process that migrated into a new cgroup followed the issuer. Three bursts integrated within 1% of the expected per-issuer counts in installed charts. For VFS, the Debian 6.12 worker verified returned byte counts, short I/O, EOF, failures and cgroup migration during a blocked read. A scoped VFS run on tmpfs measured 2,308 ns per `pwrite` with VFS and process scopes enabled and 1,883 ns before attachment. Debian 7.4-rc4 inlined the VFS wrappers and only partial `msync` reached the range hook. The native job checks coverage before publishing the fsync dimension. [Swap workload](tests/kernelcoverage/README.md#swap-requests-and-workload-ownership) · [SHM workload](tests/kernelcoverage/README.md#system-v-shared-memory-calls) · [VFS workload](tests/kernelcoverage/README.md#completed-vfs-operations)

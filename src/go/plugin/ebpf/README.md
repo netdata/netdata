@@ -665,6 +665,9 @@ application request or which hop caused the retry.
   scan bounds and age in microseconds. Chart counters and the table have
   separate read times. A retry during the scan may appear one poll apart.
   The table can also contain activity before the first chart rate baseline.
+  A long pause can leave gaps in the Agent's historical rates even when
+  the next table sample includes every retry. Check the actual window
+  before comparing the two. See [the Debian measurements](validation-findings.md#outbound-tcp-retransmissions).
   A failed detail read leaves healthy chart counters available. Missing or
   stale detail returns 503. A lost interval clears the retained window and
   the next sample reports the gap. If the reader cannot verify which map is
