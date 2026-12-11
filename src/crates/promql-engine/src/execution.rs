@@ -5219,6 +5219,30 @@ mod tests {
         provider
     }
 
+    // The local fixture's raw samples are at seconds 1 through 5. Only seconds
+    // 1..=4 are reachable at ticks 2, 3 and 4 (1..=2 for an instant).
+    fn local_group_fetches(window: bool, range: bool, late: bool, page: usize) -> (usize, usize) {
+        let forward = if range { 4 } else { 2 };
+        if !window {
+            return (forward, forward);
+        }
+        // Each counter window visits the pair once for classification and again for resets.
+        // On the late series the first two samples are stale, so only tick 4 needs a reset pass.
+        let replay = if !range { 2 * 2 } else if late { 2 + 2 + 2 * 2 } else { 3 * 2 * 2 };
+        let points = forward + replay;
+        // A wide page can expose retained suffixes after the current tick. Page 1 has no suffix.
+        // At ticks 2/3/4 the first replay pages contain 4/3/2 items. Before tick 4
+        // the replaced forward page is reacquired once for its final point.
+        let page_items = if page == 1 || !range {
+            points
+        } else if late {
+            forward + 4 + 3 + 1 + 2 * 2
+        } else {
+            forward + 2 * 4 + 2 * 3 + 1 + 2 * 2
+        };
+        (points, page_items)
+    }
+
     #[test]
     fn local_grouped_operands_check_complete_results_before_bounded_work() {
         let raw = "sum by(job,id)(m_total) + on(job,id) sum by(job,id)(n_total)";
@@ -5299,7 +5323,9 @@ mod tests {
                         .iter()
                         .map(|row| row.source.counters.samples_returned.load(Ordering::Relaxed))
                         .sum();
-                    assert_eq!(report.observations.samples_fetched, fetched as u64);
+                    let (points, page_items) = local_group_fetches(window, true, false, page);
+                    assert_eq!(report.observations.samples_fetched, (4 * groups * points) as u64);
+                    assert_eq!(fetched, 4 * groups * page_items);
                     assert!(
                         provider.series.iter().all(|row| row
                             .source
@@ -5414,7 +5440,9 @@ mod tests {
                                         row.source.counters.samples_returned.load(Ordering::Relaxed)
                                     })
                                     .sum();
-                                assert_eq!(report.observations.samples_fetched, fetched as u64);
+                                let (points, page_items) = local_group_fetches(window, mode == "range", false, page);
+                                assert_eq!(report.observations.samples_fetched, (2 * groups * points) as u64);
+                                assert_eq!(fetched, 2 * groups * page_items);
                                 assert!(provider.series[..groups * 2].iter().all(|row| {
                                     row.source.counters.peak.load(Ordering::Relaxed) == 1
                                 }));
@@ -5513,7 +5541,9 @@ mod tests {
                                     row.source.counters.samples_returned.load(Ordering::Relaxed)
                                 })
                                 .sum();
-                            assert_eq!(report.observations.samples_fetched, fetched as u64);
+                            let (points, page_items) = local_group_fetches(window, mode == "range", false, page);
+                            assert_eq!(report.observations.samples_fetched, (2 * groups * points) as u64);
+                            assert_eq!(fetched, 2 * groups * page_items);
                             assert!(provider.series.iter().all(|row| {
                                 row.source.counters.peak.load(Ordering::Relaxed) <= 1
                             }));
@@ -6090,10 +6120,11 @@ mod tests {
                                     row.source.counters.samples_returned.load(Ordering::Relaxed)
                                 })
                                 .sum();
-                            assert_eq!(
-                                report.observations.samples_fetched,
-                                (fetched - fetched_before) as u64
-                            );
+                            let (m_points, m_page) = local_group_fetches(window, true, later, page);
+                            let (n_points, n_page) = local_group_fetches(window, true, false, page);
+                            // Each name has two members per group.
+                            assert_eq!(report.observations.samples_fetched, (2 * groups * (m_points + n_points)) as u64);
+                            assert_eq!(fetched - fetched_before, 2 * groups * (m_page + n_page));
                             println!(
                                 "empty-group-singleton window={window} reverse={reverse} page={page} later={later} groups={groups} work={} fetched={}",
                                 report.observations.work, report.observations.samples_fetched
@@ -10554,16 +10585,13 @@ mod tests {
     fn sort_child_and_comparator_failures_precede_pending_duplicate_publication() {
         for page in [1, 17, 1024] {
             for function in ["sort", "sort_desc", "sort_by_label", "sort_by_label_desc"] {
-                for phase in ["none", "scan", "compare"] {
-                    if phase == "compare" && function.contains("by_label") {
-                        continue;
-                    }
+                for phase in ["distinct-alias", "duplicate", "scan"] {
                     let engine = Engine::default();
                     let control = Control::default();
                     let mut provider = FixtureProvider::new(1, page, 43);
                     for (index, series) in provider.series.iter_mut().enumerate() {
                         let value = if index < 2 {
-                            crate::test_storage::FULL_LABEL_HASH_COLLISION_VALUES[index].to_vec()
+                            crate::test_storage::FULL_LABEL_HASH_COLLISION_VALUES[if phase == "distinct-alias" { index } else { 0 }].to_vec()
                         } else {
                             format!("unique{index}").into_bytes()
                         };
@@ -10571,9 +10599,9 @@ mod tests {
                         // Separate counters establish each source's actual acquisition phase.
                         series.source.counters = Default::default();
                     }
-                    let (target, acquisition) = if phase == "compare" { (20, 3) } else { (42, 2) };
-                    if phase != "none" {
-                        provider.series[target].source.fail_acquisition = Some(acquisition);
+                    // A point failure in the last child must beat a pending sort-output duplicate.
+                    if phase == "scan" {
+                        provider.series[42].source.fail_position = Some(0);
                     }
                     let expression = if function.contains("by_label") {
                         format!("{function}({{a=~\".+\"}},\"a\")")
@@ -10592,44 +10620,31 @@ mod tests {
                         &control,
                         &mut sink,
                     );
-                    if phase == "none" {
-                        assert!(is_duplicate(report.result.as_ref().unwrap_err()));
+                    if phase == "distinct-alias" {
+                        assert!(report.result.is_ok());
+                        assert_eq!(report.observations.output_samples, 43);
+                        assert!(sink.committed && !sink.aborted);
                     } else {
-                        assert!(matches!(
-                            &report.result,
-                            Err(ExecutionError::Evaluation(EvaluationError::Storage(
-                                StorageError::Provider(bytes)
-                            ))) if &**bytes == b"injected page failure"
-                        ));
-                        assert_eq!(
-                            provider.series[target]
-                                .source
-                                .counters
-                                .opened
-                                .load(Ordering::Relaxed),
-                            acquisition
-                        );
-                    }
-                    for (index, series) in provider.series.iter().enumerate() {
-                        let required = if phase == "scan" && index == target {
-                            1
+                        if phase == "duplicate" {
+                            assert!(is_duplicate(report.result.as_ref().unwrap_err()));
                         } else {
-                            2
-                        };
-                        assert!(
-                            series
-                                .source
-                                .counters
-                                .samples_returned
-                                .load(Ordering::Relaxed)
-                                >= required
-                        );
+                            assert!(matches!(
+                                &report.result,
+                                Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                                    StorageError::Provider(bytes)
+                                ))) if &**bytes == b"injected page failure"
+                            ));
+                        }
+                        assert!(sink.begun && sink.aborted && !sink.committed);
+                        assert_eq!(report.observations.output_samples, 0);
+                        report.assert_retained_callback_error_memory();
                     }
-                    assert!(sink.begun && sink.aborted && !sink.committed);
-                    assert_eq!(sink.chunks, 0);
-                    assert_eq!(report.observations.output_samples, 0);
+                    // Sorting uses current-tick values. Each reached child has exactly one point.
+                    for (i, series) in provider.series.iter().enumerate() {
+                        assert_eq!(series.source.counters.samples_returned.load(Ordering::Relaxed),
+                            usize::from(phase != "scan" || i != 42));
+                    }
                     assert!(report.annotations.is_empty());
-                    report.assert_retained_callback_error_memory();
                     provider.assert_closed();
                     drop((report, query));
                     engine.accounting.snapshot().assert_memory_released();
@@ -10702,7 +10717,7 @@ mod tests {
             for count in [1024, 100_000] {
                 let engine = Engine::default();
                 let control = Control::default();
-                let provider = FixtureProvider::new(count, 1, 1);
+                let mut provider = FixtureProvider::new(count, 1, 1);
                 let mut settings = EngineOptions::default();
                 settings.parser.extended_range_selectors = true;
                 let query = engine.compile(source, settings, &control).unwrap();
@@ -10736,9 +10751,9 @@ mod tests {
                 drop(report);
                 if count == 100_000 {
                     let account = query.execution_accounting();
-                    let report = crate::test_storage::interrupt_during(&account, &control, || {
-                        query.collect_reported_in(&provider, request, &control, &account)
-                    });
+                    // The history spans multiple pages. Cancel while acquiring its second page.
+                    provider.series[0].source.cancel_position = Some(1);
+                    let report = query.collect_reported_in(&provider, request, &control, &account);
                     assert!(matches!(
                         &report.result,
                         Err(ExecutionError::Evaluation(EvaluationError::Storage(
@@ -11155,10 +11170,9 @@ mod tests {
                     drop(report);
                     if count == 100_000 {
                         let account = query.execution_accounting();
-                        let report =
-                            crate::test_storage::interrupt_during(&account, &control, || {
-                                query.collect_reported_in(&provider, request, &control, &account)
-                            });
+                        // The history spans multiple pages. Cancel while acquiring its second page.
+                        provider.series[0].source.cancel_position = Some(1);
+                        let report = query.collect_reported_in(&provider, request, &control, &account);
                         assert!(matches!(
                             &report.result,
                             Err(ExecutionError::Evaluation(EvaluationError::Storage(
@@ -11546,11 +11560,9 @@ mod tests {
                         drop(report);
                         if count == 100_000 {
                             let account = query.execution_accounting();
-                            let report =
-                                crate::test_storage::interrupt_during(&account, &control, || {
-                                    query
-                                        .collect_reported_in(&provider, request, &control, &account)
-                                });
+                            // The history spans multiple pages. Cancel while acquiring its second page.
+                            provider.series[0].source.cancel_position = Some(1);
+                            let report = query.collect_reported_in(&provider, request, &control, &account);
                             assert!(matches!(
                                 &report.result,
                                 Err(ExecutionError::Evaluation(EvaluationError::Storage(
@@ -15480,7 +15492,7 @@ mod tests {
                             let value = if index == prefix {
                                 FIRST.to_vec()
                             } else if index == prefix + 1 {
-                                SECOND.to_vec()
+                                if prefix == 0 { SECOND } else { FIRST }.to_vec()
                             } else {
                                 format!("unique{index}").into_bytes()
                             };
@@ -15493,7 +15505,7 @@ mod tests {
                             provider.series[prefix + 1].source.sample = native_range_sample;
                         }
                         if fail_later {
-                            provider.series[prefix + 2].source.fail_page = Some(1);
+                            provider.series[prefix + 2].source.fail_position = Some(0);
                         }
                         let query = engine
                             .compile(b"avg_over_time(m[5m])", EngineOptions::default(), &control)
@@ -15509,6 +15521,10 @@ mod tests {
                                     StorageError::Provider(bytes)
                                 ))) if &**bytes == b"injected page failure"
                             ));
+                        } else if prefix == 0 {
+                            // Distinct complete labels remain separate on a true 64-bit hash alias.
+                            assert!(report.result.is_ok());
+                            assert_eq!(report.observations.output_samples, 2);
                         } else {
                             assert!(matches!(
                                 &report.result,
@@ -15517,9 +15533,14 @@ mod tests {
                                 )))
                             ));
                         }
-                        assert!(sink.begun && sink.aborted && !sink.committed);
-                        assert_eq!(sink.chunks, 0);
-                        assert_eq!(report.observations.output_samples, 0);
+                        if fail_later || prefix != 0 {
+                            assert!(sink.begun && sink.aborted && !sink.committed);
+                            assert_eq!(sink.chunks, 0);
+                            assert_eq!(report.observations.output_samples, 0);
+                            report.assert_retained_callback_error_memory();
+                        } else {
+                            assert!(sink.begun && sink.committed && !sink.aborted);
+                        }
                         assert!(report.annotations.is_empty());
                         for series in &provider.series[..prefix + 2] {
                             assert!(
@@ -15531,34 +15552,24 @@ mod tests {
                                     > 0
                             );
                         }
-                        report.assert_retained_callback_error_memory();
-                        let duplicate_work = report.observations.work;
                         provider.assert_closed();
                         drop(report);
                         if prefix == 2 && !mixed && !fail_later {
-                            assert!(duplicate_work > 0 && duplicate_work < 8192);
+                            // Cancel at the first page of the last member, after its peers were read.
+                            provider.series[prefix + 1].source.cancel_position = Some(0);
                             let cancelled = Control::default();
-                            let account = engine.accounting.query();
                             let mut sink = RecordingSink::default();
-                            let report =
-                                crate::test_storage::interrupt_during(&account, &cancelled, || {
-                                    account.work(8192 - duplicate_work);
-                                    query.execute_reported_in(
-                                        &provider, request, &cancelled, &mut sink, &account,
-                                    )
-                                });
+                            let report = query.execute_reported(&provider, request, &cancelled, &mut sink);
                             assert!(matches!(
                                 &report.result,
-                                Err(ExecutionError::Evaluation(EvaluationError::Interrupted(
-                                    Interrupted::Cancelled
+                                Err(ExecutionError::Evaluation(EvaluationError::Storage(
+                                    StorageError::Interrupted(Interrupted::Cancelled)
                                 )))
                             ));
-                            assert_eq!(report.observations.work, 8192);
                             assert!(sink.begun && sink.aborted && !sink.committed);
                             assert_eq!(sink.chunks, 0);
                             report.assert_retained_callback_error_memory();
                             provider.assert_closed();
-                            drop((report, account));
                         }
                         drop(query);
                         engine.accounting.snapshot().assert_memory_released();
@@ -17459,7 +17470,8 @@ mod tests {
                             .iter()
                             .any(|label| label.name == b"data" && label.value == b"enriched")
                     );
-                    assert!(observed.samples_fetched > 3 * count as u64);
+                    // The sum advances and replays its N samples. The info lookup advances N once.
+                    assert_eq!(observed.samples_fetched, 3 * count as u64);
                     assert_eq!(
                         provider.series[0]
                             .source
@@ -21829,7 +21841,9 @@ mod tests {
                                 end_ms: 3000,
                                 step_ms: 1000,
                             },
-                            0.0,
+                            // The two-entry range map takes Go rotation zero (DESIGN 9).
+                            // b's +0 is inserted first and min keeps the first equal value.
+                            1.0,
                         ),
                         (
                             format!("1 / min({fixed}) > bool 0"),

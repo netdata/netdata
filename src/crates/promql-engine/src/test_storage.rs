@@ -499,6 +499,8 @@ pub(crate) struct GeneratedSeries {
     /// Physical page fault that remains stable when a vector replays an earlier interval.
     pub fail_position: Option<usize>,
     #[cfg(test)]
+    pub cancel_position: Option<usize>,
+    #[cfg(test)]
     pub fail_acquisition: Option<usize>,
     #[cfg(test)]
     pub fail_seek_ms: Option<i64>,
@@ -518,6 +520,8 @@ impl GeneratedSeries {
             counters: Arc::new(CursorCounts::default()),
             fail_page: None,
             fail_position: None,
+            #[cfg(test)]
+            cancel_position: None,
             #[cfg(test)]
             fail_acquisition: None,
             #[cfg(test)]
@@ -609,6 +613,10 @@ impl GeneratedVector<'_> {
         let page = index / self.source.page_size;
         if self.pins.contains(&page) {
             return Ok(());
+        }
+        #[cfg(test)]
+        if self.source.cancel_position == Some(page) {
+            control.cancellation.cancel();
         }
         // U5 keeps the cancellation poll at page load, never per sample.
         control.check()?;
@@ -1007,6 +1015,11 @@ impl SampleCursor for GeneratedCursor<'_> {
         } else {
             self.index / self.source.page_size
         };
+        #[cfg(test)]
+        if self.source.cancel_position == Some(position) {
+            control.cancellation.cancel();
+            control.check()?;
+        }
         let fail_page = self.source.fail_page == Some(self.pages)
             || self.source.fail_position == Some(position);
         #[cfg(test)]

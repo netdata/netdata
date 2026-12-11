@@ -4492,8 +4492,13 @@ impl<'q> Graph<'q> {
         let available =
             |ordinal| !state.excludes(ordinal) && Self::available(nodes, inputs, input, ordinal);
         let same = |left: usize, right: usize| labels[left].same(&labels[right]);
-        let collisions = if let Some(mut collisions) = previous_collisions {
-            if start != count {
+        // An initially empty static child can acquire its complete roster at first
+        // evaluation. Build the index from all labels when it first grows.
+        let grew = previous_collisions.is_some() && start != count;
+        let collisions = if let Some(mut collisions) =
+            previous_collisions.filter(|state| !grew || state.growth.is_some())
+        {
+            if grew {
                 collisions.append_available(
                     count,
                     available,
@@ -4505,8 +4510,8 @@ impl<'q> Graph<'q> {
             }
             collisions
         } else {
-            let appendable =
-                nodes[input].dynamic || matches!(inputs[input], RuntimeState::ComputedAggregate(_));
+            let appendable = grew || nodes[input].dynamic
+                || matches!(inputs[input], RuntimeState::ComputedAggregate(_));
             CollisionState::new_with_growth(
                 labels.len(),
                 appendable,
