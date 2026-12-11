@@ -527,6 +527,9 @@ where
                                 account,
                             ))
                         }
+                        Operation::Info => {
+                            RuntimeState::Info(AccountedVec::new(account, MemoryKind::Workspace))
+                        }
                         Operation::Map(_) => RuntimeState::Map(MapState::new(
                             node.fixed,
                             compiled.options.delayed_name_removal
@@ -892,6 +895,7 @@ where
             &mut self.effects,
             &mut self.bound,
             self.arguments.as_deref_mut(),
+            self.catalog,
             self.root,
             time,
             &mut self.run,
@@ -1111,7 +1115,10 @@ where
             || (delayed
                 && matches!(
                     self.nodes[self.root].operation,
-                    Operation::Binary | Operation::Subquery | Operation::Map(MapOperator::Sort(_))
+                    Operation::Binary
+                        | Operation::Subquery
+                        | Operation::Info
+                        | Operation::Map(MapOperator::Sort(_))
                 )))
         .then(|| Publication::new(self.run.account));
         let mut cleanup_duplicate = false;

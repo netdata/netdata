@@ -138,6 +138,10 @@ impl<T> ResumePoint<T> {
     pub(crate) fn parts(&self) -> (i64, i64, &T) {
         (self.time_ms, 0, &self.value)
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn into_value(self) -> T {
+        self.value
+    }
     pub(crate) fn units(&self) -> u64 {
         self.units
     }
@@ -289,7 +293,7 @@ impl<P: Projector> Projector for &mut P {
         (**self).project_with(value, work)
     }
 }
-struct Plain<F>(F);
+pub(crate) struct Plain<F>(pub(crate) F);
 impl<T, E, F> Projector for Plain<F>
 where
     E: From<StorageError> + From<Interrupted>,

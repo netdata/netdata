@@ -6250,6 +6250,133 @@ fn direct_label_merges_and_negation_join_disjoint_points_and_finish_the_child_on
 }
 
 #[test]
+fn instant_info_uses_source_time_and_preserves_or_drops_the_base_name() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for delayed in [false, true] {
+        let options = EngineOptions {
+            parser: ParserOptions {
+                experimental_functions: true,
+                ..Default::default()
+            },
+            delayed_name_removal: delayed,
+            ..Default::default()
+        };
+        for (expr, name, value) in [
+            ("info(metric @ 2)", true, 4.0_f64),
+            ("info(metric * 2)", false, 8.0),
+        ] {
+            let query = engine.compile(expr.as_bytes(), options, &control).unwrap();
+            let mut provider = binary_provider(1, 1, &[b"metric", b"target_info", b"target_info"]);
+            provider.filter_selectors = true;
+            provider.series[0].source.sample = |i| doubled_counter(i + 1);
+            for (index, member) in provider.series.iter_mut().enumerate().skip(1) {
+                member.labels[1].1 = b"0".to_vec();
+                member.labels.push((
+                    b"version".to_vec(),
+                    if index == 1 {
+                        b"old".to_vec()
+                    } else {
+                        b"new".to_vec()
+                    },
+                ));
+            }
+            provider.series[2].source.sample = |i| doubled_counter(i + 1);
+            let time = if name { 900_000 } else { 2000 };
+            let (answer, observations) = collect(
+                &query,
+                &provider,
+                QueryRequest::Instant { time_ms: time },
+                true,
+            );
+            let [series] = &answer.series[..] else {
+                panic!("one productive base series")
+            };
+            assert_eq!(floats(series), [(time, value.to_bits())]);
+            assert!(
+                series
+                    .labels
+                    .0
+                    .iter()
+                    .any(|label| &*label.name == b"version" && &*label.value == b"new")
+            );
+            assert_eq!(
+                series
+                    .labels
+                    .0
+                    .iter()
+                    .any(|label| &*label.name == b"__name__"),
+                name
+            );
+            // The one base sample and both elected info floats participate; the later info timestamp wins.
+            assert_eq!(observations.statistics.samples.total_queryable_samples, 3);
+            drop(answer);
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn instant_info_reads_all_candidates_before_reporting_a_timestamp_conflict() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let settings = EngineOptions {
+        parser: ParserOptions {
+            experimental_functions: true,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let query = engine.compile(b"info(metric)", settings, &control).unwrap();
+    for histogram in [false, true] {
+        let mut provider = binary_provider(
+            1,
+            1,
+            &[b"metric", b"target_info", b"target_info", b"target_info"],
+        );
+        provider.filter_selectors = true;
+        for (index, series) in provider.series.iter_mut().enumerate().skip(1) {
+            series.labels[1].1 = b"0".to_vec();
+            series
+                .labels
+                .push((b"revision".to_vec(), index.to_string().into_bytes()));
+        }
+        if histogram {
+            provider.series[3].source.sample = native_counter;
+        }
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            QueryRequest::Instant { time_ms: 1000 },
+            &control,
+            &mut sink,
+        );
+        let prefix: &[u8] = if histogram {
+            b"this should be an info metric, with float samples:"
+        } else {
+            b"found duplicate series for info metric:"
+        };
+        assert!(
+            matches!(&report.result, Err(ExecutionError::Evaluation(EvaluationError::Runtime(message))) if message.starts_with(prefix)),
+            "{:?}",
+            report.result
+        );
+        assert_eq!(
+            report
+                .observations
+                .statistics
+                .samples
+                .total_queryable_samples,
+            if histogram { 3 } else { 4 }
+        );
+        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        provider.assert_closed();
+    }
+    drop(query);
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn histogram_graph_root_projects_native_labels_and_joins_disjoint_ticks() {
     let control = Control::default();
     let engine = Engine::default();

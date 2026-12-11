@@ -709,6 +709,16 @@ impl Plan {
             else {
                 return Err(unsupported().into());
             };
+            if function.name == "info" {
+                let Some((Some(operator), child)) =
+                    graph::MapOperator::parse(node, query, prepared, control, account)?
+                else {
+                    return Err(unsupported().into());
+                };
+                window_maps.push((node, operator));
+                node = child;
+                continue;
+            }
             if function.name == "absent_over_time" {
                 if node != root || !matches!(series_root, SeriesRoot::Values) {
                     return Err(unsupported().into());
@@ -1056,6 +1066,10 @@ impl Plan {
                 graph::GraphInput::Storage,
             )?));
         }
+        let graph_maps_required = plan.graph_window_maps()
+            || window_maps
+                .iter()
+                .any(|(_, map)| matches!(map, graph::MapOperator::Info));
         if let Operator::Single(stored) = plan.operator {
             debug_assert!(graph_maps.is_empty());
             let output = stored.output;
@@ -1063,7 +1077,7 @@ impl Plan {
             if request_maps > plan.maps.len() || request_maps > window_maps.len() {
                 return Err(ExecutionError::Internal);
             }
-            if !plan.graph_window_maps() {
+            if !graph_maps_required {
                 plan.maps = plan.maps.split_off(request_maps);
                 window_maps.truncate(request_maps);
                 plan.projection = map_labels(
@@ -1097,7 +1111,7 @@ impl Plan {
                     plan.operator = Operator::Window(WindowOperator::Present);
                 }
             }
-            if plan.graph_window_maps() {
+            if graph_maps_required {
                 debug_assert!(graph_maps.is_empty());
                 graph_maps = window_maps;
             }
@@ -1398,7 +1412,7 @@ fn has_graph_input(
                 function: Some(function),
                 arguments,
             } => {
-                if matches!(function.name, "scalar" | "vector")
+                if matches!(function.name, "scalar" | "vector" | "info")
                     || crate::vector_sort::is_sort(&arena[node].expression)
                     || crate::label_functions::is_label_call(&arena[node].expression)
                 {

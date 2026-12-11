@@ -2,6 +2,8 @@
 //! Composable per-tick operators with ordinal-owned labels and no time-indexed storage.
 use super::*;
 pub(super) mod graph_run;
+#[path = "info.rs"]
+mod info;
 use crate::{
     frontend::ast::VectorMatching,
     instant_select::ResumePoint,
@@ -186,6 +188,7 @@ pub(super) enum MapOperator {
     ToScalar,
     ToVector,
     HistogramCall(crate::histogram_call::Function),
+    Info,
 }
 
 impl MapOperator {
@@ -202,6 +205,13 @@ impl MapOperator {
         } = &query.expression.arena[ast].expression
         {
             let operator = match function.name {
+                "info" => {
+                    let grid = Grid::from(prepared.scope_header(ast, prepared.evaluator_header()));
+                    if prepared.header.step_ms != 0 || grid.steps() != Ok(1) {
+                        return Ok(None);
+                    }
+                    Some(Self::Info)
+                }
                 "scalar" => Some(Self::ToScalar),
                 "vector" => Some(Self::ToVector),
                 _ => crate::vector_sort::Order::prepare(
@@ -596,6 +606,7 @@ enum Operation {
     Aggregate,
     Rule,
     Map(MapOperator),
+    Info,
     Binary,
     Subquery,
     Absence,
@@ -671,6 +682,7 @@ where
     ComputedAggregate(group::ComputedAggregateState),
     Rule(rules::State),
     Map(MapState),
+    Info(AccountedVec<OwnedLabels>),
     Binary(graph_run::BinaryState<'r, 'q, Q>),
     Subquery(subquery::SubqueryState<'r, 'q, Q>),
     ComputedWindow(subquery::ComputedWindowState),
@@ -731,7 +743,7 @@ where
             Self::Binary(state) => state.output(),
             Self::Subquery(state) => subquery::SubqueryState::<'_, '_, Q>::output(state),
             Self::ComputedWindow(state) => state.output(),
-            Self::Scalar(_) => unreachable!("scalar has no vector output"),
+            Self::Scalar(_) | Self::Info(_) => unreachable!("node has no separate vector output"),
         }
     }
 
@@ -755,7 +767,7 @@ where
             Self::Binary(state) => state.output_mut(),
             Self::Subquery(state) => state.output_mut(),
             Self::ComputedWindow(state) => state.output_mut(),
-            Self::Scalar(_) => unreachable!("scalar has no vector output"),
+            Self::Scalar(_) | Self::Info(_) => unreachable!("node has no separate vector output"),
         }
     }
 
@@ -778,7 +790,7 @@ where
             Self::Subquery(state) => state.take_output(),
             Self::ComputedWindow(state) => state.take_output(),
             Self::Absence(state) => state.output.take().expect("produced absence vector"),
-            Self::Scalar(_) => unreachable!("scalar has no vector output"),
+            Self::Scalar(_) | Self::Info(_) => unreachable!("node has no separate vector output"),
             Self::Conversion(state) => state.output.take().expect("produced conversion vector"),
             Self::Histogram(state) => state.output.take().expect("produced histogram vector"),
         }
@@ -800,7 +812,7 @@ where
             Self::Subquery(state) => state.restore_output(output),
             Self::ComputedWindow(state) => state.restore_output(output),
             Self::Absence(state) => state.output = Some(output),
-            Self::Scalar(_) => unreachable!("scalar has no vector output"),
+            Self::Scalar(_) | Self::Info(_) => unreachable!("node has no separate vector output"),
             Self::Conversion(state) => state.output = Some(output),
             Self::Histogram(state) => state.output = Some(output),
         }
@@ -1665,7 +1677,7 @@ impl<'q> Graph<'q> {
         }
         let projection = match &map {
             MapOperator::Value(map) => map.projects(nodes[parent].projection),
-            MapOperator::Sort(_) => nodes[parent].projection,
+            MapOperator::Sort(_) | MapOperator::Info => nodes[parent].projection,
             MapOperator::ToScalar | MapOperator::ToVector | MapOperator::HistogramCall(_) => {
                 LabelProjection::All
             }
@@ -1686,6 +1698,7 @@ impl<'q> Graph<'q> {
             value @ (MapOperator::Value(_)
             | MapOperator::Sort(_)
             | MapOperator::HistogramCall(_)) => Operation::Map(value),
+            MapOperator::Info => Operation::Info,
             MapOperator::ToScalar => Operation::ToScalar,
             MapOperator::ToVector => Operation::ToVector,
         };
@@ -2108,11 +2121,12 @@ impl<'q> Graph<'q> {
             )
             && plan.graph_window_maps();
         // A distribution groups classic buckets across ordinals. Later labels belong to its output.
-        let distribution = window_maps
-            && plan
-                .maps
-                .iter()
-                .any(|map| matches!(map, Map::Histogram { .. }));
+        let distribution = maps.iter().any(|(_, map)| matches!(map, MapOperator::Info))
+            || window_maps
+                && plan
+                    .maps
+                    .iter()
+                    .any(|map| matches!(map, Map::Histogram { .. }));
         let ordered = window_maps && !distribution;
         if distribution {
             plan.maps.clear();
@@ -2444,7 +2458,7 @@ impl<'q> Graph<'q> {
                     nodes[index].rule.as_ref().is_some_and(rules::Spec::dynamic) || child_dynamic
                 }
                 Operation::Map(MapOperator::HistogramCall(_)) => true,
-                Operation::Binary | Operation::Subquery => true,
+                Operation::Info | Operation::Binary | Operation::Subquery => true,
                 Operation::Window(spec) if spec.computed => child_dynamic,
                 Operation::Aggregate | Operation::Map(_) => child_dynamic,
                 Operation::Selector(_)
@@ -2716,6 +2730,7 @@ impl<'q> Graph<'q> {
         effects: &mut [Option<MapEffects<'_>>],
         bound: &mut [usize],
         mut arguments: Option<&mut graph_run::Arguments<'_, '_, Q>>,
+        catalog: &Catalog<'_, Q>,
         index: usize,
         time: i64,
         run: &mut FoldRun<'_>,
@@ -2754,6 +2769,7 @@ impl<'q> Graph<'q> {
                 effects,
                 bound,
                 arguments.as_deref_mut(),
+                catalog,
                 child,
                 at_time,
                 run,
@@ -2969,6 +2985,42 @@ impl<'q> Graph<'q> {
                 )?;
                 Ok(Produced::Vector(owner))
             }
+            (Operation::Info, RuntimeState::Info(labels)) => {
+                let Produced::Vector(owner) = input.expect("info base") else {
+                    unreachable!("info requires a vector")
+                };
+                let mut output = inputs[owner].take_output();
+                let result = info::enrich(
+                    nodes[index].ast,
+                    &mut output,
+                    labels,
+                    catalog,
+                    time,
+                    run,
+                    row,
+                    |ordinal, control, account| {
+                        let views = Self::labels(
+                            nodes,
+                            inputs,
+                            roster,
+                            selection,
+                            nodes[index].children[0],
+                            ordinal,
+                            control,
+                            account,
+                        )?;
+                        Ok(OwnedLabels::copy_from_checked(
+                            &views,
+                            account,
+                            MemoryKind::Workspace,
+                            control,
+                        )?)
+                    },
+                );
+                inputs[owner].restore_output(output);
+                result?;
+                Ok(Produced::Vector(owner))
+            }
             (Operation::Subquery, RuntimeState::Subquery(state)) => {
                 state.evaluate(time, run, row)?;
                 Ok(Produced::Vector(index))
@@ -3043,6 +3095,7 @@ impl<'q> Graph<'q> {
             RuntimeState::ComputedWindow(_) => {
                 Self::cardinality(nodes, states, nodes[index].children[0])
             }
+            RuntimeState::Info(labels) => labels.len(),
             RuntimeState::Absence(_) => 1,
             RuntimeState::Scalar(_) => unreachable!("scalar has no vector cardinality"),
             RuntimeState::Conversion(_) => 1,
@@ -3141,6 +3194,9 @@ impl<'q> Graph<'q> {
                 .map(|(_, labels)| labels);
         }
         match (&nodes[index].operation, &mut states[index]) {
+            (Operation::Info, RuntimeState::Info(labels)) => labels[ordinal]
+                .views_checked(account, control)
+                .map_err(Into::into),
             (Operation::Aggregate, RuntimeState::Aggregate(state)) => state.descriptors[ordinal]
                 .labels
                 .views_checked(account, control)
@@ -3559,6 +3615,7 @@ impl<'q> Graph<'q> {
             | RuntimeState::Binary(_)
             | RuntimeState::Subquery(_)
             | RuntimeState::ComputedWindow(_)
+            | RuntimeState::Info(_)
             | RuntimeState::Absence(_)
             | RuntimeState::Scalar(_)
             | RuntimeState::Conversion(_) => {}

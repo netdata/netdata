@@ -77,6 +77,36 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<(Self, AnnotationBuilder), EvaluationError> {
+        Self::prepare_with(
+            rows,
+            call,
+            catalog,
+            scope,
+            control,
+            account,
+            |series, window| read(series, window, control, account),
+        )
+    }
+
+    pub(crate) fn prepare_with<'q, Q: QueryProvider + 'q, E>(
+        rows: AccountedVec<Descriptor>,
+        call: (NodeId, &ParsedExpression, &Prepared),
+        catalog: &Catalog<'q, Q>,
+        scope: (
+            EvaluationOptions,
+            TimeBounds,
+            &crate::statistics::PrimaryProgress<'_>,
+        ),
+        control: &Control,
+        account: &QueryAccounting,
+        mut read: impl FnMut(
+            &crate::query_catalog::SelectedSeries<'q, Q>,
+            instant_select::InstantWindow,
+        ) -> Result<Option<(i64, bool)>, E>,
+    ) -> Result<(Self, AnnotationBuilder), E>
+    where
+        E: From<EvaluationError> + From<Interrupted> + From<StorageError>,
+    {
         let (node, expression, prepared) = call;
         let (scope, data_bounds, progress) = scope;
         let Expr::Call { arguments, .. } = &expression.arena[node].expression else {
@@ -253,11 +283,11 @@ impl Plan {
                         loop {
                             if let Some((_, histogram)) = read(
                                 series,
-                                EvaluationOptions { time_ms, ..scope },
-                                reference,
-                                data_bounds,
-                                control,
-                                account,
+                                info_window(
+                                    EvaluationOptions { time_ms, ..scope },
+                                    reference,
+                                    data_bounds,
+                                ),
                             )? {
                                 if histogram {
                                     let rendered =
@@ -271,7 +301,7 @@ impl Plan {
                                         control,
                                     )?;
                                     append_bytes_checked(&mut error, &rendered, account, control)?;
-                                    return Err(EvaluationError::Runtime(error));
+                                    return Err(E::from(EvaluationError::Runtime(error)));
                                 }
                                 progress.add(1);
                                 productive = true;
@@ -323,6 +353,29 @@ impl Plan {
         }
         Ok((result, notes))
     }
+    #[cfg(any(test, feature = "qualification"))]
+    pub(crate) fn instant_labels(
+        &self,
+        timestamps: &[i64],
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<AccountedVec<Option<OwnedLabels>>, EvaluationError> {
+        debug_assert_eq!(timestamps.len(), self.info.len());
+        let mut step = Step::new(self, account);
+        for (position, &time) in timestamps.iter().enumerate() {
+            step.consider(position, time, control, account)?;
+        }
+        let mut output = AccountedVec::new(account, MemoryKind::Workspace);
+        for row in 0..self.rows.len() {
+            output.push(
+                step.output_labels(row, control, account)?
+                    .map(|(labels, _)| labels),
+            );
+        }
+        step.check_duplicates()?;
+        Ok(output)
+    }
+
     pub(crate) fn finish(&mut self, cache: Cache) {
         self.bindings = cache.bindings;
     }
@@ -433,38 +486,42 @@ fn signature(
     Ok(result)
 }
 
-fn read<S: Series>(
-    series: &S,
+fn info_window(
     options: EvaluationOptions,
     reference: SelectorReference,
     data_bounds: TimeBounds,
-    control: &Control,
-    account: &QueryAccounting,
-) -> Result<Option<(i64, bool)>, EvaluationError> {
+) -> instant_select::InstantWindow {
     let lookup = reference
         .timestamp_ms
         .unwrap_or(options.time_ms)
         .wrapping_sub(reference.offset_ns / 1_000_000);
-    Ok(instant_select::select::<_, _, StorageError>(
-        series,
-        instant_select::InstantWindow {
-            first_lookup_ms: reference
-                .timestamp_ms
-                .unwrap_or(options.start_ms)
-                .wrapping_sub(reference.offset_ns / 1_000_000),
-            lookup_ms: lookup,
-            step_ms: options.step_ms,
-            lookback_ms: options.lookback_ms,
-            span: Default::default(),
-            delta_ms: options.lookback_ms,
-            data_bounds,
-            unit_weight: false,
-        },
-        control,
-        account,
-        |value| Ok(!matches!(value, SampleValueRef::Float(_))),
-    )?
-    .map(|(time, _, histogram)| (time, histogram)))
+    instant_select::InstantWindow {
+        first_lookup_ms: reference
+            .timestamp_ms
+            .unwrap_or(options.start_ms)
+            .wrapping_sub(reference.offset_ns / 1_000_000),
+        lookup_ms: lookup,
+        step_ms: options.step_ms,
+        lookback_ms: options.lookback_ms,
+        span: Default::default(),
+        delta_ms: options.lookback_ms,
+        data_bounds,
+        unit_weight: false,
+    }
+}
+
+fn read<S: Series>(
+    series: &S,
+    window: instant_select::InstantWindow,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<Option<(i64, bool)>, EvaluationError> {
+    Ok(
+        instant_select::select::<_, _, StorageError>(series, window, control, account, |value| {
+            Ok(!matches!(value, SampleValueRef::Float(_)))
+        })?
+        .map(|(time, _, histogram)| (time, histogram)),
+    )
 }
 
 #[derive(Clone, Copy)]
@@ -567,9 +624,7 @@ impl<'a> Step<'a> {
                             .with_info_series(row.site, row.ordinal, |series| {
                                 read(
                                     series,
-                                    options,
-                                    self.plan.reference,
-                                    data_bounds,
+                                    info_window(options, self.plan.reference, data_bounds),
                                     control,
                                     account,
                                 )
@@ -581,65 +636,13 @@ impl<'a> Step<'a> {
                         if histogram {
                             return Err(EvaluationError::Invalid("info sample should be float"));
                         }
-                        let timestamp = number::go_i64(timestamp as f64);
-                        let mut found = None;
-                        for (index, previous) in self.winners.iter().enumerate() {
-                            if binary_labels::equal(
-                                &self.plan.info[previous.row].signature,
-                                &row.signature,
-                                control,
-                                account,
-                            )? {
-                                found = Some(index);
-                                break;
-                            }
-                        }
-                        if let Some(index) = found {
-                            let previous = &mut self.winners[index];
-                            if previous.timestamp == timestamp {
-                                let existing = binary_labels::render(
-                                    &self.plan.info[previous.row].labels,
-                                    control,
-                                    account,
-                                )?;
-                                let new = binary_labels::render(&row.labels, control, account)?;
-                                let mut message = AccountedVec::new(account, MemoryKind::Workspace);
-                                append_bytes_checked(
-                                    &mut message,
-                                    b"found duplicate series for info metric: existing ",
-                                    account,
-                                    control,
-                                )?;
-                                append_bytes_checked(&mut message, &existing, account, control)?;
-                                write!(message, " @ {}, new ", previous.timestamp)
-                                    .expect("accounted byte writer");
-                                append_bytes_checked(&mut message, &new, account, control)?;
-                                write!(message, " @ {timestamp}").expect("accounted byte writer");
-                                account.work(64);
-                                return Err(EvaluationError::Runtime(message));
-                            }
-                            if previous.timestamp < timestamp {
-                                *previous = Winner {
-                                    row: position,
-                                    timestamp,
-                                };
-                            }
-                        } else {
-                            self.winners.push(Winner {
-                                row: position,
-                                timestamp,
-                            });
-                        }
+                        self.consider(position, timestamp, control, account)?;
                     }
                     self.phase = Phase::Choose;
                 }
                 Phase::Choose => {
                     if self.position == self.active.len() {
-                        if self.duplicate {
-                            return Err(EvaluationError::Invalid(
-                                "vector cannot contain metrics with the same labelset",
-                            ));
-                        }
+                        self.check_duplicates()?;
                         self.phase = Phase::Finished;
                         continue;
                     }
@@ -656,12 +659,9 @@ impl<'a> Step<'a> {
                         ));
                     };
                     let row = self.active[self.position - 1].row;
-                    let Some(labels) = self.enrich(row, control, account)? else {
+                    let Some((labels, hash)) = self.output_labels(row, control, account)? else {
                         continue;
                     };
-                    let hash = label_hash::full(&labels, control, account)?;
-                    self.duplicate |= ignored(hash, &self.seen, control, account)?;
-                    self.seen.push(hash);
                     if let Some(preparation) = preparation.filter(|value| value.node == node) {
                         let mut cache = preparation.cache.borrow_mut();
                         let ordinal = binding(&cache.bindings, hash, control, account)?;
@@ -703,6 +703,86 @@ impl<'a> Step<'a> {
                 Phase::Finished => return Ok(Action::Done),
             }
         }
+    }
+
+    fn output_labels(
+        &mut self,
+        row: usize,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<(OwnedLabels, u64)>, EvaluationError> {
+        let Some(labels) = self.enrich(row, control, account)? else {
+            return Ok(None);
+        };
+        let hash = label_hash::full(&labels, control, account)?;
+        self.duplicate |= ignored(hash, &self.seen, control, account)?;
+        self.seen.push(hash);
+        Ok(Some((labels, hash)))
+    }
+
+    fn check_duplicates(&self) -> Result<(), EvaluationError> {
+        if self.duplicate {
+            return Err(EvaluationError::Invalid(
+                "vector cannot contain metrics with the same labelset",
+            ));
+        }
+        Ok(())
+    }
+
+    fn consider(
+        &mut self,
+        position: usize,
+        timestamp: i64,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        let row = &self.plan.info[position];
+        let timestamp = number::go_i64(timestamp as f64);
+        let mut found = None;
+        for (index, previous) in self.winners.iter().enumerate() {
+            if binary_labels::equal(
+                &self.plan.info[previous.row].signature,
+                &row.signature,
+                control,
+                account,
+            )? {
+                found = Some(index);
+                break;
+            }
+        }
+        if let Some(index) = found {
+            let previous = &mut self.winners[index];
+            if previous.timestamp == timestamp {
+                let existing =
+                    binary_labels::render(&self.plan.info[previous.row].labels, control, account)?;
+                let new = binary_labels::render(&row.labels, control, account)?;
+                let mut message = AccountedVec::new(account, MemoryKind::Workspace);
+                append_bytes_checked(
+                    &mut message,
+                    b"found duplicate series for info metric: existing ",
+                    account,
+                    control,
+                )?;
+                append_bytes_checked(&mut message, &existing, account, control)?;
+                write!(message, " @ {}, new ", previous.timestamp).expect("accounted byte writer");
+                append_bytes_checked(&mut message, &new, account, control)?;
+                write!(message, " @ {timestamp}").expect("accounted byte writer");
+                account.work(64);
+                return Err(EvaluationError::Runtime(message));
+            }
+            if previous.timestamp < timestamp {
+                *previous = Winner {
+                    row: position,
+                    timestamp,
+                };
+            }
+        } else {
+            self.winners.push(Winner {
+                row: position,
+                timestamp,
+            });
+        }
+        Ok(())
     }
 
     fn enrich(
