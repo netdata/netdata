@@ -224,6 +224,7 @@ where
             account,
             work: WindowWork::default(),
             rank_bits: AccountedVec::new(account, MemoryKind::Workspace),
+            raw_headers: None,
         };
         if plan.aggregate.is_none()
             && matches!(plan.operator, Operator::Window(_) | Operator::Numeric(_))

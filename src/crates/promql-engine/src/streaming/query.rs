@@ -250,6 +250,7 @@ struct FoldRun<'a> {
     account: &'a QueryAccounting,
     work: WindowWork,
     rank_bits: AccountedVec<u64>,
+    raw_headers: Option<AccountedBox<AccountedVec<crate::streaming::selector::HeaderValue>>>,
 }
 
 impl FoldRun<'_> {
@@ -399,6 +400,13 @@ impl FoldRun<'_> {
 }
 
 impl Plan {
+    fn graph_window_maps(&self) -> bool {
+        self.maps.iter().any(|map| {
+            matches!(map, Map::Labels(_))
+                || (self.aggregate.is_none() && matches!(map, Map::Histogram { .. }))
+        })
+    }
+
     fn prepare<'q>(
         query: &'q CompiledQuery,
         prepared: &Prepared,
@@ -649,7 +657,7 @@ impl Plan {
                 root: series_root,
                 fold: root,
                 operator: Operator::Raw,
-                statistics_only: false,
+                statistics_only: selector.skip_histogram_buckets,
                 projection: Operator::Raw.labels(),
                 maps: AccountedVec::new(account, MemoryKind::Workspace),
                 parameter_nodes: [None; 2],
@@ -1053,7 +1061,7 @@ impl Plan {
             if request_maps > plan.maps.len() || request_maps > window_maps.len() {
                 return Err(ExecutionError::Internal);
             }
-            if !plan.maps.iter().any(|map| matches!(map, Map::Labels(_))) {
+            if !plan.graph_window_maps() {
                 plan.maps = plan.maps.split_off(request_maps);
                 window_maps.truncate(request_maps);
                 plan.projection = map_labels(
@@ -1090,7 +1098,7 @@ impl Plan {
                     plan.operator = Operator::Window(WindowOperator::Present);
                 }
             }
-            if plan.maps.iter().any(|map| matches!(map, Map::Labels(_))) {
+            if plan.graph_window_maps() {
                 debug_assert!(graph_maps.is_empty());
                 graph_maps = window_maps;
             }

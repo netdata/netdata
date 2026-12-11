@@ -123,6 +123,42 @@ impl crate::instant_select::Projector for FullValue {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct HeaderValue(crate::histogram_stats::StatisticsDecoder);
+
+impl crate::instant_select::Projector for HeaderValue {
+    type Value = ValueParts;
+    type Error = ExecutionError;
+
+    fn moved(&mut self) {
+        self.0.moved();
+    }
+    fn clear(&mut self) {
+        self.0.clear();
+    }
+    fn sample_units(&self, value: &ValueParts, _: crate::value::SampleValueRef<'_>) -> u64 {
+        statistics::weight(value.as_ref())
+    }
+    fn project(
+        &mut self,
+        value: crate::value::SampleValueRef<'_>,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<ValueParts, ExecutionError> {
+        self.project_with(
+            value,
+            crate::histogram_work::HistogramWork::new(control, account),
+        )
+    }
+    fn project_with(
+        &mut self,
+        value: crate::value::SampleValueRef<'_>,
+        work: crate::histogram_work::HistogramWork<'_>,
+    ) -> Result<ValueParts, ExecutionError> {
+        FullValue.project_with(self.0.project_with(value, work)?.as_ref(), work)
+    }
+}
+
 /// Run a value selector at the logical iterator positions required by its lookup clock.
 #[cfg(test)]
 pub(crate) fn scan_projected<S: SeriesSource>(

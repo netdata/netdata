@@ -1860,12 +1860,27 @@ impl<'q> Graph<'q> {
         binary_leaf: Option<BinarySpec<'q>>,
         subquery_leaf: Option<SubquerySpec<'q>>,
     ) -> Result<Self, ExecutionError> {
-        let ordered = plan.aggregate.is_none()
+        let window_maps = plan.aggregate.is_none()
             && matches!(
                 plan.operator,
                 Operator::Window(_) | Operator::Single(_) | Operator::Numeric(_)
             )
-            && plan.maps.iter().any(|map| matches!(map, Map::Labels(_)));
+            && plan.graph_window_maps();
+        // A distribution groups classic buckets across ordinals. Later labels belong to its output.
+        let distribution = window_maps
+            && plan
+                .maps
+                .iter()
+                .any(|map| matches!(map, Map::Histogram { .. }));
+        let ordered = window_maps && !distribution;
+        if distribution {
+            plan.maps.clear();
+            plan.projection = if delayed {
+                LabelProjection::All
+            } else {
+                plan.operator.labels()
+            };
+        }
         let selection_labels = if ordered {
             let child = plan.operator.labels();
             let values = std::mem::replace(
@@ -1878,7 +1893,7 @@ impl<'q> Graph<'q> {
             let mut ids = AccountedVec::new(account, MemoryKind::Workspace);
             for ((ast, operator), value) in maps.iter_mut().zip(&values) {
                 ids.push(*ast);
-                // These maps preserve the window's member ordinals, including native distributions.
+                // These maps preserve the window's member ordinals.
                 *operator = MapOperator::Value(*value);
             }
             plan.projection = if delayed { LabelProjection::All } else { child };
@@ -2133,7 +2148,7 @@ impl<'q> Graph<'q> {
                 ast, map, parent, &mut nodes, fixed, ordered, query, prepared, control, account,
             )?;
             if let Some((request_maps, value_time)) = stored_clock {
-                nodes[parent].fixed = ordered && depth >= request_maps;
+                nodes[parent].fixed = window_maps && depth >= request_maps;
                 nodes[parent].evaluation_time_ms = nodes[parent].fixed.then_some(value_time);
             }
         }

@@ -6783,6 +6783,193 @@ fn vector_sort_credits_histograms_held_for_the_next_lookup() {
 }
 
 #[test]
+fn histogram_window_rate_groups_classic_buckets_at_every_clock() {
+    fn bucket<const RATE: usize>(index: usize) -> Sample {
+        Sample {
+            value: SampleValue::Float(((index + 1) * RATE) as f64),
+            ..crate::test_storage::counter(index)
+        }
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut provider = FixtureProvider::new(4, 1, 3);
+    let bounds: [(&[u8], fn(usize) -> Sample); 3] = [
+        (b"1", bucket::<1>),
+        (b"2", bucket::<3>),
+        (b"+Inf", bucket::<4>),
+    ];
+    for (series, (bound, sample)) in provider.series.iter_mut().zip(bounds) {
+        series.labels[1] = (b"le".to_vec(), bound.to_vec());
+        series.labels.sort_by(|a, b| a.0.cmp(&b.0));
+        series.source.sample = sample;
+    }
+    for (modifier, request, times) in [
+        ("", QueryRequest::Instant { time_ms: 3000 }, vec![3000]),
+        (" @ 3", range(3000, 4000, 1000), vec![3000, 4000]),
+        ("", range(3000, 4000, 1000), vec![3000, 4000]),
+    ] {
+        let rate = format!("rate(counter_total[3s]{modifier})");
+        // Cumulative rates at the three bounds have ratio 1:3:4. Rank 2 is halfway from 1 to 2.
+        for (expr, value) in [
+            (format!("histogram_quantile(.5,{rate})"), 1.5_f64),
+            (format!("histogram_fraction(1,3,{rate})"), 0.5_f64),
+        ] {
+            let query = engine
+                .compile(expr.as_bytes(), EngineOptions::default(), &control)
+                .unwrap();
+            let (answer, _) = collect(&query, &provider, request, true);
+            assert!(answer.annotations.is_empty(), "{expr}");
+            let [row] = &answer.series[..] else {
+                panic!("expected one combined bucket series for {expr}")
+            };
+            assert_eq!(
+                floats(row),
+                times
+                    .iter()
+                    .map(|t| (*t, value.to_bits()))
+                    .collect::<Vec<_>>(),
+                "{expr}"
+            );
+            assert_eq!(row.labels.0.len(), 1);
+            assert_eq!(&row.labels.0[0].name[..], b"job");
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn histogram_group_statistics_decode_each_series_before_aggregation() {
+    use crate::histogram::{FloatHistogram, Span};
+    fn histogram<const EARLY: bool>(i: usize) -> Sample {
+        let count = if EARLY {
+            [3.0, 2.0, 2.0, 3.0]
+        } else {
+            [0.0, 2.0, 3.0, 2.0]
+        }[i];
+        Sample {
+            time_ms: i as i64 * 60_000,
+            start_time_ms: 0,
+            value: SampleValue::FloatHistogram(FloatHistogram {
+                count,
+                sum: 1.0,
+                positive_spans: Some(
+                    vec![Span {
+                        offset: 0,
+                        length: 3,
+                    }]
+                    .into(),
+                ),
+                positive_buckets: Some(vec![1.0; 3].into()),
+                ..Default::default()
+            }),
+        }
+    }
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut provider = FixtureProvider::new(4, 1, 2);
+    provider.series[0].source.sample = histogram::<true>;
+    provider.series[1].source.sample = histogram::<false>;
+    // native_histograms.test:1941. The last raw point resets only the late counter.
+    for (expr, first, last) in [
+        ("histogram_count(sum(counter_total))", 3.0_f64, 5.0_f64),
+        ("histogram_count(avg(counter_total))", 1.5, 2.5),
+    ] {
+        let query = engine
+            .compile(expr.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        for (time, value, notes) in [(300_000, last, 1), (30_000, first, 0)] {
+            let (answer, work) = collect(
+                &query,
+                &provider,
+                QueryRequest::Instant { time_ms: time },
+                true,
+            );
+            assert_eq!(
+                floats(&answer.series[0]),
+                [(time, value.to_bits())],
+                "{expr}"
+            );
+            assert_eq!(
+                answer
+                    .annotations
+                    .iter()
+                    .filter(|n| n
+                        .raw_message
+                        .windows(b"conflicting counter resets".len())
+                        .any(|s| s == b"conflicting counter resets"))
+                    .count(),
+                notes,
+                "{expr}"
+            );
+            assert_eq!(
+                work.statistics.samples.total_queryable_samples, 22,
+                "two header samples for {expr}"
+            );
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
+fn histogram_binary_operands_keep_their_own_decoding_mode() {
+    use crate::histogram::{FloatHistogram, GAUGE, Span};
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut provider = FixtureProvider::new(1, 1, 1);
+    provider.series[0].source.sample = |_| Sample {
+        time_ms: 0,
+        start_time_ms: 0,
+        value: SampleValue::FloatHistogram(FloatHistogram {
+            count: 10.0,
+            sum: 50.0,
+            reset_hint: GAUGE,
+            positive_spans: Some(
+                vec![Span {
+                    offset: 0,
+                    length: 4,
+                }]
+                .into(),
+            ),
+            positive_buckets: Some(vec![1.0, 2.0, 3.0, 4.0].into()),
+            ..Default::default()
+        }),
+    };
+    // native_histograms.test:1975. The enclosing function selects the decoder independently on each AST path.
+    for (expr, value, units) in [
+        (
+            "histogram_count(counter_total unless histogram_quantile(.5,counter_total) < 3)",
+            10.0_f64,
+            24,
+        ),
+        (
+            "histogram_quantile(.5,counter_total unless histogram_count(counter_total) == 0)",
+            3.1748021039363987,
+            26,
+        ),
+    ] {
+        let query = engine
+            .compile(expr.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let (answer, work) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 60_000 },
+            true,
+        );
+        assert_eq!(
+            floats(&answer.series[0]),
+            [(60_000, value.to_bits())],
+            "{expr}"
+        );
+        assert_eq!(
+            work.statistics.samples.total_queryable_samples, units,
+            "{expr}"
+        );
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn computed_groups_follow_the_subquery_clock_and_count_outer_memberships() {
     let q = Engine::default()
         .compile(

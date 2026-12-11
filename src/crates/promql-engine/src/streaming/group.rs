@@ -367,6 +367,13 @@ where
         let workspace = AllocationContext::new(run.account, MemoryKind::Workspace);
         let readers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
         let collisions = selector_collisions::<Q>(roster, run)?;
+        if run.plan.statistics_only && !roster.is_empty() {
+            let mut headers = AccountedVec::with_capacity_in(roster.len(), Some(&workspace));
+            for _ in roster {
+                headers.push(crate::streaming::selector::HeaderValue::default());
+            }
+            run.raw_headers = Some(AccountedBox::new(headers, &workspace));
+        }
         Ok(Self {
             members,
             readers,
@@ -1827,13 +1834,17 @@ impl Plan {
                 },
                 false,
             );
-            let state = crate::streaming::visit_once_row(
-                reader,
-                window,
-                row,
-                &mut crate::streaming::selector::FullValue,
-                seed,
-            )?;
+            let state = if let Some(headers) = &mut run.raw_headers {
+                crate::streaming::visit_once_row(reader, window, row, &mut headers[ordinal], seed)?
+            } else {
+                crate::streaming::visit_once_row(
+                    reader,
+                    window,
+                    row,
+                    &mut crate::streaming::selector::FullValue,
+                    seed,
+                )?
+            };
             let before = run.progress.units();
             if let Some(point) = state.selected() {
                 let (_, _, value) = point.parts();
