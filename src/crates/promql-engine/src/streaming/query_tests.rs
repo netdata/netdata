@@ -185,7 +185,7 @@ fn expanded_operand_roster_survives_expansion_of_another_selector() {
         ));
     }
     provider.assert_closed();
-    drop(compiled);
+    drop((compiled, account));
     engine.accounting.snapshot().assert_memory_released();
 }
 
@@ -1578,6 +1578,7 @@ fn assert_overlapping_window_rows(
     query: &CompiledQuery,
     provider: &FixtureProvider,
     request: QueryRequest,
+    provisional: usize,
 ) {
     let mut sink = Transaction::default();
     let report =
@@ -1590,7 +1591,7 @@ fn assert_overlapping_window_rows(
     ));
     assert_eq!(
         (sink.begins, sink.points, sink.commits, sink.aborts),
-        (1, 0, 0, 1)
+        (1, provisional, 0, 1)
     );
     assert!(report.annotations.is_empty());
     provider.assert_closed();
@@ -1622,7 +1623,7 @@ fn moving_windows_check_productive_output_labels_across_metric_names() {
             }
             let request = range(2000, 4000, 1000);
             if colliding {
-                assert_overlapping_window_rows(&query, &provider, request);
+                assert_overlapping_window_rows(&query, &provider, request, 0);
             } else {
                 let (answer, cost) = collect(&query, &provider, request, true);
                 assert!(answer.annotations.is_empty());
@@ -1717,7 +1718,7 @@ fn label_calls_see_the_range_result_before_delayed_name_removal() {
                 drop(answer);
                 cost.assert_memory_released();
             } else {
-                assert_overlapping_window_rows(&query, &provider, request);
+                assert_overlapping_window_rows(&query, &provider, request, 0);
             }
             assert_eq!(
                 provider.series[0]
@@ -2482,7 +2483,7 @@ fn labels_with_the_same_delimited_hash_keep_their_distinct_rows() {
     drop(answer);
     cost.assert_memory_released();
     p.series[1].labels = p.series[0].labels.clone();
-    assert_overlapping_window_rows(&q, &p, request);
+    assert_overlapping_window_rows(&q, &p, request, 0);
 }
 
 fn sparse_counter(i: usize) -> Sample {
@@ -7190,7 +7191,7 @@ fn grouped_rate_checks_the_inner_labels_before_delayed_cleanup() {
                 )
                 .unwrap();
             if !delayed {
-                assert_overlapping_window_rows(&query, &provider, request);
+                assert_overlapping_window_rows(&query, &provider, request, 0);
                 continue;
             }
             let (answer, cost) = collect(&query, &provider, request, true);
@@ -7240,8 +7241,14 @@ fn matcher_selected_rate_groups_apply_identity_at_the_child_and_root() {
                 )
                 .unwrap();
             if !delayed || key == "__name__" {
-                // Immediate rate drops both names. Delayed grouping by name drops them at cleanup.
-                assert_overlapping_window_rows(&query, &provider, request);
+                // Immediate rate fails in the child. Delayed cleanup discards one provisional
+                // representative at each of 3s and 4s when the two group names are removed.
+                assert_overlapping_window_rows(
+                    &query,
+                    &provider,
+                    request,
+                    if delayed { 2 } else { 0 },
+                );
                 continue;
             }
             let (answer, cost, account) = collect_with_account(&query, &provider, request);
@@ -7322,9 +7329,11 @@ fn grouped_rate_cleans_distinct_groups_only_after_aggregation() {
 fn binary_offsets_bind_each_lookup_and_publish_on_the_request_tick() {
     let control = Control::default();
     let engine = Engine::default();
+    // Both cursors start at the lookback edge. Moving reads a:1..6 and b:1..4;
+    // fixed @5 reads a:1..4 and b:1..2 once. Both have two participants at each of three ticks.
     for (modifier, first, left, right, reads) in [
-        ("", 5_000, [4, 5, 6], [2, 3, 4], 6),
-        (" @ 5", -3_000, [4, 4, 4], [2, 2, 2], 2),
+        ("", 5_000, [4, 5, 6], [2, 3, 4], 10),
+        (" @ 5", -3_000, [4, 4, 4], [2, 2, 2], 6),
     ] {
         let query = engine
             .compile(
@@ -7353,6 +7362,45 @@ fn binary_offsets_bind_each_lookup_and_publish_on_the_request_tick() {
         );
         drop((answer, query));
         account.snapshot().assert_memory_released();
+    }
+
+    // Neither 4s nor 5s has a point. The 3s predecessor supplies both ticks or suppresses both.
+    for stale in [false, true] {
+        let query = engine
+            .compile(
+                b"a offset 1s or missing",
+                EngineOptions::default(),
+                &control,
+            )
+            .unwrap();
+        let mut provider = binary_provider(2, 1, &[b"a"]);
+        provider.filter_selectors = true;
+        provider.series[0].source.sample = if stale {
+            |i| Sample {
+                time_ms: [1000, 3000][i],
+                start_time_ms: 0,
+                value: SampleValue::Float([1.0, f64::from_bits(STALE_NAN_BITS)][i]),
+            }
+        } else {
+            |i| Sample {
+                time_ms: [1000, 3000][i],
+                start_time_ms: 0,
+                value: SampleValue::Float([1.0, 3.0][i]),
+            }
+        };
+        let (answer, cost) = collect(&query, &provider, range(5000, 6000, 1000), true);
+        if stale {
+            assert!(answer.series.is_empty());
+        } else {
+            assert_eq!(
+                floats(&answer.series[0]),
+                [(5000, 3.0_f64.to_bits()), (6000, 3.0_f64.to_bits())]
+            );
+        }
+        assert_eq!(
+            cost.statistics.samples.total_queryable_samples,
+            if stale { 0 } else { 2 }
+        );
     }
 
     for (expression, first, expected) in [
