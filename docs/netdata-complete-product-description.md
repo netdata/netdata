@@ -1022,7 +1022,7 @@ Netdata keeps monitoring data on the customer's infrastructure: metric samples, 
 - MCP: API key (Bearer), access lists, permissions following the user's Netdata Cloud role
 
 **AI data handling and control**
-- AI models receive only the data an investigation queries; Netdata's model providers operate under zero data retention, and customer data is not used to train models
+- AI models receive the data an investigation queries, with the Space's Infrastructure Knowledge and AI Memory; Netdata's model providers operate under zero data retention, and customer data is not used to train models
 - Enterprise On-Prem runs Netdata AI and the AI SRE with the customer's own LLMs, including on the customer's GPUs in air-gapped environments
 - AI reports, conversations and AI Memory are stored in Netdata Cloud (inside the customer's deployment with On-Prem); metric samples, logs and traces stay on Agents and Parents
 - AI SRE actions are set per kind of action: run on its own, wait for approval, or off; Netdata configuration changes only when a Space admin asks for and approves them
@@ -1088,7 +1088,7 @@ We say Netdata supports 2,000+ integrations, counting collectors and network dev
 
 **Incident and collaboration integrations**
 - Notification integrations with PagerDuty, Opsgenie, ServiceNow, Splunk, ilert and others (see Alerting and Notifications)
-- Netdata AI and the AI SRE use MCP Connections to GitHub, Atlassian and PagerDuty to relate incidents to deploys, tickets and change events and to open tickets; the AI SRE also works in Slack (see Root Cause Analysis, AI SRE and Machine Learning)
+- Netdata AI and the AI SRE use MCP Connections to GitHub, Atlassian and PagerDuty to relate incidents to deploys, tickets and change events; the AI SRE also works in Slack (see Root Cause Analysis, AI SRE and Machine Learning)
 
 **Value**
 
@@ -1295,7 +1295,7 @@ Installation guides: [Linux and macOS](/packaging/installer/methods/kickstart.md
 - Navigate dashboards
 - Review pre-configured alerts
 - Explore logs (systemd-journal, Windows Event Log, macOS unified logs)
-- Open the Anomalies tab, pick a Finding and ask Netdata AI for its root cause
+- Highlight a period on any chart, or pick a Finding in the Anomalies tab, and ask Netdata AI for its root cause
 - Send OpenTelemetry traces and logs to the Agent's OTLP endpoint
 - Add RUM to a site or create a synthetic journey
 - Add network devices (SNMP auto-discovery), point flow exporters (NetFlow, IPFIX, sFlow) and SNMP traps at an Agent, and open Network Monitor
