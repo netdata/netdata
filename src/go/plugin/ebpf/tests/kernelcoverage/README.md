@@ -378,7 +378,8 @@ Use a quiet, disposable Linux VM with kernel BTF, loopback IPv4 and IPv6
 and privileges to attach the probes. The test filters packets on its own
 receiving sockets. It compares retries with the sender's `TCP_INFO` before
 and after reconnecting the same descriptor to a new destination. It also
-checks reverse traffic, mapped IPv6, idle polls and cumulative chart inputs.
+checks reverse traffic, mapped IPv6, retries after a write-side shutdown,
+idle polls and cumulative chart inputs.
 
 ```sh
 sudo env NETDATA_EBPF_TEST_TCP_RETRANSMISSIONS=1 \

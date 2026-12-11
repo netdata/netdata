@@ -103,8 +103,18 @@ In separate test builds we suppressed callbacks to simulate nested events.
 Omitting the retransmission tracepoint initially lost one of four segments.
 The return hooks recovered all four. Omitting establishment had silently
 hidden four retries. The corrected observer reported one untracked open
-and no guessed segment count. These tests injected the omission directly.
-They do not measure the frequency of nested callbacks.
+and no guessed segment count.
+
+We repeated the omitted-establishment test with a write-side shutdown
+before the first retry. The sender reached `FIN_WAIT1` and `TCP_INFO`
+recorded two retries. Previously the observer reported neither the retries
+nor a warning. It now reports one untracked open when it sees the socket
+leave `ESTABLISHED`. A direct `AF_UNSPEC` disconnect with the same missing
+baseline also reports one untracked open. Neither case invents a segment
+count. With establishment observed, the half-close control counted both
+retries. Connection refusal and a simultaneous open closed from `SYN_RECV`
+reported zero tracking losses. These tests injected the callback omission
+directly. They do not measure how often the kernel skips a callback.
 
 ### Capacity, interruption and recovery
 

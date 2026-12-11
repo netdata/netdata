@@ -648,8 +648,9 @@ application request or which hop caused the retry.
 - Each row identifies the connecting task's cgroup v2 ID, socket network
   namespace cookie, address family, observed peer IP and port. Link-local
   IPv6 includes the interface index. A mapped IPv4 address counts once under
-  IPv6. The table shows the latest resolved workload name in the displayed
-  window. Use IDs to distinguish repeated or unresolved names.
+  IPv6. Each sample takes the name from the first socket admitted to the
+  group. The table keeps the most recent nonempty name from samples still
+  in the window. Use IDs to distinguish repeated or unresolved names.
   A shared root cgroup provides no finer breakdown. Moving the task or passing
   the descriptor does not change the origin. A proxy can hide the final peer.
 - The Function requires a signed-in user in the same Space with sensitive

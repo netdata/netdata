@@ -63,13 +63,14 @@ func TestTCPRetransmissions(t *testing.T) {
 				}
 
 				// Reverse-direction retries must not belong to the active opener.
-				exerciseRetry(t, accepted, client)
+				exerciseRetry(t, accepted, client, false)
 				sample, err := r.Recent(t.Context())
 				require.NoError(t, err)
 				require.Empty(t, sample.Groups)
 				require.Zero(t, sample.Unattributed)
 
-				retries := exerciseRetry(t, client, accepted)
+				// Keep a verified baseline through FIN_WAIT1 on the reconnect.
+				retries := exerciseRetry(t, client, accepted, round == 1)
 				want += retries
 				sample, err = r.Recent(t.Context())
 				require.NoError(t, err)
@@ -104,7 +105,7 @@ func TestTCPRetransmissions(t *testing.T) {
 	}
 }
 
-func exerciseRetry(t *testing.T, sender, receiver int) uint64 {
+func exerciseRetry(t *testing.T, sender, receiver int, halfClose bool) uint64 {
 	t.Helper()
 	info := func() *unix.TCPInfo {
 		v, err := unix.GetsockoptTCPInfo(sender, unix.IPPROTO_TCP, unix.TCP_INFO)
@@ -116,6 +117,11 @@ func exerciseRetry(t *testing.T, sender, receiver int) uint64 {
 	n, err := unix.Write(sender, []byte{42})
 	require.NoError(t, err)
 	require.Equal(t, 1, n)
+	if halfClose {
+		require.NoError(t, unix.Shutdown(sender, unix.SHUT_WR))
+		const finWait1 = 4
+		require.EqualValues(t, finWait1, info().State)
+	}
 	deadline := time.Now().Add(5 * time.Second)
 	for info().Total_retrans == start {
 		require.True(t, time.Now().Before(deadline), "sender never retried the dropped byte")
@@ -197,7 +203,7 @@ func TestTCPRetransmissionCapacity(t *testing.T) {
 		peer, _, err := unix.Accept(listener)
 		require.NoError(t, err)
 		defer unix.Close(peer)
-		return exerciseRetry(t, client, peer)
+		return exerciseRetry(t, client, peer, false)
 	}
 	require.Positive(t, send())
 	check(tcpretransmit.Counters{Untracked: 2})

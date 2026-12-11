@@ -146,18 +146,36 @@ static __always_inline void lose(__u64 cookie)
         count_event(&rt_totals, ND_RT_UNTRACKED);
 }
 
+// A half-close can precede the first retry. Leaving ESTABLISHED proves
+// the handshake completed even if its callback was skipped. Entering
+// FIN_WAIT1 alone proves nothing because SYN_RECV can lead there too.
+static __always_inline void leave_state(__u64 cookie, __u32 old, __u32 next)
+{
+    if (old == TCP_ESTABLISHED) {
+        struct origin *origin = bpf_map_lookup_elem(&rt_sockets, &cookie);
+        if (!origin)
+            return;
+        if (!origin->established) {
+            lose(cookie);
+            return;
+        }
+    }
+    if (next == TCP_CLOSE)
+        bpf_map_delete_elem(&rt_sockets, &cookie);
+}
+
 SEC("raw_tp/inet_sock_set_state")
 int rt_state(__u64 *ctx)
 {
-    __u32 next = ctx[2];
-    if (next != TCP_ESTABLISHED && next != TCP_CLOSE)
+    __u32 old = ctx[1], next = ctx[2];
+    if (next != TCP_ESTABLISHED && next != TCP_CLOSE && old != TCP_ESTABLISHED)
         return 0;
     struct sock *sk = (void *)ctx[0];
     __u64 cookie = BPF_CORE_READ(sk, __sk_common.skc_cookie.counter);
     if (!cookie)
         return 0;
-    if (next == TCP_CLOSE) {
-        bpf_map_delete_elem(&rt_sockets, &cookie);
+    if (next != TCP_ESTABLISHED) {
+        leave_state(cookie, old, next);
         return 0;
     }
     struct origin *origin = bpf_map_lookup_elem(&rt_sockets, &cookie);
@@ -178,8 +196,9 @@ static __always_inline int forget(__u64 *ctx)
 {
     struct sock *sk = (void *)ctx[0];
     __u64 cookie = sk->__sk_common.skc_cookie.counter;
+    // tcp_disconnect runs before the state tracepoint on AF_UNSPEC.
     if (cookie)
-        bpf_map_delete_elem(&rt_sockets, &cookie);
+        leave_state(cookie, sk->__sk_common.skc_state, TCP_CLOSE);
     return 0;
 }
 
