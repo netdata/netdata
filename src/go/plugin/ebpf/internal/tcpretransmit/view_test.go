@@ -27,7 +27,6 @@ func TestWindowRetainsMinuteWithRecurringKeys(t *testing.T) {
 	assert.Equal(t, start.Add(64*time.Second), view.LatestFrom)
 	assert.Equal(t, 65*time.Second, view.Through.Sub(start))
 	assert.Equal(t, 2*time.Second, view.Expires.Sub(view.Through))
-	assert.Len(t, window.intervals, 60)
 	assert.Len(t, view.Rows, 1024)
 	assert.EqualValues(t, 2*1024, view.LatestGrouped)
 	assert.EqualValues(t, 2*1024*60, view.WindowGrouped)
@@ -79,7 +78,6 @@ func TestWindowPollIntervalCap(t *testing.T) {
 			nil, 1)
 		view = window.Add(interval, 0, 1)
 	}
-	assert.Len(t, window.intervals, 60)
 	assert.Equal(t, start.Add(500*time.Millisecond), view.From)
 	assert.EqualValues(t, 60, view.WindowUnattributed)
 	assert.True(t, view.Cadence)

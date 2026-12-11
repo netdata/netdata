@@ -6,6 +6,7 @@ import (
 	"context"
 
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket/acceptfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket/failuresfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket/retransmitfunc"
 	"github.com/netdata/netdata/go/plugins/plugin/framework/collectorapi"
@@ -23,6 +24,9 @@ func instanceFunctions(job collectorapi.RuntimeJob) []funcapi.FunctionConfig {
 	if c.CollectTCPRetransmissions {
 		methods = append(methods, retransmitfunc.Methods(c.UpdateEvery)...)
 	}
+	if c.CollectTCPAcceptOverflows {
+		methods = append(methods, acceptfunc.Methods(c.UpdateEvery)...)
+	}
 	return methods
 }
 
@@ -37,6 +41,9 @@ func methodHandler(job collectorapi.RuntimeJob) funcapi.MethodHandler {
 	}
 	if c.CollectTCPRetransmissions {
 		h.add(retransmitfunc.Methods(c.UpdateEvery), retransmitfunc.New(&c.retransmissionView, c.UpdateEvery))
+	}
+	if c.CollectTCPAcceptOverflows {
+		h.add(acceptfunc.Methods(c.UpdateEvery), acceptfunc.New(&c.acceptOverflowView, c.UpdateEvery))
 	}
 	return h
 }

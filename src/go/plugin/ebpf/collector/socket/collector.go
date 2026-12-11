@@ -16,6 +16,7 @@ import (
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/jobconfig"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/pidtracker"
 	native "github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/socket"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpaccept"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpoutcome"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/internal/tcpretransmit"
 	"github.com/netdata/netdata/go/plugins/plugin/ebpf/pidpublish"
@@ -36,6 +37,7 @@ type Config struct {
 	CollectPIDs               bool `yaml:"collect_pids,omitempty" json:"collect_pids,omitempty"`
 	CollectTCPOutcomes        bool `yaml:"collect_tcp_outcomes,omitempty" json:"collect_tcp_outcomes,omitempty"`
 	CollectTCPRetransmissions bool `yaml:"collect_tcp_retransmissions,omitempty" json:"collect_tcp_retransmissions,omitempty"`
+	CollectTCPAcceptOverflows bool `yaml:"collect_tcp_accept_overflows,omitempty" json:"collect_tcp_accept_overflows,omitempty"`
 }
 
 func Register(reg collectorapi.Registry, publisher *pidpublish.Service) {
@@ -62,6 +64,7 @@ func New(publisher *pidpublish.Service) *Collector {
 		open:                native.Open,
 		openOutcomes:        tcpoutcome.Open,
 		openRetransmissions: tcpretransmit.Open,
+		openAcceptOverflows: tcpaccept.Open,
 		startPIDs:           func(interval int) (pidOutput, error) { return publisher.StartSocket(interval) },
 	}
 }
@@ -81,11 +84,18 @@ type Collector struct {
 
 	openRetransmissions  func() (tcpretransmit.Reader, error)
 	retransmissions      tcpretransmit.Reader
-	retransmissionView   retransmissionPublisher
+	retransmissionView   intervalPublisher[tcpretransmit.View]
 	retransmissionWindow tcpretransmit.Window
 	retransmitMetrics    retransmissionMetrics
-	retransmissionRun    context.Context
-	failRetransmissions  context.CancelCauseFunc
+
+	openAcceptOverflows   func() (tcpaccept.Reader, error)
+	acceptOverflows       tcpaccept.Reader
+	acceptOverflowView    intervalPublisher[tcpaccept.View]
+	acceptOverflowWindow  tcpaccept.Window
+	acceptOverflowMetrics acceptOverflowMetrics
+
+	chartRun         context.Context
+	failChartReaders context.CancelCauseFunc
 
 	store     metrix.CollectorStore
 	templates *chartengine.TemplateSet
@@ -104,8 +114,13 @@ func (c *Collector) UnmarshalYAML(decode func(any) error) error {
 		return err
 	}
 	// Match the job manager, which enables function_only only for boolean true.
-	if functionOnly, _ := job.FunctionOnly.(bool); functionOnly && job.CollectTCPRetransmissions {
-		return errors.New("collect_tcp_retransmissions requires collection; remove function_only: true")
+	if functionOnly, _ := job.FunctionOnly.(bool); functionOnly {
+		switch {
+		case job.CollectTCPRetransmissions:
+			return errors.New("collect_tcp_retransmissions requires collection; remove function_only: true")
+		case job.CollectTCPAcceptOverflows:
+			return errors.New("collect_tcp_accept_overflows requires collection; remove function_only: true")
+		}
 	}
 	c.Config = job.Config
 	return nil
@@ -118,7 +133,7 @@ func (c *Collector) Init(ctx context.Context) error {
 	}
 	var templates *chartengine.TemplateSet
 	var err error
-	if !c.CollectTCPOutcomes && !c.CollectTCPRetransmissions {
+	if !c.chartModesEnabled() {
 		templates, err = chartengine.NewTemplateSet(chartengine.TemplateSetSpec{})
 	} else {
 		templates, err = chartengine.NewTemplateSetYAML([]byte(chartTemplate))
@@ -133,6 +148,9 @@ func (c *Collector) Init(ctx context.Context) error {
 	if c.CollectTCPRetransmissions {
 		c.retransmitMetrics = newRetransmissionMetrics(c.store.Write().SnapshotMeter(""))
 	}
+	if c.CollectTCPAcceptOverflows {
+		c.acceptOverflowMetrics = newAcceptOverflowMetrics(c.store.Write().SnapshotMeter(""))
+	}
 	return ctx.Err()
 }
 
@@ -142,8 +160,8 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !c.CollectPIDs && !c.CollectTCPOutcomes && !c.CollectTCPRetransmissions {
-		return errors.New("enable at least one socket mode: collect_pids, collect_tcp_outcomes, collect_tcp_retransmissions")
+	if !c.CollectPIDs && !c.chartModesEnabled() {
+		return errors.New("enable at least one socket mode: collect_pids, collect_tcp_outcomes, collect_tcp_retransmissions, collect_tcp_accept_overflows")
 	}
 	var reader native.Reader
 	var pids pidtracker.Collection
@@ -172,12 +190,11 @@ func (c *Collector) Run(ctx context.Context, ready func()) error {
 		return err
 	}
 	// After readiness Cleanup owns the readers, since Collect may still be using them.
-	defer c.outcomeView.Store(nil)
-	defer c.retransmissionView.clear()
-	if c.CollectTCPRetransmissions {
-		c.retransmissionRun, c.failRetransmissions = context.WithCancelCause(ctx)
-		ctx = c.retransmissionRun
-		defer c.failRetransmissions(nil)
+	defer c.clearViews()
+	if c.CollectTCPRetransmissions || c.CollectTCPAcceptOverflows {
+		c.chartRun, c.failChartReaders = context.WithCancelCause(ctx)
+		ctx = c.chartRun
+		defer c.failChartReaders(nil)
 	}
 
 	ready()
@@ -206,66 +223,109 @@ func (c *Collector) attachChartReaders(ctx context.Context) error {
 		}
 		c.retransmissions = reader
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if c.CollectTCPAcceptOverflows {
+		reader, err := c.openAcceptOverflows()
+		if err != nil {
+			return fmt.Errorf("attach TCP accept overflow probes: %w", err)
+		}
+		c.acceptOverflows = reader
+	}
 	return ctx.Err()
 }
 
+func (c *Collector) chartModesEnabled() bool {
+	return c.CollectTCPOutcomes || c.CollectTCPRetransmissions || c.CollectTCPAcceptOverflows
+}
+
 func (c *Collector) Collect(ctx context.Context) error {
-	if !c.CollectTCPOutcomes && !c.CollectTCPRetransmissions {
+	if !c.chartModesEnabled() {
 		return nil
 	}
 	// The runner may still be waiting for an in-flight PID read to finish.
-	// Keep collection fenced after an uncertain retransmission bank switch.
-	if c.retransmissionRun != nil {
-		if cause := context.Cause(c.retransmissionRun); errors.Is(cause, tcpretransmit.ErrUnrecoverable) {
+	// Keep collection fenced after an uncertain detail bank switch.
+	if c.chartRun != nil {
+		if cause := context.Cause(c.chartRun); unrecoverableChartRead(cause) {
 			return cause
 		}
 	}
-	var outcomesErr, retransmissionsErr error
-	if c.CollectTCPOutcomes && ctx.Err() == nil {
-		outcomesErr = c.collectOutcomes(ctx)
+
+	modes := [...]struct {
+		enabled bool
+		logKey  string
+		collect func(context.Context) error
+		err     error
+	}{
+		{enabled: c.CollectTCPOutcomes, logKey: "socket-tcp-outcomes", collect: c.collectOutcomes},
+		{enabled: c.CollectTCPRetransmissions, logKey: "socket-tcp-retransmissions", collect: c.collectRetransmissions},
+		{enabled: c.CollectTCPAcceptOverflows, logKey: "socket-tcp-accept-overflows", collect: c.collectAcceptOverflows},
 	}
-	if c.CollectTCPRetransmissions && ctx.Err() == nil {
-		retransmissionsErr = c.collectRetransmissions(ctx)
+	var succeeded bool
+	var errs []error
+	for i := range modes {
+		mode := &modes[i]
+		if !mode.enabled || ctx.Err() != nil {
+			continue
+		}
+		mode.err = mode.collect(ctx)
+		if unrecoverableChartRead(mode.err) {
+			c.failChartReaders(mode.err)
+			c.clearViews()
+			return mode.err
+		}
+		if mode.err == nil {
+			succeeded = true
+		} else {
+			errs = append(errs, mode.err)
+		}
 	}
+
 	if err := ctx.Err(); err != nil {
-		c.outcomeView.Store(nil)
-		c.retransmissionView.clear()
+		c.clearViews()
 		return err
 	}
-	if errors.Is(retransmissionsErr, tcpretransmit.ErrUnrecoverable) {
-		c.failRetransmissions(retransmissionsErr)
-		return retransmissionsErr
+	if !succeeded {
+		if len(errs) == 1 {
+			return errs[0]
+		}
+		return errors.Join(errs...)
 	}
-	if !c.CollectTCPRetransmissions {
-		return outcomesErr
-	}
-	if !c.CollectTCPOutcomes {
-		return retransmissionsErr
-	}
-	if outcomesErr != nil && retransmissionsErr != nil {
-		return errors.Join(outcomesErr, retransmissionsErr)
-	}
-	if outcomesErr != nil {
-		c.Limit("socket-tcp-outcomes", 1, time.Minute).Warningf("%v", outcomesErr)
-	}
-	if retransmissionsErr != nil {
-		c.Limit("socket-tcp-retransmissions", 1, time.Minute).Warningf("%v", retransmissionsErr)
+	for _, mode := range modes {
+		if mode.err != nil {
+			c.Limit(mode.logKey, 1, time.Minute).Warningf("%v", mode.err)
+		}
 	}
 	return nil
 }
 
-func (c *Collector) Cleanup(context.Context) {
+func unrecoverableChartRead(err error) bool {
+	return errors.Is(err, tcpretransmit.ErrUnrecoverable) || errors.Is(err, tcpaccept.ErrUnrecoverable)
+}
+
+func (c *Collector) clearViews() {
 	c.outcomeView.Store(nil)
+	c.retransmissionView.clear()
+	c.acceptOverflowView.clear()
+}
+
+func (c *Collector) Cleanup(context.Context) {
+	c.clearViews()
+	c.chartRun = nil
+	c.failChartReaders = nil
+	c.retransmissionWindow = tcpretransmit.Window{}
+	c.acceptOverflowWindow = tcpaccept.Window{}
 	if c.outcomes != nil {
 		c.outcomes.Close()
 		c.outcomes = nil
 	}
-	c.retransmissionView.clear()
-	c.retransmissionWindow = tcpretransmit.Window{}
-	c.retransmissionRun = nil
-	c.failRetransmissions = nil
 	if c.retransmissions != nil {
 		c.retransmissions.Close()
 		c.retransmissions = nil
+	}
+	if c.acceptOverflows != nil {
+		c.acceptOverflows.Close()
+		c.acceptOverflows = nil
 	}
 }

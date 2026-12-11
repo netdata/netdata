@@ -3,9 +3,8 @@
 package retransmitfunc
 
 import (
-	"maps"
-
 	"github.com/netdata/netdata/go/plugins/pkg/funcapi"
+	"github.com/netdata/netdata/go/plugins/plugin/ebpf/collector/socket/internal/samplefunc"
 )
 
 var columns = tableColumns()
@@ -15,16 +14,9 @@ type rangeBounds struct {
 }
 
 func (b rangeBounds) columns() map[string]any {
-	// Responses may be encoded concurrently. Only range columns need a private copy.
-	result := maps.Clone(columns)
-	for key, upper := range map[string]float64{
+	return samplefunc.RangeColumns(columns, map[string]float64{
 		"port": b.port, "latest_segments": b.latest, "window_segments": b.window, "last_affected": b.lastAffected,
-	} {
-		column := maps.Clone(columns[key].(map[string]any))
-		column["max"] = upper
-		result[key] = column
-	}
-	return result
+	})
 }
 
 func tableColumns() map[string]any {
