@@ -2879,6 +2879,54 @@ fn extended_selectors_preserve_the_value_and_source_clocks() {
 }
 
 #[test]
+fn sorting_a_smoothed_selector_keeps_its_child_notes_on_empty_rows() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut options = EngineOptions {
+        lookback_ms: 3_000,
+        ..Default::default()
+    };
+    options.parser.extended_range_selectors = true;
+    for (selector, range_warning) in [("m smoothed", true), ("m @ 1 smoothed", false)] {
+        let query = engine
+            .compile(format!("sort({selector})").as_bytes(), options, &control)
+            .unwrap();
+        let mut provider = binary_provider(2, 1, &[b"m"]);
+        provider.series[0].source.sample = |i| {
+            if i == 0 {
+                crate::test_storage::counter(i)
+            } else {
+                zero_histogram(i)
+            }
+        };
+        let (answer, cost, account) =
+            collect_with_account(&query, &provider, range(1_000, 2_000, 1_000));
+        // Both lookup spans contain the float at 1s and the histogram at 2s.
+        assert!(answer.series.is_empty());
+        assert_eq!(
+            answer
+                .annotations
+                .iter()
+                .filter(|n| n.kind == AnnotationKind::MixedFloatsHistograms)
+                .count(),
+            1
+        );
+        assert_eq!(
+            answer
+                .annotations
+                .iter()
+                .filter(|n| n.kind == AnnotationKind::SortInRangeQuery)
+                .count(),
+            usize::from(range_warning)
+        );
+        assert_eq!(cost.statistics.samples.total_queryable_samples, 0);
+        drop((answer, query));
+        account.snapshot().assert_memory_released();
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn moving_smoothed_selectors_share_float_brackets_and_publish_on_the_request_clock() {
     fn sample(index: usize) -> Sample {
         let (time_ms, value) = [

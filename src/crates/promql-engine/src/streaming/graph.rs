@@ -1638,6 +1638,14 @@ impl<'q> Graph<'q> {
                 let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
                 let clock_values = query.timestamp_selectors[node.0];
                 let smoothed = selector.smooths_values(clock_values);
+                if !smoothed
+                    && graph_maps
+                        .iter()
+                        .any(|(_, map)| matches!(map, MapOperator::Sort(_)))
+                {
+                    // Sorting an ordinary selector uses the raw graph's existing cursor.
+                    return Ok(None);
+                }
                 if clock_values && root.absence().is_some()
                     || smoothed && !matches!(root, SeriesRoot::Values)
                     || (!fixed && selector.modifiers.start_or_end.is_some())
@@ -1822,6 +1830,7 @@ impl<'q> Graph<'q> {
                 let calls = OrderedLabels::prepare_calls(&maps, query, prepared, account, control)?;
                 let root_cleanup = query.options.delayed_name_removal
                     && root.absence().is_none()
+                    && graph_maps.first().map(|(ast, _)| ast) == map_nodes.first()
                     && maps
                         .iter()
                         .any(|map| map.projects(LabelProjection::All) != LabelProjection::All);
@@ -1873,6 +1882,11 @@ impl<'q> Graph<'q> {
             else {
                 return Ok(None);
             };
+            if let Some(sort @ MapOperator::Sort(_)) = operator {
+                graph_maps.push((node, sort));
+                node = child;
+                continue;
+            }
             let previous_maps = maps.len();
             let Some(map_child) =
                 maps::map_child(query, prepared, node, &mut maps, control, account)?
