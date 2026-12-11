@@ -180,6 +180,7 @@ func runningAverage(current, value metrix.SampleValue, observations uint64) metr
 }
 
 type chartState struct {
+	scratchIndex   int
 	templateID     string
 	chartID        string
 	meta           program.ChartMeta
@@ -218,7 +219,8 @@ type planBuildContext struct {
 	// fit the previous build and fall back to ordinary allocation. chartsByID,
 	// chartStates and chartIDs are engine scratch given back when the build ends;
 	// values leaves the build in the plan.
-	chartStates []chartState
+	chartStates        []chartState
+	chartStatesSpilled bool
 	// chartIDs lists the observed charts in materialization order.
 	chartIDs         []string
 	values           []UpdateDimensionValue
@@ -751,6 +753,7 @@ func (ctx *planBuildContext) newChartState() *chartState {
 		ctx.chartStates = ctx.chartStates[:len(ctx.chartStates)+1]
 		return &ctx.chartStates[len(ctx.chartStates)-1]
 	}
+	ctx.chartStatesSpilled = true
 	return new(chartState)
 }
 
@@ -897,6 +900,7 @@ func (ctx *planBuildContext) accumulateRoute(
 		}
 		cs = ctx.newChartState()
 		*cs = chartState{
+			scratchIndex:    len(ctx.chartStates) - 1,
 			templateID:      route.ChartTemplateID,
 			chartID:         route.ChartID,
 			meta:            route.Meta,
@@ -1029,19 +1033,52 @@ func labelPolicyForTemplate(index matchIndex, templateID string, autogen bool) *
 	return index.labelPolicies[templateID]
 }
 
+// orderedChartIDs caches only positions in the build block. This avoids holding
+// chart names across cycles. A spill, removed chart or owner replacement can
+// leave the block out of sync with the map, so only use a complete block.
+func (ctx *planBuildContext) orderedChartIDs(scratch *buildScratch) []string {
+	n := len(ctx.chartsByID)
+	ids := slices.Grow(ctx.chartIDs[:0], n)
+	complete := scratch != nil && !ctx.chartStatesSpilled && len(ctx.chartStates) == n
+	if complete && len(scratch.chartOrder) == n {
+		// Positions came from a block of this size. Strict order and n observed
+		// IDs prove we visited every chart once, even if identities changed.
+		for _, pos := range scratch.chartOrder {
+			cs := &ctx.chartStates[pos]
+			if cs.observedCount == 0 || (len(ids) > 0 && ids[len(ids)-1] >= cs.chartID) {
+				break
+			}
+			ids = append(ids, cs.chartID)
+		}
+		if len(ids) == n {
+			return ids
+		}
+		clear(ids)
+		ids = ids[:0]
+	}
+
+	for id, cs := range ctx.chartsByID {
+		if cs.observedCount != 0 {
+			ids = append(ids, id)
+		}
+	}
+	sort.Strings(ids)
+	if complete && len(ids) == n {
+		order := slices.Grow(scratch.chartOrder[:0], n)
+		for _, id := range ids {
+			order = append(order, ctx.chartsByID[id].scratchIndex)
+		}
+		scratch.chartOrder = order
+	}
+	return ids
+}
+
 func (e *Engine) materializePlanCharts(ctx *planBuildContext) error {
 	if err := e.reconcileChangedChartLabels(ctx); err != nil {
 		return err
 	}
 
-	chartIDs := slices.Grow(ctx.chartIDs[:0], len(ctx.chartsByID))
-	for chartID, cs := range ctx.chartsByID {
-		if cs.observedCount == 0 {
-			continue
-		}
-		chartIDs = append(chartIDs, chartID)
-	}
-	sort.Strings(chartIDs)
+	chartIDs := ctx.orderedChartIDs(e.state.scratch)
 	ctx.chartIDs = chartIDs
 	if b := ctx.updateBuffer; b != nil {
 		// Exactly one update per observed chart. Allocate before taking slot addresses.
@@ -1360,17 +1397,25 @@ func dimensionsToReconcile(
 	if len(prev) != cs.observedCount {
 		return orderedObservedDimensionNames(cs.entries, cs.currentBuildSeq)
 	}
+	revive := false
 	for _, name := range prev {
 		entry, ok := cs.entries[name]
 		if !ok || entry == nil || entry.seenSeq != cs.currentBuildSeq {
 			return orderedObservedDimensionNames(cs.entries, cs.currentBuildSeq)
 		}
 		existing := matChart.dimensions[name]
-		if existing == nil || existing.static != entry.static || existing.order != entry.order || existing.sortKey != entry.sortKey ||
-			needsDimensionRevival(existing, entry.dimensionState, seq, expiry) {
+		if existing == nil || existing.static != entry.static || existing.order != entry.order || existing.sortKey != entry.sortKey {
 			return orderedObservedDimensionNames(cs.entries, cs.currentBuildSeq)
 		}
+		if needsDimensionRevival(existing, entry.dimensionState, seq, expiry) {
+			revive = true
+			continue
+		}
 		j.setDimSeen(existing, seq)
+	}
+	if revive {
+		// The definition changed but the validated order still applies.
+		return prev
 	}
 	return nil
 }

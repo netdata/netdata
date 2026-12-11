@@ -78,6 +78,15 @@ func (f *cycleFrame) observedNamesHint(registered int) int {
 	return min(staged, registered+len(f.pendingInstruments))
 }
 
+func (c *storeCore) copySeriesForCommit(series map[string]*committedSeries) map[string]*committedSeries {
+	if !c.rebuildSeries && len(series) != 0 {
+		return maps.Clone(series)
+	}
+	next := make(map[string]*committedSeries, len(series))
+	maps.Copy(next, series)
+	return next
+}
+
 // CommitCycleSuccess publishes staged writes into a new committed snapshot.
 func (c *storeCycleController) CommitCycleSuccess() error {
 	c.core.mu.Lock()
@@ -103,11 +112,9 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	successSeq := oldSnap.collectMeta.LastSuccessSeq + 1
 	next := &readSnapshot{
 		collectMeta: oldSnap.collectMeta,
-		series:      make(map[string]*committedSeries, len(oldSnap.series)),
+		series:      c.core.copySeriesForCommit(oldSnap.series),
 	}
 	commitHostScopes := make(map[string]HostScope)
-
-	maps.Copy(next.series, oldSnap.series)
 
 	// Apply supersessions: a name whose committed kind was not observed this cycle is
 	// replaced by the newly observed kind. Drop its carried-forward series and its
@@ -253,6 +260,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	}
 
 	settledHostScopes := c.core.refreshCommittedHostScopes(oldSnap, next, commitHostScopes)
+	beforeRetention := len(next.series)
 	applyCollectorRetention(next.series, c.core.retention, successSeq)
 
 	// Canonicalize the published snapshot in one pass, after retention: every surviving
@@ -318,6 +326,7 @@ func (c *storeCycleController) CommitCycleSuccess() error {
 	next.collectMeta.EvictedDescriptors += evicted
 	next.collectMeta.DroppedNames += uint64(len(resolution.drop))
 
+	c.core.rebuildSeries = len(next.series) < beforeRetention || len(resolution.supersede) > 0
 	c.core.snapshot.Store(attachCollectorSnapshot(next, oldSnap))
 	// The settled scopes describe the published series, so they change only with the publish.
 	if settledHostScopes != nil {

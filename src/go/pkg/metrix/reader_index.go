@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"weak"
 )
 
 type snapshotSeriesIndex struct {
@@ -65,6 +66,9 @@ func (lazy *retryableLazyPointer[T]) get(build func() *T) *T {
 func attachCollectorSnapshot(snapshot, previous *readSnapshot) *readSnapshot {
 	state := &collectorSnapshotState{}
 	if previous != nil && previous.collector != nil {
+		if flat := previous.collector.flattened.value.Load(); flat != nil && flat != previous {
+			state.flatOrderHint = weak.Make(flat.index)
+		}
 		if index := previous.collector.index.value.Load(); index != nil {
 			state.scalarOrderHint = index.scalars
 		}

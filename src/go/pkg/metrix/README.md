@@ -270,8 +270,10 @@ The `Reader` interface exposes typed getters (`Value/Delta/Histogram/Summary/Sta
   come from the descriptor. A projection therefore allocates O(1) per structured family, not per synthetic series.
 - Text is per family, not per snapshot: consumers keep series IDs and label values across snapshots (chartengine route
   caches, dimension names), so a retained ID pins only its own family's text.
-- Raw and flattened readers use immutable per-scope name indexes, built by one sort of the scalar series by scope, name
-  and labels key. Scoped lookup and iteration therefore depend on that scope's series, not on peer-scope cardinality.
+- Raw and flattened readers use immutable per-scope name indexes ordered by scope, name and labels key.
+  A structured projection holds a weak reference to the previous order through the collector snapshot. If it is
+  available at the same size, the builder checks every key and sort position against the new projection. It sorts
+  on a mismatch or a missing hint. The hint keeps no projected series alive.
 
 `RuntimeStore` deliberately keeps per-read flattening because its immediate-write overlay snapshots have a different
 lifetime and reuse profile. It still uses the same deterministic reader indexes within each read.
@@ -529,7 +531,7 @@ For a complete collector integration pattern (cycle management, error handling),
 | Area | Implementation pattern |
 |------|------------------------|
 | Snapshot publish | Read snapshots are immutable and atomically swapped. |
-| Collector commit | Staged frame → descriptor resolution → host scope refresh → retention → single canonical pass → publish, all success-path; abort discards staged state. The host scope refresh walks all series only when a written scope is new or its metadata changed (the store keeps the metadata each scope's series hold); the canonical pass does its per-name work once per descriptor. The frame allocates a staging map on the first write of its kind. The next cycle reuses the emptied frame, its maps, and its gauge/counter entry slabs unless the peak is at least 1024 staged entries and the current cycle staged less than a quarter of it. Entry counts include writes for ambiguous names that commit drops. |
+| Collector commit | Staged frame → descriptor resolution → host scope refresh → retention → single canonical pass → publish, all success-path; abort discards staged state. The host scope refresh walks all series only when a written scope is new or its metadata changed (the store keeps the metadata each scope's series hold); the canonical pass does its per-name work once per descriptor. Commits clone the previous series map. After deletion the next successful commit rebuilds it at the surviving size to release excess capacity. The frame allocates a staging map on the first write of its kind. The next cycle reuses the emptied frame, its maps, and its gauge/counter entry slabs unless the peak is at least 1024 staged entries and the current cycle staged less than a quarter of it. Entry counts include writes for ambiguous names that commit drops. |
 | Collector scalar write | A gauge or counter handle written without call-site labels resolves its labels and series key once and keeps its staged entry for the cycle: a repeated write is one store, and a warm store allocates nothing per write. |
 | Descriptor resolution | Observed authorities per name are grouped in a value-typed map sized by the cycle's writes; the first authority is inline and further ones are fingerprint-indexed (no cap); one canonical descriptor per accepted name. |
 | Descriptor eviction | One O(descriptor-universe) sweep at commit, after retention; `instrumentZeroSince` tracks idle-since on the successful-commit clock. |

@@ -529,8 +529,9 @@ a value block sized from the previous build. JobV2 uses `PrepareEmission` to bor
 values through the serialization callback. Each engine keeps one cleared value block between calls and drops
 oversized storage after a large decrease in use. Public plans never borrow that storage. Both paths reuse chart
 scratch and journal record slices. For unchanged charts the journal records sequence stamps and scratch values.
-New or changed charts,
-labels and dimensions additionally allocate their definitions. Each plan also pays a small constant setup (build
+The planner remembers sorted chart positions in the scratch block. It verifies that the current chart IDs are
+strictly increasing in that order and sorts again on a mismatch, a spill or a gap in the block.
+New or changed charts, labels and dimensions additionally allocate their definitions. Each plan also pays a small constant setup (build
 context, the attempt with its inline journal, one callback per series pass). `TestAutogenWarmPlanAllocationEnvelope` guards the steady envelope and
 `TestPlanAbortRestoresCommittedState` the abort contract.
 

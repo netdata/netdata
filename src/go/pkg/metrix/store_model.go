@@ -6,6 +6,7 @@ import (
 	"maps"
 	"sync"
 	"sync/atomic"
+	"weak"
 )
 
 // seriesIdentity is what names a series and places it on a host. It is immutable after
@@ -161,6 +162,8 @@ type collectorSnapshotState struct {
 	// attachCollectorSnapshot). It is set before publish; afterwards only the index build
 	// reads and clears it, under index.mu.
 	scalarOrderHint []*committedSeries
+	// A strong hint here would pin all synthetic children until the next flattened read.
+	flatOrderHint weak.Pointer[snapshotSeriesIndex]
 }
 
 type cycleFrame struct {
@@ -375,6 +378,9 @@ type storeCore struct {
 	// settledDescs is the canonical pass's descriptor set, kept between commits so a commit
 	// does not allocate it. It is empty outside CommitCycleSuccess.
 	settledDescs map[*instrumentDescriptor]struct{}
+	// A clone can carry spare map capacity indefinitely. Rebuild once after a commit
+	// deletes entries. Aborts leave both the map and this decision unchanged.
+	rebuildSeries bool
 
 	snapshot atomic.Pointer[readSnapshot] // atomically swapped immutable read view
 }
