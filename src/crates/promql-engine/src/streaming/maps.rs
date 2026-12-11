@@ -536,7 +536,7 @@ fn scalar_parameter(
     }
     Ok(
         streaming_scalar::graph_operand(query, prepared, node, control, account)?.map(|operand| {
-            if operand.source().is_some() {
+            if operand.sourced() {
                 ScalarParameter::Vector(node)
             } else {
                 ScalarParameter::Tick(node)

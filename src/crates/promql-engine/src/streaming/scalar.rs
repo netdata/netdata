@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! A prepared expression over the query clock with no storage inputs.
+//! Scalar arithmetic over the query clock and scalar values supplied by the graph.
 
 use super::{CompiledQuery, EvaluationScope, ExecutionError, scheduled_output};
 use crate::{
@@ -39,11 +39,13 @@ pub(super) struct OperandPlan(Operand);
 enum Operand {
     Program(NumericPlan),
     Vector { node: NodeId, current: Option<f64> },
+    Sourced(NumericPlan),
 }
 
 #[derive(Clone, Copy)]
 enum Instruction {
     Literal(f64),
+    Source(NodeId),
     Time,
     Calendar(FloatFunction),
     Negate,
@@ -75,7 +77,7 @@ impl Instruction {
 
     fn inputs(self) -> usize {
         match self {
-            Self::Literal(_) | Self::Time | Self::Calendar(_) => 0,
+            Self::Literal(_) | Self::Source(_) | Self::Time | Self::Calendar(_) => 0,
             Self::Negate | Self::ToScalar => 1,
             Self::Binary(_) | Self::MixedBinary { .. } => 2,
             Self::Map { parameters, .. } => usize::from(parameters) + 1,
@@ -85,7 +87,7 @@ impl Instruction {
     fn operand_safe(self) -> bool {
         use TokenKind::*;
         match self {
-            Self::Literal(_) | Self::Time | Self::Negate => true,
+            Self::Literal(_) | Self::Source(_) | Self::Time | Self::Negate => true,
             Self::Binary(operator) => {
                 !matches!(operator, TRIM_LOWER | TRIM_UPPER)
                     && (arithmetic(operator) || operator.is_comparison())
@@ -100,9 +102,11 @@ impl Instruction {
         time_ms: i64,
         control: &Control,
         account: &QueryAccounting,
+        resolve: &mut impl FnMut(NodeId) -> Result<f64, ExecutionError>,
     ) -> Result<Option<f64>, ExecutionError> {
         Ok(match self {
             Self::Literal(value) => Some(value),
+            Self::Source(node) => Some(resolve(node)?),
             Self::Time => Some(time_ms as f64 / 1000.0),
             Self::Calendar(function) => Some(function.at_time(time_ms).expect("calendar function")),
             Self::Negate => values.pop().map(crate::numerical::source_neg),
@@ -200,6 +204,13 @@ enum Task {
     Apply(Instruction),
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Preparation {
+    Expression,
+    ConstantParameter,
+    GraphOperand,
+}
+
 impl<'p> ScalarPlan<'p> {
     pub(super) fn prepare(
         compiled: &'p CompiledQuery,
@@ -211,7 +222,7 @@ impl<'p> ScalarPlan<'p> {
             compiled,
             prepared,
             compiled.expression.root,
-            false,
+            Preparation::Expression,
             control,
             account,
         )
@@ -221,7 +232,7 @@ impl<'p> ScalarPlan<'p> {
         compiled: &'p CompiledQuery,
         prepared: &Prepared<'_>,
         root: NodeId,
-        constant_parameter: bool,
+        mode: Preparation,
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Option<Self>, ExecutionError> {
@@ -306,6 +317,14 @@ impl<'p> ScalarPlan<'p> {
                     arguments,
                 } => match function.name {
                     "vector" => None,
+                    "scalar"
+                        if mode == Preparation::GraphOperand
+                            && has_selector(compiled, arguments[0], control, account)? =>
+                    {
+                        // The argument graph owns selection, conversion, and its effects.
+                        tasks.push(Task::Apply(Instruction::Source(node)));
+                        continue;
+                    }
                     "scalar" => Some(Instruction::ToScalar),
                     "time" => Some(Instruction::Time),
                     "pi" => Some(Instruction::Literal(std::f64::consts::PI)),
@@ -336,7 +355,7 @@ impl<'p> ScalarPlan<'p> {
                 _ => return Ok(None),
             };
             if let Some(operation) = operation {
-                if constant_parameter && !operation.constant_parameter() {
+                if mode == Preparation::ConstantParameter && !operation.constant_parameter() {
                     return Ok(None);
                 }
                 tasks.push(Task::Apply(operation));
@@ -428,6 +447,16 @@ impl NumericPlan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Values<'_>, ExecutionError> {
+        self.evaluate_with(time_ms, control, account, |_| Err(ExecutionError::Internal))
+    }
+
+    fn evaluate_with(
+        &mut self,
+        time_ms: i64,
+        control: &Control,
+        account: &QueryAccounting,
+        mut resolve: impl FnMut(NodeId) -> Result<f64, ExecutionError>,
+    ) -> Result<Values<'_>, ExecutionError> {
         let mut values = Values {
             stack: &mut self.values,
             samples: OwnedSamples::new(account, 0),
@@ -436,7 +465,8 @@ impl NumericPlan {
         for instruction in &*self.instructions {
             control.check()?;
             account.work(1);
-            let value = instruction.evaluate(&mut values, time_ms, control, account)?;
+            let value =
+                instruction.evaluate(&mut values, time_ms, control, account, &mut resolve)?;
             values.push(value);
         }
         Ok(values)
@@ -465,18 +495,45 @@ pub(super) fn operand(
 }
 
 impl OperandPlan {
-    pub(super) fn source(&self) -> Option<NodeId> {
-        match self.0 {
-            Operand::Vector { node, .. } => Some(node),
-            Operand::Program(_) => None,
-        }
+    pub(super) fn sourced(&self) -> bool {
+        !matches!(self.0, Operand::Program(_))
     }
 
-    pub(super) fn bind_value(&mut self, value: f64) {
-        let Operand::Vector { current, .. } = &mut self.0 else {
-            unreachable!("only a vector-sourced operand receives a value");
+    pub(super) fn sources(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let (single, instructions) = match &self.0 {
+            Operand::Vector { node, .. } => (Some(*node), &[][..]),
+            Operand::Sourced(program) => (None, &program.instructions[..]),
+            Operand::Program(_) => (None, &[][..]),
         };
-        *current = Some(value);
+        single
+            .into_iter()
+            .chain(instructions.iter().filter_map(|op| match op {
+                Instruction::Source(node) => Some(*node),
+                _ => None,
+            }))
+    }
+
+    pub(super) fn bind(
+        &mut self,
+        time_ms: i64,
+        control: &Control,
+        account: &QueryAccounting,
+        mut resolve: impl FnMut(NodeId) -> Result<f64, ExecutionError>,
+    ) -> Result<(), ExecutionError> {
+        match &mut self.0 {
+            Operand::Program(_) => {}
+            Operand::Vector { node, current } => *current = Some(resolve(*node)?),
+            Operand::Sourced(program) => {
+                // The range kernel consumes one scalar for every member on this tick.
+                // Keep it in the already allocated expression stack until the next bind.
+                program.values.clear();
+                let result = program
+                    .evaluate_with(time_ms, control, account, resolve)?
+                    .stack[0];
+                program.values.push(result);
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn prepare(
@@ -487,7 +544,14 @@ impl OperandPlan {
         account: &QueryAccounting,
     ) -> Result<Option<Self>, ExecutionError> {
         Ok(
-            match ScalarPlan::prepare_node(query, prepared, node, false, control, account)? {
+            match ScalarPlan::prepare_node(
+                query,
+                prepared,
+                node,
+                Preparation::Expression,
+                control,
+                account,
+            )? {
                 Some(ScalarPlan(Program::Numeric(plan))) => Some(Self(Operand::Program(plan))),
                 _ => None,
             },
@@ -502,6 +566,12 @@ impl OperandPlan {
     ) -> Result<f64, ExecutionError> {
         match &mut self.0 {
             Operand::Vector { current, .. } => current.ok_or(ExecutionError::Internal),
+            Operand::Sourced(program) => program
+                .values
+                .first()
+                .copied()
+                .flatten()
+                .ok_or(ExecutionError::Internal),
             Operand::Program(program) => {
                 let values = program.evaluate(time_ms, control, account)?;
                 Ok(values.stack[0].expect("total scalar operand"))
@@ -518,38 +588,62 @@ pub(super) fn graph_operand(
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<Option<OperandPlan>, ExecutionError> {
-    if let Some(program) = operand(query, prepared, node, control, account)? {
-        return Ok(Some(program));
+    if query.expression.arena[node].value_type != ValueType::Scalar {
+        return Ok(None);
     }
-    let arena = &query.expression.arena;
-    let node = arena.unparenthesized(node, control, account)?;
-    let Expr::Call {
-        function: Some(function),
-        arguments,
-    } = &arena[node].expression
+    let Some(ScalarPlan(Program::Numeric(program))) = ScalarPlan::prepare_node(
+        query,
+        prepared,
+        node,
+        Preparation::GraphOperand,
+        control,
+        account,
+    )?
     else {
         return Ok(None);
     };
-    if function.name != "scalar" {
+    if !program
+        .instructions
+        .iter()
+        .copied()
+        .all(Instruction::operand_safe)
+    {
         return Ok(None);
     }
+    let operand = match &program.instructions[..] {
+        [Instruction::Source(node)] => Operand::Vector {
+            node: *node,
+            current: None,
+        },
+        ops if ops.iter().any(|op| matches!(op, Instruction::Source(_))) => {
+            Operand::Sourced(program)
+        }
+        _ if !prepared.flags().invariants[node.0] => Operand::Program(program),
+        _ => return Ok(None),
+    };
+    Ok(Some(OperandPlan(operand)))
+}
+
+fn has_selector(
+    query: &CompiledQuery,
+    root: NodeId,
+    control: &Control,
+    account: &QueryAccounting,
+) -> Result<bool, ExecutionError> {
     let mut pending = AccountedVec::new(account, MemoryKind::Workspace);
-    pending.push(arguments[0]);
+    pending.push(root);
     while let Some(child) = pending.pop() {
         control.check()?;
         account.work(1);
-        let expression = &arena[child].expression;
+        let expression = &query.expression.arena[child].expression;
         if matches!(expression, Expr::Selector(_)) {
-            return Ok(Some(OperandPlan(Operand::Vector {
-                node,
-                current: None,
-            })));
+            return Ok(true);
         }
         for child in expression.children().rev() {
             pending.push(child);
         }
     }
-    Ok(None)
+    Ok(false)
 }
 
 /// Read a scalar argument whose value is independent of every series and evaluation tick.
@@ -567,8 +661,14 @@ pub(super) fn parameter(
     if source.value_type != ValueType::Scalar || !prepared.flags().invariants[node.0] {
         return Ok(None);
     }
-    let Some(ScalarPlan(Program::Numeric(mut plan))) =
-        ScalarPlan::prepare_node(query, prepared, node, true, control, account)?
+    let Some(ScalarPlan(Program::Numeric(mut plan))) = ScalarPlan::prepare_node(
+        query,
+        prepared,
+        node,
+        Preparation::ConstantParameter,
+        control,
+        account,
+    )?
     else {
         return Ok(None);
     };

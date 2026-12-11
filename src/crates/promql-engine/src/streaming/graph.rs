@@ -2066,7 +2066,7 @@ impl<'q> Graph<'q> {
         let mut arguments = AccountedVec::new(account, MemoryKind::Workspace);
         for node in nodes.iter().rev() {
             let mut add = |operand: &streaming_scalar::OperandPlan| -> Result<(), ExecutionError> {
-                if let Some(ast) = operand.source() {
+                for ast in operand.sources() {
                     let child_grid = node.evaluation_time_ms.map_or(grid, |time| Grid {
                         start_ms: time,
                         end_ms: time,
@@ -2817,9 +2817,7 @@ impl<'q> Graph<'q> {
             };
             if let Some(operands) = operands {
                 for (_, operand) in operands {
-                    if let Some(ast) = operand.source() {
-                        operand.bind_value(args.value(ast, time, row)?);
-                    }
+                    operand.bind(time, run.control, run.account, |ast| args.value(ast, time, row))?;
                 }
             }
         }
@@ -3079,12 +3077,10 @@ impl<'q> Graph<'q> {
                 Ok(Produced::Vector(index))
             }
             (Operation::Scalar(_), RuntimeState::Scalar(state)) => {
-                let value = match state.source() {
-                    Some(ast) => arguments
-                        .ok_or(ExecutionError::Internal)?
-                        .value(ast, time, row)?,
-                    None => state.evaluate(time, run.control, run.account)?,
-                };
+                if let Some(args) = arguments {
+                    state.bind(time, run.control, run.account, |ast| args.value(ast, time, row))?;
+                }
+                let value = state.evaluate(time, run.control, run.account)?;
                 Ok(Produced::Scalar(value))
             }
             _ => unreachable!("graph operation and runtime node differ"),

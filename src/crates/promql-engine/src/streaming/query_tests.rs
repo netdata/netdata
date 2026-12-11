@@ -3161,6 +3161,7 @@ fn computed_quantile_evaluates_vector_sourced_scalar_arithmetic_on_the_parent_ti
             "quantile_over_time(scalar(missing) + 1, missing[3s:1s] @ 3)",
             0,
         ),
+        ("quantile_over_time(scalar(q) + 1, missing[3s:1s] @ 3)", 3),
     ] {
         let query = engine
             .compile(expr.as_bytes(), EngineOptions::default(), &control)
@@ -3173,7 +3174,7 @@ fn computed_quantile_evaluates_vector_sourced_scalar_arithmetic_on_the_parent_ti
             value: SampleValue::Float(i as f64 / 2. - 1.),
         };
         let (answer, cost) = collect(&query, &provider, range(1000, 3000, 1000), true);
-        if units == 0 {
+        if expr.contains("missing[") {
             assert!(answer.series.is_empty());
         } else {
             // q + 1 is 0, 0.5, 1. Their quantiles over [1,2,3] are 1, 2 and 3.
@@ -3247,6 +3248,8 @@ fn scalar_argument_faults_follow_the_written_operand_order() {
     let control = Control::default();
     for (expression, first) in [
         ("topk(scalar(arg), counter_total)", 1),
+        ("topk(scalar(arg) + scalar(counter_total), counter_total)", 1),
+        ("topk(scalar(counter_total) + scalar(arg), arg)", 0),
         ("quantile_over_time(scalar(arg), counter_total[2s])", 1),
         ("scalar(arg) * counter_total", 1),
         ("counter_total * scalar(arg)", 0),
