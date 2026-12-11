@@ -352,7 +352,7 @@ The framework's `update_every` and `autodetection_retry` apply as for any module
 | `ha.members` | `alive`, `failed`, `left` | members | Members as this member sees them, itself included; configured peers that match no known member count as `failed` |
 | `ha.active_members` | `active` | members | Active members this member sees, itself included: 0 none, 1 normal, 2 or more a split |
 | `ha.units` | `owned_here`, `owned_elsewhere`, `no_owner` | units | Units this member or a visible peer has, by owner; on a held member its own units are included, with no owner unless a member that is not held owns them |
-| `ha.unit_issues` | `single_candidate`, `shared_node` | units | Units only one visible member has (no failover for them), and units that report into a node another unit also reports into |
+| `ha.unit_issues` | `single_candidate`, `shared_node` | units | Units only one visible member has (no failover for them), and units that report into a node another unit also reports into (the units of held peers are not counted) |
 
 `ha-status` returns one row per member of every running group as the local member sees it: itself, every peer
 memberlist knows, and every configured peer that matches no known member (never reached, forgotten after it

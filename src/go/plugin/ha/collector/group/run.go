@@ -460,8 +460,9 @@ func unitNodes(units ownersvc.Units) map[string]peer.NodeID {
 }
 
 // sharedNodeUnits returns, sorted, the units that report into a node another unit also reports into, as the local
-// member and its alive peers know the units' nodes. Such units are most likely one target configured twice under
-// different identities, so they are collected twice.
+// member and its alive peers that are not held know the units' nodes. Such units are most likely one target configured
+// twice under different identities, so they are collected twice. A held peer collects nothing; its node list is skipped
+// because an earlier list can arrive after the empty one it advertises.
 func sharedNodeUnits(units ownersvc.Units, view peer.View) []string {
 	byNode := make(map[peer.NodeID]map[string]bool)
 	add := func(unit string, node peer.NodeID) {
@@ -476,7 +477,7 @@ func sharedNodeUnits(units ownersvc.Units, view peer.View) []string {
 		}
 	}
 	for _, p := range view.Peers {
-		if p.State != peer.Alive {
+		if p.State != peer.Alive || p.Advertised.State == decision.StateForcedStandby {
 			continue
 		}
 		for unit, node := range p.Nodes {
