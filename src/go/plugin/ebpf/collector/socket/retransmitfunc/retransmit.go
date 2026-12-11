@@ -37,36 +37,18 @@ func Methods(updateEvery int) []funcapi.FunctionConfig {
 	}}
 }
 
-// Deps exposes the socket job's published view without access to the probes.
-type Deps interface {
-	Load() *tcpretransmit.View
+func New(source samplefunc.Source[*tcpretransmit.View], updateEvery int) funcapi.RawMethodHandler {
+	return &samplefunc.Handler[*tcpretransmit.View]{
+		Method:             methodID,
+		DeniedMessage:      "Sensitive TCP retransmission access is required.",
+		UnavailableMessage: "A fresh TCP retransmission sample is unavailable.",
+		UpdateEvery:        updateEvery,
+		Source:             source,
+		Table:              table,
+	}
 }
 
-type Handler struct {
-	deps        Deps
-	updateEvery int
-}
-
-func New(deps Deps, updateEvery int) *Handler {
-	return &Handler{deps: deps, updateEvery: updateEvery}
-}
-
-func (*Handler) MethodParams(context.Context, string) ([]funcapi.ParamConfig, error) {
-	return nil, nil
-}
-
-func (*Handler) Cleanup(context.Context) {}
-
-func (*Handler) Handle(_ context.Context, method string, _ funcapi.ResolvedParams) *funcapi.FunctionResponse {
-	return funcapi.NotFoundResponse(method)
-}
-
-func (h *Handler) HandleRaw(ctx context.Context, req funcapi.RawMethodRequest) *funcapi.FunctionResponse {
-	return samplefunc.Handle(ctx, req, methodID, "Sensitive TCP retransmission access is required.",
-		"A fresh TCP retransmission sample is unavailable.", h.deps, h.table)
-}
-
-func (h *Handler) table(ctx context.Context, view *tcpretransmit.View, age time.Duration) *funcapi.FunctionResponse {
+func table(ctx context.Context, view *tcpretransmit.View, age time.Duration, updateEvery int) *funcapi.FunctionResponse {
 	data := make([][]any, 0, len(view.Rows))
 	var bounds rangeBounds
 	for _, row := range view.Rows {
@@ -93,7 +75,7 @@ func (h *Handler) table(ctx context.Context, view *tcpretransmit.View, age time.
 		"type":                        "table",
 		"has_history":                 false,
 		"show_ids":                    false,
-		"update_every":                h.updateEvery,
+		"update_every":                updateEvery,
 		"help":                        help,
 		"expires":                     0,
 		"required_params":             []any{},
@@ -116,13 +98,10 @@ func coverageMessage(view *tcpretransmit.View, age time.Duration, partial bool) 
 	if len(view.Rows) == 0 {
 		message.WriteString("No grouped retries observed in the displayed window. ")
 	}
-	const stamp = "2006-01-02T15:04:05.000000Z"
-	format := func(t time.Time) string { return view.Time(t).UTC().Format(stamp) }
-	fmt.Fprintf(&message, "Window %s through %s. Latest interval began %s. Scan %s to %s. Sample age %s. "+
-		"Latest segments: %d grouped, %d unattributed. Window segments: %d grouped, %d unattributed. "+
+	samplefunc.WriteSampleTimes(&message, &view.Sample, age)
+	fmt.Fprintf(&message, "Latest segments: %d grouped, %d unattributed. Window segments: %d grouped, %d unattributed. "+
 		"Untracked opens since attach: %d.",
-		format(view.From), format(view.Through), format(view.LatestFrom), format(view.ScanStart), format(view.ScanEnd),
-		age.Truncate(time.Millisecond), view.LatestGrouped, view.LatestUnattributed, view.WindowGrouped,
+		view.LatestGrouped, view.LatestUnattributed, view.WindowGrouped,
 		view.WindowUnattributed, view.Untracked)
 	if view.Untracked > 0 {
 		message.WriteString(" Retransmissions on untracked opens are unknown.")

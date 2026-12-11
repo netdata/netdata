@@ -98,7 +98,8 @@ func Add[K comparable, M, G any](
 	if n := len(w.intervals); n > 0 && !cut.From.Equal(w.intervals[n-1].through) {
 		w.Reset()
 	}
-	if w.gapPending {
+	recovered := w.gapPending
+	if recovered {
 		w.gapThrough = cut.From
 		w.gapPending = false
 	}
@@ -162,7 +163,7 @@ func Add[K comparable, M, G any](
 		Warmup:             w.attachment.firstFrom.After(cutoff),
 		Churn:              w.churnThrough.After(cutoff),
 		Cadence:            w.cadenceThrough.After(cutoff) || from.Before(cutoff),
-		DetailGap:          w.gapThrough.After(cutoff),
+		DetailGap:          recovered || w.gapThrough.After(cutoff),
 		attachment:         w.attachment,
 	}
 }

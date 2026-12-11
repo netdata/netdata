@@ -138,6 +138,8 @@ func TestSocketAcceptOverflowReadFailures(t *testing.T) {
 		assert.Contains(t, wire, "BEGIN '"+observationErrors[1]+"'")
 		assert.Contains(t, wire, "SET 'grouped' = 17\nSET 'unattributed' = 4\nEND ")
 		assert.Contains(t, wire, "SET 'errors' = 2")
+		assert.Contains(t, wire, "DIMENSION 'grouped' 'grouped' 'incremental'")
+		assert.Contains(t, wire, "DIMENSION 'unattributed' 'unattributed' 'incremental'")
 		assert.Contains(t, wire, "DIMENSION 'errors' 'errors' 'incremental'")
 		assert.NotContains(t, wire, "store_first")
 		assert.Equal(t, []string{"interval", "counters"}, reader.reads)
@@ -274,7 +276,7 @@ func TestSocketAcceptOverflowStartupUnwind(t *testing.T) {
 func TestSocketAcceptOverflowUncertainHandoff(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		c := New(pidpublish.New())
-		c.CollectPIDs, c.CollectTCPRetransmissions, c.CollectTCPAcceptOverflows, c.UpdateEvery = true, true, true, 1
+		c.CollectPIDs, c.CollectTCPRetransmissions, c.CollectTCPAcceptOverflows, c.UpdateEvery = true, true, true, 120
 		pidReads := make(chan pidRead, 1)
 		pid, output := &pidReader{
 			samples: pidReads,
@@ -300,16 +302,19 @@ func TestSocketAcceptOverflowUncertainHandoff(t *testing.T) {
 		<-run.StartupDone()
 		require.NoError(t, run.StartupErr())
 		synctest.Wait()
-		job.Tick(1)
-		synctest.Wait()
+		poll := func(number int) {
+			time.Sleep(time.Duration(c.UpdateEvery) * time.Second)
+			job.Tick(number * c.UpdateEvery)
+			synctest.Wait()
+		}
+		poll(1)
 		require.NotNil(t, c.acceptOverflowView.Load())
 		require.NotNil(t, c.retransmissionView.Load())
 
 		accept.detailErr = tcpaccept.ErrUncertain
 		accept.counts.Grouped = 37
 		wire.Reset()
-		job.Tick(2)
-		synctest.Wait()
+		poll(2)
 		assert.Nil(t, c.acceptOverflowView.Load())
 		require.NotNil(t, c.retransmissionView.Load())
 		assert.Contains(t, wire.String(), "SET 'grouped' = 37")
@@ -319,8 +324,7 @@ func TestSocketAcceptOverflowUncertainHandoff(t *testing.T) {
 		accept.detailErr = nil
 		accept.groups = []tcpaccept.Group{testAcceptOverflowGroup(2)}
 		accept.counts.Grouped += 2
-		job.Tick(3)
-		synctest.Wait()
+		poll(3)
 		require.True(t, job.IsRunning())
 		view := c.acceptOverflowView.Load()
 		require.NotNil(t, view)
@@ -330,6 +334,11 @@ func TestSocketAcceptOverflowUncertainHandoff(t *testing.T) {
 		assert.Len(t, retrans.reads, 6)
 		assert.Zero(t, pid.closes)
 		assert.Zero(t, output.closes)
+
+		poll(4)
+		view = c.acceptOverflowView.Load()
+		require.NotNil(t, view)
+		assert.False(t, view.DetailGap)
 	})
 }
 

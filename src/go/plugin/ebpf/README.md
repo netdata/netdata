@@ -613,8 +613,10 @@ jobs:
 ```
 
 Tracing is off by default. It adds work to incoming TCP connections even when
-every connection succeeds and nobody opens the table. In a single-CPU
-Debian loopback test, healthy connection throughput fell by a median 6.7%.
+every connection succeeds and nobody opens the table. In six paired Debian
+loopback runs on one CPU, healthy connection throughput changed by a median
+of −6.72% (range −7.95% to +2.07%). These runs predate the final integration.
+The cost on a physical NIC is unmeasured.
 The default interval is 10 seconds. Set `update_every: 1` for faster updates
 to **all** enabled socket modes. Regular collection is required, so omit
 `function_only: true`.
@@ -627,10 +629,13 @@ to **all** enabled socket modes. Regular collection is required, so omit
   Add `grouped` and `unattributed` for the observed event rate. Missing listener
   identity or the 1,024-listener limit per sample can prevent attribution.
   Already admitted listeners keep counting. The next sample has fresh capacity.
-- **TCP accept queue observation errors** reports failed measurements, including
-  counter read failures and mismatched entry and exit hooks. An error leaves
-  the number of missed events unknown. The table warns about these errors
-  until the observer restarts.
+- **TCP accept queue observation errors** counts failures inside the kernel
+  probes, including a failed kernel counter read or mismatched entry and exit
+  hooks. The number of missed events is unknown. The table warns about these
+  errors until the observer restarts. If the plugin fails to read the totals
+  from the BPF map, it skips the accept charts for that poll and the table
+  becomes unavailable. Check the socket job status and plugin log for read
+  failures.
 
 The eBPF job observes ordinary inbound IPv4 and IPv6 TCP across local network
 namespaces, including loopback. It traces new requests and child socket
@@ -653,8 +658,11 @@ IPv4 traffic accepted by an IPv6 listener counts once under that listener.
 
 The namespace and listener cookies distinguish sockets on the same port,
 including `SO_REUSEPORT` siblings and replacement listeners. Workload and
-cgroup information comes from the listening socket when available.
-A process can pass the descriptor to another process. The row cannot tell
+cgroup information comes from the listening socket. The row shows the workload
+name observed in the listener’s most recent affected interval. A missing name
+or a cgroup leaf longer than 63 bytes appears as `Unresolved`. The numeric
+cgroup ID is available when the probe can read it, including for long container
+names. A process can pass the descriptor to another process. The row cannot tell
 you which process is accepting connections now.
 
 The table requires a signed-in user in the same Space with sensitive data
