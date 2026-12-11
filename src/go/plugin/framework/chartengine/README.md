@@ -521,10 +521,15 @@ Steady collector-mode benchmarks must advance the successful collection sequence
 sequence intentionally deduplicates its updates, so a repeated-snapshot benchmark must instead use runtime planner mode.
 Benchmarks should verify emitted chart/dimension counts and values after warmup.
 
-Planning work is O(scanned series + retained charts); allocations follow what changed and the plan output. An
-unchanged chart allocates only its boxed update action: per-build chart state and the journal's record slices are
-engine scratch reused between builds, update values come from a block sized by the previous build, and the abort journal
-records only sequence stamps and scratch values of observed charts (transient per attempt). New or changed charts,
+Use `BenchmarkBV2CycleLabeledEntities` for the synchronous JobV2 path, including writes and emission.
+The collector helper `collecttest.BenchmarkPublication` starts timing after writes and exercises the public plan API.
+
+Planning work is O(scanned series + retained charts). Public plans own a boxed update per unchanged chart and
+a value block sized from the previous build. JobV2 uses `PrepareEmission` to borrow update headers and dimension
+values through the serialization callback. Each engine keeps one cleared value block between calls and drops
+oversized storage after a large decrease in use. Public plans never borrow that storage. Both paths reuse chart
+scratch and journal record slices. For unchanged charts the journal records sequence stamps and scratch values.
+New or changed charts,
 labels and dimensions additionally allocate their definitions. Each plan also pays a small constant setup (build
 context, the attempt with its inline journal, one callback per series pass). `TestAutogenWarmPlanAllocationEnvelope` guards the steady envelope and
 `TestPlanAbortRestoresCommittedState` the abort contract.

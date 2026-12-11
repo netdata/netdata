@@ -56,6 +56,7 @@ type buildSeqState struct {
 // emptied. Taking moves it out, so storage a build never gives back is never reused,
 // and nothing in it is reachable from a Plan, an attempt or committed state.
 type buildScratch struct {
+	values      []UpdateDimensionValue
 	chartsByID  map[string]*chartState
 	chartStates []chartState
 	chartIDs    []string
