@@ -552,6 +552,33 @@ impl Plan {
                     ring_capacity,
                 });
                 node = arena.unparenthesized(*expression, control, account)?;
+                if let Some((_, matrix)) = crate::evaluator::matrix_argument(
+                    &query.expression,
+                    prepared,
+                    node,
+                    control,
+                    account,
+                )? && matches!(arena[matrix].expression, Expr::Matrix { .. })
+                {
+                    let child = prepare_binary_graph(
+                        query,
+                        prepared,
+                        node,
+                        Some(inner_grid),
+                        control,
+                        account,
+                    )?;
+                    return graph::Graph::subquery_graph(
+                        child,
+                        outer.expect("bound subquery"),
+                        query,
+                        prepared,
+                        control,
+                        root_ast,
+                        account,
+                    )
+                    .map(PreparedQuery::Graph);
+                }
             }
         }
         let map_grid = inner_grid;

@@ -2809,6 +2809,55 @@ fn dynamic_histogram_quantile_keeps_distinct_empty_roster_warnings() {
 }
 
 #[test]
+fn computed_ranges_consume_stored_window_values_and_empty_windows() {
+    let control = Control::default();
+    let engine = Engine::default();
+    for (expression, value, units) in [
+        (
+            "present_over_time(last_over_time(counter_total[1s])[2s:1s])",
+            Some(1.),
+            2,
+        ),
+        (
+            "avg_over_time(last_over_time(counter_total[1s])[2s:1s])",
+            Some(2.5),
+            2,
+        ),
+        ("absent_over_time(rate(missing[2s])[2s:1s])", Some(1.), 0),
+        ("present_over_time(rate(missing[2s])[2s:1s])", None, 0),
+    ] {
+        let query = engine
+            .compile(expression.as_bytes(), EngineOptions::default(), &control)
+            .unwrap();
+        let mut provider = FixtureProvider::new(4, 1, 1);
+        provider.filter_selectors = true;
+        let (answer, cost) = collect(
+            &query,
+            &provider,
+            QueryRequest::Instant { time_ms: 3000 },
+            true,
+        );
+        // The inner last returns 2 at 2s and 3 at 3s. The missing rate produces no inner members.
+        if let Some(value) = value {
+            assert_eq!(answer.series.len(), 1, "{expression}");
+            assert_eq!(
+                floats(&answer.series[0]),
+                [(3000, f64::to_bits(value))],
+                "{expression}"
+            );
+        } else {
+            assert!(answer.series.is_empty(), "{expression}");
+        }
+        assert_eq!(
+            cost.statistics.samples.total_queryable_samples, units,
+            "{expression}"
+        );
+        drop((answer, query));
+        cost.assert_memory_released();
+    }
+}
+
+#[test]
 fn an_empty_aligned_subquery_opens_its_input_without_reading_a_point() {
     let control = Control::default();
     let engine = Engine::default();
