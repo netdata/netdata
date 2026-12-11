@@ -1517,9 +1517,10 @@ fn raw_graph_candidate(
                 function: Some(function),
                 arguments,
             } => {
-                if matches!(function.name, "sort" | "sort_desc" | "scalar" | "vector") {
-                    node = arguments[0];
-                } else if crate::label_functions::is_label_call(&arena[node].expression) {
+                if matches!(function.name, "scalar" | "vector")
+                    || crate::vector_sort::is_sort(&arena[node].expression)
+                    || crate::label_functions::is_label_call(&arena[node].expression)
+                {
                     node = arguments[0];
                 } else if let Some(histogram) =
                     crate::histogram_call::Function::parse(function.name)

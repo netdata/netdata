@@ -14,6 +14,21 @@ use crate::{
     },
 };
 
+/// A stored row is already ordered by label name and can be compared on the provider handle.
+struct ProjectedLabels<'a, S>(&'a S, LabelProjection);
+
+impl<S: Series> crate::result::LabelSet for ProjectedLabels<'_, S> {
+    fn label_count(&self) -> usize {
+        self.0.label_count()
+    }
+    fn label_at(&self, index: usize) -> LabelRef<'_> {
+        self.0.label(index)
+    }
+    fn keeps_label(&self, name: &[u8]) -> bool {
+        self.1.keeps(name)
+    }
+}
+
 pub(super) enum TickValue {
     Selected(Option<ResumePoint<ValueParts>>),
     Computed(ValueParts),
@@ -167,7 +182,7 @@ struct Node<'q> {
 
 pub(super) enum MapOperator {
     Value(Map),
-    Sort(bool),
+    Sort(crate::vector_sort::Order),
     ToScalar,
     ToVector,
     HistogramCall(crate::histogram_call::Function),
@@ -187,11 +202,16 @@ impl MapOperator {
         } = &query.expression.arena[ast].expression
         {
             let operator = match function.name {
-                "sort" => Some(Self::Sort(false)),
-                "sort_desc" => Some(Self::Sort(true)),
                 "scalar" => Some(Self::ToScalar),
                 "vector" => Some(Self::ToVector),
-                _ => None,
+                _ => crate::vector_sort::Order::prepare(
+                    &query.expression,
+                    prepared,
+                    ast,
+                    control,
+                    account,
+                )?
+                .map(Self::Sort),
             };
             if let Some(operator) = operator {
                 let child =
@@ -1001,7 +1021,7 @@ impl MapState {
             input.set_computed_time(time);
             return Ok(());
         }
-        if let MapOperator::Sort(descending) = operator {
+        if let MapOperator::Sort(crate::vector_sort::Order::Numeric(descending)) = operator {
             let mut floats = 0;
             for index in 0..input.samples.len() {
                 if matches!(
@@ -2702,6 +2722,48 @@ impl<'q> Graph<'q> {
                 )?;
                 Ok(Produced::Vector(index))
             }
+            (
+                Operation::Map(MapOperator::Sort(order @ crate::vector_sort::Order::Labels { .. })),
+                RuntimeState::Map(state),
+            ) => {
+                let Produced::Vector(owner) = input.expect("sort input") else {
+                    unreachable!("sort requires vector input")
+                };
+                if state.fixed && state.fixed_complete {
+                    inputs[owner].output_mut().set_computed_time(time);
+                    return Ok(Produced::Vector(owner));
+                }
+                let child = nodes[index].children[0];
+                order.validate_strings(&run.compiled.expression, run.control, run.account)?;
+                // Both the permutation and the cursor resume tokens stay in the child's tick vector.
+                let mut output = inputs[owner].take_output();
+                let sorted = crate::go_sort::try_sort_by_with(
+                    &mut output.samples,
+                    |left, right| {
+                        Self::compare_sort_labels(
+                            order,
+                            nodes,
+                            inputs,
+                            roster,
+                            selection,
+                            child,
+                            left.ordinal,
+                            right.ordinal,
+                            run,
+                        )
+                    },
+                    || {
+                        run.control.check()?;
+                        run.account.work(1);
+                        Ok::<_, ExecutionError>(())
+                    },
+                );
+                output.set_computed_time(time);
+                inputs[owner].restore_output(output);
+                sorted?;
+                state.fixed_complete = state.fixed;
+                Ok(Produced::Vector(owner))
+            }
             (Operation::Map(operator), RuntimeState::Map(state)) => {
                 let Produced::Vector(owner) = input.expect("map input") else {
                     unreachable!("map requires vector input")
@@ -2845,6 +2907,45 @@ impl<'q> Graph<'q> {
         }
     }
 
+    fn source_projection(operation: &Operation) -> Option<LabelProjection> {
+        match operation {
+            Operation::Selector(spec) => Some(spec.plan.projection),
+            Operation::Window(spec) => Some(spec.plan.projection),
+            Operation::Stored(spec) => Some(spec.plan.projection),
+            _ => None,
+        }
+    }
+
+    fn compare_sort_labels<Q: QueryProvider>(
+        order: &crate::vector_sort::Order,
+        nodes: &[Node<'_>],
+        inputs: &mut [RuntimeState<'_, '_, '_, Q>],
+        roster: &[crate::query_catalog::OwnedSeries<'_, Q>],
+        selection: Option<&SelectionLabels<'_>>,
+        child: usize,
+        left: usize,
+        right: usize,
+        run: &FoldRun<'_>,
+    ) -> Result<std::cmp::Ordering, ExecutionError> {
+        let control = run.control;
+        let account = run.account;
+        let expression = &run.compiled.expression;
+        if let Some(projection) = Self::source_projection(&nodes[child].operation) {
+            let left = ProjectedLabels(&roster[left].value, projection);
+            let right = ProjectedLabels(&roster[right].value, projection);
+            return Ok(order.compare_labels(expression, &left, &right, control, account)?);
+        }
+        let left = Self::labels(
+            nodes, inputs, roster, selection, child, left, control, account,
+        )?;
+        // Rewriting the right member can replace the child's transient label row.
+        let left = OwnedLabels::copy_from_checked(&left, account, MemoryKind::Workspace, control)?;
+        let right = Self::labels(
+            nodes, inputs, roster, selection, child, right, control, account,
+        )?;
+        Ok(order.compare_labels(expression, &left, &*right, control, account)?)
+    }
+
     fn labels<'a, Q>(
         nodes: &[Node<'_>],
         states: &'a mut [RuntimeState<'_, '_, '_, Q>],
@@ -2879,43 +2980,11 @@ impl<'q> Graph<'q> {
             };
             return source.computed_labels(ordinal, nodes[index].projection, control, account);
         }
+        if let Some(projection) = Self::source_projection(&nodes[index].operation) {
+            return projected_labels(&roster[ordinal].value, projection, control, account)
+                .map(|(_, labels)| labels);
+        }
         match (&nodes[index].operation, &mut states[index]) {
-            (Operation::Selector(plan), RuntimeState::Selector(_)) => projected_labels(
-                &roster[ordinal].value,
-                plan.plan.projection,
-                control,
-                account,
-            )
-            .map(|(_, labels)| labels)
-            .map_err(Into::into),
-            (Operation::Selector(plan), RuntimeState::Direct(_) | RuntimeState::Clock(_)) => {
-                projected_labels(
-                    &roster[ordinal].value,
-                    plan.plan.projection,
-                    control,
-                    account,
-                )
-                .map(|(_, labels)| labels)
-                .map_err(Into::into)
-            }
-            (Operation::Window(plan), RuntimeState::Window(_) | RuntimeState::Smooth(_)) => {
-                projected_labels(
-                    &roster[ordinal].value,
-                    plan.plan.projection,
-                    control,
-                    account,
-                )
-                .map(|(_, labels)| labels)
-                .map_err(Into::into)
-            }
-            (Operation::Stored(spec), RuntimeState::Stored(_)) => projected_labels(
-                &roster[ordinal].value,
-                spec.plan.projection,
-                control,
-                account,
-            )
-            .map(|(_, labels)| labels)
-            .map_err(Into::into),
             (Operation::Aggregate, RuntimeState::Aggregate(state)) => state.descriptors[ordinal]
                 .labels
                 .views_checked(account, control)

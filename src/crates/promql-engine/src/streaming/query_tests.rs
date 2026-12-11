@@ -7366,6 +7366,88 @@ fn computed_window_absence_uses_the_union_of_inner_points() {
 }
 
 #[test]
+fn label_sort_orders_the_current_vector_by_effective_labels_and_keeps_histograms() {
+    let control = Control::default();
+    let engine = Engine::default();
+    let mut options = EngineOptions::default();
+    options.parser.experimental_functions = true;
+    let mut provider = binary_provider(1, 1, &[b"m", b"m", b"m"]);
+    for (member, (instance, job)) in
+        provider
+            .series
+            .iter_mut()
+            .zip([("n10", "b"), ("n2", "z"), ("n2", "a")])
+    {
+        member.labels = vec![
+            (b"__name__".to_vec(), b"m".to_vec()),
+            (b"instance".to_vec(), instance.as_bytes().to_vec()),
+            (b"job".to_vec(), job.as_bytes().to_vec()),
+        ];
+    }
+    provider.series[0].source.sample = zero_histogram;
+    let jobs = |answer: &CollectedResult| -> Vec<u8> {
+        answer
+            .series
+            .iter()
+            .map(|series| {
+                let job = &series
+                    .labels
+                    .0
+                    .iter()
+                    .find(|l| &*l.name == b"job")
+                    .unwrap()
+                    .value;
+                assert_eq!(
+                    matches!(series.points[0].value, OwnedValue::Histogram(_)),
+                    &**job == b"b"
+                );
+                job[0]
+            })
+            .collect()
+    };
+    for delayed in [false, true] {
+        options.delayed_name_removal = delayed;
+        // Natural order puts n2 first. Equal arguments fall back to the full label set.
+        for (expr, expected) in [
+            (r#"sort_by_label(m, ("instance"))"#, b"azb"),
+            (r#"sort_by_label_desc(m, "instance", "job")"#, b"bza"),
+            ("sort_by_label(m)", b"baz"),
+            (r#"sort_by_label_desc(m, "missing")"#, b"zab"),
+            (
+                r#"sort_by_label(label_replace(m,"k","$1","job","(.*)"), "k")"#,
+                b"abz",
+            ),
+        ] {
+            let query = engine.compile(expr.as_bytes(), options, &control).unwrap();
+            let (answer, _, account) =
+                collect_with_account(&query, &provider, QueryRequest::Instant { time_ms: 1000 });
+            assert_eq!(&jobs(&answer), expected, "{expr}");
+            assert!(answer.annotations.is_empty());
+            drop((answer, query));
+            account.snapshot().assert_memory_released();
+        }
+    }
+    let query = engine
+        .compile(br#"sort_by_label(m, "instance")"#, options, &control)
+        .unwrap();
+    let (answer, _, account) = collect_with_account(&query, &provider, range(1_000, 2_000, 1_000));
+    // The range result is sorted by the full labels, starting with n10, on publication.
+    assert_eq!(jobs(&answer), b"baz");
+    assert!(answer.series.iter().all(|series| series.points.len() == 2));
+    assert_eq!(
+        answer
+            .annotations
+            .iter()
+            .filter(|n| n.kind == AnnotationKind::SortInRangeQuery)
+            .count(),
+        1
+    );
+    drop((answer, query));
+    account.snapshot().assert_memory_released();
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn vector_sort_warns_on_its_local_clock() {
     let engine = Engine::default();
     let control = Control::default();

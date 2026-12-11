@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Sort semantics derive from pinned PromQL, Go sort and facette/natsort; see NOTICE.
+#[cfg(test)]
+use crate::result::OwnedLabels;
 use crate::{
     accounting::{AccountedVec, AllocationContext, MemoryKind, QueryAccounting},
     binary_labels,
@@ -9,7 +11,7 @@ use crate::{
     go_sort_program::{Operation, Program, physical_index},
     position_index::PositionIndex,
     query_preparation::Prepared,
-    result::{OwnedLabels, OwnedValue},
+    result::{LabelSet, OwnedValue, label_position},
     shared::Strong,
     storage::{Control, Interrupted},
 };
@@ -49,10 +51,124 @@ pub(crate) fn is_sort(expression: &Expr) -> bool {
         if Function::parse(function.name).is_some())
 }
 
+pub(crate) enum Order {
+    Numeric(bool),
+    Labels {
+        descending: bool,
+        arguments: AccountedVec<NodeId>,
+    },
+}
+
+impl Order {
+    pub(crate) fn prepare(
+        expression: &ParsedExpression,
+        prepared: &Prepared,
+        node: NodeId,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Option<Self>, Interrupted> {
+        let Expr::Call {
+            function: Some(function),
+            arguments,
+        } = &expression.arena[node].expression
+        else {
+            return Ok(None);
+        };
+        let descending = match Function::parse(function.name) {
+            Some(Function::Numeric(descending)) => return Ok(Some(Self::Numeric(descending))),
+            Some(Function::Labels(descending)) => descending,
+            None => return Ok(None),
+        };
+        let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
+        for &argument in &arguments[1..] {
+            control.check()?;
+            account.work(1);
+            labels.push(
+                prepared
+                    .preprocessing
+                    .child(expression, node, argument, control, account)?,
+            );
+        }
+        Ok(Some(Self::Labels {
+            descending,
+            arguments: labels,
+        }))
+    }
+
+    pub(crate) fn validate_strings(
+        &self,
+        expression: &ParsedExpression,
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<(), EvaluationError> {
+        let Self::Labels { arguments, .. } = self else {
+            return Ok(());
+        };
+        for &node in &**arguments {
+            control.check()?;
+            account.work(1);
+            if !matches!(expression.arena[node].expression, Expr::String(_)) {
+                return Err(crate::label_functions::string_literal_error(
+                    control, account,
+                )?);
+            }
+        }
+        Ok(())
+    }
+    pub(crate) fn compare_labels(
+        &self,
+        expression: &ParsedExpression,
+        left: &(impl LabelSet + ?Sized),
+        right: &(impl LabelSet + ?Sized),
+        control: &Control,
+        account: &QueryAccounting,
+    ) -> Result<Ordering, Interrupted> {
+        let Self::Labels {
+            descending,
+            arguments,
+        } = self
+        else {
+            unreachable!()
+        };
+        for &node in &**arguments {
+            control.check()?;
+            account.work(1);
+            let Expr::String(name) = &expression.arena[node].expression else {
+                unreachable!("validated sort label")
+            };
+            let a = label_value(left, name, account, control)?;
+            let b = label_value(right, name, account, control)?;
+            if binary_labels::equal(a, b, control, account)? {
+                continue;
+            }
+            let before = natural_before(a, b, control, account)?;
+            return Ok(if before != *descending {
+                Ordering::Less
+            } else {
+                Ordering::Greater
+            });
+        }
+        let order = compare_full_labels(left, right, control, account)?;
+        Ok(if *descending { order.reverse() } else { order })
+    }
+}
+
+fn label_value<'a>(
+    labels: &'a (impl LabelSet + ?Sized),
+    name: &[u8],
+    account: &QueryAccounting,
+    control: &Control,
+) -> Result<&'a [u8], Interrupted> {
+    if !labels.keeps_label(name) {
+        return Ok(b"");
+    }
+    Ok(label_position(labels, name, account, control)?
+        .map_or(&b""[..], |index| labels.label_at(index).value))
+}
+
 pub(crate) struct Plan {
     rows: AccountedVec<Descriptor>,
-    labels: AccountedVec<NodeId>,
-    function: Function,
+    order: Order,
     pub(crate) singleton: bool,
     emit_certified: bool,
     canonical: Option<AccountedVec<Option<usize>>>,
@@ -90,27 +206,10 @@ impl Plan {
         control: &Control,
         account: &QueryAccounting,
     ) -> Result<Self, Interrupted> {
-        let Expr::Call {
-            function: Some(function),
-            arguments,
-        } = &expression.arena[node].expression
-        else {
-            unreachable!("typed sorting call")
-        };
-        let mut labels = AccountedVec::new(account, MemoryKind::Workspace);
-        for &argument in &arguments[1..] {
-            control.check()?;
-            account.work(1);
-            labels.push(
-                prepared
-                    .preprocessing
-                    .child(expression, node, argument, control, account)?,
-            );
-        }
         Ok(Self {
             rows,
-            labels,
-            function: Function::parse(function.name).expect("sorting function"),
+            order: Order::prepare(expression, prepared, node, control, account)?
+                .expect("typed sorting call"),
             singleton,
             emit_certified: false,
             canonical: None,
@@ -224,57 +323,6 @@ impl Plan {
             }
         }
         Err(EvaluationError::Invalid("sort child replay row is missing"))
-    }
-    fn validate_strings(
-        &self,
-        expression: &ParsedExpression,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<(), EvaluationError> {
-        for &node in &*self.labels {
-            control.check()?;
-            account.work(1);
-            if !matches!(expression.arena[node].expression, Expr::String(_)) {
-                return Err(crate::label_functions::string_literal_error(
-                    control, account,
-                )?);
-            }
-        }
-        Ok(())
-    }
-    fn compare_labels(
-        &self,
-        expression: &ParsedExpression,
-        left: usize,
-        right: usize,
-        control: &Control,
-        account: &QueryAccounting,
-    ) -> Result<Ordering, Interrupted> {
-        let Function::Labels(descending) = self.function else {
-            unreachable!()
-        };
-        let left = &self.rows[left].labels;
-        let right = &self.rows[right].labels;
-        for &node in &*self.labels {
-            control.check()?;
-            account.work(1);
-            let Expr::String(name) = &expression.arena[node].expression else {
-                unreachable!("validated sort label")
-            };
-            let a = left.get_checked(name, account, control)?;
-            let b = right.get_checked(name, account, control)?;
-            if binary_labels::equal(a, b, control, account)? {
-                continue;
-            }
-            let before = natural_before(a, b, control, account)?;
-            return Ok(if before != descending {
-                Ordering::Less
-            } else {
-                Ordering::Greater
-            });
-        }
-        let order = compare_full_labels(left, right, control, account)?;
-        Ok(if descending { order.reverse() } else { order })
     }
 }
 
@@ -412,7 +460,7 @@ impl<'a> Step<'a> {
         control.check()?;
         account.work(1);
         if matches!(self.stage, Stage::Scan) {
-            if matches!(self.plan.function, Function::Labels(_))
+            if matches!(self.plan.order, Order::Labels { .. })
                 || matches!(sample.value, OwnedValue::Float(_))
             {
                 self.indices.push(self.plan.row(&sample, control, account)?);
@@ -562,16 +610,23 @@ impl<'a> Step<'a> {
                     return Ok(Action::Child(None));
                 }
                 self.waiting = false;
-                self.plan.validate_strings(expression, control, account)?;
+                self.plan
+                    .order
+                    .validate_strings(expression, control, account)?;
                 self.stage = Stage::Sort;
             }
-            Stage::Sort => match self.plan.function {
-                Function::Labels(_) => {
+            Stage::Sort => match self.plan.order {
+                Order::Labels { .. } => {
                     crate::go_sort::try_sort_by_with(
                         &mut self.indices,
                         |a, b| {
-                            self.plan
-                                .compare_labels(expression, *a, *b, control, account)
+                            self.plan.order.compare_labels(
+                                expression,
+                                &self.plan.rows[*a].labels,
+                                &self.plan.rows[*b].labels,
+                                control,
+                                account,
+                            )
                         },
                         || {
                             control.check()?;
@@ -581,7 +636,7 @@ impl<'a> Step<'a> {
                     )?;
                     self.publish(control, account)?;
                 }
-                Function::Numeric(_) => {
+                Order::Numeric(_) => {
                     self.program = Some(Program::sort(self.indices.len() as u64));
                     self.stage = Stage::Program;
                 }
@@ -600,7 +655,7 @@ impl<'a> Step<'a> {
                         let input = comparison.inputs[comparison.position];
                         return Ok(self.request(input));
                     }
-                    let Function::Numeric(descending) = self.plan.function else {
+                    let Order::Numeric(descending) = self.plan.order else {
                         unreachable!()
                     };
                     let [left, right] = comparison.values;
@@ -647,7 +702,7 @@ impl<'a> Step<'a> {
                         .emitted
                         .take()
                         .ok_or(EvaluationError::Invalid("sort row changed during replay"))?;
-                    if matches!(self.plan.function, Function::Numeric(_))
+                    if matches!(self.plan.order, Order::Numeric(_))
                         && !matches!(sample.value, OwnedValue::Float(_))
                     {
                         return Err(EvaluationError::Invalid("sort row changed during replay"));
@@ -711,24 +766,35 @@ impl<'a> Step<'a> {
 }
 
 fn compare_full_labels(
-    left: &OwnedLabels,
-    right: &OwnedLabels,
+    left: &(impl LabelSet + ?Sized),
+    right: &(impl LabelSet + ?Sized),
     control: &Control,
     account: &QueryAccounting,
 ) -> Result<Ordering, Interrupted> {
-    for (a, b) in left.0.iter().zip(right.0.iter()) {
+    let mut left = (0..left.label_count())
+        .map(|i| left.label_at(i))
+        .filter(|label| left.keeps_label(label.name));
+    let mut right = (0..right.label_count())
+        .map(|i| right.label_at(i))
+        .filter(|label| right.keeps_label(label.name));
+    loop {
+        let (a, b) = match (left.next(), right.next()) {
+            (Some(a), Some(b)) => (a, b),
+            (None, None) => return Ok(Ordering::Equal),
+            (None, Some(_)) => return Ok(Ordering::Less),
+            (Some(_), None) => return Ok(Ordering::Greater),
+        };
         control.check()?;
         account.work(1);
-        let order = binary_labels::compare(&a.name, &b.name, control, account)?;
+        let order = binary_labels::compare(a.name, b.name, control, account)?;
         if !order.is_eq() {
             return Ok(order);
         }
-        let order = binary_labels::compare(&a.value, &b.value, control, account)?;
+        let order = binary_labels::compare(a.value, b.value, control, account)?;
         if !order.is_eq() {
             return Ok(order);
         }
     }
-    Ok(left.0.len().cmp(&right.0.len()))
 }
 fn chunk_end(
     value: &[u8],
@@ -837,8 +903,7 @@ mod tests {
         }
         Plan {
             rows,
-            labels: AccountedVec::new(account, MemoryKind::Workspace),
-            function: Function::Numeric(false),
+            order: Order::Numeric(false),
             singleton: false,
             emit_certified: false,
             canonical: None,
@@ -1932,7 +1997,10 @@ mod tests {
                 let control = Control::default();
                 let mut plan = owner_plan(count, &account);
                 if labels {
-                    plan.function = Function::Labels(false);
+                    plan.order = Order::Labels {
+                        descending: false,
+                        arguments: AccountedVec::new(&account, MemoryKind::Workspace),
+                    };
                 }
                 let mut step = Step::new(&plan, owner_options(), 2, false, &account);
                 for index in (0..count).rev() {
@@ -1994,8 +2062,12 @@ mod tests {
                 .arena
                 .push(Expr::Paren(expression.root), Default::default());
             if !numeric {
-                plan.function = Function::Labels(false);
-                plan.labels.push(paren);
+                let mut arguments = AccountedVec::new(&account, MemoryKind::Workspace);
+                arguments.push(paren);
+                plan.order = Order::Labels {
+                    descending: false,
+                    arguments,
+                };
             }
             let mut step = Step::new(&plan, owner_options(), 2, false, &account);
             step.indices.extend_from_slice(&(0..43).collect::<Vec<_>>());

@@ -20,6 +20,61 @@ pub struct OwnedLabel {
     pub value: AccountedVec<u8>,
 }
 
+pub(crate) trait LabelSet {
+    fn label_count(&self) -> usize;
+    fn label_at(&self, index: usize) -> LabelRef<'_>;
+    fn keeps_label(&self, _name: &[u8]) -> bool {
+        true
+    }
+}
+
+impl LabelSet for OwnedLabels {
+    fn label_count(&self) -> usize {
+        self.0.len()
+    }
+    fn label_at(&self, index: usize) -> LabelRef<'_> {
+        let label = &self.0[index];
+        LabelRef {
+            name: &label.name,
+            value: &label.value,
+        }
+    }
+}
+
+impl LabelSet for [LabelRef<'_>] {
+    fn label_count(&self) -> usize {
+        self.len()
+    }
+    fn label_at(&self, index: usize) -> LabelRef<'_> {
+        self[index]
+    }
+}
+
+pub(crate) fn label_position(
+    labels: &(impl LabelSet + ?Sized),
+    name: &[u8],
+    account: &QueryAccounting,
+    control: &Control,
+) -> Result<Result<usize, usize>, Interrupted> {
+    control.check()?;
+    let (mut left, mut right) = (0, labels.label_count());
+    while left < right {
+        control.check()?;
+        let middle = left + (right - left) / 2;
+        account.work(1);
+        match crate::binary_labels::compare(labels.label_at(middle).name, name, control, account)? {
+            std::cmp::Ordering::Less => left = middle + 1,
+            std::cmp::Ordering::Greater => right = middle,
+            std::cmp::Ordering::Equal => {
+                control.check()?;
+                return Ok(Ok(middle));
+            }
+        }
+    }
+    control.check()?;
+    Ok(Err(left))
+}
+
 #[derive(Debug)]
 pub struct OwnedLabels(pub AccountedVec<OwnedLabel>);
 pub(crate) fn append_bytes_checked(
@@ -174,23 +229,7 @@ impl OwnedLabels {
         account: &QueryAccounting,
         control: &Control,
     ) -> Result<Result<usize, usize>, Interrupted> {
-        control.check()?;
-        let (mut left, mut right) = (0, self.0.len());
-        while left < right {
-            control.check()?;
-            let middle = left + (right - left) / 2;
-            account.work(1);
-            match crate::binary_labels::compare(&self.0[middle].name, name, control, account)? {
-                std::cmp::Ordering::Less => left = middle + 1,
-                std::cmp::Ordering::Greater => right = middle,
-                std::cmp::Ordering::Equal => {
-                    control.check()?;
-                    return Ok(Ok(middle));
-                }
-            }
-        }
-        control.check()?;
-        Ok(Err(left))
+        label_position(self, name, account, control)
     }
     pub(crate) fn get_checked(
         &self,
