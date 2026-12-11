@@ -6,17 +6,15 @@ use crate::{
     evaluator::EvaluatedSample,
     evaluator_roster::GroupDescriptor,
     frontend::{ast::Expr, token as tokens},
-    histogram::{FloatHistogramRef, HistogramError},
+    histogram::HistogramError,
     histogram_accumulator::{Finalization, NativeAccumulator},
     histogram_work::{HistogramEvaluationError, HistogramWork},
     numerical::{compensated_add, source_add, source_div, source_mul, source_sub, sqrt},
     result::{OwnedHistogram, OwnedLabels, OwnedValue},
     sample_labels::SampleLabels,
     storage::{Control, Interrupted, StorageError},
-
+    value::SampleValueRef,
 };
-#[cfg(any(test, feature = "qualification"))]
-use crate::value::SampleValueRef;
 use tokens::TokenKind;
 
 const NAN: f64 = f64::from_bits(0x7ff8_0000_0000_0001);
@@ -115,18 +113,10 @@ impl<'a> Group<'a> {
         drop_name: bool,
         work: HistogramWork<'_>,
     ) -> Result<Option<AnnotationKind>, StorageError> {
-        let (float, histogram) = match value {
-            OwnedValue::Float(value) => (*value, None),
-            OwnedValue::Histogram(value) => (0.0, Some(value)),
-        };
-        self.accumulate(
-            operator,
-            float,
-            histogram.map(OwnedHistogram::as_ref),
-            drop_name,
-            work,
-            || histogram.expect("first native sample").copy_with(work),
-        )
+        self.accumulate(operator, value.as_ref(), drop_name, work, || match value {
+            OwnedValue::Histogram(value) => value.copy_with(work),
+            OwnedValue::Float(_) => unreachable!("only a histogram initializes a native group"),
+        })
     }
 
     #[cfg(any(test, feature = "qualification"))]
@@ -137,24 +127,19 @@ impl<'a> Group<'a> {
         drop_name: bool,
         work: HistogramWork<'_>,
     ) -> Result<Option<AnnotationKind>, StorageError> {
-        let (float, histogram) = match value {
-            SampleValueRef::Float(value) => (value, None),
-            SampleValueRef::FloatHistogram(value) => (0.0, Some(value)),
-            SampleValueRef::IntegerHistogram(_) => {
-                let converted = OwnedValue::from_sample_with(
-                    value,
-                    work.account(),
-                    MemoryKind::Workspace,
-                    work,
-                )?;
-                return self.add_with(operator, &converted, drop_name, work);
-            }
-        };
-        self.accumulate(operator, float, histogram, drop_name, work, || {
+        self.accumulate(operator, value, drop_name, work, || {
             let context = AllocationContext::new(work.account(), MemoryKind::Workspace);
-            let sum = histogram
-                .expect("first native sample")
-                .to_owned_with(Some(&context), work)?;
+            let sum = match value {
+                SampleValueRef::FloatHistogram(histogram) => {
+                    histogram.to_owned_with(Some(&context), work)?
+                }
+                SampleValueRef::IntegerHistogram(histogram) => {
+                    histogram.to_float_with(Some(&context), work)?
+                }
+                SampleValueRef::Float(_) => {
+                    unreachable!("only a histogram initializes a native group")
+                }
+            };
             Ok(OwnedHistogram::new(sum, context))
         })
     }
@@ -162,14 +147,17 @@ impl<'a> Group<'a> {
     fn accumulate(
         &mut self,
         operator: TokenKind,
-        float: f64,
-        histogram: Option<FloatHistogramRef<'_>>,
+        value: SampleValueRef<'_>,
         drop_name: bool,
         work: HistogramWork<'_>,
         copy_first: impl FnOnce() -> Result<OwnedHistogram, Interrupted>,
     ) -> Result<Option<AnnotationKind>, StorageError> {
         use TokenKind::*;
         let account = work.account();
+        let (float, is_histogram) = match value {
+            SampleValueRef::Float(value) => (value, false),
+            _ => (0.0, true),
+        };
         if !self.seen {
             self.seen = true;
             self.value = float;
@@ -178,7 +166,7 @@ impl<'a> Group<'a> {
             self.drop_name = drop_name;
             match operator {
                 SUM | AVG => {
-                    if histogram.is_some() {
+                    if is_histogram {
                         self.native = Some(AccountedBox::new(
                             NativeAccumulator::new(operator == AVG, copy_first()?),
                             &AllocationContext::new(account, MemoryKind::Workspace),
@@ -188,7 +176,7 @@ impl<'a> Group<'a> {
                         self.has_float = true;
                     }
                 }
-                MIN | MAX | STDVAR | STDDEV if histogram.is_some() => {
+                MIN | MAX | STDVAR | STDDEV if is_histogram => {
                     self.seen = false;
                     return Ok(Some(AnnotationKind::HistogramIgnoredInAggregation(
                         operator,
@@ -219,9 +207,20 @@ impl<'a> Group<'a> {
                 if operator == AVG {
                     self.count += 1.0;
                 }
-                if let Some(histogram) = histogram {
+                if is_histogram {
                     self.has_histogram = true;
                     if let Some(native) = &mut self.native {
+                        let converted;
+                        let histogram = match value {
+                            SampleValueRef::FloatHistogram(histogram) => histogram,
+                            SampleValueRef::IntegerHistogram(histogram) => {
+                                let context =
+                                    AllocationContext::new(account, MemoryKind::Workspace);
+                                converted = histogram.to_float_with(Some(&context), work)?;
+                                converted.as_ref()
+                            }
+                            SampleValueRef::Float(_) => unreachable!("native input"),
+                        };
                         return match native.add_with(histogram, self.count, work) {
                             Ok(true) => Ok(Some(AnnotationKind::MismatchedCustomBuckets(
                                 HistogramOperation::Aggregation,
@@ -269,7 +268,7 @@ impl<'a> Group<'a> {
                 }
             }
             COUNT => self.count += 1.0,
-            MIN | MAX | STDVAR | STDDEV if histogram.is_some() => {
+            MIN | MAX | STDVAR | STDDEV if is_histogram => {
                 return Ok(Some(AnnotationKind::HistogramIgnoredInAggregation(
                     operator,
                 )));
@@ -381,6 +380,59 @@ mod tests {
         histogram::{FloatHistogram, Span},
         value::SampleValueRef,
     };
+
+    #[test]
+    fn integer_buckets_are_only_materialized_for_native_aggregation() {
+        let control = Control::default();
+        for operator in [TokenKind::COUNT, TokenKind::MIN, TokenKind::SUM] {
+            let engine = EngineAccounting::default();
+            let account = engine.query();
+            let descriptor = GroupDescriptor {
+                hash: 0,
+                labels: OwnedLabels::new(&account, MemoryKind::Workspace),
+                whole_drop_name: None,
+            };
+            let mut group = Group::new(&descriptor, 0);
+            let input = crate::histogram::IntegerHistogram {
+                count: 160,
+                sum: 160.0,
+                positive_spans: Some(
+                    vec![Span {
+                        offset: 0,
+                        length: 160,
+                    }]
+                    .into(),
+                ),
+                positive_buckets: Some(vec![1; 160].into()),
+                ..Default::default()
+            };
+            let work = HistogramWork::new(&control, &account);
+            let workspace = || account.snapshot().memory[MemoryKind::Workspace as usize];
+            let before = workspace();
+            group
+                .add_sample_with(
+                    operator,
+                    SampleValueRef::IntegerHistogram(input.as_ref()),
+                    false,
+                    work,
+                )
+                .unwrap();
+            let after = workspace();
+            if operator == TokenKind::SUM {
+                // A first SUM value needs one converted bucket array, all of which the group retains.
+                assert_eq!(
+                    after.acquired - before.acquired,
+                    after.current - before.current
+                );
+            } else {
+                // COUNT consumes the kind, and MIN skips the histogram.
+                assert_eq!(after.acquired, before.acquired);
+            }
+            drop(group);
+            drop(descriptor);
+            account.snapshot().assert_memory_released();
+        }
+    }
 
     #[test]
     fn sequential_schema_failure_and_mixed_kind_precedence_match_source() {
