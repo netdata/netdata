@@ -359,6 +359,10 @@ pub(super) enum MapOperator {
 }
 
 impl MapOperator {
+    pub(super) fn requires_vector_input(&self) -> bool {
+        matches!(self, Self::Sort(_) | Self::Info | Self::Absence(_))
+    }
+
     pub(super) fn parse(
         ast: NodeId,
         query: &CompiledQuery,
@@ -439,7 +443,6 @@ pub(super) struct SelectionLabels<'q> {
 struct SelectorLabelClock {
     fixed: bool,
     request_maps: usize,
-    moving: bool,
     productive_collisions: bool,
     merge_output: bool,
 }
@@ -574,29 +577,41 @@ impl<'q> SelectionLabels<'q> {
             check_raw.then_some(LabelProjection::All),
             projection,
             self.delayed,
-            |labels| projected_keys_collide(catalog, selector, labels, control, account),
+            |projection| {
+                if !projected_keys_collide(catalog, selector, projection, control, account)? {
+                    return Ok(false);
+                }
+                catalog.with_roster(selector, |roster| {
+                    let labels =
+                        |i: usize| projected_labels(&roster[i].value, projection, control, account);
+                    let classes = CollisionState::new_with_growth(
+                        roster.len(),
+                        false,
+                        |i| {
+                            projected_hash(&roster[i].value, projection, control, account)
+                                .map_err(Into::into)
+                        },
+                        |a, b| {
+                            if labels(a)?.1[..] != labels(b)?.1[..] {
+                                return Err(EvaluationError::Unsupported(
+                                    "streaming merge requires a stable representative labelset",
+                                )
+                                .into());
+                            }
+                            Ok(true)
+                        },
+                        control,
+                        account,
+                    )?;
+                    Ok(classes.has_collisions())
+                })
+            },
         )?;
-        let has_scalar = self
-            .maps
-            .iter()
-            .any(|map| matches!(map, Map::Scalar { .. }));
-        if keys.intermediate
-            || (keys.output || keys.input)
-                && (self.root.absence().is_some()
-                    || clock.fixed
-                    || has_scalar
-                    || clock.moving
-                    || !matches!(&*self.maps, [Map::Function(_)]))
-        {
-            return Err(EvaluationError::Unsupported(
-                "streaming selector output keys require a productive merger",
-            )
-            .into());
-        }
-        self.selector_clock
-            .as_mut()
-            .expect("direct selector")
-            .productive_collisions = keys.output || keys.input;
+        let clock = self.selector_clock.as_mut().expect("direct selector");
+        // Projected keys can coincide even when every member is filtered out.
+        // Each map checks its surviving rows at the depth where the labels change.
+        clock.productive_collisions = keys.intermediate || keys.output || keys.input;
+        clock.merge_output = keys.output && self.root.absence().is_none();
         Ok(())
     }
 
@@ -1321,6 +1336,7 @@ struct MapState {
     fixed: bool,
     fixed_complete: bool,
     deferred_duplicates: bool,
+    duplicate: bool,
     labels: Option<MapLabels>,
     scalar_values: AccountedVec<(NodeId, f64)>,
     input_names: AccountedVec<AccountedVec<u8>>,
@@ -1348,6 +1364,7 @@ impl MapState {
             fixed,
             fixed_complete: false,
             deferred_duplicates,
+            duplicate: false,
             labels: None,
             scalar_values: AccountedVec::new(account, MemoryKind::Workspace),
             input_names: AccountedVec::new(account, MemoryKind::Workspace),
@@ -1467,6 +1484,7 @@ impl MapState {
         input: &mut TickVector,
         time: i64,
         evaluation_time_ms: Option<i64>,
+        defer_failure: bool,
         effects: &mut MapEffects<'_>,
         control: &Control,
         account: &QueryAccounting,
@@ -1591,7 +1609,21 @@ impl MapState {
         if !self.deferred_duplicates
             && let Some(collisions) = self.collisions()
         {
-            collisions.check(input, control)?;
+            match collisions.check(input, control) {
+                Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                    crate::histogram_call::DUPLICATE_LABELSET,
+                ))) if defer_failure => {
+                    // Go evaluates the entire child range before checking this vector.
+                    self.duplicate = true;
+                    for sample in &mut input.samples {
+                        if let Some((source, point)) = sample.value.take_resume() {
+                            resume(source, point)?;
+                        }
+                    }
+                    input.samples.clear();
+                }
+                result => result?,
+            }
         }
         self.fixed_complete = self.fixed;
         Ok(())
@@ -2239,11 +2271,13 @@ impl<'q> Graph<'q> {
                 let clock_values = query.timestamp_selectors[node.0];
                 let smoothed = selector.smooths_values(clock_values);
                 if !smoothed
-                    && graph_maps
-                        .iter()
-                        .any(|(_, map)| matches!(map, MapOperator::Sort(_)))
+                    && graph_maps.iter().any(|(_, map)| {
+                        matches!(map, MapOperator::Sort(_))
+                            || matches!(map, MapOperator::HistogramCall(_))
+                                && maps.iter().any(|map| matches!(map, Map::Labels(_)))
+                    })
                 {
-                    // Sorting an ordinary selector uses the raw graph's existing cursor.
+                    // These operations consume all productive rows, including rewritten classic buckets.
                     return Ok(None);
                 }
                 if clock_values && root.absence().is_some()
@@ -2443,7 +2477,6 @@ impl<'q> Graph<'q> {
                     selector_clock: Some(SelectorLabelClock {
                         fixed,
                         request_maps,
-                        moving: schedule.start_ms != schedule.end_ms,
                         productive_collisions: false,
                         merge_output: false,
                     }),
@@ -2513,7 +2546,7 @@ impl<'q> Graph<'q> {
         account: &'q QueryAccounting,
     ) -> Result<Option<AccountedBox<AccountedVec<ArgumentGraph<'q>>>>, ExecutionError> {
         let mut arguments = AccountedVec::new(account, MemoryKind::Workspace);
-        for node in nodes.iter().rev() {
+        for (index, node) in nodes.iter().enumerate().rev() {
             let mut add = |operand: &streaming_scalar::OperandPlan| -> Result<(), ExecutionError> {
                 for ast in operand.sources() {
                     let child_grid = node.evaluation_time_ms.map_or(grid, |time| Grid {
@@ -2538,6 +2571,11 @@ impl<'q> Graph<'q> {
                 }
                 Ok(())
             };
+            if index == 0
+                && let Operation::Scalar(operand) = &node.operation
+            {
+                add(operand)?;
+            }
             for &child in node.children.iter().skip(1) {
                 if let Operation::Scalar(operand) = &nodes[child].operation {
                     add(operand)?;
@@ -2586,9 +2624,7 @@ impl<'q> Graph<'q> {
             )
             && plan.graph_window_maps();
         // A distribution groups classic buckets across ordinals. Later labels belong to its output.
-        let distribution = maps
-            .iter()
-            .any(|(_, map)| matches!(map, MapOperator::Info | MapOperator::Absence(_)))
+        let distribution = maps.iter().any(|(_, map)| map.requires_vector_input())
             || window_maps
                 && plan
                     .maps
@@ -2715,8 +2751,21 @@ impl<'q> Graph<'q> {
                 child = next;
             }
             if !raw && child == plan.fold {
-                // Maps inside the innermost group already belong to the window plan.
-                inner_maps.clear();
+                if subquery_leaf.is_some()
+                    || inner_maps
+                        .iter()
+                        .any(|(_, map)| map.requires_vector_input())
+                {
+                    // A sort or absence consumes the whole tick before the group folds it.
+                    plan.maps.clear();
+                    plan.projection = if delayed {
+                        LabelProjection::All
+                    } else {
+                        plan.operator.labels()
+                    };
+                } else {
+                    inner_maps.clear();
+                }
             }
             aggregates.push((root, rule, inner_maps));
             aggregate = match &query.expression.arena[child].expression {
@@ -3031,6 +3080,7 @@ impl<'q> Graph<'q> {
     pub(super) fn subquery_graph(
         child: Graph<'q>,
         average: subquery::ComputedRange,
+        aggregate: Option<NodeId>,
         maps: AccountedVec<(NodeId, MapOperator)>,
         query: &'q CompiledQuery,
         prepared: &Prepared<'_>,
@@ -3057,7 +3107,7 @@ impl<'q> Graph<'q> {
             projection: operator.labels(),
             maps: AccountedVec::new(account, MemoryKind::Workspace),
             parameter_nodes: average.parameter_nodes,
-            aggregate: None,
+            aggregate,
             fixed: (average.clock.fixed && prepared.flags().invariants[average.node.0]).then(
                 || FixedRaw {
                     lookup_ms: average.clock.end(grid.start_ms),
@@ -3433,6 +3483,7 @@ impl<'q> Graph<'q> {
                         &mut output,
                         time,
                         nodes[index].evaluation_time_ms,
+                        run.plan.map_grid.start_ms != run.plan.map_grid.end_ms,
                         effects[index].as_mut().expect("prepared map effects"),
                         run.control,
                         run.account,
@@ -3448,6 +3499,7 @@ impl<'q> Graph<'q> {
                     &mut output,
                     time,
                     nodes[index].evaluation_time_ms,
+                    run.plan.map_grid.start_ms != run.plan.map_grid.end_ms,
                     effects[index].as_mut().expect("prepared map effects"),
                     run.control,
                     run.account,
@@ -3923,10 +3975,10 @@ impl<'q> Graph<'q> {
                 || (!selection.delayed
                     && map.projects(LabelProjection::All) != LabelProjection::All)
                 || (depth == 0 && selection.root_cleanup);
-            let needs_check = selection
-                .selector_clock
-                .as_ref()
-                .is_none_or(|clock| clock.productive_collisions);
+            let needs_check = selection.selector_clock.as_ref().is_none_or(|clock| {
+                clock.productive_collisions
+                    && !(depth == 0 && selection.delayed && clock.merge_output)
+            });
             let collisions = if needs_check && checked && len > 1 {
                 let rewrite = |ordinal: usize| {
                     selection

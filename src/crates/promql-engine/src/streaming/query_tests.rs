@@ -9638,31 +9638,78 @@ fn a_final_point_is_delivered_after_the_stored_cursor_closes() {
 }
 
 #[test]
-fn private_execution_declines_before_open_and_aborts_late_failures_once() {
-    let engine = Engine::default();
+fn graph_composes_sort_absence_and_scalar_over_storage() {
     let control = Control::default();
-    let request = range(4000, 10_000, 1000);
-    let mut p = FixtureProvider::new(12, 1, 1);
-    for expression in [
-        "sort(rate(counter_total[4s]))",
-        "abs(absent_over_time(counter_total[4s]))",
+    let engine = Engine::default();
+    let p = FixtureProvider::new(12, 1, 1);
+    // Seven request ticks. Every rate window has live points, and each selector
+    // produces one positive float. An absent series emits one at each tick.
+    for (expression, count) in [
+        ("sort(rate(counter_total[4s]))", 7),
+        ("abs(absent_over_time(counter_total[4s]))", 0),
+        ("abs(absent_over_time(missing[4s]))", 7),
+        ("scalar(counter_total) > bool 0", 7),
     ] {
         let q = engine
             .compile(expression.as_bytes(), EngineOptions::default(), &control)
             .unwrap();
         let mut sink = Transaction::default();
-        let report = q.execute_streaming_reported(&p, request, &control, &mut sink);
-        assert!(matches!(
-            report.result,
-            Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
-        ));
+        q.execute_streaming_reported(&p, range(4000, 10_000, 1000), &control, &mut sink)
+            .result
+            .unwrap();
         assert_eq!(
-            (sink.begins, sink.points, sink.commits, sink.aborts),
-            (0, 0, 0, 1)
+            (sink.points, sink.commits, sink.aborts),
+            (count, 1, 0),
+            "{expression}"
         );
-        assert_eq!(p.counts.scopes_opened.load(Ordering::Relaxed), 0);
     }
+}
 
+#[test]
+fn projected_alias_error_waits_for_the_range_input() {
+    let control = Control::default();
+    let query = Engine::default()
+        .compile(
+            br#"ceil({__name__=~"a|b"})"#,
+            EngineOptions::default(),
+            &control,
+        )
+        .unwrap();
+    for late_failure in [false, true] {
+        let mut provider = binary_provider(6, 1, &[b"a", b"b"]);
+        provider.series[1].labels[1].1 = provider.series[0].labels[1].1.clone();
+        if late_failure {
+            provider.series[1].source.fail_page = Some(3);
+        }
+        let mut sink = Transaction::default();
+        let report = query.execute_streaming_reported(
+            &provider,
+            range(1000, 6000, 1000),
+            &control,
+            &mut sink,
+        );
+        match report.result {
+            Err(ExecutionError::Evaluation(EvaluationError::Storage(StorageError::Provider(
+                message,
+            )))) if late_failure => {
+                assert_eq!(&*message, b"injected page failure");
+            }
+            Err(ExecutionError::Evaluation(EvaluationError::Invalid(
+                "vector cannot contain metrics with the same labelset",
+            ))) if !late_failure => {}
+            other => panic!("late failure {late_failure}: {other:?}"),
+        }
+        assert_eq!((sink.commits, sink.aborts), (0, 1));
+        provider.assert_closed();
+    }
+}
+
+#[test]
+fn sparse_rate_aborts_late_failures_once() {
+    let request = range(4000, 10_000, 1000);
+    let engine = Engine::default();
+    let control = Control::default();
+    let mut p = FixtureProvider::new(12, 1, 1);
     let fold = engine
         .compile(
             b"rate(counter_total[4s])",

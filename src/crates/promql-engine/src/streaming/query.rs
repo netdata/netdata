@@ -262,7 +262,14 @@ impl FoldRun<'_> {
             self.notes.add(
                 kind,
                 metric,
-                self.compiled.expression.arena[self.plan.argument].span,
+                if self.plan.argument == self.plan.fold
+                    && kind == AnnotationKind::PossibleNonCounter
+                {
+                    // Go checks the synthetic matrix selector produced by evalSubquery.
+                    Default::default()
+                } else {
+                    self.compiled.expression.arena[self.plan.argument].span
+                },
                 &self.compiled.expression.source,
                 self.control,
                 self.account,
@@ -512,6 +519,7 @@ impl Plan {
             return Err(unsupported().into());
         }
         let (mut node, graph_leaf) = if vector_vector_binary(query, node)
+            || number_leaf(query, node)
             || force_graph
             || aggregate.is_some()
             || !graph_maps.is_empty()
@@ -522,10 +530,15 @@ impl Plan {
         };
         if let Some(node) = graph_leaf {
             if number_leaf(query, node) {
-                let number = streaming_scalar::OperandPlan::prepare(
+                let number = match streaming_scalar::OperandPlan::prepare(
                     query, prepared, node, control, account,
-                )?
-                .ok_or_else(unsupported)?;
+                )? {
+                    Some(number) => number,
+                    None => {
+                        streaming_scalar::graph_operand(query, prepared, node, control, account)?
+                            .ok_or_else(unsupported)?
+                    }
+                };
                 let mut plan = Self::computed_clock(node, root, map_grid, account);
                 map_grid
                     .end_ms
@@ -712,7 +725,7 @@ impl Plan {
             else {
                 return Err(unsupported().into());
             };
-            if function.name == "info" {
+            if function.name == "info" || crate::vector_sort::is_sort(&arena[node].expression) {
                 let Some((Some(operator), child)) =
                     graph::MapOperator::parse(node, query, prepared, control, account)?
                 else {
@@ -723,16 +736,18 @@ impl Plan {
                 continue;
             }
             if function.name == "absent_over_time" {
-                if node != root || !matches!(series_root, SeriesRoot::Values) {
-                    return Err(unsupported().into());
-                }
-                series_root = SeriesRoot::AbsentOverTime(prepared.preprocessing.child(
+                let argument = prepared.preprocessing.child(
                     &query.expression,
                     node,
                     arguments[0],
                     control,
                     account,
-                )?);
+                )?;
+                if node == root && matches!(series_root, SeriesRoot::Values) {
+                    series_root = SeriesRoot::AbsentOverTime(argument);
+                } else {
+                    window_maps.push((node, graph::MapOperator::Absence(argument)));
+                }
             }
             let function = RangeFunction::parse(function.name).ok_or_else(unsupported)?;
             let (matrix, parameters) =
@@ -786,7 +801,6 @@ impl Plan {
             return Err(unsupported().into());
         }
         if let Expr::Subquery { expression, .. } = arena[argument].expression
-            && aggregate.is_none()
         {
             let window = subquery::ComputedRange::prepare(
                 query,
@@ -812,7 +826,12 @@ impl Plan {
             return graph::Graph::subquery_graph(
                 child,
                 window,
-                window_maps,
+                aggregate,
+                if aggregate.is_some() {
+                    graph_maps
+                } else {
+                    window_maps
+                },
                 query,
                 prepared,
                 control,
@@ -1072,9 +1091,7 @@ impl Plan {
         let graph_maps_required = plan.graph_window_maps()
             || window_maps
                 .iter()
-                .any(|(_, map)| {
-                    matches!(map, graph::MapOperator::Info | graph::MapOperator::Absence(_))
-                });
+                .any(|(_, map)| map.requires_vector_input());
         if let Operator::Single(stored) = plan.operator {
             debug_assert!(graph_maps.is_empty());
             let output = stored.output;

@@ -602,12 +602,19 @@ pub(super) fn graph_operand(
     else {
         return Ok(None);
     };
-    if !program
+    let sourced = program
         .instructions
         .iter()
-        .copied()
-        .all(Instruction::operand_safe)
-    {
+        .any(|op| matches!(op, Instruction::Source(_)));
+    // A sourced scalar runs after its vector input and can report a reached binary error.
+    if !program.instructions.iter().all(|op| {
+        op.operand_safe()
+            || sourced
+                && matches!(
+                    op,
+                    Instruction::Binary(TokenKind::TRIM_LOWER | TokenKind::TRIM_UPPER)
+                )
+    }) {
         return Ok(None);
     }
     let operand = match &program.instructions[..] {

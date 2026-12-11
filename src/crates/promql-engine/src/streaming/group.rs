@@ -465,7 +465,8 @@ pub(super) fn projected_collisions<Q: QueryProvider>(
 ) -> Result<super::graph::CollisionState, ExecutionError> {
     let account = run.account;
     // With delayed removal an intermediate range function leaves duplicate checks to its consumer.
-    if matches!(plan.root, SeriesRoot::AbsentOverTime(_))
+    if matches!(&run.compiled.expression.arena[plan.fold].expression,
+            Expr::Call { function: Some(function), .. } if function.name == "absent_over_time")
         || plan.delays_window_group_labels(run.compiled.options.delayed_name_removal)
     {
         return Ok(super::graph::CollisionState::empty(account));

@@ -1028,7 +1028,15 @@ where
                     RuntimeState::Rule(state) => state.finish(&mut self.run)?,
                     RuntimeState::Binary(state) => state.finish(&mut self.run)?,
                     RuntimeState::Subquery(state) => state.finish(&mut self.run)?,
-                    RuntimeState::Map(state) => state.finish_names(self.run.control)?,
+                    RuntimeState::Map(state) => {
+                        if state.duplicate {
+                            return Err(EvaluationError::Invalid(
+                                crate::histogram_call::DUPLICATE_LABELSET,
+                            )
+                            .into());
+                        }
+                        state.finish_names(self.run.control)?;
+                    }
                     RuntimeState::Info(state) => {
                         if let Err(error) = state.finish(&mut self.run) {
                             let total = self.logical_units(self.run.plan.last);
