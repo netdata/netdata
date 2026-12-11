@@ -167,4 +167,5 @@ How the design delivers it:
 - [Complete Product Description](/docs/netdata-complete-product-description.md): every capability.
 - [Scalability](/docs/scalability.md): sizing, placement, high availability and benchmarks.
 - [Security and privacy design](/docs/security-and-privacy-design/README.md).
+- [Root Cause Analysis](/docs/ml-ai/root-cause-analysis.md): how Netdata finds the root cause and the blast radius.
 - [NIDL framework](/docs/NIDL-Framework.md).
