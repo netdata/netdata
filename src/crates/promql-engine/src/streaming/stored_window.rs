@@ -375,6 +375,16 @@ where
 }
 
 impl FoldRun<'_> {
+    pub(super) fn rate_clock(&self, plan: &Plan, physical_end: i64) -> (i64, i64) {
+        let Expr::Selector(selector) = &self.compiled.expression.arena[plan.selector].expression else {
+            unreachable!("stored rate requires a selector");
+        };
+        let prepared = self.scope.prepared;
+        let scope = prepared.scope_header(plan.selector, prepared.evaluator_header());
+        let offset = prepared.adjusted_offset(plan.selector, &selector.modifiers, scope.start_ms);
+        (physical_end.wrapping_add(offset / 1_000_000), offset)
+    }
+
     fn evaluate_stored(
         &mut self,
         window: StoredWindow,
@@ -413,7 +423,12 @@ impl FoldRun<'_> {
                     window.function,
                     window.parameters,
                     window.value_time_ms,
-                    physical.into(),
+                    if matches!(window.function, RangeFunction::Rate(RateFunction::Extrapolated(_))) {
+                        let (request, offset) = self.rate_clock(self.plan, physical.end_ms);
+                        crate::range_float::RateInput::for_offset(physical, request, offset)
+                    } else {
+                        physical.into()
+                    },
                     account,
                 )),
             };

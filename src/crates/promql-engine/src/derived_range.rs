@@ -78,7 +78,7 @@ impl Input {
     }
     fn rate_input(self) -> RateInput {
         let window = self.window();
-        RateInput::for_subquery(
+        RateInput::for_offset(
             RateWindow {
                 start_ms: window.end_ms.wrapping_sub(window.range_ms),
                 end_ms: window.end_ms,

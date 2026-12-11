@@ -50,6 +50,7 @@ pub(super) enum PreparedQuery<'q> {
     Graph(graph::Graph<'q>),
     Scalar(streaming_scalar::ScalarPlan<'q>),
     Matrix(matrix::MatrixPlan),
+    InactiveGrid,
     InvalidModifier(crate::evaluator::MatrixModifierError),
 }
 
@@ -60,6 +61,11 @@ impl<'q> PreparedQuery<'q> {
         control: &Control,
         account: &'q QueryAccounting,
     ) -> Result<Self, ExecutionError> {
+        let header = prepared.evaluator_header();
+        if header.end_ms < header.start_ms || header.step_ms == 0 {
+            // Go activates the evaluation grid after Select and before reaching the expression.
+            return Ok(Self::InactiveGrid);
+        }
         if let Some(plan) =
             streaming_scalar::ScalarPlan::prepare(query, prepared, control, account)?
         {
@@ -118,6 +124,10 @@ impl<'q> PreparedQuery<'q> {
             Self::Graph(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
             Self::Scalar(plan) => plan.run(scope, control, account, sink),
             Self::Matrix(plan) => plan.run(query, catalog, scope, control, account, sink, notes),
+            Self::InactiveGrid => {
+                scope.prepared.activate(scope.prepared.evaluator_header(), control, account)?;
+                Ok(())
+            }
             Self::InvalidModifier(error) => {
                 let prepared = scope.prepared;
                 prepared.activate(prepared.evaluator_header(), control, account)?;
@@ -637,7 +647,6 @@ impl Plan {
             let span = graph_grid.end_ms.checked_sub(graph_grid.start_ms);
             if !matches!(series_root, SeriesRoot::Values | SeriesRoot::Absent(_))
                 || lookback_ms < 0
-                || offset_ns % 1_000_000 != 0
                 || (!fixed
                     && prepared.preprocessing.visited[node.0]
                     && selector.modifiers.start_or_end.is_some())
@@ -928,9 +937,8 @@ impl Plan {
             };
             let invariant = fixed && !dynamic_range && (root_invariant || request_maps != 0);
             if aggregate.is_some()
-                || offset_ns % 1_000_000 != 0
                 || range_ns <= 0
-                || range_ns % 1_000_000 != 0
+                || (extended && (offset_ns % 1_000_000 != 0 || range_ns % 1_000_000 != 0))
                 || s.modifiers.start_or_end.is_some() && !fixed
                 || !grid.steps().is_ok_and(|steps| steps > 0)
             {
@@ -974,7 +982,9 @@ impl Plan {
                 extended_rate,
             })
         } else {
-            if offset_ns % 1_000_000 != 0 || (!fixed && s.modifiers.start_or_end.is_some()) {
+            if (extended && offset_ns % 1_000_000 != 0)
+                || (!fixed && s.modifiers.start_or_end.is_some())
+            {
                 return Err(unsupported().into());
             }
             // Checked reset comparisons need the order of the single-series walk.
@@ -1428,7 +1438,7 @@ fn window_schedule(grid: Grid, range_ns: i64, lookback_ms: i64) -> Option<(Windo
     let width = interior_width.checked_add(lookback_ms)?;
     grid.end_ms.checked_sub(grid.start_ms)?;
     if !grid.forward_without_wrap()
-        || interior_width <= 0
+        || range_ns <= 0
         || grid.start_ms.checked_sub(width).is_none()
     {
         return None;
@@ -1437,7 +1447,8 @@ fn window_schedule(grid: Grid, range_ns: i64, lookback_ms: i64) -> Option<(Windo
         step_ms: grid.interval_ms,
         width,
         range_ns,
-        max_windows: usize::try_from((width - 1) / grid.interval_ms + 1).unwrap_or(usize::MAX),
+        max_windows: usize::try_from(width.div_euclid(grid.interval_ms)
+            + i64::from(width % grid.interval_ms != 0)).ok()?,
     };
     Some((schedule, grid.last_or_end()))
 }

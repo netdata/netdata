@@ -58,7 +58,7 @@ impl MovingScan {
         operator: WindowOperator,
         reader: &mut SeriesReader<S>,
         tick: i64,
-        subquery_clock: Option<(i64, i64)>,
+        range_clock: Option<(i64, i64)>,
         released: Option<i64>,
         row: &mut Row,
         control: &Control,
@@ -195,10 +195,10 @@ impl MovingScan {
                     WindowOperator::Rolling(RollingOperator::Extended { .. })
                     | WindowOperator::SmoothedSelector => unreachable!(),
                 };
-                let input = subquery_clock.map_or_else(
+                let input = range_clock.map_or_else(
                     || input.into(),
                     |(request, offset_ns)| {
-                        crate::range_float::RateInput::for_subquery(input, request, offset_ns)
+                        crate::range_float::RateInput::for_offset(input, request, offset_ns)
                     },
                 );
                 Reducer::Kernel(Kernel::new(function, [0.0; 2], tick, input, account))

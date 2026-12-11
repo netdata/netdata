@@ -2371,7 +2371,8 @@ impl Plan {
                 member.input.operator,
                 reader,
                 tick,
-                None,
+                matches!(member.input.operator, WindowOperator::Rolling(RollingOperator::Extrapolated { .. }))
+                    .then(|| run.rate_clock(self, tick)),
                 released,
                 row,
                 run.control,

@@ -730,10 +730,12 @@ where
                                 };
                                 let physical = &spec.plan;
                                 let bounds = TimeBounds {
-                                    start_ms: (physical.source_ticks().start_ms
-                                        - physical.schedule.width
-                                        + 1)
-                                    .max(scope.data_bounds.start_ms),
+                                    start_ms: if physical.schedule.width == 0 {
+                                        scope.data_bounds.start_ms
+                                    } else {
+                                        (physical.source_ticks().start_ms - physical.schedule.width + 1)
+                                            .max(scope.data_bounds.start_ms)
+                                    },
                                     end_ms: scope.data_bounds.end_ms,
                                 };
                                 let metadata = nodes[index].metadata.expect("window metadata");

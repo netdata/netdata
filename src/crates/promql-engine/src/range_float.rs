@@ -41,7 +41,7 @@ impl From<RateWindow> for RateInput {
     }
 }
 impl RateInput {
-    pub(crate) fn for_subquery(window: RateWindow, request_ms: i64, offset_ns: i64) -> Self {
+    pub(crate) fn for_offset(window: RateWindow, request_ms: i64, offset_ns: i64) -> Self {
         Self {
             window,
             range_start_ms: request_ms

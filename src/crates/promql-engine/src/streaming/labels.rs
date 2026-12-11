@@ -215,23 +215,20 @@ impl<'a> OrderedLabels<'a> {
         Ok((row, wrote_outer_name))
     }
 
-    pub(super) fn check<Q: QueryProvider>(
+    pub(super) fn potential_collisions<Q: QueryProvider>(
         &self,
         catalog: &Catalog<'_, Q>,
         selector: NodeId,
         control: &Control,
         account: &QueryAccounting,
-    ) -> Result<(), ExecutionError> {
-        let merger = EvaluationError::Unsupported(
-            "streaming selector output keys require a productive merger",
-        );
+    ) -> Result<bool, ExecutionError> {
         let input = if self.delayed {
             LabelProjection::All
         } else {
             self.child
         };
         if projected_keys_collide(catalog, selector, input, control, account)? {
-            return Err(merger.into());
+            return Ok(true);
         }
         catalog.with_roster(selector, |roster| {
             let context = AllocationContext::new(account, MemoryKind::Workspace);
@@ -262,10 +259,10 @@ impl<'a> OrderedLabels<'a> {
             }
             for keys in hashes {
                 if !MergeGuard::new(keys, control, account)?.is_empty() {
-                    return Err(merger.into());
+                    return Ok(true);
                 }
             }
-            Ok(())
+            Ok(false)
         })
     }
 }

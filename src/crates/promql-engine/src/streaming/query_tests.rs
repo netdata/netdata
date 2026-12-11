@@ -2122,6 +2122,40 @@ fn rejected_range_modifier_precedes_storage_expansion() {
 }
 
 #[test]
+fn fractional_offsets_keep_physical_membership_and_rate_extrapolation_distinct() {
+    fn dense(index: usize) -> Sample {
+        Sample {
+            time_ms: 998 + index as i64,
+            start_time_ms: 0,
+            value: SampleValue::Float([5., 20., 23., 7., 11., 30.][index]),
+        }
+    }
+    let engine = Engine::default();
+    let mut provider = FixtureProvider::new(6, 1, 1);
+    provider.series[0].source.sample = dense;
+    // At 1000ms the two physical members are 20 and 23. Go truncates a rate's
+    // combined duration and offset for extrapolation, separately from membership.
+    for (expression, values) in [
+        ("sum(counter_total offset -0.0015)", [7., 11., 30.]),
+        ("min_over_time(counter_total[0.0025] offset 0.0005)", [20., 7., 7.]),
+        ("delta(counter_total[0.0025] offset 0.0005)", [4.5, -24., 6.]),
+        ("delta(counter_total[0.00225] offset -0.00075)", [3., -16., 4.]),
+        ("absent_over_time(counter_total[0.0005])", [1., 1., 1.]),
+    ] {
+        let query = engine.compile(expression.as_bytes(), EngineOptions::default(), &Control::default()).unwrap();
+        for (request, count) in [(QueryRequest::Instant { time_ms: 1000 }, 1),
+                                 (range(1000, 1002, 1), 3)] {
+            let (answer, _) = collect(&query, &provider, request, true);
+            assert_eq!(answer.series.len(), 1, "{expression}");
+            let expected: Vec<_> = values.into_iter().take(count).enumerate()
+                .map(|(i, v): (usize, f64)| (1000 + i as i64, v.to_bits())).collect();
+            assert_eq!(floats(&answer.series[0]), expected, "{expression}");
+        }
+    }
+    engine.accounting.snapshot().assert_memory_released();
+}
+
+#[test]
 fn smoothing_factor_errors_follow_member_order_across_ticks() {
     fn late(i: usize) -> Sample {
         let mut sample = doubled_counter(i);
@@ -6857,6 +6891,10 @@ fn direct_label_merges_and_negation_join_disjoint_points_and_finish_the_child_on
                 1.0_f64,
             ),
             (r#"label_join({job="worker"}, "__name__", "", "job")"#, 1.0),
+            (
+                r#"abs(label_replace({job="worker"}, "__name__", "merged", "", ""))"#,
+                1.0,
+            ),
             (r#"-{job="worker"}"#, -1.0),
         ] {
             let query = engine
@@ -7486,6 +7524,7 @@ fn histogram_graph_classic_monotonicity_counts_shared_callbacks() {
     let engine = Engine::default();
     for (expression, occurrences, position) in [
         ("histogram_quantile(.5, counter_total)", 10, "(1:24)"),
+        ("abs(histogram_quantile(.5, counter_total))", 10, "(1:28)"),
         (
             "histogram_quantile(scalar(histogram_quantile(.5, counter_total)) / 2, counter_total)",
             16,
@@ -11871,7 +11910,7 @@ mod selection_tests {
     }
 
     #[test]
-    fn a_nested_map_defers_an_intermediate_collision_before_opening_either_series() {
+    fn nested_maps_keep_distinct_rows_with_the_same_intermediate_hash() {
         let control = Control::default();
         let engine = Engine::default();
         let expression = b"abs(histogram_count({__name__=~\"a|b\"}))";
@@ -11915,24 +11954,9 @@ mod selection_tests {
             }
             let mut sink = Sink::default();
             let report = query.execute_streaming_reported(&provider, request, &control, &mut sink);
-            if delayed {
-                assert!(report.result.is_ok());
-                assert_eq!(sink.points, [(1000, 2.0_f64.to_bits()); 2]);
-            } else {
-                assert!(matches!(
-                    report.result,
-                    Err(ExecutionError::Evaluation(EvaluationError::Unsupported(_)))
-                ));
-                assert_eq!(
-                    provider.series[0]
-                        .source
-                        .counters
-                        .opened
-                        .load(Ordering::Relaxed),
-                    0
-                );
-                assert!(sink.points.is_empty());
-            }
+            // The hash indexes candidates. Distinct projected label bytes keep separate identities.
+            report.result.unwrap();
+            assert_eq!(sink.points, [(1000, 2.0_f64.to_bits()); 2]);
             provider.assert_closed();
             report.observations.assert_memory_released();
         }

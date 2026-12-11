@@ -591,15 +591,7 @@ impl<'q> SelectionLabels<'q> {
                                 account,
                             )?)
                         },
-                        |left, right| {
-                            if !rewrite(left)?.same(&rewrite(right)?) {
-                                return Err(EvaluationError::Unsupported(
-                                    "streaming merge requires a stable representative labelset",
-                                )
-                                .into());
-                            }
-                            Ok(true)
-                        },
+                        |left, right| Ok(rewrite(left)?.same(&rewrite(right)?)),
                         control,
                         account,
                     )?;
@@ -620,7 +612,11 @@ impl<'q> SelectionLabels<'q> {
             control,
             account,
         )? {
-            labels.check(catalog, selector, control, account)?;
+            let collision = labels.potential_collisions(catalog, selector, control, account)?;
+            let clock = self.selector_clock.as_mut().expect("direct selector");
+            clock.productive_collisions = collision;
+            clock.merge_output = collision && self.root.absence().is_none();
+            return Ok(());
         }
         if self.maps.is_empty() {
             return Ok(());
@@ -650,15 +646,7 @@ impl<'q> SelectionLabels<'q> {
                             projected_hash(&roster[i].value, projection, control, account)
                                 .map_err(Into::into)
                         },
-                        |a, b| {
-                            if labels(a)?.1[..] != labels(b)?.1[..] {
-                                return Err(EvaluationError::Unsupported(
-                                    "streaming merge requires a stable representative labelset",
-                                )
-                                .into());
-                            }
-                            Ok(true)
-                        },
+                        |a, b| Ok(labels(a)?.1[..] == labels(b)?.1[..]),
                         control,
                         account,
                     )?;
@@ -786,7 +774,10 @@ impl WindowSpec {
         prepared: &Prepared<'_>,
         account: &QueryAccounting,
     ) -> Self {
-        let initial_matrix = if plan.aggregate.is_none() {
+        let initial_matrix = if plan.schedule.width == 0 {
+            let tick = plan.source_ticks().start_ms;
+            Some(crate::streaming::MatrixInterval::new(tick, tick))
+        } else if plan.aggregate.is_none() {
             match plan.operator {
                 Operator::Window(WindowOperator::Rolling(RollingOperator::Extended {
                     smoothed,
@@ -2616,6 +2607,10 @@ impl<'q> Graph<'q> {
                     lookback_ns,
                     moving: moving_smooth,
                 });
+                // A distribution creates its own roster. Bind later labels to those output rows.
+                let selection_roster = !graph_maps
+                    .iter()
+                    .any(|(_, map)| matches!(map, MapOperator::HistogramCall(_)));
                 let calls = OrderedLabels::prepare_calls(&maps, query, prepared, account, control)?;
                 let root_cleanup = query.options.delayed_name_removal
                     && root.absence().is_none()
@@ -2663,7 +2658,7 @@ impl<'q> Graph<'q> {
                     Operation::Window(spec) => spec.smooth = smooth,
                     _ => unreachable!("selection source leaf"),
                 }
-                graph.selection_labels = Some(selection_labels);
+                graph.selection_labels = selection_roster.then_some(selection_labels);
                 return Ok(Some(graph));
             }
             let Some((operator, child)) =
@@ -2851,7 +2846,9 @@ impl<'q> Graph<'q> {
             root_plan.last = map_grid.last_or_end();
         }
         let fixed = binary_leaf.as_ref().map_or(
-            plan.fixed.is_some() && plan.parameter_nodes.iter().all(Option::is_none),
+            // A subquery plan marks the whole range call fixed only after checking its arguments.
+            plan.fixed.is_some()
+                && (subquery_leaf.is_some() || plan.parameter_nodes.iter().all(Option::is_none)),
             |spec| spec.left.fixed && spec.right.fixed,
         );
         if binary_leaf.is_some() {
