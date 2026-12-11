@@ -580,26 +580,18 @@ impl Plan {
             let fixed = prepared.timestamp(node, &selector.modifiers).is_some();
             let fixed_lookup = if fixed {
                 let source = Grid::from(prepared.scope_header(node, prepared.evaluator_header()));
-                if source.start_ms != source.end_ms
-                    || !crate::evaluator::supports_selector_clock(
-                        node,
-                        &selector.modifiers,
-                        prepared,
-                        false,
-                        lookback_ms,
-                        source,
-                    )
-                {
+                if source.start_ms != source.end_ms {
                     return Err(unsupported().into());
                 }
-                let offset_ms = prepared.selector_lookup_offset(
+                // Go computes a fixed lookup through a nanosecond duration, even when it wraps.
+                let lookup = prepared.selector_lookup_ms(
                     node,
                     &selector.modifiers,
                     source.start_ms,
                     source.start_ms,
-                    false,
-                ) / 1_000_000;
-                source.start_ms.checked_sub(offset_ms)
+                    query.timestamp_selectors[node.0],
+                );
+                lookup.checked_sub(lookback_ms).map(|_| lookup)
             } else {
                 None
             };
@@ -1069,7 +1061,9 @@ impl Plan {
         let graph_maps_required = plan.graph_window_maps()
             || window_maps
                 .iter()
-                .any(|(_, map)| matches!(map, graph::MapOperator::Info));
+                .any(|(_, map)| {
+                    matches!(map, graph::MapOperator::Info | graph::MapOperator::Absence(_))
+                });
         if let Operator::Single(stored) = plan.operator {
             debug_assert!(graph_maps.is_empty());
             let output = stored.output;
@@ -1412,7 +1406,7 @@ fn has_graph_input(
                 function: Some(function),
                 arguments,
             } => {
-                if matches!(function.name, "scalar" | "vector" | "info")
+                if matches!(function.name, "scalar" | "vector" | "info" | "absent")
                     || crate::vector_sort::is_sort(&arena[node].expression)
                     || crate::label_functions::is_label_call(&arena[node].expression)
                 {

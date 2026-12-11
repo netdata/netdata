@@ -189,6 +189,7 @@ pub(super) enum MapOperator {
     ToVector,
     HistogramCall(crate::histogram_call::Function),
     Info,
+    Absence(NodeId),
 }
 
 impl MapOperator {
@@ -205,6 +206,11 @@ impl MapOperator {
         } = &query.expression.arena[ast].expression
         {
             let operator = match function.name {
+                "absent" => {
+                    let (root, child) =
+                        SeriesRoot::from_expression(query, prepared, ast, control, account)?;
+                    return Ok(Some((root.absence().map(Self::Absence), child)));
+                }
                 "info" => {
                     let grid = Grid::from(prepared.scope_header(ast, prepared.evaluator_header()));
                     if prepared.header.step_ms != 0 || grid.steps() != Ok(1) {
@@ -495,8 +501,18 @@ pub(super) enum DirectKind {
 }
 
 impl SelectorSpec {
-    fn raw(plan: Plan) -> Self {
-        Self { plan, direct: None }
+    fn raw(plan: Plan, source_clock: bool) -> Self {
+        let direct = plan.fixed.filter(|_| source_clock).map(|fixed| DirectSpec {
+            schedule: crate::streaming::selector::SelectorSchedule {
+                start_ms: fixed.lookup_ms,
+                end_ms: fixed.lookup_ms,
+                step_ms: plan.schedule.step_ms,
+                lookback_ms: plan.schedule.width,
+            },
+            offset_ms: 0,
+            kind: DirectKind::Clock,
+        });
+        Self { plan, direct }
     }
 }
 
@@ -607,7 +623,7 @@ enum Operation {
     Info,
     Binary,
     Subquery,
-    Absence,
+    Absence(NodeId),
     Scalar(streaming_scalar::OperandPlan),
     ToScalar,
     ToVector,
@@ -1676,9 +1692,10 @@ impl<'q> Graph<'q> {
         let projection = match &map {
             MapOperator::Value(map) => map.projects(nodes[parent].projection),
             MapOperator::Sort(_) | MapOperator::Info => nodes[parent].projection,
-            MapOperator::ToScalar | MapOperator::ToVector | MapOperator::HistogramCall(_) => {
-                LabelProjection::All
-            }
+            MapOperator::ToScalar
+            | MapOperator::ToVector
+            | MapOperator::HistogramCall(_)
+            | MapOperator::Absence(_) => LabelProjection::All,
         };
         let label_operation = match &map {
             MapOperator::Value(Map::Labels(node)) if !ordered_labels => {
@@ -1697,6 +1714,7 @@ impl<'q> Graph<'q> {
             | MapOperator::Sort(_)
             | MapOperator::HistogramCall(_)) => Operation::Map(value),
             MapOperator::Info => Operation::Info,
+            MapOperator::Absence(argument) => Operation::Absence(argument),
             MapOperator::ToScalar => Operation::ToScalar,
             MapOperator::ToVector => Operation::ToVector,
         };
@@ -2119,7 +2137,9 @@ impl<'q> Graph<'q> {
             )
             && plan.graph_window_maps();
         // A distribution groups classic buckets across ordinals. Later labels belong to its output.
-        let distribution = maps.iter().any(|(_, map)| matches!(map, MapOperator::Info))
+        let distribution = maps
+            .iter()
+            .any(|(_, map)| matches!(map, MapOperator::Info | MapOperator::Absence(_)))
             || window_maps
                 && plan
                     .maps
@@ -2289,7 +2309,9 @@ impl<'q> Graph<'q> {
             Operation::Subquery
         } else {
             match plan.operator {
-                Operator::Raw => Operation::Selector(SelectorSpec::raw(plan)),
+                Operator::Raw => {
+                    Operation::Selector(SelectorSpec::raw(plan, query.timestamp_selectors[selector.0]))
+                }
                 Operator::Window(_) => {
                     Operation::Window(WindowSpec::window(plan, query, prepared, account))
                 }
@@ -2429,12 +2451,12 @@ impl<'q> Graph<'q> {
                 nodes[parent].evaluation_time_ms = nodes[parent].fixed.then_some(value_time);
             }
         }
-        if absence.is_some() {
+        if let Some(argument) = absence {
             nodes.push(Node {
                 ast: root_ast,
                 children: child_nodes(&[parent], account),
                 metadata: None,
-                operation: Operation::Absence,
+                operation: Operation::Absence(argument),
                 projection: LabelProjection::All,
                 fixed: prepared.flags().invariants[root_ast.0],
                 label_operation: None,
@@ -2461,7 +2483,7 @@ impl<'q> Graph<'q> {
                 Operation::Selector(_)
                 | Operation::Window(_)
                 | Operation::Stored(_)
-                | Operation::Absence
+                | Operation::Absence(_)
                 | Operation::Scalar(_)
                 | Operation::ToScalar
                 | Operation::ToVector => false,
@@ -3036,7 +3058,7 @@ impl<'q> Graph<'q> {
                 state.evaluate(nodes[index].ast, time, run, row)?;
                 Ok(Produced::Vector(index))
             }
-            (Operation::Absence, RuntimeState::Absence(state)) => {
+            (Operation::Absence(_), RuntimeState::Absence(state)) => {
                 let Produced::Vector(owner) = input.expect("absence input") else {
                     unreachable!("absence requires vector input")
                 };
@@ -3234,7 +3256,7 @@ impl<'q> Graph<'q> {
                         .map_err(Into::into),
                 }
             }
-            (Operation::Absence, RuntimeState::Absence(state)) => state
+            (Operation::Absence(_), RuntimeState::Absence(state)) => state
                 .labels
                 .views_checked(account, control)
                 .map_err(Into::into),

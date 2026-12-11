@@ -255,7 +255,7 @@ where
             let produces_on_empty = nodes.iter().any(|node| {
                 matches!(
                     node.operation,
-                    Operation::Absence
+                    Operation::Absence(_)
                         | Operation::ToScalar
                         | Operation::Rule
                         | Operation::Map(MapOperator::HistogramCall(_))
@@ -271,19 +271,13 @@ where
             } else {
                 let mut members = None;
                 let mut window_members = None;
+                let grouped_leaf = nodes.iter().any(|parent| {
+                    matches!(parent.operation, Operation::Aggregate | Operation::Rule)
+                        && parent.children.first() == Some(&0)
+                });
                 for index in 0..nodes.len() {
                     match &nodes[index].operation {
-                        Operation::Selector(spec)
-                            if spec.direct.is_none()
-                                && (plan.aggregate.is_none()
-                                    || nodes.iter().any(|parent| {
-                                        matches!(parent.operation, Operation::Map(_))
-                                            && parent
-                                                .children
-                                                .first()
-                                                .is_some_and(|child| *child == index)
-                                    })) =>
-                        {
+                        Operation::Selector(spec) if spec.direct.is_none() && !grouped_leaf => {
                             debug_assert!(
                                 nodes[index].children.is_empty(),
                                 "selector must remain a leaf"
@@ -298,7 +292,7 @@ where
                         Operation::Window(spec)
                             if !spec.computed
                                 && spec.smooth.is_none()
-                                && plan.aggregate.is_none() =>
+                                && !grouped_leaf =>
                         {
                             let operator = match spec.plan.operator {
                                 Operator::Window(operator) => operator,
@@ -568,8 +562,8 @@ where
                             resources,
                             tables,
                         )?),
-                        Operation::Absence => RuntimeState::Absence(AbsenceState::new(
-                            plan.root.absence().expect("absence argument"),
+                        Operation::Absence(argument) => RuntimeState::Absence(AbsenceState::new(
+                            *argument,
                             compiled,
                             control,
                             account,

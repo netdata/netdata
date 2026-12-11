@@ -408,6 +408,19 @@ impl<'p> Prepared<'p> {
         }
     }
 
+    pub(crate) fn selector_lookup_ms(
+        &self,
+        node: NodeId,
+        modifiers: &SelectorModifiers,
+        scope_start_ms: i64,
+        time_ms: i64,
+        source_clock: bool,
+    ) -> i64 {
+        let offset =
+            self.selector_lookup_offset(node, modifiers, scope_start_ms, time_ms, source_clock);
+        time_ms.wrapping_sub(offset / 1_000_000)
+    }
+
     pub(crate) fn scope_header(&self, node: NodeId, fallback: OutputHeader) -> OutputHeader {
         self.scopes
             .as_ref()

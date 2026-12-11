@@ -1558,14 +1558,13 @@ impl<'a, 'q, Q: QueryProvider + 'q> Machine<'a, 'q, Q> {
         } else {
             time_ms
         };
-        let offset = self.prepared.selector_lookup_offset(
+        self.prepared.selector_lookup_ms(
             node,
             &selector.modifiers,
             self.options.start_ms,
             time,
             self.timestamp_selectors[node.0],
-        );
-        time.wrapping_sub(offset / 1_000_000)
+        )
     }
     fn matrix_bounds(&self, end_ms: i64, range_ns: i64) -> Option<TimeBounds> {
         self.matrix_bounds_ms(end_ms, range_ns / 1_000_000)
