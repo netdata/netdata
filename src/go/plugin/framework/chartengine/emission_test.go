@@ -135,6 +135,47 @@ func TestEmissionValuesRemainExclusiveDuringReset(t *testing.T) {
 	require.ErrorIs(t, stale.Commit(), ErrStalePlanAttempt)
 }
 
+func TestEmissionReusesValuesAfterScanError(t *testing.T) {
+	engine := newContextLimitEngine(t, 0, journalCoreYAML)
+	store := metrix.NewCollectorStore(metrix.WithExpireAfterSuccessCycles(1))
+	cc := mustCycleController(t, store)
+	meter := store.Write().SnapshotMeter("")
+	depth := meter.WithLabels(metrix.Label{Key: "host", Value: "a"}).Gauge("depth")
+	bucket := meter.Gauge("lat_bucket")
+	var buffer updateBuffer
+
+	emitDepth := func(value float64) *UpdateDimensionValue {
+		t.Helper()
+		cc.BeginCycle()
+		depth.Observe(value)
+		require.NoError(t, cc.CommitCycleSuccess())
+		attempt, err := engine.PrepareEmission(store.Read(metrix.ReadRaw(), metrix.ReadFlatten()), PlanOptions{}, &buffer, func([]EngineAction) error {
+			require.Len(t, buffer, 1)
+			require.Len(t, buffer[0].Action.Values, 1)
+			require.Equal(t, value, buffer[0].Action.Values[0].Float64)
+			return nil
+		})
+		require.NoError(t, err)
+		require.NoError(t, attempt.Commit())
+		values := engine.state.scratch.values
+		require.Positive(t, cap(values))
+		return &values[:1][0]
+	}
+
+	warm := emitDepth(1)
+	// The template infers bucket names, but this scalar has no histogram metadata.
+	cc.BeginCycle()
+	bucket.Observe(2)
+	require.NoError(t, cc.CommitCycleSuccess())
+	_, err := engine.PrepareEmission(store.Read(metrix.ReadRaw(), metrix.ReadFlatten()), PlanOptions{}, &buffer, func([]EngineAction) error {
+		t.Fatal("a rejected scan must not emit")
+		return nil
+	})
+	require.ErrorContains(t, err, "cannot infer dimension label key")
+	require.Empty(t, buffer)
+	require.Same(t, warm, emitDepth(3))
+}
+
 func TestEmissionBufferFailureAndRetry(t *testing.T) {
 	engine := newContextLimitEngine(t, 0, emissionTemplate)
 	store := metrix.NewCollectorStore()
